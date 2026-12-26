@@ -1093,7 +1093,7 @@ pub(crate) fn unchosen_anti_aliasing(tier: QualityTier, counts: &[u32], vfs: &dy
 }
 
 /// `level` (of the install) as a device of `tier` with these sample `counts` takes it ([`unchosen_anti_aliasing`]).
-fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
+pub(crate) fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
     let multisamples = counts.iter().any(|&n| n > 1);
     match tier {
         _ if level == 0 => 0,

@@ -1391,6 +1391,29 @@ New:
 - No change of the contract. A picture is still sent to the graphics card once, however often `create_texture` is asked
   for it; what it is known by is worked out faster.
 
+### Amendment 66: a card with little memory (T04-157)
+
+- `RenderError::OutOfMemory(String)` (and the prefix `ss2_render::NO_ROOM`): a mesh, a model's placements or a lightmap
+  buffer the card refused (an allocation that failed, or one over the room set below). Nothing of it is left behind. The
+  owner answers it by going back to its list of levels with a plain sentence; it is not a reason to close the program
+  (`stop_for_graphics` stays for a lost device). A texture does not give this error: it is sent with fewer of its top
+  levels, then as the grey placeholder, and the count is in `TextureMemory` (`left_out_levels`, `shrunk`).
+- `Renderer::set_texture_room(Option<u64>)`, `Renderer::fit_textures_to_card()`, `Renderer::size()`: the bytes the level's
+  textures may take on the card. The owner calls `fit_textures_to_card()` before it sends a level; it reads
+  `DeviceReport::video_memory` (new, `Option<u64>`: the dedicated memory, from the registry on Windows and the driver's
+  files on Linux, `None` for a chip that shares the main memory or when the system does not say) and leaves the room as it
+  is when the memory is not known.
+- `Renderer::take_memory_notes()`: sentences for the player, each once, for what the renderer gave up when a render target
+  did not fit after a resize (fewer samples, then a smaller scale, then the interface alone). The owner shows them as it
+  shows other messages. A render target that cannot be made never stops a frame.
+- **The texture detail option now sends fewer levels.** `QualitySettings::texture_detail` used to be a clamp in the
+  sampler: the card held every level and Half or Quarter saved nothing. The top levels are not sent (`ss2-render`
+  `trim.rs`), and a block-compressed texture whose sides would stop being multiples of four is cut as far as it can be and
+  read from the level asked for. The picture is what the clamp gave. `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back
+  for a comparison.
+- `SS2_GPU_REFUSE_OVER_MIB=<n>` (diagnostic): the renderer refuses every object over `n` MiB as if the card had no room, so a
+  person can see on a big card what a small one would do.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

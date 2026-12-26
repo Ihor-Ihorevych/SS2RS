@@ -601,6 +601,9 @@ pub struct DeviceReport {
     pub surface: Option<(Vec<String>, Vec<String>)>,
     /// The multisample counts (above 1) the device supports, for the main target formats.
     pub msaa: Vec<(String, Vec<u32>)>,
+    /// The memory the card has to itself in bytes, when the system says (T04-157): wgpu does not, so this is read from the registry on
+    /// Windows and from the driver's files on Linux; `None` for a chip that shares the main memory and for what cannot be read.
+    pub video_memory: Option<u64>,
 }
 
 impl DeviceReport {
@@ -626,7 +629,11 @@ impl DeviceReport {
         if self.device_type == "integrated GPU" {
             return QualityTier::Medium;
         }
-        QualityTier::High
+        // T04-157: a card with little memory of its own starts lower; one whose memory is not known as it was.
+        let by_memory = self
+            .video_memory
+            .map_or(QualityTier::Ultra, crate::video_memory::highest_tier_for);
+        QualityTier::High.min(by_memory)
     }
 
     /// The report as lines of text.
@@ -666,6 +673,13 @@ impl DeviceReport {
                 self.missing_downlevel.join(", ")
             ));
         }
+        lines.push(match self.video_memory {
+            Some(bytes) => format!("video memory: {} MiB of its own", bytes >> 20),
+            None => {
+                "video memory: not known (shared with the main memory, or the system does not say)"
+                    .to_owned()
+            }
+        });
         if let Some((formats, modes)) = &self.surface {
             lines.push(format!("surface formats: {}", formats.join(", ")));
             lines.push(format!("present modes: {}", modes.join(", ")));
@@ -732,6 +746,7 @@ impl DeviceReport {
         })
         .collect();
         let downlevel = adapter.get_downlevel_capabilities();
+        let (adapter_name, bus_id) = (info.name.clone(), info.device_pci_bus_id.clone());
         Self {
             adapter: info.name,
             backend: format!("{:?}", info.backend),
@@ -752,6 +767,7 @@ impl DeviceReport {
                 .collect(),
             surface,
             msaa,
+            video_memory: crate::video_memory::dedicated_bytes(&adapter_name, &bus_id),
         }
     }
 }
@@ -1414,6 +1430,7 @@ mod tests {
                 ("Bgra8Unorm".into(), vec![2, 4]),
                 ("Depth32Float".into(), vec![]),
             ],
+            video_memory: Some(8 << 30),
         }
     }
 
@@ -1428,6 +1445,7 @@ mod tests {
                 "limits requested: default",
                 "  max_texture_dimension_2d = 16384",
                 "features (2): TIMESTAMP_QUERY, PUSH_CONSTANTS",
+                "video memory: 8192 MiB of its own",
                 "surface formats: Bgra8Unorm, Rgba16Float",
                 "present modes: Fifo, Mailbox",
                 "msaa Bgra8Unorm: 2x 4x",
@@ -1508,6 +1526,23 @@ mod tests {
         let mut weak_discrete = sample_report();
         weak_discrete.limits = vec![("max_texture_dimension_2d".into(), 1024)];
         assert_eq!(weak_discrete.default_quality_tier(), QualityTier::Low);
+
+        // T04-157: a discrete card with little memory of its own starts lower; the sample's 8 GiB and a card that cannot
+        // say are as before.
+        for (bytes, tier) in [
+            (256u64 << 20, QualityTier::Low),
+            (512 << 20, QualityTier::Medium),
+            (768 << 20, QualityTier::Medium),
+            (1 << 30, QualityTier::High),
+            (2 << 30, QualityTier::High),
+        ] {
+            let mut small = sample_report();
+            small.video_memory = Some(bytes);
+            assert_eq!(small.default_quality_tier(), tier, "{} MiB", bytes >> 20);
+        }
+        let mut unknown = sample_report();
+        unknown.video_memory = None;
+        assert_eq!(unknown.default_quality_tier(), QualityTier::High);
 
         // No max_texture_dimension_2d row at all reads as 0: Low.
         let mut no_limits = sample_report();

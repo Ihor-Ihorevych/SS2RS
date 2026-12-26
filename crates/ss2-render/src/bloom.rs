@@ -285,6 +285,13 @@ impl BloomGpu {
         }
     }
 
+    /// Give the textures back (T04-157): the next frame with a bloom makes them again.
+    pub(crate) fn release(&mut self) {
+        self.scene = None;
+        self.steps.clear();
+        self.spare = None;
+    }
+
     /// Make (or remake, for a new `size`) the texture the world is drawn into and the chain's steps; `false` when
     /// the bloom cannot be had (the driver refused a pipeline or a texture: it is logged once, and the picture goes on
     /// without bloom). Call it before [`BloomGpu::scene`] and [`BloomGpu::encode`].

@@ -641,6 +641,22 @@ co-op host and so on), and which of them grew.
 
 `SS2_EVENING_ALL=1` also prints the lists that went up and down. Memory is asked of PowerShell, so the tool is for Windows.
 
+## What a level takes on the graphics card (`vram_tests`, T04-157)
+
+A tool, not a test: it enters levels one after another without a window and prints what the graphics card holds, by what holds it. It
+does nothing unless `SS2_VRAM` is set, needs the game data and a card, and runs through `cargo test --release -p ss2-app --lib vram --
+--ignored --nocapture --test-threads=1`. The graphics card is shared with `gpu` (T04-156): while the folder `gpu.busy` (in the scratch
+folder, or `SS2_GPU_BUSY_DIR`) exists the tool draws nothing, for at most 20 minutes.
+
+| `SS2_VRAM` | What it does |
+|---|---|
+| `levels` | For each tier of `SS2_VRAM_TIERS` (`low,medium,high,ultra`) and window size of `SS2_VRAM_SIZES` (`1920x1080,3840x2160`), with the anti-aliasing the tier gets, every level (or the `SS2_VRAM_LEVELS` named) through the loading screen, `SS2_VRAM_SECONDS` (4) seconds of play with every weapon and no damage. One line a level (CSV): the load time, the most the card held while the level loaded and when it had settled (the allocator's report, in MiB), the memory the card's driver reports for the process, and what the allocator holds split into textures, meshes, render targets, the interface's pictures and the rest. `SS2_VRAM_LABELS=1` adds the largest labels of each level; at the end it says what the menu holds after the last level against before the first. |
+| `stills` | A picture of each level at each tier (`SS2_VRAM_STILLS` is the folder, `SS2_VRAM_TAG` the first part of the names) with the simulation held still, to put two builds side by side. `SS2_KEEP_TOP_LEVELS=1` makes the build draw as it did before T04-157 (every level of a texture on the card, the sampler skipping the top ones, and a depth target of its own for the weapon): the pictures of a build with and without it must be the same. |
+
+`SS2_VIDEO_MEMORY_MIB=1024` makes the renderer believe the card has 1 GiB (the tier a new player starts on, the room for the level's
+textures and the multisampling follow it), and `SS2_GPU_REFUSE_OVER_MIB=64` refuses every object over 64 MiB as out of memory, without
+filling anything: how a small card is seen from a big one. The process's memory is asked of PowerShell, so the tool is for Windows.
+
 ## The boss fights
 
 `every_boss_fight` (`crates/ss2-app/src/boss_fights_tests.rs`, data-gated, `#[ignore]`, does nothing unless `SS2_BOSSES` is

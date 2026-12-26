@@ -249,6 +249,125 @@ fn null_pipeline(
     }
 }
 
+/// A diagnostic for a small card (T04-157): every texture, target or buffer made here whose size is over this many MiB is refused
+/// as out of memory, and nothing is made. A card that is nearly full refuses the large ones first; this makes the game meet that
+/// without a full card: `SS2_GPU_REFUSE_OVER_MIB=64` and a level at 3840x2160 show what each size does.
+pub const REFUSE_OVER_ENV: &str = "SS2_GPU_REFUSE_OVER_MIB";
+
+#[cfg(test)]
+thread_local! {
+    static OVER: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+}
+
+/// The size in bytes over which an object is refused, from [`REFUSE_OVER_ENV`] (whole MiB, one or more) or a test.
+fn refuse_over() -> Option<u64> {
+    #[cfg(test)]
+    if let Some(bytes) = OVER.with(std::cell::Cell::get) {
+        return Some(bytes);
+    }
+    static FROM_ENV: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *FROM_ENV.get_or_init(|| {
+        std::env::var(REFUSE_OVER_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|mib| *mib >= 1)
+            .map(|mib| mib << 20)
+    })
+}
+
+/// The error of a card that is pretended to be full, for an object of `bytes`.
+fn pretend_full(bytes: u64) -> Option<wgpu::Error> {
+    refuse_over()
+        .filter(|limit| bytes > *limit)
+        .map(|limit| wgpu::Error::OutOfMemory {
+            source: Box::new(std::io::Error::other(format!(
+                "{REFUSE_OVER_ENV} refuses what is over {} MiB",
+                limit >> 20
+            ))),
+        })
+}
+
+/// For tests: objects over `bytes` are refused as out of memory until this is dropped.
+#[cfg(test)]
+pub(crate) struct Full;
+
+#[cfg(test)]
+pub(crate) fn pretend_over(bytes: u64) -> Full {
+    OVER.with(|o| o.set(Some(bytes)));
+    Full
+}
+
+#[cfg(test)]
+impl Drop for Full {
+    fn drop(&mut self) {
+        OVER.with(|o| o.set(None));
+    }
+}
+
+/// The bytes a texture of `desc` takes (every level and sample; a driver may pad).
+pub(crate) fn texture_bytes(desc: &wgpu::TextureDescriptor<'_>) -> u64 {
+    let (bw, bh) = desc.format.block_dimensions();
+    let each = u64::from(
+        desc.format
+            .block_copy_size(Some(wgpu::TextureAspect::DepthOnly))
+            .or_else(|| desc.format.block_copy_size(None))
+            .unwrap_or(4),
+    );
+    (0..desc.mip_level_count.max(1))
+        .map(|level| {
+            let w = u64::from((desc.size.width >> level).max(1).div_ceil(bw));
+            let h = u64::from((desc.size.height >> level).max(1).div_ceil(bh));
+            w * h * each
+        })
+        .sum::<u64>()
+        * u64::from(desc.size.depth_or_array_layers)
+        * u64::from(desc.sample_count.max(1))
+}
+
+/// A buffer of `desc` made, or `None` (logged once) when the driver refuses it or has no room.
+pub(crate) fn buffer(
+    device: &wgpu::Device,
+    desc: &wgpu::BufferDescriptor<'_>,
+) -> Option<wgpu::Buffer> {
+    crate::made::buffer(desc.size);
+    let made = match pretend_full(desc.size) {
+        Some(error) => Err(error),
+        None => attempt(device, || device.create_buffer(desc)),
+    };
+    made.map_err(|error| {
+        let label = desc.label.unwrap_or("unnamed");
+        report(
+            "a buffer",
+            &format!("the buffer \"{label}\", {} bytes", desc.size),
+            &error,
+        );
+    })
+    .ok()
+}
+
+/// [`buffer`] holding `desc.contents`.
+pub(crate) fn buffer_init(
+    device: &wgpu::Device,
+    desc: &wgpu::util::BufferInitDescriptor<'_>,
+) -> Option<wgpu::Buffer> {
+    use wgpu::util::DeviceExt;
+    let bytes = desc.contents.len() as u64;
+    crate::made::buffer(bytes);
+    let made = match pretend_full(bytes) {
+        Some(error) => Err(error),
+        None => attempt(device, || device.create_buffer_init(desc)),
+    };
+    made.map_err(|error| {
+        let label = desc.label.unwrap_or("unnamed");
+        report(
+            "a buffer",
+            &format!("the buffer \"{label}\", {bytes} bytes"),
+            &error,
+        );
+    })
+    .ok()
+}
+
 /// `desc` made, or `None` (logged once, with its size and format) when the driver refuses it: too large, a format
 /// it does not take, out of memory.
 pub(crate) fn texture(
@@ -290,7 +409,11 @@ fn made_texture(
     } else {
         desc
     };
-    match attempt(device, || make(desc)) {
+    let made = match pretend_full(texture_bytes(desc)) {
+        Some(error) => Err(error),
+        None => attempt(device, || make(desc)),
+    };
+    match made {
         Ok(texture) => Some(texture),
         Err(error) => {
             let detail = format!(

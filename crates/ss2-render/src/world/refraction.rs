@@ -412,6 +412,9 @@ impl RefractionGpu {
         self.batches.clear();
         self.placed = 0;
         self.draws.clear();
+        // The pictures the refraction was copied from (T04-157): made again when a level refracts.
+        self.source = None;
+        self.scratch.clear();
     }
 
     /// Whether anything refracts this frame (as [`RefractionGpu::update`] found): only then is the picture copied.
