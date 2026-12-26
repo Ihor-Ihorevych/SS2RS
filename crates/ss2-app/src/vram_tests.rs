@@ -11,6 +11,8 @@
 //! |---|---|---|
 //! | `SS2_VRAM` | `levels`: every level in turn, one line each; `memory`: the main memory of the process in the same walk (T03-110) | none: nothing happens |
 //! | `SS2_VRAM_FIGHT` | `1` (with `memory`): spawn every kind of enemy of the level, 8 of each, and fire for 8 seconds | off |
+//! | `SS2_VRAM_TRIM` | `1` (with `memory`): empty the working set after the level's play and play two more seconds; the `active_*` columns are what came back (what the level really touches). The working set of the next level starts low then, so the other columns are not comparable with a run without it | off |
+//! | `SS2_KEEP_IMAGE_PIXELS` | any value: the renderer keeps the interface pictures' pixels as before T03-110 (to measure what that saves) | off |
 //! | `SS2_VRAM_CHANGES` | with `memory`: how many level changes in a row (the first ten levels, again) | 0 |
 //! | `SS2_VRAM_TIERS` | `low,medium,high,ultra` (any of them) | all four |
 //! | `SS2_VRAM_SIZES` | `1920x1080,3840x2160` | both |
@@ -784,7 +786,10 @@ fn memory(dir: &std::path::Path) {
                 }
                 let play = sampler.take_peak();
                 // The memory the game keeps in use: empty the working set, play two more seconds, and see what came back.
-                sampler.trim();
+                let trimming = std::env::var("SS2_VRAM_TRIM").is_ok_and(|v| v == "1");
+                if trimming {
+                    sampler.trim();
+                }
                 let _ = sampler.take_peak();
                 for f in 0..120u32 {
                     if f % 30 == 0 {

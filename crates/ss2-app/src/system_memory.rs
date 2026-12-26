@@ -10,9 +10,9 @@
 
 use std::sync::OnceLock;
 
-/// The most main memory a level took in the measurement of `docs/PERF_BUDGETS.md` 5.13 at the highest tier (its working set while it
-/// loaded, in MiB) with a margin: the free memory under it is said out loud.
-pub(crate) const LEVEL_NEEDS_MIB: u64 = 1024;
+/// The most main memory a level took in the measurement of `docs/PERF_BUDGETS.md` 5.13 at the highest tier (the process's private
+/// bytes, the driver's included, 1.4 GB at the most) with a margin, in MiB: the free memory under it is said out loud.
+pub(crate) const LEVEL_NEEDS_MIB: u64 = 1536;
 
 /// What the system says of its memory, in MiB.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +60,7 @@ pub(crate) fn shortage_note(memory: Option<SystemMemory>) -> Option<String> {
     let m = memory?;
     (m.available_mib < LEVEL_NEEDS_MIB).then(|| {
         format!(
-            "Only {} MB of memory is free; a level takes up to {} MB. Close other programs and lower Texture size.",
+            "Only {} MB of memory is free; a level takes up to {} MB. Close other programs or set the quality to Low.",
             m.available_mib, LEVEL_NEEDS_MIB
         )
     })
@@ -166,10 +166,7 @@ mod tests {
             available_mib: 700,
         };
         let note = shortage_note(Some(short)).expect("a sentence");
-        assert!(
-            note.contains("700") && note.contains("Texture size"),
-            "{note}"
-        );
+        assert!(note.contains("700") && note.contains("Low"), "{note}");
         assert!(
             note.len() <= 110,
             "it has to fit over the list: {}",

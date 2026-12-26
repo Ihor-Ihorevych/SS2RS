@@ -29,6 +29,9 @@ pub(crate) struct Recipe {
 #[derive(Clone, Debug)]
 pub(crate) enum Source {
     Pixels(Arc<ImageRgba8>),
+    /// A picture read from the install: only its name is kept, and the pixels are read again when the card needs them (a new
+    /// device); see [`Renderer::set_image_reloader`](crate::Renderer::set_image_reloader) (T03-110).
+    Named(Arc<str>),
     /// `None` until the first render: transparent black.
     Target(Option<Recipe>),
 }
@@ -123,7 +126,7 @@ impl ImageStore {
             .values()
             .map(|e| match &e.source {
                 Source::Pixels(image) => image.pixels.len() as u64,
-                Source::Target(_) => 0,
+                Source::Named(_) | Source::Target(_) => 0,
             })
             .sum()
     }
