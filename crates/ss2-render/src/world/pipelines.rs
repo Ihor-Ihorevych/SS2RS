@@ -36,6 +36,11 @@ pub(super) struct Plain {
 }
 
 impl Plain {
+    /// Whether its texels below the cutoff are not drawn.
+    pub(super) fn is_cut_out(self) -> bool {
+        self.cut_out
+    }
+
     /// What a draw's own look says, `None` when it takes the general pipeline: one that is not a shade look, blends, lays
     /// its textures over each other or is a screen-door (a cutoff below 0).
     pub(super) fn of(shade: Option<&ShadeLook>, cutoff: f32) -> Option<Self> {
