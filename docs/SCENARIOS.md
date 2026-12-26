@@ -873,6 +873,61 @@ What is not measured: bones of a guest's bodies (its place only), doors, lifts, 
 144 frames (they are stepped by tick as the bodies were), the same pieces on a guest that are flung far (a body thrown at 100 m/s
 is shown at the rate of its snapshots, 7 a second).
 
+## Nobody jerks at 60 frames a second (T09-882)
+
+`the_pose_scan` (above) knew only the steps round a frame; at 60 frames a second a quick stroke of the animation file (a leg that
+swings 70 degrees between two keys of 1/30 s, a tail that speeds up for a key) was a find, and at 144 it was not, because there
+the steps round it were as quick. Now every sample also carries what the *clip itself* does to each bone over that very step
+(`Sample::own`: the clips of the state of the frame, their clocks and mixes, put one frame back and compared with now, with none
+of the bends and tilts laid over): a step of which the clip makes half or more is a `Swing`, the animation's own, counted apart
+and not as a jerk. A step the clip does not make is ours or the original's (a clip that starts over, a mix that is lost).
+
+```text
+SS2_POSES=1 SS2_POSES_RATES=60 SS2_POSES_JITTER=1 ...   # frames of 15, 17 and 18 ms in turns (no display is exact)
+SS2_POSES_KEYS=Run:R_UpperLeg ...                        # the keys of one bone in one clip of every kind of the batch
+SS2_POSES_TRACE=Tail05,Tail06 SS2_POSES_DUMP=<folder>    # the place of those bones in every frame, and the clip's own step
+SS2_POSES_HOST=1 SS2_POSES_LEVEL=<levels> ... the_host_scan   # a co-op host's view, mover parts and doors at 60 and 144
+```
+
+The csv has two more columns: how far the clips themselves move all bones over the step, and (with `TRACE`) the bone's own.
+A `RootHold` now counts only when the body catches up with a step half as long again as the ones before it (a body that stops
+and starts slowly has stopped).
+
+What the 60 frames showed (122 kinds, as above; finds of `Jerk`/`There`, `Swing`):
+
+- **The file's own: 304 `Swing`s.** The Rhino's legs (`R_UpperLeg`: 67 and 64 degrees between two keys of 1/30 s in `Run`, the shorter
+  arc, the sign of the keys the same, nothing left out: 2,000 degrees a second, 70 degrees in one frame at 60 and 23 at 144), the
+  Dragon's tail (`Fly1`: the root of the tail turns 2 degrees over one key, which is 0.6 m at its tip), the
+  Tank General's crusher (a part that turns more than half a turn a frame, so that it looks to step) and the albinos' arms. They
+  are the animation as the file has it; the scan stopped counting them.
+- **Left, 211 `Jerk`s, 166 of them two turrets** (`shooter_mask` 91, `turret_plasma` 75): the eyes step 6 cm at each shot (every
+  0.433 s) in the frame the `Fire` action starts over; the clip's own end and start are the same (seam 0.001 m), so it is not the
+  file's seam. Not traced further.
+- The rest are one to twelve a kind and start on the frame of an action or a death: an arm of the albinos and the Albino-with-Chick
+  (`Walk`+`Fire` over a run), the T-Mech's leg when `Fire` goes over `Idle`, the bride, the first frame of a death (a hit and
+  a death cut in the original as well), the Rhino's legs (12, not explained), and the spine of the Centaur and Hellchick (140
+  degrees for one frame: the look's bend is the clamp of an angle wrapped to a half turn, which flips from one limit to the other
+  when the target passes straight behind the body; the original's formula was not read for this, so it is left).
+- **Frames of 15, 17 and 18 ms** (`SS2_POSES_JITTER`): 270 `Jerk`s against 211 and 67 `RootHold`s against 35. The Transformer standing
+  flips its `Idle` and `Walk` clips every four frames when its speed hovers at the limit (the 50 ms keeping of a clip, `Dwell`, is
+  the original's step and does not stop a flip every 70 ms), and the bodies that stand and start are the other part. Not changed.
+
+On a co-op host at 144 frames (`the_host_scan`; the host steps the world in ticks of 60 a second and draws the state of the last
+one; the player's own body is drawn on by `set_view_ahead`):
+
+- **The parts a mover carries** (a lift, a platform) moved with every second or third frame: 1,141 jerks and 12 held frames in the
+  jungle with every mover played, against 6 at 60. `puppet_glide::Ahead` draws each on from the last tick by the part of a tick
+  the frame is past it (the way of the last tick gone on with): 6 and 12, the same as at 60 (the end of the scripted loop).
+- **A walker a platform carries** was drawn on by his own steps only, so that his view stood where the tick left it while the
+  platform went on; and **the view in a ride** (`drive`) was not drawn on at all. Both are drawn on now by the way the ground, or
+  the ride, went in the last step (`PlaySession::ridden`, 0 in a game stepped with the frame). The view of the walker on a walk is
+  smooth: 2 jerks at 60 and at 144 on the plain ground of the village. In the village run 40 steps of 0.15 to 0.28 m of the view at
+  144 frames remain with the camera exactly on the feet (a fast slide, not a ride or a platform: not traced).
+- **Doors** are drawn on by `DoorRuntime::openness_after`; no door was moving in the levels run, so they are not measured.
+- **Not extended:** projectiles, thrown things (the pieces of a burst are stepped with the frame by the app's own debris, by its code; not measured) and the third person's
+  body. A projectile of a host is where its tick put it; the scan found none in the runs (the host's player had no projectile
+  weapon in them), so none is drawn on.
+
 ## The save audit
 
 `crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays

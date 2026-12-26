@@ -47,6 +47,9 @@ pub(crate) struct Sample {
     pub label: String,
     /// How far into its main clip the body is, seconds (0 where there is none).
     pub clock: f32,
+    /// How far the clips of the state of this frame (their clocks and mixes) move each bone over the step to this frame,
+    /// metres and radians: what the body would have done over it had nothing changed. Empty where it is not known (T09-882).
+    pub own: Vec<(f32, f32)>,
 }
 
 /// What a find is.
@@ -60,6 +63,9 @@ pub(crate) enum What {
     Hold,
     /// The place of the draw holds still for frames while it moves on both sides: a walk at tick rate.
     RootHold,
+    /// A bone that steps far more than the steps round it, but no more than the clip itself moves it over that very step
+    /// (a stroke of the animation file, quick for a frame or two: not counted as a jerk, T09-882).
+    Swing,
 }
 
 /// One find: the frame, what, how big (metres, or radians for `turn`) and which bones.
@@ -134,6 +140,13 @@ pub(crate) fn scan(samples: &[Sample]) -> Vec<Find> {
             if !(loud || spun) {
                 continue;
             }
+            // What the clip itself does to this bone over this step, with the state this frame is drawn with: when that
+            // is half of the step or more, the step is the animation's own and not ours.
+            let own = samples[f].own.get(bone);
+            let (own_pos, own_turn) = own.copied().unwrap_or((0.0, 0.0));
+            let swing = own.is_some()
+                && (!loud || own_pos >= 0.5 * pos[f])
+                && (!spun || own_turn >= 0.5 * turn[f]);
             let (Some(&a), Some(&c)) = (
                 samples[f - 1].bones.get(bone),
                 samples[f + 1].bones.get(bone),
@@ -142,7 +155,13 @@ pub(crate) fn scan(samples: &[Sample]) -> Vec<Find> {
             };
             let back = a.place.distance(c.place) < 0.4 * pos[f]
                 && a.turn.angle_between(c.turn) < 0.4 * turn[f].max(0.01);
-            let what = if back { What::There } else { What::Jerk };
+            let what = if swing {
+                What::Swing
+            } else if back {
+                What::There
+            } else {
+                What::Jerk
+            };
             let entry = by_frame.entry((f, what as u8)).or_insert(Find {
                 frame: f,
                 what,
@@ -212,7 +231,16 @@ pub(crate) fn scan(samples: &[Sample]) -> Vec<Find> {
             let before = start.saturating_sub(WINDOW).max(1)..start;
             let after = f..(f + WINDOW).min(samples.len());
             let moves = |r: std::ops::Range<usize>| r.filter(|&k| root[k] > 0.002).count();
-            if f - start >= 2 && moves(before) >= 2 && moves(after) >= 2 {
+            // What it is worth: the body catches up with a step well over the ones before (a body that stops and starts
+            // again slowly is a body that stopped, T09-882).
+            let usual: Vec<f32> = before
+                .clone()
+                .map(|k| root[k])
+                .filter(|m| *m > 0.002)
+                .collect();
+            let usual = usual.iter().sum::<f32>() / usual.len().max(1) as f32;
+            let catches_up = root.get(f).copied().unwrap_or(0.0) > 1.5 * usual;
+            if f - start >= 2 && moves(before) >= 2 && moves(after) >= 2 && catches_up {
                 finds.push(Find {
                     frame: start,
                     what: What::RootHold,
@@ -326,10 +354,25 @@ impl Walk {
         Some(entity)
     }
 
-    fn sample(&self, id: EntityId) -> Option<Sample> {
+    /// The drawn frame of `id` now, and with it what the same state would have shown `back` seconds ago (`own`).
+    fn sample(&self, id: EntityId, back: f32) -> Option<Sample> {
         let stage = &self.stage;
         let (transform, palette, clip, action, clock) =
             puppet_render::drawn_pose(&stage.draws, &stage.cache, id, stage.time)?;
+        let fade = stage.session.gameplay().macro_blend_seconds(id);
+        let clip_at =
+            |time: f32| puppet_render::drawn_clip_pose(&stage.draws, &stage.cache, id, time, fade);
+        let own = match (clip_at(stage.time - back), clip_at(stage.time)) {
+            (Some(before), Some(now)) => before
+                .iter()
+                .zip(&now)
+                .map(|(a, b)| {
+                    let (a, b) = (BonePose::of(*a), BonePose::of(*b));
+                    (a.place.distance(b.place), a.turn.angle_between(b.turn))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
         let intent = stage.session.gameplay().puppet(id).map_or_else(
             || "corpse".to_string(),
             |p| {
@@ -357,6 +400,7 @@ impl Walk {
                 action.map_or(String::new(), |a| format!("+{a}"))
             ),
             clock,
+            own,
         })
     }
 }
@@ -390,6 +434,20 @@ fn walk_batch(
         let id = walk.spawn(930_000 + i as u32, path, at);
         ids.push(id);
     }
+    if let Ok(what) = std::env::var("SS2_POSES_KEYS") {
+        // `clip:bone`: the keys of that bone in that clip of every kind of the batch.
+        let (clip, bone) = what.split_once(':').unwrap_or((what.as_str(), ""));
+        walk.frame(&PlayInput::default(), dt);
+        for (i, id) in ids.iter().enumerate() {
+            let Some(id) = id else { continue };
+            for line in
+                puppet_render::drawn_keys(&walk.stage.draws, &walk.stage.cache, *id, clip, bone)
+            {
+                eprintln!("KEYS {} {line}", batch[i].1);
+            }
+        }
+        return BTreeMap::new();
+    }
     if std::env::var_os("SS2_POSES_SEAMS").is_some() {
         walk.frame(&PlayInput::default(), dt);
         for (i, id) in ids.iter().enumerate() {
@@ -409,6 +467,7 @@ fn walk_batch(
     let mut names: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let frames = (40.0 * rate as f32) as u32;
     let mut next_shot = 10.0;
+    let jitter = std::env::var_os("SS2_POSES_JITTER").is_some();
     for f in 0..frames {
         walk.stage.session.set_vitals(1.0e6, 1.0e6);
         let t = f as f32 * dt;
@@ -429,10 +488,16 @@ fn walk_batch(
             }
             next_shot += 0.4;
         }
-        walk.frame(&PlayInput::default(), dt);
+        // `SS2_POSES_JITTER=1`: no display is exact; frames of 0.9, 1.02 and 1.08 of the time in turns (15, 17 and 18 ms at 60).
+        let step = if jitter {
+            dt * [0.9, 1.02, 1.08][f as usize % 3]
+        } else {
+            dt
+        };
+        walk.frame(&PlayInput::default(), step);
         for (i, id) in ids.iter().enumerate() {
             let Some(id) = id else { continue };
-            if let Some(sample) = walk.sample(*id) {
+            if let Some(sample) = walk.sample(*id, step) {
                 let key = batch[i].1.clone();
                 names.entry(key.clone()).or_insert_with(|| {
                     puppet_render::drawn_bone_names(&walk.stage.draws, &walk.stage.cache, *id)
@@ -490,13 +555,39 @@ fn report(kind: &str, rate: u32, samples: &[Sample], names: &[String], text: &mu
                     )
                 })
             };
+            // How far the clip itself moves the bones over this step (`own`), and how far the state of this frame puts them
+            // from where the last frame had them (the break between two states: nonzero is a restart or a lost mix).
+            let own_moved: f32 = s.own.iter().map(|o| o.0).sum();
             let _ = writeln!(
                 csv,
-                "{f},{:.4},{},{:.3},{:.3},{:.3},{moved:.4},{root:.4},{:.4},{top}",
+                "{f},{:.4},{},{:.3},{:.3},{:.3},{moved:.4},{root:.4},{:.4},{top},{own_moved:.4}",
                 s.time, s.label, s.root.x, s.root.y, s.root.z, s.clock
             );
         }
         let name = kind.rsplit('/').next().unwrap_or(kind);
+        // `SS2_POSES_TRACE=Bone,Bone`: the place of those bones in every frame, as drawn and the step the clip itself makes.
+        if let Ok(wanted) = std::env::var("SS2_POSES_TRACE") {
+            let mut trace = String::new();
+            for (f, s) in samples.iter().enumerate() {
+                for bone in wanted.split(',') {
+                    let Some(i) = names.iter().position(|n| n == bone) else {
+                        continue;
+                    };
+                    if let Some(b) = s.bones.get(i) {
+                        let own = s.own.get(i).map_or(0.0, |o| o.0);
+                        let _ = writeln!(
+                            trace,
+                            "{f},{:.4},{bone},{:.4},{:.4},{:.4},{own:.4},{}",
+                            s.time, b.place.x, b.place.y, b.place.z, s.label
+                        );
+                    }
+                }
+            }
+            let _ = std::fs::write(
+                std::path::Path::new(&folder).join(format!("{name}_{rate}_trace.csv")),
+                trace,
+            );
+        }
         let _ = std::fs::write(
             std::path::Path::new(&folder).join(format!("{name}_{rate}.csv")),
             csv,
@@ -506,14 +597,15 @@ fn report(kind: &str, rate: u32, samples: &[Sample], names: &[String], text: &mu
     let count = |w: What| finds.iter().filter(|f| f.what == w).count();
     let _ = writeln!(
         text,
-        "POSE {kind} {rate} frames {} jerk {} there {} hold {} roothold {}",
+        "POSE {kind} {rate} frames {} jerk {} there {} hold {} roothold {} swing {}",
         samples.len(),
         count(What::Jerk),
         count(What::There),
         count(What::Hold),
-        count(What::RootHold)
+        count(What::RootHold),
+        count(What::Swing)
     );
-    let mut worst: Vec<&Find> = finds.iter().collect();
+    let mut worst: Vec<&Find> = finds.iter().filter(|f| f.what != What::Swing).collect();
     worst.sort_by(|a, b| (b.step + b.turn).total_cmp(&(a.step + a.turn)));
     for f in worst.iter().take(8) {
         let s = &samples[f.frame];
@@ -640,6 +732,7 @@ fn the_weapon_scan() {
                     root: Vec3::ZERO,
                     label: label.clone(),
                     clock: 0.0,
+                    own: Vec::new(),
                 });
                 time += dt;
             }
@@ -674,8 +767,69 @@ mod tests {
                 root: Vec3::ZERO,
                 label: String::new(),
                 clock: 0.0,
+                own: Vec::new(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_quick_stroke_of_the_clip_is_a_swing_and_a_jump_the_clip_does_not_make_is_a_jerk() {
+        // T09-882: a bone moves 0.02 a frame and for two frames 0.3 (a stroke of the file, as at a key at 60 frames).
+        let path = |f: usize| {
+            let strokes = (f.saturating_sub(20).min(2)) as f32 * 0.28;
+            vec![f as f32 * 0.02 + strokes]
+        };
+        let mut stroke = run(path, 40);
+        // The clip itself moved the bone by the step when asked one frame before: what the frame shows is its own.
+        for f in 1..stroke.len() {
+            let step = stroke[f].bones[0]
+                .place
+                .distance(stroke[f - 1].bones[0].place);
+            stroke[f].own = vec![(step, 0.0)];
+        }
+        let finds = scan(&stroke);
+        assert!(!finds.is_empty());
+        assert!(finds.iter().all(|f| f.what == What::Swing), "{finds:?}");
+        // The same steps, but the state of the frame puts the bone where the last frame had it already (one the clip
+        // would not have moved: a clip that started over, a fade that was lost): that one is ours.
+        let mut ours = run(path, 40);
+        for sample in ours.iter_mut().skip(1) {
+            sample.own = vec![(0.0, 0.0)];
+        }
+        let finds = scan(&ours);
+        assert!(finds.iter().any(|f| f.what == What::Jerk), "{finds:?}");
+    }
+
+    #[test]
+    fn a_root_that_stands_and_then_catches_up_is_a_find_and_one_that_stops_and_starts_slowly_is_not()
+     {
+        // T09-882: a walk of 0.05 a frame that stands for two frames and then goes 0.15 in one.
+        let walk = |step: &dyn Fn(usize) -> f32| {
+            let mut x = 0.0;
+            let mut xs = Vec::new();
+            for f in 0..40 {
+                x += step(f);
+                xs.push(x);
+            }
+            let mut samples = run(|f| vec![xs[f]], 40);
+            for s in &mut samples {
+                s.root = Vec3::new(s.bones[0].place.x, 0.0, 0.0);
+            }
+            samples
+        };
+        let tick = walk(&|f| {
+            if (20..22).contains(&f) {
+                0.0
+            } else if f == 22 {
+                0.15
+            } else {
+                0.05
+            }
+        });
+        assert!(scan(&tick).iter().any(|f| f.what == What::RootHold));
+        // The same stop, but it starts again at the pace it had.
+        let slow = walk(&|f| if (20..24).contains(&f) { 0.0 } else { 0.05 });
+        assert!(scan(&slow).iter().all(|f| f.what != What::RootHold));
     }
 
     #[test]

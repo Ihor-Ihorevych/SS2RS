@@ -372,6 +372,15 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         last = at;
     }
     assert!((last - start).length() > 1.0, "it walked: {start} {last}");
+    // T09-882: a co-op host's frame part way into the next tick is drawn on along the way the ride was going: at 12 m/s a hundredth
+    // of a second is a tenth of a metre, and no view of a ride stands for the frames between two ticks.
+    s.set_view_ahead(0.0);
+    let eye = s.rendered_camera(16.0 / 9.0).position;
+    s.set_view_ahead(0.01);
+    let on = s.rendered_camera(16.0 / 9.0).position;
+    s.set_view_ahead(0.0);
+    let way = (on - eye).length();
+    assert!(way > 0.06 && way < 0.13, "{way}");
     // A walker that cannot strafe turns to where a sideways key points and walks there.
     let still = PlayInput::default();
     for _ in 0..10 {
