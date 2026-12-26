@@ -75,21 +75,8 @@ impl MenuSkin {
         }
 
         // The button bar: back at the left, the choice at the right, what else the keys do between them.
-        let (bar_y, key, right) = (414.0, 20.0, 591.5);
-        let (end, start) = (HAlign::Right, HAlign::Left);
-        image(
-            out,
-            self.choose_key(),
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
-        let at = right - key - 4.0;
-        let text = &self.say("ProfileSelection", "select");
-        Self::text(out, verdana, small, text, at, bar_y + 2.0, end, PALE_BLUE);
-        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        let text = &self.say("ProfileSelection", "back");
-        Self::text(out, verdana, small, text, at, bar_y + 2.0, start, PALE_BLUE);
+        self.draw_choose("ProfileSelection", "select", 591.5, out);
+        self.draw_back("ProfileSelection", "back", 54.5, out);
         if view.hub.is_none() {
             for (side, text) in Side::ALL.into_iter().zip(SIDES) {
                 self.draw_side("ProfileSelection", side, text, out);

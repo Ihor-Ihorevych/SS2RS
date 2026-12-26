@@ -103,32 +103,8 @@ impl MenuSkin {
         }
 
         // The button bar: back at the left, the choice at the right, the server list's two actions beside them.
-        let (bar_y, key, edge) = (414.0, 20.0, 591.5);
-        let enter = shaped(edge - key, bar_y, key, key);
-        image(out, self.choose_key(), enter, WHITE);
-        let (y, at) = (bar_y + 2.0, edge - key - 4.0);
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Coop", "select"),
-            at,
-            y,
-            right,
-            PALE_BLUE,
-        );
-        image(out, self.back_key(), shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Coop", "back"),
-            at,
-            y,
-            left,
-            PALE_BLUE,
-        );
+        self.draw_choose("Coop", "select", 591.5, out);
+        self.draw_back("Coop", "back", 54.5, out);
         for (side, action) in Side::ALL.into_iter().zip(&view.actions) {
             self.draw_side("Coop", side, &action.label, out);
         }

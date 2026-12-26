@@ -132,8 +132,6 @@ pub struct StatisticsLine {
 
 /// The medal's picture on the page: left, top, width, height.
 pub const MEDAL: [f32; 4] = [495.0, 330.0, 64.0, 64.0];
-/// The button bar's two entries on the page: "back" at the left and "continue" at the right.
-const BACK: [f32; 4] = [48.5, 408.5, 90.0, 32.0];
 
 /// What the screen shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -221,13 +219,13 @@ fn page_rect([x, y, w, h]: [f32; 4]) -> Rect {
     }
 }
 
-fn button() -> Rect {
+pub(crate) fn button() -> Rect {
     crate::finger::taller(page_rect(CONTINUE))
 }
 
 /// The "back" entry of the bar, which leaves like "continue".
 fn back() -> Rect {
-    crate::finger::taller(page_rect(BACK))
+    crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
 }
 
 impl StatisticsScreen {
