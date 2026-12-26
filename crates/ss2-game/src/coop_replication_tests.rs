@@ -1082,19 +1082,19 @@ fn attackers_far_away_do_not_take_the_room_of_one_that_fights_near_a_player() {
     assert!(wait <= 3, "the near one waited {wait} snapshots");
 }
 
-/// T08-118: 300 puppets within 30 m of the player, all moving at every snapshot (more than the cap holds, they must all
-/// go), and one far puppet that moves once, at the fifth snapshot. How many snapshots after that the replica had the move
-/// (`None`: never within 60), with `may_floor` bytes left for what may wait.
-fn run_crowd(may_floor: usize) -> Option<u32> {
+/// T08-118: `crowd` puppets within 30 m of the player, all moving at every snapshot (they must all go), and one far puppet
+/// that moves once, at the fifth snapshot. How many snapshots after that the replica had the move (`None`: never within
+/// 60), with `may_floor` bytes left for what may wait.
+fn run_crowd(may_floor: usize, crowd: u32) -> Option<u32> {
     let mut host = session();
     let mut replica = session();
     let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
     let mut records = vec![puppet(900, [feet.x + 200.0, feet.y, feet.z])];
-    for i in 0..300 {
+    for i in 0..crowd {
         let a = i as f32 * 0.7;
         let r = 10.0 + (i % 20) as f32;
         records.push(puppet(
-            1000 + i as u32,
+            1000 + i,
             [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
         ));
     }
@@ -1146,13 +1146,27 @@ fn run_crowd(may_floor: usize) -> Option<u32> {
 #[test]
 fn a_crowd_round_the_players_cannot_keep_a_far_puppet_from_arriving() {
     // With the cap spent on the crowd the far puppet was never told (35 s in a wave of 150); now it has a floor of its own.
-    let without = run_crowd(0);
-    let with = run_crowd(relevancy::Budget::default().may_floor);
+    let without = run_crowd(0, 300);
+    let with = run_crowd(relevancy::Budget::default().may_floor, 300);
     println!("the far puppet's move came {with:?} snapshots after it (with no floor: {without:?})");
     assert_eq!(without, None, "the cap alone starves it");
     assert!(
         with.is_some_and(|n| n <= 12),
         "told {with:?} snapshots late"
+    );
+}
+
+#[test]
+fn the_floor_for_what_may_wait_has_no_edge_just_under_the_pool() {
+    // The room for the far puppet is the larger of what the pool has left and the floor, so a crowd that leaves a few
+    // bytes (just under the pool) starves it no more than one that fills the pool: at no size of the crowd.
+    let floor = relevancy::Budget::default().may_floor;
+    let starved: Vec<u32> = (60..=300)
+        .filter(|n| !run_crowd(floor, *n).is_some_and(|late| late <= 12))
+        .collect();
+    assert!(
+        starved.is_empty(),
+        "the far puppet was not told within 12 snapshots with a crowd of {starved:?}"
     );
 }
 
@@ -2864,5 +2878,159 @@ fn frozen_statistics_count_again_for_a_team() {
         s.seat_player(PlayerSlot(1), "Ann");
         s.game_mode_mut().add_score(50);
         assert_eq!(s.game_mode().score(), 50);
+    }
+}
+
+// ---- T08-119: the snapshots of one tick for several viewers ------------------------------------
+
+/// A host with three guests and sixty enemies round them, always the same.
+fn host_of_four() -> (PlaySession, Vec<ss2_sim::EntityId>) {
+    let mut host = session();
+    for slot in 1..=3 {
+        assert!(host.seat_player(PlayerSlot(slot), &format!("Guest{slot}")));
+    }
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let records: Vec<Record> = (0..60u32)
+        .map(|i| {
+            let (r, a) = (6.0 + i as f32 * 3.0, i as f32 * 0.7);
+            puppet(
+                2000 + i,
+                [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+            )
+        })
+        .collect();
+    host.gameplay_mut().spawn_records(&records);
+    let ids = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    (host, ids)
+}
+
+/// What the snapshots of one tick for three viewers have in common is made once, and every viewer is still sent what he
+/// was sent when each was made alone: byte for byte, over ticks in which enemies walk, one dies and the clients
+/// confirm what they had.
+#[test]
+fn snapshots_made_together_are_those_made_one_by_one() {
+    let (mut together, _) = host_of_four();
+    let (mut alone, _) = host_of_four();
+    let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+    for tick in 1..=12u32 {
+        for host in [&mut together, &mut alone] {
+            let mut ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+            ids.sort_by_key(|id| id.to_u64());
+            for (k, id) in ids
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| k % 3 == (tick as usize) % 3)
+            {
+                let p = host.gameplay_mut().puppet_mut(*id).unwrap();
+                p.position.x += 0.1 * (k as f32 + 1.0);
+            }
+            if tick == 7 {
+                let p = host.gameplay_mut().puppet_mut(ids[5]).unwrap();
+                p.health = 0.0;
+                p.alive = false;
+                host.gameplay_mut().sync_deaths();
+            }
+            for v in viewers {
+                host.coop_set_client_ack(v.0, tick, &[tick.saturating_sub(1)]);
+            }
+        }
+        let batch = encode_snapshots_budgeted(&together, &viewers);
+        let single: Vec<Vec<u8>> = viewers
+            .iter()
+            .map(|v| encode_snapshot_budgeted(&alone, *v))
+            .collect();
+        assert_eq!(batch.len(), 3);
+        for (i, (a, b)) in batch.iter().zip(&single).enumerate() {
+            assert_eq!(a, b, "viewer {} at tick {tick}", i + 1);
+        }
+        for v in viewers {
+            assert_eq!(
+                together.coop_budget_stats(v).unwrap().bytes,
+                alone.coop_budget_stats(v).unwrap().bytes
+            );
+        }
+    }
+}
+
+/// The work every viewer shares (the capture, the bytes of each thing, the doors, movers, switches and tools) is done once for
+/// a tick however many viewers there are, not once for each (T08-119).
+#[test]
+fn the_shared_work_of_a_tick_is_done_once_for_three_viewers() {
+    let (host, _) = host_of_four();
+    let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+    let made = || MADE_SHARED.with(std::cell::Cell::get);
+    let before = made();
+    let all = encode_snapshots_budgeted(&host, &viewers);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        made() - before,
+        1,
+        "three viewers, one piece of shared work"
+    );
+    // Made one at a time, as the host did before, the same work is done once for each.
+    let before = made();
+    for v in viewers {
+        let _ = encode_snapshot_budgeted(&host, v);
+    }
+    assert_eq!(made() - before, 3);
+}
+
+/// What the snapshots of a tick cost the host for three guests, made together and made one by one (T08-119), with a crowd of
+/// `n` enemies that walk: wall time of the encoding alone, not of the transport. Run by hand:
+/// `cargo test --release -p ss2-game --lib snapshot_cost_for_three_guests -- --ignored --nocapture`.
+#[test]
+#[ignore = "T08-119: a measurement, prints times"]
+fn snapshot_cost_for_three_guests() {
+    use std::time::Instant;
+    for n in [20usize, 60, 140] {
+        let build = || {
+            let (mut host, _) = host_of_four();
+            let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+            let records: Vec<Record> = (0..n as u32)
+                .map(|i| {
+                    let (r, a) = (4.0 + i as f32 * 1.5, i as f32 * 0.9);
+                    puppet(
+                        3000 + i,
+                        [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+                    )
+                })
+                .collect();
+            host.gameplay_mut().spawn_records(&records);
+            host
+        };
+        let (mut together, mut alone) = (build(), build());
+        let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+        let (mut t_together, mut t_alone) = (0u128, 0u128);
+        let mut bytes = 0usize;
+        for tick in 1..=300u32 {
+            for host in [&mut together, &mut alone] {
+                let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+                for (k, id) in ids.iter().enumerate() {
+                    if (k + tick as usize).is_multiple_of(2) {
+                        host.gameplay_mut().puppet_mut(*id).unwrap().position.x += 0.05;
+                    }
+                }
+                for v in viewers {
+                    host.coop_set_client_ack(v.0, tick, &[tick.saturating_sub(1)]);
+                }
+            }
+            let began = Instant::now();
+            let batch = encode_snapshots_budgeted(&together, &viewers);
+            t_together += began.elapsed().as_nanos();
+            let began = Instant::now();
+            let single: Vec<Vec<u8>> = viewers
+                .iter()
+                .map(|v| encode_snapshot_budgeted(&alone, *v))
+                .collect();
+            t_alone += began.elapsed().as_nanos();
+            assert_eq!(batch, single);
+            bytes = batch.iter().map(Vec::len).sum();
+        }
+        eprintln!(
+            "SNAPSHOT COST {n} enemies, three guests: together {} us, one by one {} us a tick; {} B for the three",
+            t_together / 300 / 1000,
+            t_alone / 300 / 1000,
+            bytes
+        );
     }
 }

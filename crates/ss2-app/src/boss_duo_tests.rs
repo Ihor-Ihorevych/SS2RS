@@ -56,8 +56,13 @@ impl Play {
     }
 
     /// The input of one frame, as the app of a client makes it: the view absolute, the weapon, the tick looked at.
-    pub(super) fn input(&self, s: &PlaySession, render_time: Option<u64>) -> NetInput {
-        let me = s.player_info(GUEST);
+    pub(super) fn input(
+        &self,
+        s: &PlaySession,
+        seat: PlayerSlot,
+        render_time: Option<u64>,
+    ) -> NetInput {
+        let me = s.player_info(seat);
         let target = match self.aim {
             Aim::Puppet(host) => {
                 let g = s.gameplay();
@@ -94,6 +99,9 @@ impl Play {
 
 /// How the guest takes part in a fight.
 struct GuestBot {
+    /// The seat this bot plays (T08-119: the first guest is the one the roles of the Dragon, the Pyramid and the Transformer
+    /// are written for; the others of a pack only shoot with the minigun).
+    seat: PlayerSlot,
     place_until: f32,
     attempt: u32,
     /// The floor of the arena, for Kleerofski's hands.
@@ -120,8 +128,9 @@ struct GuestBot {
 }
 
 impl GuestBot {
-    fn new() -> Self {
+    fn new(seat: PlayerSlot) -> Self {
         Self {
+            seat,
             place_until: 0.0,
             attempt: 7,
             ground: 0.0,
@@ -139,9 +148,9 @@ impl GuestBot {
     }
 
     /// The guest's minigun, filled (a stand-in as the host bot's refill is).
-    fn arm(run: &mut Run) {
+    fn arm_seat(run: &mut Run, seat: PlayerSlot) {
         let cap = ss2_game::weapon_data::ammo_cap(ss2_game::weapon_data::AmmoKind::Bullets);
-        if let Some(w) = run.d.playing_mut().seat_weapons.of_mut(GUEST) {
+        if let Some(w) = run.d.playing_mut().seat_weapons.of_mut(seat) {
             w.receive_weapon(MINIGUN);
             w.ammo_mut()
                 .set_cap(ss2_game::weapon_data::AmmoKind::Bullets, cap);
@@ -158,7 +167,7 @@ impl GuestBot {
             .d
             .playing_mut()
             .seat_weapons
-            .of_mut(GUEST)
+            .of_mut(self.seat)
             .map(|w| w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets));
         if let (Some(before), Some(now)) = (self.last_bullets, bullets)
             && now < before
@@ -166,9 +175,13 @@ impl GuestBot {
             self.spent += before - now;
         }
         self.last_bullets = bullets;
-        let ready = run.guests.iter().any(|g| g.seat == Some(GUEST.0))
-            && run.d.session().player_info(GUEST).is_some_and(|p| p.alive);
-        if ready {
+        let ready = run.guests.iter().any(|g| g.seat == Some(self.seat.0))
+            && run
+                .d
+                .session()
+                .player_info(self.seat)
+                .is_some_and(|p| p.alive);
+        if ready && self.seat == GUEST {
             match role {
                 Role::Pyramid => return self.pyramid(run),
                 Role::Dragon => return self.dragon(run),
@@ -176,8 +189,12 @@ impl GuestBot {
                 _ => {}
             }
         }
-        let alive = run.d.session().player_info(GUEST).is_some_and(|p| p.alive);
-        if run.guests.iter().all(|g| g.seat != Some(GUEST.0)) {
+        let alive = run
+            .d
+            .session()
+            .player_info(self.seat)
+            .is_some_and(|p| p.alive);
+        if run.guests.iter().all(|g| g.seat != Some(self.seat.0)) {
             return play;
         }
         let now = run.time();
@@ -208,7 +225,7 @@ impl GuestBot {
                 let feet = run
                     .d
                     .session()
-                    .player_info(GUEST)
+                    .player_info(self.seat)
                     .map_or(Vec3::ZERO, |p| p.feet);
                 g.diamond_hands()
                     .filter(|h| h.health() > 0)
@@ -225,7 +242,7 @@ impl GuestBot {
         let feet = run
             .d
             .session()
-            .player_info(GUEST)
+            .player_info(self.seat)
             .map_or(Vec3::ZERO, |p| p.feet);
         if self.ground == 0.0 {
             self.ground = feet.y + 0.5;
@@ -255,10 +272,10 @@ impl GuestBot {
             run.d
                 .playing_mut()
                 .session
-                .as_seat(GUEST, |s| s.teleport(to));
+                .as_seat(self.seat, |s| s.teleport(to));
             self.attempt = next + 1;
             self.place_until = now + 4.0;
-            Self::arm(run);
+            Self::arm_seat(run, self.seat);
         }
         let _ = id;
         play.aim = if hand.is_some() {
@@ -535,10 +552,20 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     // T08-118: a death waits for the fire key, as in the game (the single player's tool respawns at once, which made
     // the host die again and again in the place where he fell).
     run.d.playing_mut().session.set_respawn_on_fire(true);
-    let mut gb = GuestBot::new();
     bot.keep_moving = env("SS2_DUO_STILL").is_none();
+    let mut gb = GuestBot::new(GUEST);
+    // T08-119: a pack of more guests (`SS2_GUEST_PACK`) shoots with the minigun beside the first one.
+    let mut pack: Vec<GuestBot> = (2..=asks.pack.max(1))
+        .map(|n| GuestBot::new(PlayerSlot(n as u8)))
+        .collect();
     if stage != Stage::Join {
-        run.join("Ann");
+        for name in super::PACK.iter().take(if stage == Stage::Fight {
+            asks.pack.max(1)
+        } else {
+            1
+        }) {
+            run.join(name);
+        }
     }
     let mut step = 0u64;
     let started = Instant::now();
@@ -673,6 +700,18 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
         for g in &mut run.guests {
             if g.seat == Some(GUEST.0) {
                 g.play = Some(play.clone());
+            }
+        }
+        for other in &mut pack {
+            let play = if shooters == "host" {
+                Play::idle()
+            } else {
+                other.decide(&mut run, bot.role)
+            };
+            for g in &mut run.guests {
+                if g.seat == Some(other.seat.0) {
+                    g.play = Some(play.clone());
+                }
             }
         }
         let ok = if shooters == "guest" {
@@ -881,10 +920,15 @@ impl Run {
                 })
             })
             .collect();
+        let guests: Vec<String> = (1..8u8)
+            .map(PlayerSlot)
+            .filter(|slot| s.player_info(*slot).is_some())
+            .map(one)
+            .collect();
         format!(
             "host {} | guest {} | rides {rides:?}",
             one(PlayerSlot(0)),
-            one(GUEST)
+            guests.join(" | ")
         )
     }
 
@@ -1024,6 +1068,11 @@ fn two_players_in_every_boss_fight() {
         dies: 0.0,
         all: std::env::var_os("SS2_GUEST_ALL").is_some(),
         lives: 6.0,
+        pack: env("SS2_GUEST_PACK")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1),
+        dies_all: false,
+        bad_last: false,
     });
     for (name, level) in BOSSES {
         if asked != "all"
@@ -1124,13 +1173,21 @@ fn a_big_wave_for_two_players() {
         all: false,
         // The tool takes nobody away.
         lives: 1.0e9,
+        pack: number("SS2_GUEST_PACK", 1.0) as usize,
+        dies_all: false,
+        bad_last: env("SS2_GUEST_BAD_LAST").is_some(),
     });
+    if let Some(n) = env("SS2_GUEST_MAXP").and_then(|v| v.parse::<u8>().ok()) {
+        crate::coop_net::set_max_players(n);
+    }
     for level in levels.split(',') {
         eprintln!("======== wave of {n} in {level}");
         let Some(mut run) = Run::start_with(level, None, asks.clone(), |_| {}) else {
             continue;
         };
-        run.join("Ann");
+        for name in super::PACK.iter().take(asks.pack.max(1)) {
+            run.join(name);
+        }
         let mut step = 0u64;
         let mut reached: Option<f32> = None;
         let mut next_line = 0.0;
@@ -1151,8 +1208,13 @@ fn a_big_wave_for_two_players() {
                 let (h, a) = (ss2_game::player::MAX_HEALTH, ss2_game::player::MAX_ARMOR);
                 let session = &mut run.d.playing_mut().session;
                 session.set_vitals(h, a);
-                if session.player_info(GUEST).is_some_and(|p| p.alive) {
-                    session.as_seat(GUEST, |s| s.set_vitals(h, a));
+                for seat in 1..=asks.pack.max(1) as u8 {
+                    if session
+                        .player_info(PlayerSlot(seat))
+                        .is_some_and(|p| p.alive)
+                    {
+                        session.as_seat(PlayerSlot(seat), |s| s.set_vitals(h, a));
+                    }
                 }
             }
             if reached.is_none() && run.wave_alive() >= n {
@@ -1163,12 +1225,15 @@ fn a_big_wave_for_two_players() {
                 && let Some(heart) = run.wave_heart()
             {
                 run.d.teleport(heart + Vec3::Y * 0.1);
-                run.d
-                    .playing_mut()
-                    .session
-                    .as_seat(GUEST, |s| s.teleport(heart + Vec3::new(3.0, 0.1, 0.0)));
+                for seat in 1..=asks.pack.max(1) as u8 {
+                    run.d.playing_mut().session.as_seat(PlayerSlot(seat), |s| {
+                        s.teleport(heart + Vec3::new(3.0 * f32::from(seat), 0.1, 0.0));
+                    });
+                }
             }
+            let began = Instant::now();
             let ok = run.d.frame();
+            run.note_cost(began.elapsed());
             run.after_frame(now, ok);
             step += 1;
             if step.is_multiple_of(EVERY) {
@@ -1223,6 +1288,14 @@ fn a_big_wave_for_two_players() {
         for i in 0..run.guests.len() {
             let g = &run.guests[i];
             run.report(g, "wave");
+        }
+        for (n, c) in &mut run.costs {
+            eprintln!(
+                "WAVE COST {level} with {n} guests: frame us {}; snapshots to all guests us {}; game step per tick us {}",
+                super::spread_of(&mut c.frames),
+                super::spread_of(&mut c.sends),
+                super::spread_of(&mut c.steps)
+            );
         }
     }
 }

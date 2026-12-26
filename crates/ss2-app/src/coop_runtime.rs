@@ -595,9 +595,30 @@ pub struct HostRuntime<L: HostLink> {
     now_us: u64,
     /// What the host's player did since the last tick.
     since: SinceTick,
+    /// T08-119: what the host's loop itself cost since it was last asked (wall time).
+    cost: HostCost,
+}
+
+/// T08-119: the host's own time in the loop, wall clock, since it was last taken ([`HostRuntime::take_cost`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostCost {
+    /// The game's step of every tick, nanoseconds.
+    pub step_ns: u64,
+    /// Writing and handing over every client's snapshot, nanoseconds.
+    pub send_ns: u64,
+    /// How many ticks the step took, and how many of them sent snapshots.
+    pub ticks: u32,
+    pub sends: u32,
+    /// The longest send of one tick, nanoseconds.
+    pub worst_send_ns: u64,
 }
 
 impl<L: HostLink> HostRuntime<L> {
+    /// What the loop cost since the last call.
+    pub fn take_cost(&mut self) -> HostCost {
+        std::mem::take(&mut self.cost)
+    }
+
     /// A host loop over `link`; the host's own player (slot 0) must already be seated in the game.
     pub fn new(link: L) -> Self {
         Self {
@@ -613,6 +634,7 @@ impl<L: HostLink> HostRuntime<L> {
             deferred: Vec::new(),
             now_us: 0,
             since: SinceTick::default(),
+            cost: HostCost::default(),
         }
     }
 
@@ -907,7 +929,10 @@ impl<L: HostLink> HostRuntime<L> {
         self.tick = self.tick.wrapping_add(1);
         // T12-027: a new level's game counts on with the connection, for the shots are judged by this clock.
         game.set_host_tick(self.tick);
+        let stepped = std::time::Instant::now();
         game.step(&inputs, dt);
+        self.cost.step_ns += stepped.elapsed().as_nanos() as u64;
+        self.cost.ticks += 1;
 
         for event in game.take_events() {
             self.link.send_event(&event);
@@ -916,6 +941,8 @@ impl<L: HostLink> HostRuntime<L> {
             // T08-018b: the host's send path (write every client's snapshot and hand it to the transport).
             profiling::profile_scope!("coop_send_snapshots");
             let counter = self.level.as_ref().map_or(0, |l| l.counter as u8);
+            let sending = std::time::Instant::now();
+            let mut viewers: Vec<PlayerSlot> = Vec::new();
             for (slot, seat) in &mut self.remotes {
                 if let Some(since) = seat.loading_since {
                     if self.now_us.saturating_sub(since) < READY_TIMEOUT_US {
@@ -929,12 +956,24 @@ impl<L: HostLink> HostRuntime<L> {
                     self.link.reset_baseline(*slot);
                 }
                 game.set_client_ack(*slot, self.tick, &self.link.acked_snapshots(*slot));
+                viewers.push(PlayerSlot(*slot));
+            }
+            // T08-119: what the snapshots of this tick have in common is made once for all of them.
+            let snapshots = game.snapshots(&viewers);
+            for (viewer, snapshot) in viewers.iter().zip(snapshots) {
+                let Some(seat) = self.remotes.get(&viewer.0) else {
+                    continue;
+                };
                 // The first byte says which start of the level the snapshot is of (the client drops the others).
                 let mut bytes = vec![counter];
-                bytes.extend(game.snapshot(PlayerSlot(*slot)));
+                bytes.extend(snapshot);
                 self.link
-                    .send_snapshot(*slot, self.tick, seat.used_tick, &bytes);
+                    .send_snapshot(viewer.0, self.tick, seat.used_tick, &bytes);
             }
+            let took = sending.elapsed().as_nanos() as u64;
+            self.cost.send_ns += took;
+            self.cost.sends += 1;
+            self.cost.worst_send_ns = self.cost.worst_send_ns.max(took);
         }
     }
 }
