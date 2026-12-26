@@ -2728,6 +2728,13 @@ impl Renderer {
         self.world.generation()
     }
 
+    /// The bytes of pixels the renderer keeps on the CPU for the images it was given (T03-110): what a rebuilt device is
+    /// filled from.
+    #[must_use]
+    pub fn image_pixel_bytes(&self) -> u64 {
+        self.images.pixel_bytes()
+    }
+
     /// Make an image the renderer can draw: `image` is uploaded and a copy of its pixels is kept, so that it
     /// can be uploaded again after the GPU device is rebuilt. Nothing changes if it returns an error.
     ///

@@ -113,6 +113,7 @@ mod spectate_hud;
 mod speech_sound;
 mod state;
 mod strings;
+mod system_memory;
 mod team_notes;
 #[cfg(test)]
 mod test_frames;

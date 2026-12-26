@@ -24,6 +24,10 @@ impl App {
     pub(super) fn new_picker(&self) -> LevelPicker {
         let mut picker = LevelPicker::new(self.levels.custom_entries());
         picker.select(&self.game.last_level);
+        // T03-110: a computer with less memory free than a level takes is told, before it is chosen.
+        if let Some(note) = crate::system_memory::shortage_note(crate::system_memory::known()) {
+            picker.set_note(&note);
+        }
         picker
     }
 

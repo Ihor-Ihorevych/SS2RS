@@ -117,6 +117,17 @@ impl ImageStore {
         from
     }
 
+    /// The bytes of pixels the uploaded images keep on the CPU, to make them again on a new device (T03-110).
+    pub(crate) fn pixel_bytes(&self) -> u64 {
+        self.entries
+            .values()
+            .map(|e| match &e.source {
+                Source::Pixels(image) => image.pixels.len() as u64,
+                Source::Target(_) => 0,
+            })
+            .sum()
+    }
+
     /// The same images without their GPU objects, for a renderer on a new device.
     pub(crate) fn clone_cpu(&self) -> ImageStore {
         ImageStore {
