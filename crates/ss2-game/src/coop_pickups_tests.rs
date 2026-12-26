@@ -110,10 +110,66 @@ fn seat_a_takes_a_health_pack_and_seat_b_still_can() {
     assert_eq!(take(&mut host, B).0, 0);
 }
 
+/// T08-125: after the team died and the host made the world again, a client still knows whose screen it is: what he takes
+/// from then on goes from it, and what a teammate takes stays.
+#[test]
+fn in_a_world_made_again_a_taken_pack_goes_from_the_takers_screen() {
+    let (mut host, mut client_a, mut client_b, at) = team();
+    // The copies of the level the three make their worlds from again have the pack too; they are from before anybody
+    // had a seat.
+    for s in [&mut host, &mut client_a, &mut client_b] {
+        let mut level = s.gameplay().clone();
+        level.set_local_slot(0);
+        s.level_boot = Some(Box::new(level));
+    }
+    send(&host, &mut client_a, 10, A);
+    send(&host, &mut client_b, 10, B);
+    host.gameplay = host.level_boot.as_deref().unwrap().clone();
+    host.world_epoch = host.world_epoch.wrapping_add(1);
+    host.coop_views_resync_all();
+    let taken = host.as_player(A, |s| {
+        s.vitals = PlayerVitals::spawn(50.0, 0.0);
+        s.collect_pickups(None).len()
+    });
+    assert_eq!(taken, Some(1));
+    send(&host, &mut client_a, 11, A);
+    send(&host, &mut client_b, 11, B);
+    assert_eq!(client_a.replica_progress().1, 2, "he follows the new world");
+    assert!(!sees(&client_a, at), "A took it");
+    assert!(sees(&client_b, at), "B did not");
+}
+
+/// T08-125: an item that was gone before a client came is not on his screen, though the first snapshot made for him was
+/// lost: it is whole again until he confirms one, for only a whole one tells him what was gone before.
+#[test]
+fn a_client_whose_first_snapshot_was_lost_sees_no_item_that_was_gone() {
+    let (mut host, _, mut client, at) = team();
+    take_for_all(&mut host);
+    assert!(!sees(&host, at) && sees(&client, at));
+    let snapshot = |tick: u32, acked: &[u32]| {
+        host.coop_set_client_ack(B.0, tick, acked);
+        encode_snapshot_budgeted(&host, B)
+    };
+    let _lost = snapshot(10, &[]);
+    for tick in [12, 14] {
+        let bytes = snapshot(tick, &[]);
+        apply_snapshot(&mut client, tick, 0, &bytes);
+    }
+    assert!(!sees(&client, at));
+    // Once he has confirmed one they are partial.
+    assert_ne!(snapshot(16, &[12, 14])[3], 0);
+}
+
 /// T10-151: with the host's option off the first one to take an item takes it from everybody.
 #[test]
 fn with_the_option_off_the_first_taker_takes_it_for_all() {
     let (mut host, .., at) = team();
+    take_for_all(&mut host);
+    assert!(!sees(&host, at), "gone for B too");
+}
+
+/// A takes the pack where the host's option says that it is gone for everybody then.
+fn take_for_all(host: &mut PlaySession) {
     let rules = host.game_mode_mut().rules_mut();
     let toggles = crate::rules::GameRuleToggles {
         health_armor_stay: false,
@@ -125,7 +181,6 @@ fn with_the_option_off_the_first_taker_takes_it_for_all() {
         s.collect_pickups(None).len()
     });
     assert_eq!(taken, Some(1));
-    assert!(!sees(&host, at), "gone for B too");
 }
 
 /// T10-151: disabled Serious Bombs are hidden on every machine, nobody can take one, and one that is owned is lost.
