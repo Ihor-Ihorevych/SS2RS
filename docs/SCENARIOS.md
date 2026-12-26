@@ -472,6 +472,40 @@ players. What was wrong and is fixed is in the roadmap line of T08-120. The mult
 players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
 PLAYERS page of the pause menu.
 
+## Four players in the three vehicle bosses, and a guest who comes late (T08-121)
+
+`boss_duo_tests.rs` plays a team of any size now: with `SS2_GUEST_PACK=3` every guest takes the role of the boss on his own seat (the
+Pyramid's fighter, the Dragon's turret and arrows, the Transformer's helicopter), and every stage acts on all guests (`gdie`, `bdie`,
+`wipe` kill the whole team; `join` brings the last guest of the pack at the change, the others are there from the start).
+`SS2_DUO_AT=<seconds>` acts at that time into the fight instead of at a change of the boss (the Dragon and the Transformer have
+their one change at the start). The lines `DUO WHO` now carry the place of each craft that carries a player and `nearest pair` (the two
+players that stand nearest to each other); after a `join` the `AFTER` lines carry `KIT` (the weapons each player owns, the one in his
+hands, every ammunition that is not empty) and the boss snapshot. `SS2_WAVE_LATE=<s>` (with `a_big_wave_for_two_players`) lets the
+last guest of the pack come that many seconds after the wave is up and prints `WAVE LATE` (his place, health, the nearest enemy, the kit)
+at +1, +5 and +15 s.
+
+```sh
+SS2_DUO=dragon SS2_DUO_STAGE=join SS2_DUO_AT=40 SS2_GUEST_PACK=3 \
+  cargo test --release -p ss2-app --lib two_players_in_every_boss_fight -- --ignored --nocapture
+SS2_WAVE=7_4_arenas_junglestadium SS2_GUEST_PACK=3 SS2_WAVE_LATE=15 SS2_WAVE_SECONDS=40 \
+  cargo test --release -p ss2-app --lib a_big_wave_for_two_players -- --ignored --nocapture
+```
+
+What it showed, host and three guests (bots; the seat of a guest is his number; the bots' guests were out of lives after two deaths):
+
+| Fight | Four from the start | A fourth who comes in | The whole team dies at once |
+|---|---|---|---|
+| Pyramid `7_7` | four fighters at x 76, 71, 66, 61 (5 m apart), boss dead at 69 to 91 s | at 7 s: his fighter came to x 61, the spot of the third (0.1 m); **fixed**, now x 56 | in place (`bdie`): the guests come back after their 2 s each with a fighter; the host, which came back in under half a second, is on foot until the boss is dead (not fixed). Out of lives (`wipe`): all four start the chapter again, in four fighters, the boss at 1,000,000 |
+| Dragon `5_7` | one turret (one seat): one rides, the others hold arrows and wait; each takes it in turn; the boss dies at 134 to 557 s and the level ends for everybody | at 40 s: at the start place with the same weapons (250 bullets, 50 shells, no arrows), no seat; the others go on | all come back in place and take the turret in turn; out of lives: all at the start, the boss at 50,000 |
+| Transformer `6_5` | helicopters appear at about 70 s, one for each player there (four for four, three for three) | at 100 s: on foot at the start, no helicopter (the three are taken); none was made for him | the host gets a helicopter again, the guests out of lives stay down; out of lives: all at the start together, the boss at 100,000 |
+
+A wave (`7_4`, 139 enemies up): the guest who came 15 s in stood at the level's start (21 m from the nearest enemy) with 200 health and
+200 armour and the same weapons, alive 15 s later; the host sent 340 kB/s to each of the guests.
+
+Stand-ins: the bots teleport to a place with a clear line, take the arrows by teleporting to them and get their ammunition refilled; two
+players at the Dragon's arrows stand on the same spot (a stand-in, not a game fault). A host that dies and comes back at once is a bot:
+the game makes a person wait one second.
+
 ## A game of four (T08-119)
 
 The guest tool above plays a game of four (a host and three guests) and more: `SS2_GUEST_PACK=n` makes `n` guests join at the start
@@ -493,7 +527,7 @@ bad link; `SS2_GUEST_DIES_ALL=1` makes `SS2_GUEST_DIES` kill all guests, not the
 `snapshot_cost_for_three_guests` (`coop_replication_tests.rs`, `#[ignore]`) times the snapshots for three guests made together and
 one by one in the same process, with a crowd of 20, 60 and 140 enemies, and checks that the bytes are the same.
 `boss_duo_tests.rs` has the same pack: `SS2_GUEST_PACK=3 SS2_DUO=...` lets the other guests shoot with the minigun beside the first
-one (the Dragon's, Pyramid's and Transformer's own roles are the first guest's only), and `a_big_wave_for_two_players` puts every
+one (the Dragon's, Pyramid's and Transformer's own roles are every guest's own since T08-121), and `a_big_wave_for_two_players` puts every
 guest of the pack in the thick of the wave and prints `WAVE COST`.
 
 ```sh

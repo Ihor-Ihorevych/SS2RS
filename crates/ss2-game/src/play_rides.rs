@@ -382,6 +382,11 @@ impl PlaySession {
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
     /// a script's `EnterRide`).
     pub(super) fn take_the_wheel(&mut self, ride: EntityId) -> bool {
+        // T08-120: a late player's craft that came to the spot of another player's is moved clear first. A client's
+        // replica takes the host's word for where it is.
+        if self.replica.is_none() {
+            self.gameplay.clear_of_the_craft_of_others(ride);
+        }
         let Some(puppet) = self.gameplay.puppet(ride) else {
             return false;
         };
