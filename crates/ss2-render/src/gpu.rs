@@ -602,7 +602,9 @@ pub struct DeviceReport {
     /// The multisample counts (above 1) the device supports, for the main target formats.
     pub msaa: Vec<(String, Vec<u32>)>,
     /// The memory the card has to itself in bytes, when the system says (T04-157): wgpu does not, so this is read from the registry on
-    /// Windows and from the driver's files on Linux; `None` for a chip that shares the main memory and for what cannot be read.
+    /// Windows and from the driver's files on Linux. Only a discrete card is asked: `None` for an integrated chip, an APU, a virtual or
+    /// a software adapter (whatever the system writes for those is a slice set aside at start, not what they may use), and for what
+    /// cannot be read.
     pub video_memory: Option<u64>,
 }
 
@@ -676,7 +678,7 @@ impl DeviceReport {
         lines.push(match self.video_memory {
             Some(bytes) => format!("video memory: {} MiB of its own", bytes >> 20),
             None => {
-                "video memory: not known (shared with the main memory, or the system does not say)"
+                "video memory: not known (a chip that shares the main memory is not asked, or the system does not say)"
                     .to_owned()
             }
         });
@@ -747,6 +749,7 @@ impl DeviceReport {
         .collect();
         let downlevel = adapter.get_downlevel_capabilities();
         let (adapter_name, bus_id) = (info.name.clone(), info.device_pci_bus_id.clone());
+        let discrete = info.device_type == wgpu::DeviceType::DiscreteGpu;
         Self {
             adapter: info.name,
             backend: format!("{:?}", info.backend),
@@ -767,7 +770,7 @@ impl DeviceReport {
                 .collect(),
             surface,
             msaa,
-            video_memory: crate::video_memory::dedicated_bytes(&adapter_name, &bus_id),
+            video_memory: crate::video_memory::dedicated_bytes(&adapter_name, &bus_id, discrete),
         }
     }
 }

@@ -114,6 +114,57 @@ fn the_texture_detail_option_does_not_send_the_top_levels_to_the_card() {
     }
 }
 
+/// The glows, lens flares, particles and reflection cube maps were never cut by the option (it was a clamp in the world's sampler,
+/// which they do not read through): a texture made for them keeps its levels at any texture size.
+#[test]
+fn a_texture_of_a_glow_or_a_particle_keeps_its_levels_at_any_texture_size() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((32, 32)) else {
+        return;
+    };
+    r.set_world_sampling(WorldSampling {
+        anisotropy: 1,
+        skipped_mips: 2,
+    });
+    r.clear_world();
+    r.create_texture_whole(&white_chain(64)).unwrap();
+    let memory = r.texture_memory();
+    assert_eq!(memory.bytes, level_bytes(0.., 64), "all of it is sent");
+    assert_eq!(memory.left_out_levels, 0);
+    // The same picture asked for as a wall's texture is the cut one: the two are not taken for each other.
+    r.create_texture(&white_chain(64)).unwrap();
+    let memory = r.texture_memory();
+    assert_eq!(memory.left_out_levels, 2);
+    assert_eq!(
+        memory.bytes,
+        level_bytes(0.., 64) + level_bytes(2.., 64),
+        "both are on the card"
+    );
+}
+
+/// A cube map is read only through the cube sampler, which never skipped levels: it keeps them at any texture size.
+#[test]
+fn a_cube_map_keeps_its_levels_at_any_texture_size() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((32, 32)) else {
+        return;
+    };
+    r.set_world_sampling(WorldSampling {
+        anisotropy: 1,
+        skipped_mips: 2,
+    });
+    r.clear_world();
+    let mut cube = white_chain(16);
+    cube.cube = true;
+    for level in &mut cube.mips {
+        *level = level.repeat(6);
+    }
+    r.create_texture(&cube).unwrap();
+    let memory = r.texture_memory();
+    assert_eq!(memory.left_out_levels, 0, "none is left out of a cube map");
+    assert_eq!(memory.bytes, 6 * level_bytes(0.., 16));
+}
+
 /// What is seen of a texture whose top levels are left out is what the same lower levels look like as a texture of their own
 /// (what the sampler's clamp showed before the levels were not sent).
 #[test]

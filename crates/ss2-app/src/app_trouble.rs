@@ -169,6 +169,31 @@ mod tests {
         );
     }
 
+    /// A host whose card has no room for the level goes back to its list as a host whose level could not be read does: it keeps its
+    /// co-op game (and its players, who wait while it chooses) and is not made to leave it, as a guest is.
+    #[test]
+    fn a_host_whose_card_has_no_room_goes_back_to_its_list_and_keeps_the_game() {
+        let (mut a, _dir) = playing_with_a_save_folder();
+        let args = crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Host { port: 0 },
+            name: "Host".into(),
+            dedicated: false,
+            password: String::new(),
+        };
+        a.enter_coop(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+        a.leave_for_lack_of_room(&format!("cannot upload: {}: a mesh", ss2_render::NO_ROOM));
+        assert!(
+            matches!(a.phase, Some(Phase::Picking(_))),
+            "the list of levels"
+        );
+        assert!(
+            a.coop.as_ref().is_some_and(|c| !c.is_client()),
+            "still the host of the game"
+        );
+        assert!(a.coop_leave.is_none(), "a host is not sent out of the game");
+        assert!(!a.exit && a.failure.is_none());
+    }
+
     /// The frame loop's own answer to a card that has no room for a level: the player is back at the list with a plain sentence,
     /// and the program goes on (a card that is lost is the other case, above). The card is not filled: what is over a byte is
     /// refused as out of memory in our own code.

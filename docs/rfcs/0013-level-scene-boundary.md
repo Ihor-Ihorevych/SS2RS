@@ -1409,10 +1409,13 @@ New:
 - **The texture detail option now sends fewer levels.** `QualitySettings::texture_detail` used to be a clamp in the
   sampler: the card held every level and Half or Quarter saved nothing. The top levels are not sent (`ss2-render`
   `trim.rs`), and a block-compressed texture whose sides would stop being multiples of four is cut as far as it can be and
-  read from the level asked for. The picture is what the clamp gave for the world's textures; the glow, particle and sky
-  cube textures, which the clamp did not touch, now follow the option too (a little less detail in the glow of lamps at
-  Low and Medium; High and Ultra are the same to the byte). `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back for a
-  comparison (and keeps the weapon's own depth target, below).
+  read from the level asked for. The picture is what the clamp gave for the world's textures (to the byte at Low, High
+  and Ultra; at Medium, with the anisotropic filter on, a few steps of 255 on some pixels). Textures the clamp never touched
+  are not cut: `Renderer::create_texture_whole` (new; for the lens flares, glows, particles and beams, which are read through
+  samplers of their own) and every cube map, whatever call makes it. `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back for
+  a comparison (and keeps the weapon's own depth target, below).
+- `DeviceReport::video_memory` is `None` for every adapter the library does not call a discrete GPU, whatever the system
+  writes for it, and no program is started for it; `SS2_VIDEO_MEMORY_MIB` still pretends for all.
 - The render targets of the world (depth, the weapon's depth, multisampled colour, bloom, refraction crops, the
   render-scale target) are given back by `clear_world`, so the menu after a level holds what the menu held before it. The
   weapon pass draws into the world's depth (clearing it first) when the level has no lens flares, which read that depth

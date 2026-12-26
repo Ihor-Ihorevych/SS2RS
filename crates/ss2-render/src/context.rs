@@ -2117,7 +2117,18 @@ impl Renderer {
     /// sRGB, so a texel drawn at full light shows its own bytes either way.
     pub fn create_texture(&mut self, texture: &TextureData) -> Result<TextureHandle, RenderError> {
         self.world
-            .create_texture(&self.device, &self.queue, texture)
+            .create_texture(&self.device, &self.queue, texture, false)
+    }
+
+    /// [`Self::create_texture`] for a texture that is not drawn by the world's own passes but as a glow, a lens flare or a
+    /// particle (T04-157): the texture detail option never cut those (it was a clamp in the world's sampler), so they keep all
+    /// their levels. Only what the card has no room for is cut from them. A cube map keeps its levels in either case.
+    pub fn create_texture_whole(
+        &mut self,
+        texture: &TextureData,
+    ) -> Result<TextureHandle, RenderError> {
+        self.world
+            .create_texture(&self.device, &self.queue, texture, true)
     }
 
     /// Replace what the world draws. Nothing changes if it returns an error (a stale or unknown handle, a

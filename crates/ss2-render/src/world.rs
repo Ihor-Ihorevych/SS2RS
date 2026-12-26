@@ -534,12 +534,12 @@ const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
 const MATRIX_AT: usize = LIGHTING_FLOATS * 4;
 const PALETTE_AT: usize = (MATRIX_AT + 64).next_multiple_of(pool::STEP);
 
-/// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
-/// direction and colour (RFC 0013 amendment 26).
 /// The environment variable that keeps the top mip levels the texture detail leaves out (a diagnostic, T04-157): the card holds them
 /// and the sampler skips them, as before they were left out.
 pub const KEEP_TOP_LEVELS_ENV: &str = "SS2_KEEP_TOP_LEVELS";
 
+/// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
+/// direction and colour (RFC 0013 amendment 26).
 const INSTANCE_FLOATS: usize = 16 + lighting::SH_FLOATS + 8;
 
 /// Where a static instance holds how much of it is faded away (RFC 0013 amendment 53, T04-024c): the coefficients'
@@ -750,7 +750,7 @@ pub(crate) struct WorldGpu {
     texture_room: Option<u64>,
     /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
     /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
-    known_textures: HashMap<texture_key::TextureKey, u32>,
+    known_textures: HashMap<(texture_key::TextureKey, bool), u32>,
     /// What a texture the driver refused is drawn with (T04-153): one mid-grey texel, made on the first need.
     placeholder: Option<wgpu::TextureView>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
@@ -1392,11 +1392,12 @@ impl WorldGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         texture: &TextureData,
+        whole: bool,
     ) -> Result<TextureHandle, RenderError> {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
-        let key = texture_key::of(texture);
+        let key = (texture_key::of(texture), whole);
         if let Some(&index) = self.known_textures.get(&key) {
             return Ok(TextureHandle {
                 index,
@@ -1455,9 +1456,14 @@ impl WorldGpu {
         let layers = if texture.cube { 6 } else { 1 };
         // T04-157: the top levels the texture detail leaves out are not sent; a level that would take the textures past
         // their room goes the same way, and so does one the card refuses (a smaller one is tried before a grey one).
-        let asked = self
-            .skipped_mips
-            .min(mip_data.len().saturating_sub(1) as u32);
+        // A texture read through a sampler that never skipped levels keeps them: the glows, flares and particles (`whole`) and every
+        // cube map (a reflection's, read only through the cube sampler).
+        let asked = if whole || texture.cube {
+            0
+        } else {
+            self.skipped_mips
+                .min(mip_data.len().saturating_sub(1) as u32)
+        };
         let room = self
             .texture_room
             .map(|room| room.saturating_sub(self.texture_memory.bytes));
@@ -2955,7 +2961,9 @@ impl WorldGpu {
                 depth_ops: Some(wgpu::Operations {
                     // Reverse-Z: far is 0.
                     load: wgpu::LoadOp::Clear(0.0),
-                    // Kept for the second part of the pass when something refracts.
+                    // Kept for the second part of the pass when something refracts, and for the flares' glare. The weapon pass
+                    // draws into this depth when there are no flares, but it clears it first and keeps none of it, so a
+                    // discard of the world's depth after the world stays allowed (T04-157).
                     store: if self.refraction.is_empty() && self.flares.is_empty() {
                         wgpu::StoreOp::Discard
                     } else {
@@ -3037,6 +3045,7 @@ impl WorldGpu {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
+                        // The weapon pass clears this depth before it draws, so discarding it here stays allowed (T04-157).
                         store: if self.flares.is_empty() {
                             wgpu::StoreOp::Discard
                         } else {

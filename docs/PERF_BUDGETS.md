@@ -75,7 +75,7 @@ HDD is not a reference tier.
 | Metric | Low | Mid | High | Needs |
 |---|---|---|---|---|
 | Process memory in a level (high-water mark) | TBD | TBD | TBD | cooked cache T02-011; level loads measured in [§5.9](#59-level-load-and-scene-memory-t02-021) |
-| GPU memory in a level (high-water mark) | 207 MiB (Low tier) | 278 MiB (Medium tier) | 588 MiB (High tier) | the heaviest of the 58 levels at 1920 x 1080 with the tier's anti-aliasing, as the graphics library counts it; Ultra 646; at 3840 x 2160 281, 420, 950 and 998 ([§5.11](#511-graphics-memory-in-a-level-t04-157)) |
+| GPU memory in a level (high-water mark) | 215 MiB (Low tier) | 284 MiB (Medium tier) | 588 MiB (High tier) | the heaviest of the 58 levels at 1920 x 1080 with the tier's anti-aliasing, as the graphics library counts it; Ultra 646; at 3840 x 2160 288, 400, 950 and 998 ([§5.11](#511-graphics-memory-in-a-level-t04-157)) |
 | Cold start to main menu | TBD | TBD | TBD | measurement |
 | Warm level load (cache present) | TBD | TBD | TBD | measurement |
 | First-run archive indexing and cooking | TBD | TBD | TBD | T02-011, cooker T11-009 |
@@ -507,14 +507,14 @@ dynamic resolution off. "Before" is `main` at the claim; "now" the T04-157 branc
 
 | Tier | Before: mean, heaviest | Now: mean, heaviest | Textures now: mean, heaviest | Most while loading, now | The driver's count of the process, heaviest now |
 |---|---|---|---|---|---|
-| Low | 358, 477 | 161, 207 | 15, 20 | 210 | 270 |
-| Medium | 382, 501 | 214, 278 | 54, 74 | 276 | 332 |
+| Low | 358, 477 | 162, 215 | 21, 32 | 218 | 270 |
+| Medium | 382, 501 | 216, 284 | 59, 84 | 287 | 338 |
 | High | 471, 598 | 452, 588 | 211, 290 | 576 | 653 |
 | Ultra | 503, 646 | 503, 646 | 211, 290 | 649 | 689 |
 
-(The Low and Ultra rows are from the pass made before the weapon's depth and the targets' release; with them the ten heaviest levels at Ultra
-settle at 572 mean and 637 heaviest, and at Low at 172 and 201.) **At 3840 x 2160, the ten heaviest levels** (heaviest in brackets): Low 551 before,
-281 now (the driver's count 338); Medium 636, 420 (464); High 954, 950 (1037); Ultra 1002, 998 (1071). The render targets are most of the
+(The Ultra row is from the pass made before the weapon's depth and the targets' release; with them the ten heaviest levels at Ultra
+settle at 572 mean and 637 heaviest.) **At 3840 x 2160, the ten heaviest levels** (heaviest in brackets): Low 551 before,
+288 now (the driver's count 366); Medium 636, 400 (528); High 954, 950 (1037); Ultra 1002, 998 (1071). The render targets are most of the
 difference between the sizes: 140 at 1920 x 1080 with four samples, 500 at 3840 x 2160.
 
 **The ten heaviest levels at High, 1920 x 1080, now** (settled; textures, meshes, render targets, interface pictures, the rest):
@@ -546,7 +546,7 @@ which part of the private bytes is the driver's and which the game's.
 
 | What | Size | Done |
 |---|---|---|
-| The texture size option sent every level of every texture and only told the sampler to skip the top ones | Medium 157, Low 196 of 211 MiB of textures (mean level) | the top levels are not sent; the picture is nearly the same (stills below) |
+| The texture size option sent every level of every texture and only told the sampler to skip the top ones | Medium 157, Low 196 of 211 MiB of textures (mean level) | the top levels are not sent; the picture is the same to the byte at Low, High and Ultra and within 0.3 of 255 on average at Medium (stills below) |
 | The depth, multisampled colour, bloom and refraction pictures of the last level stayed in the menu | 110 MiB (500 at 3840 x 2160) | given back with the level |
 | A depth target of its own for the weapon | 32 MiB (127 at 3840 x 2160) | the weapon draws into the world's depth in a level without lens flares (they read it after the weapon) |
 | The interface's pictures: 176 images, uploaded uncompressed (the menu's 50, the HUD's and the rest) | 91 MiB in every level, 62 of them still in the menu after a level | not changed: compressing them changes the picture, and what a level may free of them was not measured |
@@ -557,22 +557,25 @@ which part of the private bytes is the driver's and which the game's.
 **Does the picture stay the same?** Ten levels (`1_1_jungle`, `1_4_approachingcity`, `1_6_inside_temple`, `2_2_deserted_base`,
 `3_1_chifang_suburbs`, `5_1_village`, `5_6_skyislands`, `6_2_military_base`, `7_7_mental`, `dm_dockingbay`), 1280 x 720, the player standing
 still for two seconds, the app's own screenshot, at each tier, the new build against the same build with `SS2_KEEP_TOP_LEVELS=1` (the old way:
-all levels kept, the sampler skips them, a depth target of its own for the weapon). **High and Ultra: all twenty pictures are the same to the
-byte** (so the shared depth, the targets given back with a level and the lower anti-aliasing rule, which does not apply on a 6 GiB card, change
-nothing). **Low and Medium are not the same to the byte**: the mean difference is 0.006 to 0.46 of 255 at Low and 0.05 to 0.40 at Medium, and
-the share of pixels that differ by more than 16 of 255 is 0.00 to 0.85 % (largest: `5_6_skyislands` 0.85 % at Low and 0.64 % at Medium,
-`6_2_military_base` 0.57 %, `2_2_deserted_base` 0.26 % at Low and 0.18 % at Medium). The difference picture of `2_2_deserted_base` at Medium shows
-two things: the glow around the lamps is smaller (before, only the world's own sampler skipped the top levels, so the glow, particle and sky
-cube textures were drawn at full detail; now every texture is sent without them, the option's name being "Texture size"), and a faint
-grain on the floor and walls (the same levels read through a smaller texture: the difference is a few steps of 255 of one colour channel).
-That the glow textures were the cause was **not isolated** (no build with only those kept at full detail); a card with the room can ask
-for the old detail only through `SS2_KEEP_TOP_LEVELS=1`. This is a change of the picture at Low and Medium and is stated as such here.
+all levels kept, the sampler skips them, a depth target of its own for the weapon). **High, Ultra and Low: all thirty pictures are the same to the
+byte.** **Medium is the same to the byte with the anisotropy at 1 (ten of ten), and not with the tier's 4x**: the mean difference is 0.05 to 0.29
+of 255, 9 to 22 % of the pixels differ at all (by a few steps of one channel), and 0.001 to 0.38 % differ by more than 16 of 255
+(largest: `5_6_skyislands` 0.38 %, the weapon's edges; `6_2_military_base` 0.20 %, `2_2_deserted_base` 0.14 %). The cause is the graphics card's own
+anisotropic filter, which takes its samples a little differently from a texture that has no level above the one it starts at than from one
+that has the level and is told not to read it; it does not show with one sample per axis, which is what the Low tier asks. Medium
+is what a laptop's built-in graphics starts on, and keeping the picture of the old way to the byte would mean keeping the memory that the
+option now gives back (`SS2_KEEP_TOP_LEVELS=1` does that). Two kinds of texture were never cut by the old clamp, because they are not read through the
+world's sampler: lens flares and glows (and the particles and the beams drawn like them) and cube maps. They are not cut now either
+(`Renderer::create_texture_whole`; a cube map is known by what it is); kept whole they cost, against all of them cut, 6.5 MiB in a mean level and 13.7 at the most at Low
+and 5.4 and 11.1 at Medium (all 58 levels at 1920 x 1080, both ways), under the 20 MiB at which they would be cut. Before this, the same stills at Low differed from the old way by 0.006 to 0.46 of 255 and at
+Medium by 0.05 to 0.40, mostly in the weapon (a reflection's cube map was cut) and the glow of lamps.
 
 **A card of 1 GiB and one of 512 MiB, seen from the 6 GiB card** (`SS2_VIDEO_MEMORY_MIB`, the ten heaviest levels, the same rules the game
 applies to a card of that size): 1 GiB at 3840 x 2160 and High: the game lowers four samples to two and the heaviest level settles at 746 (the
 driver's count 846); 1 GiB at 1920 x 1080 and High: 589 (655), as with the whole card; 2 GiB at 3840 x 2160 and High: 950 (1037), as with
 the whole card; 512 MiB at 1920 x 1080 and Medium: 279 (332); 512 MiB at 3840 x 2160 and Low: 267 (334). High with the texture size at Half:
-373 (460) at 1920 x 1080, 734 (781) at 3840 x 2160.
+373 (460) at 1920 x 1080, 734 (781) at 3840 x 2160. (These five were measured before the glows', flares', particles' and beams' textures were kept whole: at Low and Medium they are up to
+14 and 11 MiB more, at 4K 7 more at Low.)
 
 ## 6. Regression policy
 

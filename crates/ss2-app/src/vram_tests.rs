@@ -15,6 +15,7 @@
 //! | `SS2_VRAM_LEVELS` | level ids, comma separated | every level |
 //! | `SS2_VRAM_SECONDS` | seconds of play in each level | 4 |
 //! | `SS2_VRAM_LABELS` | `1`: also the largest labels of each level | off |
+//! | `SS2_VRAM_ANISO` | `1`, `2`, `4`, `8` or `16`: the anisotropy of the tier is replaced by it | the tier's |
 //! | `SS2_VRAM_DETAIL` | `quarter`, `half` or `full`: the texture detail of the tier is replaced by it | the tier's |
 //!
 //! The graphics card is shared with a tool that measures time on it: while the folder `gpu.busy` exists in `SS2_GPU_BUSY_DIR` the
@@ -183,6 +184,13 @@ impl Rig {
                 "half" => TextureDetail::Half,
                 _ => TextureDetail::Full,
             };
+        }
+        // `SS2_VRAM_ANISO`: the anisotropy of the tier replaced (1, 2, 4, 8 or 16), to see which part of a difference it is.
+        if let Some(aniso) = std::env::var("SS2_VRAM_ANISO")
+            .ok()
+            .and_then(|v| v.parse().ok())
+        {
+            quality.anisotropy = aniso;
         }
         // As the app starts a renderer, with what the tier says.
         renderer.set_world_sampling(WorldSampling::from_quality(&quality, 16));
