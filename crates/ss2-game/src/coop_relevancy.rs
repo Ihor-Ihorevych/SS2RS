@@ -29,9 +29,11 @@
 //! last sent in is confirmed; a changed entity is sent as above, an unchanged one that was sent
 //! but not confirmed within [`Budget::resend_lag`] snapshots is sent again (a lost snapshot), and
 //! a *had* one is only refreshed every [`Budget::ack_refresh`] snapshots. A client whose
-//! confirmations stop for [`Budget::whole_lag`] snapshots gets a whole snapshot. Without
-//! acknowledgements (a link that cannot tell) the old blind pattern runs: repeat a change three
-//! times, refresh every [`Budget::refresh`].
+//! confirmations stop for [`Budget::whole_lag`] snapshots gets a whole snapshot. The first
+//! snapshot of a client, after a join, a pause of the confirmations or a world made again, is whole,
+//! and so are all after it until one is confirmed (T08-081, T08-125): a partial one never names what
+//! was gone before it. Without acknowledgements (a link that cannot tell) the old blind pattern
+//! runs: repeat a change three times, refresh every [`Budget::refresh`].
 //!
 //! **Screen cone.** A far entity within [`Budget::cone_m`] of a player and within the player's
 //! view direction counts as near. Corpses and projectiles beyond [`Budget::reach_m`] of every
@@ -163,7 +165,6 @@ impl CoopViews {
     pub fn resync_all(&mut self) {
         for v in self.viewers.values_mut() {
             v.restart();
-            v.confirm_whole = true;
         }
     }
 
@@ -210,13 +211,12 @@ impl CoopViews {
             || "no viewer".to_string(),
             |v| {
                 format!(
-                    "snapshot {} started {} ack_mode {} ack_seen {} last_ack {} confirm_whole {} confirmed {} pending_tick {}",
+                    "snapshot {} started {} ack_mode {} ack_seen {} last_ack {} confirmed {} pending_tick {}",
                     v.snap,
                     v.started,
                     v.ack_mode,
                     v.ack_seen,
                     v.last_ack_snap,
-                    v.confirm_whole,
                     v.acked.len(),
                     v.pending_tick
                 )
@@ -288,8 +288,6 @@ pub struct ViewerState {
     acked: BTreeSet<u32>,
     last_ack_snap: u32,
     ack_seen: bool,
-    /// T08-081: the world was made again: whole snapshots until one is confirmed.
-    confirm_whole: bool,
     /// T08-118: the entity a tool watches, and what was made of it in the last snapshot.
     watch: Option<EntityId>,
     verdict: Option<Verdict>,
@@ -457,12 +455,6 @@ impl ViewerState {
         };
     }
 
-    /// [`Self::restart`], and whole snapshots until the client confirms one (T09-029b).
-    pub(super) fn restart_all_until_confirmed(&mut self) {
-        self.restart();
-        self.confirm_whole = true;
-    }
-
     fn note_snapshot(&mut self) {
         self.snap_ticks.push_back((self.snap, self.pending_tick));
         while self.snap_ticks.len() > TICK_HISTORY {
@@ -521,9 +513,10 @@ impl ViewerState {
         };
     }
 
-    /// T08-081: whether the world was made again and the client, which confirms snapshots, has confirmed none of it.
+    /// T08-081: whether the client, which confirms snapshots, has confirmed none since it was started (over): a join, a
+    /// pause of its confirmations, a world made again.
     pub(super) fn unconfirmed(&self) -> bool {
-        self.started && self.confirm_whole && self.ack_mode && !self.ack_seen
+        self.started && self.ack_mode && !self.ack_seen
     }
 
     /// T08-081: one more whole snapshot: counted as the next one, everything in it as sent.

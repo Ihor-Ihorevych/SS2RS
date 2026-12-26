@@ -506,6 +506,9 @@ impl GameplayWorld {
     /// and [`Self::replica_reset`]).
     fn carry_into_reset(&mut self, next: &mut Self) {
         next.spawn_effective = self.spawn_effective;
+        // T08-125: whose screen this is, and whose turn: the copy of the level is from before anybody had a seat.
+        next.local_slot = self.local_slot;
+        next.acting_slot = self.acting_slot;
         next.door_collision = self.door_collision;
         next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
         next.door_resolved = std::mem::take(&mut self.door_resolved);

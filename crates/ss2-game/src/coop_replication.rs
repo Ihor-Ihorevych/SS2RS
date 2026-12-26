@@ -468,7 +468,7 @@ fn encode_for(session: &PlaySession, viewer: PlayerSlot, shared: &Shared<'_>) ->
         // The client stopped confirming: start it over with a whole snapshot, and repeat that until it confirms one (T09-029b:
         // the first whole one is often lost with the link that made the client stop, and the partial ones after it never
         // name what was destroyed meanwhile).
-        st.restart_all_until_confirmed();
+        st.restart();
     }
     if st.is_new() {
         st.begin(net, &shared.fresh);
@@ -478,8 +478,9 @@ fn encode_for(session: &PlaySession, viewer: PlayerSlot, shared: &Shared<'_>) ->
         st.parts.note(&parts);
         return bytes;
     }
-    // T08-081: after the world was made again every snapshot is whole until the client confirms one. A lost first one
-    // would otherwise be followed by partial ones only, which the client drops: it stayed frozen.
+    // T08-081: every snapshot is whole until the client confirms one. A lost first one would otherwise be followed by
+    // partial ones only: after the world was made again the client drops those and stayed frozen, and one who joined
+    // kept on his screen for good whatever was gone before he came (T08-125).
     if st.unconfirmed() {
         st.repeat_whole(net, &shared.fresh);
         let mut parts = parts::SnapshotParts::default();
