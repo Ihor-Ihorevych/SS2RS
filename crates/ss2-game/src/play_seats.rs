@@ -329,9 +329,10 @@ impl PlaySession {
     }
 
     /// Whether a team plays (the death rules of a team, not of a lone player): more than one seat
-    /// has been taken, or the game is a server's, whose first player waits for others (T08-004).
+    /// has been taken, or the game is a server's, whose first player waits for others (T08-004), or a guest's, who may be
+    /// alone there (T08-127).
     pub(super) fn is_coop(&self) -> bool {
-        self.host_only || self.seat_count() > 1
+        self.host_only || self.replica.is_some() || self.seat_count() > 1
     }
 
     /// Whether a player of another machine sits in this session.
@@ -680,6 +681,25 @@ impl PlaySession {
                 &ss2_physics::query::QueryFilter::default(),
             )
             .is_none()
+    }
+
+    /// A guest's game: the seats the host does not list are nobody's here either (T08-127). That is the seat every session
+    /// begins with, on a server nobody plays on, and the seat of one who left.
+    pub(super) fn keep_only_seats(&mut self, listed: &[PlayerSlot]) {
+        for slot in self.seated() {
+            if slot == self.local || slot == self.active || listed.contains(&slot) {
+                continue;
+            }
+            let id = u32::from(slot.0);
+            // The host says what becomes of the ride he sat in.
+            self.gameplay
+                .replica_seat(crate::entities::player_entity_id(id), None);
+            self.gameplay.remove_player(id);
+            self.seat_info[slot.index()] = None;
+            self.parked[slot.index()] = None;
+            self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+            self.push_session_rules();
+        }
     }
 
     /// Take a seat away with its body. The local player cannot be removed.
