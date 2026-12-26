@@ -58,7 +58,7 @@ const PAD_WORDS: [(&str, &str); 8] = [
 
 /// The same lines for a finger. The words ENTER and "cancel" are those of the screen's own keyboard, YES and NO the two
 /// buttons under the question.
-const FINGER_WORDS: [(&str, &str); 8] = [
+const FINGER_WORDS: [(&str, &str); 11] = [
     (
         "Type the text. Enter keeps it, Esc leaves it as it was.",
         "Type the text. ENTER keeps it, cancel leaves it as it was.",
@@ -90,6 +90,18 @@ const FINGER_WORDS: [(&str, &str); 8] = [
     (
         "Your name in a co-op game. Enter, then type; Enter keeps it.",
         "Your name in a co-op game. Tap it, then type; ENTER keeps it.",
+    ),
+    (
+        "Left and right change a value. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+        "Tap a value to change it, or the arrows beside it. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+    ),
+    (
+        "Left and right move the slider; a press or a drag along its bar sets it. It takes effect at once.",
+        "Tap its bar or drag along it to set it. It takes effect at once.",
+    ),
+    (
+        "Left and right change a value; it takes effect at once.",
+        "Tap a value to change it, or the arrows beside it. It takes effect at once.",
     ),
 ];
 
@@ -246,9 +258,11 @@ mod tests {
     /// T03-112: a finger is told of no key: every line that names one has its own words for it.
     #[test]
     fn no_line_for_a_finger_names_a_key() {
-        for ((keys, _), (same, finger)) in PAD_WORDS.into_iter().zip(FINGER_WORDS) {
-            assert_eq!(keys, same, "both tables speak of the same lines");
-            for key in ["Enter", "Esc", "Delete", "Start"] {
+        for (keys, _) in PAD_WORDS {
+            assert_ne!(said_as(&FINGER_WORDS, keys), keys, "it names a key");
+        }
+        for (_, finger) in FINGER_WORDS {
+            for key in ["Enter", "Esc", "Delete", "Start", "Left", "right"] {
                 assert!(!finger.contains(key), "{finger}");
             }
         }
