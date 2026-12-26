@@ -43,6 +43,14 @@ impl GameplayWorld {
 
     /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run): the oldest one, one to a tick.
     pub(super) fn announce_born_player(&mut self) {
+        // A save of before T08-117 owes one birth by the old flag: it goes first.
+        if self.campaign_end.born_pending {
+            self.campaign_end.born_pending = false;
+            let slot = self.campaign_end.born_slot;
+            if !self.campaign_end.born_queue.contains(&slot) {
+                self.campaign_end.born_queue.insert(0, slot);
+            }
+        }
         if self.campaign_end.born_queue.is_empty() {
             return;
         }
@@ -101,6 +109,9 @@ impl GameplayWorld {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct CampaignEnd {
+    /// A player was born and the world info has not told it yet (only saves of before T08-117 have it set: now the
+    /// seats owed are in `born_queue`, and this flag is folded into it at the next tick).
+    born_pending: bool,
     /// T08-117: the seats born and not told yet by the world info, the oldest first.
     born_queue: Vec<u32>,
     /// A player was born and told (`macGetBornPlayer` names him).
@@ -172,6 +183,24 @@ mod tests {
         world.announce_born_player();
         assert!(world.take_event_log().is_empty(), "no third birth");
         assert_eq!(world.born_player(), None);
+    }
+
+    /// T08-117: a save of before the queue owes its one birth by the old flag, and it is still told.
+    #[test]
+    fn a_birth_owed_by_the_old_flag_of_a_save_is_still_told() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.campaign_end.born_pending = true;
+        world.campaign_end.born_slot = 1;
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(1)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "told once");
     }
 
     #[test]
