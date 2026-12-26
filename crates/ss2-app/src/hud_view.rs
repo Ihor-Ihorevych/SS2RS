@@ -32,6 +32,7 @@ use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
+use crate::controls::InHand;
 use crate::hud_assets::HudAssets;
 
 /// The HUD, its assets and its frames.
@@ -67,8 +68,8 @@ pub(crate) struct HudView {
     strings: StringTable,
     /// Whether the player with no lives left reads "Game over" (T10-044).
     game_over: bool,
-    /// A pad is in the player's hands: a line that names a key names its button.
-    pad: bool,
+    /// What the player has in the hands: the line under "Game over" names the way on with it.
+    game_over_hand: InHand,
     /// What the respawn prompt says (it names the fire key).
     respawn_text: String,
     the_end: bool,
@@ -303,7 +304,7 @@ impl HudView {
             respawn: false,
             strings: StringTable::new(),
             game_over: false,
-            pad: false,
+            game_over_hand: InHand::Keys,
             respawn_text: respawn_prompt(&StringTable::new(), "Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
@@ -548,14 +549,10 @@ impl HudView {
         self.game_over
     }
 
-    /// Whether the lines that name a key name the pad's button instead.
-    pub(crate) fn set_pad(&mut self, pad: bool) {
-        self.pad = pad;
-    }
-
-    /// Whether the player who has no lives left reads "Game over" (T10-044).
-    pub(crate) fn set_game_over(&mut self, on: bool) {
+    /// Whether the player who has no lives left reads "Game over" (T10-044), and with what in the hands.
+    pub(crate) fn set_game_over(&mut self, on: bool, hand: InHand) {
         self.game_over = on;
+        self.game_over_hand = hand;
     }
 
     /// The active power-ups of this frame.
@@ -799,7 +796,7 @@ impl HudView {
                 overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
             if self.game_over {
-                let hint = game_over_hint(&self.strings, self.pad);
+                let hint = game_over_hint(&self.strings, self.game_over_hand);
                 overlays::game_over(
                     m,
                     &res,
@@ -919,13 +916,13 @@ pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXT
 pub(crate) const GAME_OVER: &str = "ETRSGameGameOver=Game over";
 pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc'";
 
-/// The line under "Game over", which names the key that goes on, or the pad's button.
-fn game_over_hint(strings: &StringTable, pad: bool) -> String {
+/// The line under "Game over", which names the key that goes on, the pad's button or the one on the screen.
+fn game_over_hint(strings: &StringTable, hand: InHand) -> String {
     let hint = strings.translate(GAME_OVER_HINT);
-    if pad {
-        hint.replace("Esc", "Start")
-    } else {
-        hint.into_owned()
+    match hand {
+        InHand::Keys => hint.into_owned(),
+        InHand::Pad => hint.replace("Esc", "Start"),
+        InHand::Finger => hint.replace("Esc", "PAUSE"),
     }
 }
 
@@ -969,6 +966,12 @@ pub(crate) fn skip_prompt(strings: &StringTable, fire_key: &str) -> String {
         "ETRSCutscene.PressToSkip=Press {plcmdFire} to skip",
         &[("plcmdFire", fire_key)],
     )
+}
+/// The same for a finger, whose first tap asked for it (T03-112).
+pub(crate) fn tap_to_skip_prompt(strings: &StringTable) -> String {
+    strings
+        .translate("SS2RSCutscene.TapToSkip=Tap again to skip")
+        .into_owned()
 }
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
 pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
@@ -1342,8 +1345,19 @@ mod tests {
     fn game_over_names_the_button_of_a_pad() {
         let mut german = StringTable::new();
         german.add_table("GameOver.PressEsc=Bitte 'Esc' druecken\n");
-        assert_eq!(game_over_hint(&german, false), "Bitte 'Esc' druecken");
-        assert_eq!(game_over_hint(&german, true), "Bitte 'Start' druecken");
+        assert_eq!(
+            game_over_hint(&german, InHand::Keys),
+            "Bitte 'Esc' druecken"
+        );
+        assert_eq!(
+            game_over_hint(&german, InHand::Pad),
+            "Bitte 'Start' druecken"
+        );
+        // T03-112: a phone has no Esc; the button on the screen opens the same menu.
+        assert_eq!(
+            game_over_hint(&german, InHand::Finger),
+            "Bitte 'PAUSE' druecken"
+        );
     }
 
     #[test]

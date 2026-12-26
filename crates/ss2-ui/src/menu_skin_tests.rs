@@ -491,6 +491,41 @@ fn the_statistics_have_their_logo_medal_and_button_bar() {
     ));
 }
 
+/// T03-112: with a finger the bar has no pictures of keys: "back" stands on a plate that lies inside what is pressed, and
+/// what a tap does by itself is not written at all. A pad in the hands comes before the finger.
+#[test]
+fn a_finger_sees_a_plate_in_the_bar_and_no_keys() {
+    let mut menu = original();
+    menu.open_single();
+    let drawn = |finger: bool, pad: bool| {
+        crate::finger::with_press(finger.then_some(117.0), || {
+            let (skin, mut frame) = (skin(), HudFrame::default());
+            skin.set_pad(pad);
+            assert!(skin.draw(&menu, 0.0, &mut frame));
+            let back = back_rect(menu.screen()).unwrap();
+            let inside = |r: &Rect| {
+                r.x >= back.x
+                    && r.x + r.w <= back.x + back.w
+                    && r.y >= back.y
+                    && r.y + r.h <= back.y + back.h
+            };
+            let plates = (frame.cmds.iter())
+                .filter(|c| matches!(c, HudCmd::Quad { rect, .. } if inside(rect)))
+                .count();
+            (frame, plates)
+        })
+    };
+    let (keys, plates) = drawn(false, false);
+    assert!(draws(&keys, MenuImage::Enter) && draws(&keys, MenuImage::Esc));
+    assert_eq!(plates, 0);
+    let (finger, plates) = drawn(true, false);
+    assert!(!draws(&finger, MenuImage::Enter) && !draws(&finger, MenuImage::Esc));
+    assert_eq!(plates, 2, "the plate and the light line on it");
+    let (pad, plates) = drawn(true, true);
+    assert!(draws(&pad, MenuImage::Pad(PadPicture::B)));
+    assert_eq!(plates, 0);
+}
+
 /// Focus the last row of the main menu (Quit) and press it.
 fn press_quit(menu: &mut Menu) {
     nav(menu, NavInput::Up);
