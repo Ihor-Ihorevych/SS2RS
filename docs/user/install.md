@@ -21,8 +21,7 @@ Devolver Digital. "Serious Sam" and "Serious Engine" are trademarks of their own
   movies, levels or game executables. The README and the NOTICE file say so.
 - **Not a way to get the game.** You need your own legally obtained copy of Serious Sam 2. The
   project does not provide one.
-- **Not finished.** The campaign, co-op and data mods play, with known rough spots (the README lists them); the dedicated
-  server over the network is still planned ([roadmap](../roadmap/README.md)).
+- **Not finished.** The campaign, co-op and data mods play, with known rough spots (the README lists them).
 
 ## Supported game versions
 
@@ -58,7 +57,8 @@ is in [Mod validation](../MOD_VALIDATION.md).
 ## Where to get a build
 
 Versioned releases are on [GitHub Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases). The first is **0.1.0**, a
-beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md).
+beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md). When a newer release is out,
+the game says so in the main menu and, if you say yes, downloads it and restarts (on Android the browser opens the APK).
 
 There is also the [`nightly` pre-release](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`
 with packages for Windows (zip), Linux and macOS (Apple silicon) (tar.gz), an Android APK and a
