@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 use android_activity::input::{InputEvent, Keycode};
 use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
-use jni::objects::{JObject, JString};
+use jni::objects::{JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
+use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
 use ss2_platform::system_ui::{SafeInsets, SystemUi};
 
 /// `View.SYSTEM_UI_FLAG_*`: stable layout, laid out behind the navigation bar and the status bar, both hidden, and
@@ -30,6 +31,13 @@ const CUTOUT_SHORT_EDGES: i32 = 1;
 /// The first Android version with display cut-outs.
 const CUTOUT_API: i32 = 28;
 
+/// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`: a film, a talk or a wait for the others is no reason to go dark,
+/// and nobody touches the screen who plays with a gamepad.
+const KEEP_SCREEN_ON: i32 = 0x80;
+
+/// `MotionEvent.AXIS_*`: the triggers under both of their names.
+const TRIGGER_AXES: [i32; 4] = [17, 18, 22, 23];
+
 /// How long an answer about the insets is kept before the system is asked again.
 const INSETS_TTL: Duration = Duration::from_millis(500);
 
@@ -37,6 +45,8 @@ const INSETS_TTL: Duration = Duration::from_millis(500);
 pub struct AndroidSystemUi {
     app: AndroidApp,
     insets: Mutex<Option<(Instant, SafeInsets)>>,
+    /// The numbers of all input devices at the last look, and the gamepads among them.
+    pads: Mutex<(Vec<i32>, Vec<PadDevice>)>,
 }
 
 impl AndroidSystemUi {
@@ -44,6 +54,7 @@ impl AndroidSystemUi {
         Self {
             app,
             insets: Mutex::new(None),
+            pads: Mutex::default(),
         }
     }
 }
@@ -115,6 +126,12 @@ fn go_immersive(env: &mut Env, activity: &JObject) -> JniResult<()> {
             &[JValue::Object(&params)],
         )?;
     }
+    env.call_method(
+        &window,
+        jni_str!("addFlags"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(KEEP_SCREEN_ON)],
+    )?;
     let decor = decor_view(env, activity)?;
     env.call_method(
         &decor,
@@ -221,6 +238,71 @@ fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>
     Ok(Some(text.try_to_string(env)?))
 }
 
+/// The gamepads among the input devices (T03-111). `known` is the answer of the last time and stays while the devices do.
+fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult<()> {
+    let class = env.find_class(jni_str!("android/view/InputDevice"))?;
+    let ids = env
+        .call_static_method(&class, jni_str!("getDeviceIds"), jni_sig!("()[I"), &[])?
+        .l()?;
+    let ids = env.cast_local::<JIntArray>(ids)?;
+    let mut now = vec![0; ids.len(env)?];
+    ids.get_region(env, 0, &mut now)?;
+    if now == known.0 {
+        return Ok(());
+    }
+    let mut pads = Vec::new();
+    for &id in &now {
+        let device = env
+            .call_static_method(
+                &class,
+                jni_str!("getDevice"),
+                jni_sig!("(I)Landroid/view/InputDevice;"),
+                &[JValue::Int(id)],
+            )?
+            .l()?;
+        // One that went since the list was made.
+        if device.is_null() {
+            continue;
+        }
+        let sources = env
+            .call_method(&device, jni_str!("getSources"), jni_sig!("()I"), &[])?
+            .i()?;
+        if !is_pad_source(sources as u32) {
+            continue;
+        }
+        let mut analog_triggers = false;
+        for axis in TRIGGER_AXES {
+            let range = env
+                .call_method(
+                    &device,
+                    jni_str!("getMotionRange"),
+                    jni_sig!("(I)Landroid/view/InputDevice$MotionRange;"),
+                    &[JValue::Int(axis)],
+                )?
+                .l()?;
+            analog_triggers |= !range.is_null();
+        }
+        let name = env
+            .call_method(
+                &device,
+                jni_str!("getName"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let name = env.cast_local::<JString>(name)?.try_to_string(env)?;
+        tracing::info!(
+            "gamepad {id}: {name} (sources {sources:#x}, analog triggers: {analog_triggers})"
+        );
+        pads.push(PadDevice {
+            id,
+            analog_triggers,
+        });
+    }
+    *known = (now, pads);
+    Ok(())
+}
+
 /// Whether the activity is being destroyed or has been.
 fn destroyed(env: &mut Env, activity: &JObject) -> JniResult<bool> {
     env.call_method(activity, jni_str!("isDestroyed"), jni_sig!("()Z"), &[])?
@@ -290,6 +372,15 @@ impl SystemUi for AndroidSystemUi {
         });
         *cached = Some((now, insets));
         insets
+    }
+
+    fn pads(&self) -> Option<Vec<PadDevice>> {
+        let mut known = self.pads.lock().ok()?;
+        if let Err(error) = with_activity(&self.app, |env, _| read_pads(env, &mut known)) {
+            tracing::warn!("the gamepads were not read: {error}");
+            return None;
+        }
+        Some(known.1.clone())
     }
 
     fn answer_input(&self) -> usize {

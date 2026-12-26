@@ -94,6 +94,8 @@ mod author.
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
+- Phones: a gamepad (such as an Xbox one) now works in the menus and in play, with the same buttons as on a PC. The on-screen buttons hide
+  while you use it and come back when you touch the screen, and the screen no longer goes dark while the game is open.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
 - Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;

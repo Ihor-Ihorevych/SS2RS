@@ -210,6 +210,12 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
 | Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity` (0.1 to 1, 0.75 unless set), `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets and a haptic tick are T03-073. |
 
+### A gamepad (T03-111)
+
+An attached gamepad (Bluetooth or cable) works the menus and the game with the buttons of `docs/PLAYING.md`; how it is read is in
+[GAMEPADS.md](GAMEPADS.md). While it is used the touch controls are not shown; a finger brings them back. The screen no longer goes dark
+while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
+
 ### Typing (T10-153)
 
 With the touch controls on, every text field brings up a keyboard of our own over the lower part of the screen
