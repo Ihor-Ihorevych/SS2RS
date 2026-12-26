@@ -108,6 +108,12 @@ pub trait SystemUi: Send + Sync {
         false
     }
 
+    /// Where the page `url` leads to (its `Location`), without going there; empty when it leads nowhere, `None` without an answer
+    /// (T12-029). Blocks on the network, so it is called from a thread of its own.
+    fn redirect_of(&self, _url: &str) -> Option<String> {
+        None
+    }
+
     /// Whether the system has destroyed the app's screen for good (Android: the app was swiped away, T03-097). The window
     /// loop asks while there is no window, and ends when it is so.
     fn is_gone(&self) -> bool {

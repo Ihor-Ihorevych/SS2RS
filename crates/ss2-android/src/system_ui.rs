@@ -211,6 +211,67 @@ fn view_link(env: &mut Env, activity: &JObject, url: &str) -> JniResult<()> {
     Ok(())
 }
 
+/// Where `url` leads (T12-029): one HEAD request with Java's own `HttpURLConnection`, which does not follow the redirect. Empty when the
+/// page leads nowhere.
+fn read_redirect(env: &mut Env, url: &str) -> JniResult<String> {
+    /// The longest wait for a connection and for the answer, each, in milliseconds.
+    const PATIENCE: i32 = 15_000;
+    let text = env.new_string(url)?;
+    let address = env.new_object(
+        jni_str!("java/net/URL"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&text)],
+    )?;
+    let connection = env
+        .call_method(
+            &address,
+            jni_str!("openConnection"),
+            jni_sig!("()Ljava/net/URLConnection;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &connection,
+        jni_str!("setInstanceFollowRedirects"),
+        jni_sig!("(Z)V"),
+        &[JValue::Bool(false)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setConnectTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setReadTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    let head = env.new_string("HEAD")?;
+    env.call_method(
+        &connection,
+        jni_str!("setRequestMethod"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&head)],
+    )?;
+    let name = env.new_string("Location")?;
+    let place = env
+        .call_method(
+            &connection,
+            jni_str!("getHeaderField"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    env.call_method(&connection, jni_str!("disconnect"), jni_sig!("()V"), &[])?;
+    if place.is_null() {
+        return Ok(String::new());
+    }
+    let place = env.cast_local::<JString>(place)?;
+    place.try_to_string(env)
+}
+
 /// The text of the clipboard's first item (T08-086). Android lets only the app in front read it.
 fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>> {
     let service = env.new_string("clipboard")?;
@@ -438,6 +499,12 @@ impl SystemUi for AndroidSystemUi {
         with_activity(&self.app, |env, activity| view_link(env, activity, url))
             .inspect_err(|error| tracing::warn!("the link was not opened: {error}"))
             .is_ok()
+    }
+
+    fn redirect_of(&self, url: &str) -> Option<String> {
+        with_activity(&self.app, |env, _| read_redirect(env, url))
+            .inspect_err(|error| tracing::info!("no answer from {url}: {error}"))
+            .ok()
     }
 
     fn clipboard_text(&self) -> Option<String> {

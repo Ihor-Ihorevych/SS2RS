@@ -57,6 +57,8 @@ pub(crate) struct CoopPrefs {
     pub(crate) scoreboard_ping: Option<bool>,
     /// Whether a hosted game asks the router to forward its UDP port (UPnP, T08-087). Off unless chosen: it opens a port to the internet.
     pub(crate) open_router_port: Option<bool>,
+    /// Whether the game asks at its start for a newer version (T12-029). On unless switched off.
+    pub(crate) look_for_updates: Option<bool>,
 }
 
 /// The port of a hosted game when none was chosen.
@@ -97,6 +99,11 @@ impl CoopPrefs {
     pub(crate) fn router_port_on(&self) -> bool {
         self.open_router_port.unwrap_or(false)
     }
+
+    /// Whether the game asks at its start for a newer version (on unless switched off).
+    pub(crate) fn looks_for_updates(&self) -> bool {
+        self.look_for_updates.unwrap_or(true)
+    }
 }
 
 impl CoopPrefs {
@@ -120,6 +127,7 @@ impl CoopPrefs {
                 "net_graph" => prefs.net_graph = parse_flag(&value),
                 "scoreboard_ping" => prefs.scoreboard_ping = parse_flag(&value),
                 "open_router_port" => prefs.open_router_port = parse_flag(&value),
+                "look_for_updates" => prefs.look_for_updates = parse_flag(&value),
                 _ => {}
             }
         }
@@ -153,6 +161,9 @@ impl CoopPrefs {
         }
         if let Some(on) = self.open_router_port {
             out.push_str(&format!("open_router_port = {on}\n"));
+        }
+        if let Some(on) = self.look_for_updates {
+            out.push_str(&format!("look_for_updates = {on}\n"));
         }
         out
     }
@@ -189,6 +200,7 @@ mod tests {
             net_graph: Some(true),
             scoreboard_ping: Some(false),
             open_router_port: Some(true),
+            look_for_updates: Some(false),
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);
         assert_eq!(CoopPrefs::parse("junk\nname = \n"), CoopPrefs::default());
