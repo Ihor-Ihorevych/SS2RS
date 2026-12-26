@@ -569,6 +569,21 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "YES keeps them, NO goes back to the old ones.",
         "SS2RSPanel.KeepHelpTouch",
     ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+        "SS2RSPanel.VideoTouch",
+    ),
+    (
+        "Panel",
+        "Tap its bar or drag along it to set it. It takes effect at once.",
+        "SS2RSPanel.SliderTouch",
+    ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. It takes effect at once.",
+        "SS2RSPanel.ChoiceTouch",
+    ),
     ("Panel", "Apply", "SS2RSPanel.Apply"),
     ("Panel", "Defaults", "SS2RSPanel.Defaults"),
     ("Panel", "Back", "SS2RSPanel.Back"),
