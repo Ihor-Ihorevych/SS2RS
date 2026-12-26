@@ -1439,17 +1439,9 @@ pub(crate) fn upload_world(
                 .enumerate()
                 .map(move |(p, part)| (level, p, part))
         }) {
-            // The part's index in the material lists of the placements (T04-077) is the finest level's; a coarser
-            // part takes the entry of the finest part with the same material, else its own material.
-            let list_part = if level == 0 {
-                p
-            } else {
-                model
-                    .parts
-                    .iter()
-                    .position(|q| q.material == part.material)
-                    .unwrap_or(usize::MAX)
-            };
+            // The part's index in the material lists of the placements (T04-077): the finest level's parts first, then
+            // each coarser level's (T04-158), so a placement's own values reach every level of detail alike.
+            let list_part = model.list_index(level, p);
             // What this part is drawn with: one group per material list of the placements without a lightmap, one per
             // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
             let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
@@ -2780,6 +2772,22 @@ pub(crate) fn take_level_screenshot(
     renderer.set_gamma_ramp(crate::display_ramp::with_env_override(
         crate::display_ramp::from_install(game.vfs()),
     ));
+    // T04-158: `SS2_SHOT_FLICKER=<folder>` walks the camera through the level instead of taking the picture.
+    if let Some(folder) = std::env::var_os("SS2_SHOT_FLICKER") {
+        while renderer.prepare_pipelines() {}
+        let mut rig = crate::flicker::Rig {
+            renderer: &mut renderer,
+            scene: &scene,
+            gameplay: &mut gameplay,
+            particles: particles.as_mut(),
+            vfs: game.vfs(),
+            item_groups: &item_groups,
+            casters: &shadow_casters,
+            poses: &shadow_poses,
+            size,
+        };
+        return crate::flicker::run(&mut rig, &camera, Path::new(&folder), &info.id);
+    }
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
     let weapon = view
         .hud

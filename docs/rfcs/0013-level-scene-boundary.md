@@ -1391,6 +1391,24 @@ New:
 - No change of the contract. A picture is still sent to the graphics card once, however often `create_texture` is asked
   for it; what it is known by is worked out faster.
 
+### Amendment 67: a placement's material list reaches every level of detail (T04-158)
+
+A house or a tower that a placement tints (amendment 24) changed colour, in one frame, where its model changes to its
+next level of detail: the list covered the finest level's parts alone, and a coarser part that names a material no
+finest part has (the files give the levels materials of their own, often equal but for a byte of a colour) was drawn
+with the model's own. In `1_4_approachingcity` the pylon of `reflector_01` went from light grey to dark at 30 m; 98 of
+the 134 placements with a list and levels of detail in `3_1_chifang_suburbs` were open to it.
+
+- `LevelScene::material_sets`: the list of a static model's placement has one entry for every part of every level of
+  detail of the model, the finest level's parts first and then each coarser level's, each in the order of the parts
+  (`ModelData::materials_in_all_levels`, `ModelData::parts_in_all_levels`, `ModelData::list_index(level, part)`).
+  `LevelScene::validate` asks for that length. A list of an animated model's placement is as before: the finest level's
+  parts (the app draws no coarser level of a placed animated model).
+- `LevelScene::part_material` is unchanged, and so is every consumer that draws the finest level (`list_index(0, p)` is
+  `p`). A consumer that draws a coarser level looks its part up by `list_index`, not by the material it has in common
+  with a finest part.
+- No renderer change.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
