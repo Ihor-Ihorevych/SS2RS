@@ -6198,6 +6198,7 @@ impl AppHandler for App {
                 let timed = renderer.set_gpu_timing(true);
                 match crate::gpu_scale::controller_input(
                     timed.then(|| renderer.gpu_pass_times()),
+                    renderer.gpu_frame_ms(),
                     dt * 1000.0,
                     playing,
                     crate::gpu_scale::config().target_ms,

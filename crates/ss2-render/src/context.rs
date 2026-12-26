@@ -217,6 +217,10 @@ pub struct Renderer {
     /// A test draws the bloom the way it was drawn before T04-156 (an intermediate texture, copied at the end) to see that
     /// the picture is the same.
     bloom_copies: bool,
+    /// Whether the outline pass drawn last was timed and so begins the next picture's commands (T04-159).
+    outline_stamped: bool,
+    /// The same for the picture being encoded.
+    picture_outlined: bool,
     /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
     gamma: GammaGpu,
     gamma_ramp: GammaRamp,
@@ -494,6 +498,8 @@ impl Renderer {
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
             bloom_copies: false,
+            outline_stamped: false,
+            picture_outlined: false,
             gamma,
             gamma_ramp: GammaRamp::default(),
             color_correction: None,
@@ -1017,6 +1023,13 @@ impl Renderer {
         true
     }
 
+    /// The GPU time of a recent frame from its first command to its last, gaps between the passes and what has no
+    /// timer of its own included (T04-159), once [`Renderer::set_gpu_timing`] is on and a frame has come back from the
+    /// GPU; `None` before that and on a device without timestamp queries.
+    pub fn gpu_frame_ms(&self) -> Option<f64> {
+        self.timer.as_ref().and_then(GpuTimer::latest_frame_ms)
+    }
+
     /// The GPU time of each pass of a recent frame (passes with one name added up, in the order they ran), once
     /// [`Renderer::set_gpu_timing`] is on and a frame has come back from the GPU; `None` before that and on a device
     /// without timestamp queries.
@@ -1200,7 +1213,11 @@ impl Renderer {
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
             Some(timer) => {
                 timer.collect(&self.device);
-                timer.begin_frame()
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
             }
             None => None,
         };
@@ -1425,7 +1442,13 @@ impl Renderer {
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
-            Some(timer) => timer.begin_frame(),
+            Some(timer) => {
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
+            }
             None => None,
         };
         let ramp = self.active_ramp();
@@ -1688,10 +1711,18 @@ impl Renderer {
 
     /// The commands of a picture of the world: they start with the outlines that wait to be drawn, if any do.
     fn picture_encoder(&mut self, label: &str) -> wgpu::CommandEncoder {
-        self.world.take_outlines().unwrap_or_else(|| {
-            self.device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
-        })
+        let outlined = std::mem::take(&mut self.outline_stamped);
+        match self.world.take_outlines() {
+            Some(encoder) => {
+                self.picture_outlined = outlined;
+                encoder
+            }
+            None => {
+                self.picture_outlined = false;
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+            }
+        }
     }
 
     /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
@@ -2642,8 +2673,17 @@ impl Renderer {
         side: u32,
         outlines: &[crate::Outline],
     ) -> Result<Option<crate::OutlineAtlas>, RenderError> {
-        self.world
-            .draw_outlines(&self.device, &self.queue, side, outlines)
+        let stamp = self
+            .timer
+            .as_ref()
+            .filter(|_| self.timing)
+            .map(GpuTimer::outline_stamp);
+        let atlas =
+            self.world
+                .draw_outlines(&self.device, &self.queue, side, outlines, stamp.as_ref())?;
+        // The frame this belongs to starts with the pass, which wrote the start of the frame's time.
+        self.outline_stamped = atlas.is_some() && stamp.is_some();
+        Ok(atlas)
     }
 
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
