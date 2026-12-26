@@ -699,10 +699,15 @@ fn heavy_scene(
     let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
     let side = flat.cross(Vec3::Y);
     let feet = stage.session.feet();
-    let kleers: Vec<_> = (0..6)
+    // `SS2_FIGHT_ENEMIES`: how many stand in view (6 as the fight was made, rows of 6 behind each other).
+    let count = std::env::var("SS2_FIGHT_ENEMIES")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(6);
+    let kleers: Vec<_> = (0..count)
         .map(|i| {
-            let at =
-                feet + flat * (7.0 + (i / 3) as f32 * 2.0) + side * ((i % 3) as f32 - 1.0) * 2.0;
+            let (row, column) = (i / 6, (i % 6) as f32 - 2.5);
+            let at = feet + flat * (7.0 + row as f32 * 2.5) + side * column * 2.0;
             stage.puppet(900_100 + i, KLEER, at, 1_000_000)
         })
         .collect();
@@ -731,6 +736,41 @@ fn heavy_scene(
     let flames = stage.particles.combat().live_flames();
     let cam = stage.session.rendered_camera(16.0 / 9.0);
     (cam, peak, worst, frames, effects, flames)
+}
+
+/// The shadows of the puppets as the game draws them (`SS2_FIGHT_SHADOWS`): the outline pass is drawn into the renderer, as it
+/// is before every picture, and the quads that lay the shadows on the level come back.
+fn shadows(
+    stage: &mut Stage,
+    blob_shadows: &mut crate::blob_shadow::BlobShadows,
+    quality: Option<ss2_render_api::quality::ShadowQuality>,
+    cam: &Camera,
+) -> Option<Vec<crate::projectile_render::GlowRun>> {
+    let quality = quality?;
+    let casters = stage
+        .draws
+        .shadow_casters(&stage.cache, stage.session.gameplay());
+    let world = stage.session.collision_world();
+    let ground = crate::blob_shadow::ground_in(world);
+    let (draws, cache, time) = (&stage.draws, &stage.cache, stage.time);
+    let pose = |who| match who {
+        crate::blob_shadow::Character::Puppet(id) => draws.pose_of(cache, id, time),
+        crate::blob_shadow::Character::Player(_) => None,
+    };
+    let outlines =
+        crate::outline_shadow::style(quality).map(|style| crate::blob_shadow::Outlines {
+            style,
+            world,
+            pose: &pose,
+        });
+    Some(blob_shadows.runs(
+        &mut stage.renderer,
+        &casters,
+        (&ground, stage.session.gameplay().scenery_revision()),
+        cam,
+        16.0 / 9.0,
+        outlines.as_ref(),
+    ))
 }
 
 /// A tool, not a test (T04-156): the GPU time of each pass at a busy moment of the fight of [`heavy`], at the size of a
@@ -783,12 +823,25 @@ fn gpu_time_of_a_busy_fight() {
     };
     assert!(stage.renderer.set_gpu_timing(true), "no timestamp queries");
     let mut best: Option<usize> = None;
+    let mut blob_shadows = crate::blob_shadow::BlobShadows::default();
+    let shadow_quality = std::env::var("SS2_FIGHT_SHADOWS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|v| match v.as_str() {
+            "low" => ss2_render_api::quality::ShadowQuality::Low,
+            "medium" => ss2_render_api::quality::ShadowQuality::Medium,
+            _ => ss2_render_api::quality::ShadowQuality::High,
+        });
     heavy_scene(&mut stage, |stage, frame| {
         if frame < 40 || frame % 20 != 0 {
             return;
         }
         stage.puppets();
         let cam = stage.session.rendered_camera(16.0 / 9.0);
+        let runs = shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+        if let Some(runs) = runs {
+            stage.particles.set_shadows(runs);
+        }
         stage.particles.draw(
             &mut stage.renderer,
             Some(stage.game.vfs()),
@@ -801,7 +854,9 @@ fn gpu_time_of_a_busy_fight() {
             .unwrap();
         while stage.renderer.prepare_pipelines() {}
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
         for _ in 0..12 {
+            shadows(stage, &mut blob_shadows, shadow_quality, &cam);
             stage
                 .renderer
                 .render_world_to_image(&cam, None, SKY)
@@ -813,7 +868,10 @@ fn gpu_time_of_a_busy_fight() {
                     None => passes.push((pass.name.clone(), vec![ms])),
                 }
             }
+            frames.extend(stage.renderer.gpu_frame_ms());
         }
+        frames.sort_by(f64::total_cmp);
+        let whole = frames.get(frames.len() / 10).copied().unwrap_or(0.0);
         let mut total = 0.0;
         let mut line = String::new();
         for (name, times) in &mut passes {
@@ -823,7 +881,9 @@ fn gpu_time_of_a_busy_fight() {
             line += &format!(" {name} {ms:.2}");
         }
         let live = stage.particles.live_particles();
-        eprintln!("FIGHT frame {frame}: {live} particles, total {total:.2} ms |{line}");
+        eprintln!(
+            "FIGHT frame {frame}: {live} particles, total {total:.2} ms, first to last command {whole:.2} ms |{line}"
+        );
         if std::env::var_os("SS2_FIGHT_CPU").is_some() {
             // What the processor spends on a frame: no read-back, no wait for the picture (it is made best on a card that
             // is not the slow part, `SS2_GPU_POWER=high`).
@@ -831,16 +891,40 @@ fn gpu_time_of_a_busy_fight() {
             stage.renderer.set_gpu_timing(false);
             let none = ss2_ui::DrawList::default();
             for _ in 0..10 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
                 stage.renderer.render_world(&cam, &none, SKY).unwrap();
             }
             stage.renderer.finish_gpu_work();
             let started = std::time::Instant::now();
             for _ in 0..60 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
                 stage.renderer.render_world(&cam, &none, SKY).unwrap();
             }
             let cpu = started.elapsed().as_secs_f64() * 1e3 / 60.0;
             stage.renderer.finish_gpu_work();
             eprintln!("FIGHT frame {frame}: the processor takes {cpu:.2} ms a frame");
+            // The same frames one after another on a chip that is the slow part: the time between two of them is the
+            // GPU's, and what the frame's own timestamps say it is shows what the wait on the processor's side adds.
+            stage.renderer.set_gpu_timing(true);
+            for _ in 0..10 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            stage.renderer.finish_gpu_work();
+            let started = std::time::Instant::now();
+            let mut gpu = Vec::new();
+            for _ in 0..60 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+                gpu.extend(stage.renderer.gpu_frame_ms());
+            }
+            stage.renderer.finish_gpu_work();
+            let period = started.elapsed().as_secs_f64() * 1e3 / 60.0;
+            gpu.sort_by(f64::total_cmp);
+            eprintln!(
+                "FIGHT frame {frame}: a frame every {period:.2} ms with timing on, the GPU's own median {:.2} ms",
+                gpu.get(gpu.len() / 2).copied().unwrap_or(0.0)
+            );
             stage.renderer.set_offscreen_frames(false);
             stage.renderer.set_gpu_timing(true);
         }
