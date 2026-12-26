@@ -793,8 +793,8 @@ mod tests {
         // The same steps, but the state of the frame puts the bone where the last frame had it already (one the clip
         // would not have moved: a clip that started over, a fade that was lost): that one is ours.
         let mut ours = run(path, 40);
-        for f in 1..ours.len() {
-            ours[f].own = vec![(0.0, 0.0)];
+        for sample in ours.iter_mut().skip(1) {
+            sample.own = vec![(0.0, 0.0)];
         }
         let finds = scan(&ours);
         assert!(finds.iter().any(|f| f.what == What::Jerk), "{finds:?}");
