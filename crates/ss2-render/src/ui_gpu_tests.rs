@@ -1179,6 +1179,69 @@ fn after_the_device_is_destroyed_images_scissor_and_targets_draw_the_same_pictur
 }
 
 #[test]
+fn a_picture_made_by_name_keeps_no_pixels_and_is_read_again_for_a_new_device() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = unit_renderer() else {
+        return;
+    };
+    let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = reads.clone();
+    r.set_image_reloader(Some(std::sync::Arc::new(move |name: &str| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        (name == "green").then(|| solid(8, 8, [0, 200, 0, 255]))
+    })));
+    let green = r
+        .create_image_named(&solid(8, 8, [0, 200, 0, 255]), "green")
+        .unwrap();
+    let gone = r
+        .create_image_named(&solid(8, 8, [200, 0, 0, 255]), "gone")
+        .unwrap();
+    let kept = r.create_image(&solid(8, 8, [0, 0, 200, 255])).unwrap();
+    assert_eq!(
+        r.image_pixel_bytes(),
+        8 * 8 * 4,
+        "only the picture made the plain way keeps its pixels"
+    );
+    let mut f = UiFrame::new();
+    f.image(green, rect(0.0, 0.0, 8.0, 8.0));
+    f.image(gone, rect(16.0, 0.0, 8.0, 8.0));
+    f.image(kept, rect(32.0, 0.0, 8.0, 8.0));
+    let before = render(&mut r, &f);
+    assert_eq!(px(&before, 4, 4), [0, 200, 0, 255]);
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing is read while the device lives"
+    );
+    r.destroy_device_for_tests();
+    let after = render(&mut r, &f);
+    assert_eq!(
+        px(&after, 4, 4),
+        [0, 200, 0, 255],
+        "the green picture was read again"
+    );
+    assert_eq!(
+        reads.load(std::sync::atomic::Ordering::SeqCst),
+        2,
+        "each named picture once"
+    );
+    assert_eq!(px(&before, 20, 4), [200, 0, 0, 255]);
+    assert_eq!(
+        px(&after, 20, 4),
+        [0, 0, 0, 255],
+        "the picture that cannot be read again is left out"
+    );
+    assert_eq!(px(&after, 36, 4), [0, 0, 200, 255]);
+    assert!(r.update_image(green, &solid(8, 8, [1, 1, 1, 255])).is_err());
+    // Without a reloader a named picture is an ordinary one.
+    r.set_image_reloader(None);
+    let plain = r
+        .create_image_named(&solid(2, 2, [5, 5, 5, 255]), "x")
+        .unwrap();
+    assert!(r.update_image(plain, &solid(2, 2, [6, 6, 6, 255])).is_ok());
+}
+
+#[test]
 fn a_target_is_drawn_again_after_what_it_was_drawn_from_whatever_the_creation_order() {
     let _gpu = gpu_test_guard();
     let Some(mut r) = unit_renderer() else {

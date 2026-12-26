@@ -18,7 +18,7 @@ use ss2_ui::menu_skin::LayoutFont;
 use ss2_ui::{CANVAS_H, CANVAS_W, Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
-use crate::hud_assets::read_texture;
+use crate::hud_assets::{read_texture, texture_name};
 use crate::loading_model::{ModelInfo, ModelShow};
 use crate::menu_view::MenuView;
 use crate::play::Levels;
@@ -182,7 +182,7 @@ pub(crate) fn upload(
 ) -> Option<ImageHandle> {
     for path in paths {
         match read_texture(vfs, path) {
-            Ok(image) => match renderer.create_image(&image) {
+            Ok(image) => match renderer.create_image_named(&image, &texture_name(path)) {
                 Ok(handle) => return Some(handle),
                 Err(e) => tracing::warn!(error = %e, "loading picture not uploaded"),
             },
