@@ -237,6 +237,12 @@ fn two_on_a_lift() {
                 break;
             }
             run.kill_old();
+            // As the app does after each of a guest's frames: the others are drawn between two snapshots, on their lifts.
+            for guest in &mut run.guests {
+                if let Some(t) = guest.rt.link().render_time_us() {
+                    guest.s.set_render_time_us(t);
+                }
+            }
             let t = run.time() - began;
             if who == Who::Dies && !dead && t > (len * 0.5).min(seconds * 0.5) {
                 dead = true;
