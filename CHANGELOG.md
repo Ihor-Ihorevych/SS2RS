@@ -103,6 +103,7 @@ mod author.
 
 ### Fixed
 
+- Characters no longer stop for a moment at the end of every step: every walk, run and idle held its last pose for a thirtieth of a second and then jumped to the first (up to 66 degrees on a leg, for every enemy and friend); the loop now goes on from its end to its start. At 144 frames a second, bodies that stood and turned no longer flicker between two poses, and in co-op the host's enemies move with every frame instead of every second or third (T09-881).
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Walking through a level, fires no longer blink between bright and dim, and a house, tower or wall that a level tints no longer changes colour in one step where it changes to its simpler model (T04-158).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).

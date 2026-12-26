@@ -2907,6 +2907,10 @@ mod weapon_frames;
 mod fight_frames;
 
 #[cfg(test)]
+#[path = "pose_scan_tests.rs"]
+pub(crate) mod pose_scan;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ss2_render::RenderError;
