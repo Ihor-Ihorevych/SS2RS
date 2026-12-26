@@ -78,6 +78,8 @@ points and re-ran them to see them fail.
   be moved 8 pixels, clicked or scrolled to take over, so one that is nudged neither comes back nor moves the focus.
 - **Pulled out in play:** when the pad in the player's hands goes (a cable, a battery), everything it held is let go and the pause menu opens; a
   pad put in later, the same or another, goes on. A pad that goes while the keyboard is used, or a second one on the table, changes nothing.
+- **The screen stays on** (Windows, T03-113): the system does not count a pad as somebody being there, so each input of a pad starts its count again
+  (`ss2_platform::awake`). A pad left on the table lets the screen go dark as usual.
 - **Two pads** both play the one player: the last word on a stick or a trigger counts.
 - **The sticks** move and look in proportion to how far they are pushed; a full push of the right stick turns as fast as a held look key, 10 radians
   a second times the options' sensitivity, and "Invert look" holds for it too. Forward has to be pushed past 0.7 to sprint. A stick held through a
@@ -91,5 +93,6 @@ points and re-ran them to see them fail.
 
 ## Not covered
 
-- **Stick curves and aim assist** (T03-025), **gyro**, **rumble in play** and **per-pad bindings**.
+- **Stick curves and aim assist** (T03-025), **gyro**, **rumble in play** (the original has five patterns and plays none of them: no level places a
+  `CStaticVibrationEntity`, the only thing that would) and **per-pad bindings**.
 - Several pads as several players (the events carry a `GamepadId`; the game has one local player).

@@ -2,6 +2,7 @@
 
 #[cfg(target_os = "android")]
 pub mod android;
+pub mod awake;
 pub mod clipboard;
 pub mod display;
 pub mod gamepad;
