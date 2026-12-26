@@ -493,7 +493,7 @@ pub(crate) fn rebuild(
                     .get(*open_clip as usize)
                     .map_or(0.0, |a| a.duration);
                 let player = AnimationPlayer::once(*open_clip, 0.0);
-                let open = opened(world, snap.id).unwrap_or(0.0);
+                let open = opened(world, snap.id, 0.0).unwrap_or(0.0);
                 let palette: Arc<[Mat4]> = skinned
                     .palette_of(&player, pose_elapsed(open, duration))
                     .into();
@@ -570,9 +570,10 @@ pub(crate) fn rebuild(
     )
 }
 
-/// How far open the door, portal or diamond hand `id` is, 0 to 1.
-fn opened(world: &GameplayWorld, id: EntityId) -> Option<f32> {
-    let door = world.door(id).map(|d| d.openness());
+/// How far open the door, portal or diamond hand `id` is, 0 to 1; a door `ahead` seconds on in its move (T09-882: a co-op host's
+/// frame is part way into the next tick).
+fn opened(world: &GameplayWorld, id: EntityId, ahead: f32) -> Option<f32> {
+    let door = world.door(id).map(|d| d.openness_after(ahead));
     door.or_else(|| world.portal_open(id))
         .or_else(|| world.diamond_opened(id))
 }
@@ -590,8 +591,9 @@ pub(crate) fn pose(
     draws: &DoorDraws,
     cache: &DoorModelCache,
     world: &GameplayWorld,
+    ahead: f32,
 ) -> Result<(), String> {
-    pose_with(renderer, draws, cache, |id, _| opened(world, id))
+    pose_with(renderer, draws, cache, |id, _| opened(world, id, ahead))
 }
 
 /// [`pose`] with the openness of each door given by `openness(door, its clip's seconds)`; a door it
@@ -850,7 +852,7 @@ mod tests {
                 draws
                     .send(&mut renderer)
                     .expect("the skinned pool accepts these draws");
-                assert!(pose(&mut renderer, &door_draws, &cache, &world).is_ok());
+                assert!(pose(&mut renderer, &door_draws, &cache, &world, 0.0).is_ok());
             }
         }
         eprintln!(

@@ -1710,6 +1710,32 @@ pub(crate) fn drawn_pose(
     ))
 }
 
+/// What the clip of the body `id` alone (its own clips and the fade from the last ones, none of the bends and tilts laid over
+/// them) puts the bones at, `time` seconds in, in the order of [`drawn_pose`]'s matrices: for the pose scan to tell a stroke of
+/// the animation from a jump of ours (T09-882).
+#[cfg(test)]
+pub(crate) fn drawn_clip_pose(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    time: f32,
+    fade_seconds: f32,
+) -> Option<Vec<Mat4>> {
+    use crate::script_anim::Base as _;
+    let slot = draws.slots.get(&id)?;
+    let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+    let faded = crate::script_anim::Faded {
+        fades: &slot.fades,
+        now: slot.layers(),
+        seconds: fade_seconds,
+    };
+    model
+        .skinned
+        .skeleton
+        .model_transforms(&faded.base_pose(&model.skinned, time))
+        .ok()
+}
+
 /// The names of the bones of the body `id` is drawn with, in the order of [`drawn_pose`]'s matrices.
 #[cfg(test)]
 pub(crate) fn drawn_bone_names(
@@ -1727,6 +1753,41 @@ pub(crate) fn drawn_bone_names(
     (0..skeleton.bones().len())
         .map(|i| skeleton.bone_name(i).unwrap_or("?").to_string())
         .collect()
+}
+
+/// The keys of one bone in one clip of the body `id` is drawn with, as text lines, for the pose scan (T09-882): the time and
+/// the value of every translation and rotation key.
+#[cfg(test)]
+pub(crate) fn drawn_keys(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    clip: &str,
+    bone: &str,
+) -> Vec<String> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skinned = &model.skinned;
+    let Some(a) = skinned.animations.iter().find(|a| a.name == clip) else {
+        return vec![format!("no clip {clip}")];
+    };
+    let mut out = vec![format!("clip {clip} length {:.4}", a.duration)];
+    for track in &a.tracks {
+        if skinned.skeleton.bone_name(track.bone as usize) != Some(bone) {
+            continue;
+        }
+        for k in &track.translations {
+            out.push(format!("T {:.5} {:?}", k.time, k.value));
+        }
+        for k in &track.rotations {
+            out.push(format!("R {:.5} {:?}", k.time, k.value));
+        }
+    }
+    out
 }
 
 /// What the clips of the body `id` is drawn with do at their seams, for the pose scan (T09-881): for each clip its name, its
