@@ -679,6 +679,8 @@ pub(crate) struct WorldGpu {
     draw_static: bool,
     /// What the skinned draws and the materials write every frame.
     pool: RefCell<Pool>,
+    /// The opaque skinned draws of this frame in drawing order (cut-out last, nearest first): kept to spare an allocation.
+    skinned_order: RefCell<Vec<(bool, f32, u32)>>,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
@@ -1170,6 +1172,7 @@ impl WorldGpu {
             lights: None,
             lights_generation: 0,
             pool: RefCell::default(),
+            skinned_order: RefCell::default(),
             #[cfg(test)]
             skinned_built: 0,
             #[cfg(test)]
@@ -3019,7 +3022,9 @@ impl WorldGpu {
             .unwrap_or(&self.skinned_pipeline)
     }
 
-    /// [`WorldGpu::encode_opaque_static`] for the skinned draws.
+    /// [`WorldGpu::encode_opaque_static`] for the skinned draws. What is drawn over what is behind it keeps its order; the rest
+    /// goes nearest first, the cut-out ones after the solid ones, so that the depth the near ones wrote spares the far
+    /// ones their pixels (T04-156).
     fn encode_opaque_skinned(
         &self,
         pass: &mut Drawing<'_>,
@@ -3035,12 +3040,28 @@ impl WorldGpu {
                     && d.refraction.is_none()
                     && passes::over_what_is_behind(&d.passes) == over
             };
-            for d in self.skinned.iter().filter(opaque) {
-                if !skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
-                    || d.opacity <= 0.0
+            let mut order = self.skinned_order.borrow_mut();
+            order.clear();
+            for (i, d) in (0u32..).zip(&self.skinned) {
+                if opaque(&d)
+                    && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                    && d.opacity > 0.0
                 {
-                    continue;
+                    let cut_out = !over && d.plain.is_some_and(|p| p.is_cut_out());
+                    let far = if over {
+                        0.0
+                    } else {
+                        (d.transform.w_axis.truncate() - view_limit.0).length_squared()
+                    };
+                    order.push((cut_out, far, i));
                 }
+            }
+            if !over {
+                // Stable: draws as far as each other keep the order they were given in.
+                order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            }
+            for &(_, _, i) in order.iter() {
+                let d = &self.skinned[i as usize];
                 let mesh = &self.skinned_meshes[d.mesh as usize];
                 pass.set_bind_group(1, &d.material, &[]);
                 pass.set_bind_group(2, &d.palette_group, &[]);

@@ -7,7 +7,11 @@
 //! end to its crumb shader). As the original does, both lengths are multiplied by the view's
 //! `1 / tan(horizontal fov / 2)`: a narrower view, such as a zoom, draws farther. The light is the
 //! field's own directional light with its ambient term, not the world pass's headlight.
+//!
+//! The tiles are drawn nearest first (T04-156): a crumb is cut out by its alpha, so its pixels cannot be spared by the
+//! depth the near ones wrote unless those come first, and the grass is most of what a weak chip does in a meadow.
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
@@ -124,6 +128,8 @@ pub(super) struct CrumbsGpu {
     unlit_pipeline: wgpu::RenderPipeline,
     field_layout: wgpu::BindGroupLayout,
     fields: Vec<GpuField>,
+    /// The tiles drawn this frame (field, tile, squared distance of the box's nearest point), kept to spare an allocation.
+    visible: RefCell<Vec<(u32, u32, f32)>>,
 }
 
 /// Bytes of one instance: a matrix and an RGBA colour.
@@ -229,6 +235,7 @@ impl CrumbsGpu {
             unlit_pipeline,
             field_layout,
             fields: Vec::new(),
+            visible: RefCell::default(),
         }
     }
 
@@ -250,30 +257,49 @@ impl CrumbsGpu {
         if self.fields.is_empty() {
             return;
         }
-        let mut set = None;
-        for field in self.fields.iter().filter(|f| drawn(f.vis_box)) {
-            pass.set_bind_group(2, &field.uniform, &[]);
-            pass.set_vertex_buffer(1, field.instances.slice(..));
-            for tile in &field.tiles {
-                if !tile_visible(tile.bounds, eye, field.max_distance * scale, frustum) {
-                    continue;
+        let mut visible = self.visible.borrow_mut();
+        visible.clear();
+        for (f, field) in (0u32..).zip(&self.fields) {
+            if !drawn(field.vis_box) {
+                continue;
+            }
+            for (t, tile) in (0u32..).zip(&field.tiles) {
+                if tile_visible(tile.bounds, eye, field.max_distance * scale, frustum) {
+                    visible.push((
+                        f,
+                        t,
+                        eye.distance_squared(eye.clamp(tile.bounds.min, tile.bounds.max)),
+                    ));
                 }
-                for run in &tile.runs {
-                    for part in &field.models[run.model as usize] {
-                        if set != Some(part.lit) {
-                            set = Some(part.lit);
-                            pass.set_pipeline(if part.lit {
-                                &self.pipeline
-                            } else {
-                                &self.unlit_pipeline
-                            });
-                        }
-                        let mesh = &meshes[part.mesh as usize];
-                        pass.set_bind_group(1, &part.material, &[]);
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_index_buffer(mesh.indices.slice(..));
-                        pass.draw_indexed(0..mesh.index_count, run.instances.clone());
+            }
+        }
+        // Stable: tiles as far from the eye as each other keep their order, and so does the picture where they overlap.
+        visible.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let mut set = None;
+        let mut bound = u32::MAX;
+        for &(f, t, _) in visible.iter() {
+            let field = &self.fields[f as usize];
+            if bound != f {
+                bound = f;
+                pass.set_bind_group(2, &field.uniform, &[]);
+                pass.set_vertex_buffer(1, field.instances.slice(..));
+            }
+            let tile = &field.tiles[t as usize];
+            for run in &tile.runs {
+                for part in &field.models[run.model as usize] {
+                    if set != Some(part.lit) {
+                        set = Some(part.lit);
+                        pass.set_pipeline(if part.lit {
+                            &self.pipeline
+                        } else {
+                            &self.unlit_pipeline
+                        });
                     }
+                    let mesh = &meshes[part.mesh as usize];
+                    pass.set_bind_group(1, &part.material, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..));
+                    pass.draw_indexed(0..mesh.index_count, run.instances.clone());
                 }
             }
         }
