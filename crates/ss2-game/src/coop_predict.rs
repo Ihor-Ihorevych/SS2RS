@@ -1112,7 +1112,7 @@ impl RemoteWorld {
     /// T08-123: move the puppets of this frame (`bodies`, at render time `at`) by their ease ([`Ease`]).
     fn ease_puppets(&mut self, bodies: &mut [(u64, BodyPose)], at: u64) {
         let dt = match self.ease_time_us.replace(at) {
-            Some(before) if at > before => ((at - before) as f32 / 1.0e6).min(0.1),
+            Some(before) if at > before => (at - before) as f32 / 1.0e6,
             Some(_) => {
                 // The same frame again (or the clock went back): the eases stand as they are.
                 for (id, pose) in bodies.iter_mut() {
@@ -1124,27 +1124,31 @@ impl RemoteWorld {
             }
             None => 0.0,
         };
-        self.ease
-            .retain(|k, _| bodies.iter().any(|(id, _)| id == k));
+        // The eases of this frame's puppets, taken over from the last frame's: one that is gone is dropped (n log n).
+        let mut now = BTreeMap::new();
         for (id, pose) in bodies.iter_mut() {
-            let ease = self
+            let mut ease = self
                 .ease
-                .entry(*id)
-                .or_insert_with(|| Ease::new(pose.position));
+                .remove(id)
+                .unwrap_or_else(|| Ease::new(pose.position));
             let offset = ease.next(pose.position, dt);
             pose.shift(offset);
+            now.insert(*id, ease);
         }
+        self.ease = now;
     }
 }
 
-/// One remote puppet's visual ease (T08-123): where it was truly a frame ago and how it moved, and how far its drawn
+/// One remote puppet's visual ease (T08-123): where it was truly a frame ago and how fast it moved, and how far its drawn
 /// place still is from the true one.
 #[derive(Clone, Copy, Debug)]
 pub struct Ease {
     true_at: Vec3,
-    /// The last step it truly made, and the step of its run (the last one that was not a surprise).
-    true_step: Vec3,
-    run_step: Vec3,
+    /// The velocity of the last frame, and of the run (the last frame that was not a surprise), metres per second.
+    true_velocity: Vec3,
+    run_velocity: Vec3,
+    /// Whether a frame has gone by since the puppet was first seen (before that there is no velocity to compare with).
+    seen: bool,
     offset: Vec3,
 }
 
@@ -1154,32 +1158,47 @@ impl Ease {
     pub fn new(at: Vec3) -> Self {
         Self {
             true_at: at,
-            true_step: Vec3::ZERO,
-            run_step: Vec3::ZERO,
+            true_velocity: Vec3::ZERO,
+            run_velocity: Vec3::ZERO,
+            seen: false,
             offset: Vec3::ZERO,
         }
     }
 
     /// The puppet is truly at `at` now, `dt` seconds after the last call: how far its drawn place is from it (add this
-    /// to the true place). A step that is not what its last step predicts is spread over the next frames; one of
-    /// [`TELEPORT_DISTANCE`] or more is a teleport and is not eased.
+    /// to the true place). A step that its run does not predict (what it did in `dt` seconds at the speed of the frames
+    /// before: a frame that took longer, because the machine hitched, makes a longer step and is no surprise) is spread
+    /// over the next frames; one of [`TELEPORT_DISTANCE`] or more is a teleport and is not eased. With no time passed
+    /// nothing changes.
     pub fn next(&mut self, at: Vec3, dt: f32) -> Vec3 {
+        if dt.is_nan() || dt <= 0.0 {
+            return self.offset;
+        }
         let step = at - self.true_at;
+        let velocity = step / dt;
         self.offset *= (-dt / EASE_TAU).exp();
-        // A step is a surprise when it is not like the one before it nor like the run's (one that jumps and is then back
-        // to its run is a jump; one that is fast, or that starts to be, is not): the difference to the run is slid away.
+        // A step is a surprise when it is not like what the last frame's speed nor the run's speed makes in `dt` (one that
+        // jumps and is then back to its run is a jump; one that is fast, or that starts to be, is not): the difference to
+        // the run is slid away.
         if step.length() > TELEPORT_DISTANCE || !step.is_finite() {
             self.offset = Vec3::ZERO;
-            self.run_step = Vec3::ZERO;
-        } else if (step - self.true_step).length() > EASE_STEP
-            && (step - self.run_step).length() > EASE_STEP
-        {
-            self.offset -= step - self.run_step;
+            self.run_velocity = Vec3::ZERO;
+            self.true_velocity = Vec3::ZERO;
         } else {
-            self.run_step = step;
+            let surprise = step - self.run_velocity * dt;
+            if self.seen
+                && surprise.length() > EASE_STEP
+                && (step - self.true_velocity * dt).length() > EASE_STEP
+            {
+                self.offset -= surprise;
+                self.true_velocity = velocity;
+            } else {
+                self.run_velocity = velocity;
+                self.true_velocity = velocity;
+            }
+            self.seen = true;
         }
         self.true_at = at;
-        self.true_step = step;
         self.offset
     }
 }

@@ -250,40 +250,71 @@ fn a_running_puppet_is_not_drawn_with_a_step_when_the_found_render_time_jitters(
 }
 
 /// T08-123: a runner whose guessed place turns out to be 2 m wrong (it stopped; the guess ran on) was drawn back there in
-/// one frame; now the difference slides away over a quarter of a second.
+/// one frame; now the difference slides away over a quarter of a second, at 60 and at 30 frames a second alike.
 #[test]
 fn a_wrong_guess_slides_to_the_right_place_instead_of_stepping() {
-    let dt = 1.0 / 60.0;
-    let mut ease = Ease::new(Vec3::ZERO);
-    let mut x = 0.0f32;
-    // 30 frames at 15 m/s: nothing to ease.
-    for _ in 0..30 {
-        x += 15.0 * dt;
-        assert_eq!(ease.next(Vec3::new(x, 0.0, 0.0), dt), Vec3::ZERO);
-    }
-    // The right place is 2 m back (the runner stood still and the guess ran on), and stays.
-    let right = x - 2.0;
-    let mut drawn = x;
-    let mut worst = 0.0f32;
-    for frame in 0..30 {
-        let shown = right + ease.next(Vec3::new(right, 0.0, 0.0), dt).x;
-        worst = worst.max((drawn - shown).abs());
-        drawn = shown;
-        if frame == 14 {
-            assert!(
-                (shown - right).abs() < 0.5,
-                "a quarter of a second on, {shown} against {right}"
+    for fps in [60.0f32, 30.0] {
+        let dt = 1.0 / fps;
+        let mut ease = Ease::new(Vec3::ZERO);
+        let mut x = 0.0f32;
+        // Half a second at 15 m/s: nothing to ease.
+        for _ in 0..(fps / 2.0) as u32 {
+            x += 15.0 * dt;
+            assert_eq!(
+                ease.next(Vec3::new(x, 0.0, 0.0), dt),
+                Vec3::ZERO,
+                "{fps} fps"
             );
         }
+        // The right place is 2 m back (the runner stood still and the guess ran on), and stays.
+        let right = x - 2.0;
+        let mut drawn = x;
+        let mut worst = 0.0f32;
+        let quarter = (fps / 4.0) as u32;
+        for frame in 1..=(fps as u32) {
+            let shown = right + ease.next(Vec3::new(right, 0.0, 0.0), dt).x;
+            worst = worst.max((drawn - shown).abs());
+            drawn = shown;
+            if frame == quarter {
+                assert!(
+                    (shown - right).abs() < 0.5,
+                    "{fps} fps: a quarter of a second on, {shown} against {right}"
+                );
+            }
+        }
+        assert!(
+            worst < 0.9,
+            "{fps} fps: no step over what the slide makes in a frame: {worst}"
+        );
+        assert!(
+            (drawn - right).abs() < 0.05,
+            "{fps} fps: and it is there: {drawn} against {right}"
+        );
     }
-    assert!(
-        worst < 0.6,
-        "no step over what a frame of the run and the slide make: {worst}"
-    );
-    assert!(
-        (drawn - right).abs() < 0.05,
-        "and it is there: {drawn} against {right}"
-    );
+}
+
+/// T08-123: a hitch of the guest's own machine (a frame of 100 ms between frames of 16) makes a runner at 15 m/s step 1.5 m
+/// instead of 0.25 m, which is what he did in that time: nothing was wrong, and nothing is eased, at any frame.
+#[test]
+fn a_hitch_of_the_own_machine_is_not_a_surprise() {
+    let mut ease = Ease::new(Vec3::ZERO);
+    let mut x = 0.0f32;
+    // The very first frames too: the 100 ms frame comes right after the first.
+    for (i, ms) in [16u32, 100, 16, 16, 100, 16, 33, 16, 16, 250, 16, 33, 16]
+        .into_iter()
+        .enumerate()
+    {
+        let dt = ms as f32 / 1000.0;
+        x += 15.0 * dt;
+        let offset = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+        assert!(offset.length() < 1.0e-4, "frame {i} ({ms} ms): {offset:?}");
+    }
+    // The same frame again (no time passed) changes nothing.
+    assert!(ease.next(Vec3::new(x, 0.0, 0.0), 0.0).length() < 1.0e-4);
+    // And a real jump after a hitch is still eased.
+    let right = x - 2.0;
+    let offset = ease.next(Vec3::new(right, 0.0, 0.0), 0.016);
+    assert!(offset.x > 1.5, "{offset:?}");
 }
 
 /// T08-123: the replica draws what it eases, both the place and the matrix of the model, and forgets a puppet that is gone.
@@ -341,7 +372,7 @@ fn the_replica_eases_the_places_and_the_matrices_of_its_puppets_together() {
 fn a_fast_but_even_mover_and_a_teleport_are_not_eased() {
     let dt = 1.0 / 60.0;
     let mut ease = Ease::new(Vec3::ZERO);
-    // 80 m/s is 1.3 m a frame: a surprise only if the step changes (the first step from rest is one).
+    // 80 m/s is 1.3 m a frame: a surprise only if the step changes (the first step of a puppet has nothing to be compared with).
     let mut x = 80.0 * dt;
     let _ = ease.next(Vec3::new(x, 0.0, 0.0), dt);
     for frame in 0..200 {
