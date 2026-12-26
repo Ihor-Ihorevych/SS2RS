@@ -10,6 +10,39 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-27
+
+The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of *Serious Sam 2*; no game files are included.
+
+### Added
+
+- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives and difficulty. The game saves by itself at each chapter; you can save and load at any time.
+- **Co-op for 2 to 8 players**: one hosts, the others join from the list of games on the network or by address, also in the middle of a level. Passwords, a text chat, marks for the team, eight characters to choose from, and rules for lives, enemies and items.
+- **A dedicated server** without a window, for a PC or a Linux machine that stays on (`ss2-app --dedicated`).
+- **The original's menus**, HUD, Netricsa, loading screens and story movies, drawn from your own game files. Every menu works with the mouse, the keyboard or a gamepad alone.
+- **The original's look and sound**, with quality presets for slower and faster graphics cards, wide screens, and options for colour blindness, text size and flashing.
+- **Updates from inside the game**: when a new version is out, the game asks, downloads it and restarts. On a phone the browser opens the new APK. You can switch this off under Options, Network.
+- **Telegram group**: the main menu leads to it, for questions and reports.
+- **Mods**: the MODS page switches data mods such as Sam 2 Renovation on and off.
+- **Packages** for Windows, Linux and macOS, and an experimental Android version with touch controls and gamepad support.
+
+### Known issues
+
+- Nobody has played the whole campaign to its end in this version yet. `1_6`, `3_3` and `5_6` have been tried least. If a chapter stops going on, load the last save, and please tell us the level and what you did.
+- Co-op is young. It has mostly been tested by bots and by two players. Everybody needs the same version.
+- Co-op over the internet needs a forwarded UDP port on the host's side, or a server of your own. The connection is not encrypted, so play with people you know.
+- On a slow connection your position can jump a little when an enemy hits you.
+- The Linux and macOS versions are built and tested automatically, but we know of nobody who has played them.
+- Android has been tried on one phone only.
+- Updating from inside the game is new in this version, so nobody has gone from one release to the next with it yet. If it does not work, download the new version from the release page by hand.
+- On Windows a second window with text opens beside the game. It shows the log; closing it closes the game.
+- Mods with program code of their own, such as InSamnity 2, do not run.
+- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.
+
+## [Before 0.1.0]
+
+What changed in the nightly builds on the way to the first release, in detail.
+
 ### Added
 
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
@@ -512,30 +545,3 @@ mod author.
 - A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
 - The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
 - The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).
-
-## [0.1.0] - 2026-12-22
-
-The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of
-*Serious Sam 2*; no game files are included.
-
-### Added
-
-- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives, saving and loading,
-  and an automatic save at each chapter start.
-- **Co-op over the network** for 2 to 8 players: one hosts, the others join from the list of games on the network or by address, also
-  into a level that already runs. Difficulty and the number of players are chosen before the game starts.
-- **The original's menus**, HUD and Netricsa, drawn from your own game files, with options for video, audio, controls, gamepad
-  and accessibility.
-- **The original's look and sound**: lightmapped worlds, normal-mapped and shiny surfaces, water, skies, particles, shaped shadows, story movies, music, effects and voices.
-- **Packages** for Windows, Linux and macOS, and an experimental Android build with touch controls.
-
-### Known issues
-
-- Some levels have not been finished by a tester in this build, `3_3`, `5_6` and the end of `1_6` among them. A chapter may stall or an
-  event fire late; loading the last save or restarting the chapter can help.
-- Co-op is young. Your position can jump slightly when enemies hit you on a slow connection, and all players need the same build.
-- Playing co-op over the internet needs a forwarded UDP port or a tunnel on the host's side. Joining through a tunnel is untested.
-- Wide bosses can pass through scenery. Glass and some special surfaces look different from the original.
-- Mods and a dedicated server are not supported yet.
-- Android has been tried on one phone only. A new APK may have to be installed after removing the old one, which deletes its saves.
-- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.

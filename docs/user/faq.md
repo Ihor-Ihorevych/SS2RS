@@ -43,8 +43,8 @@ rough spots. The first release, 0.1.0, is a beta; see [Install](install.md#where
 The [roadmap](../roadmap/README.md) lists every task with its state (`[x]` done, `[~]` claimed,
 `[ ]` open); its "Current focus" section says what matters now. The milestones are in
 [section 5](../roadmap/README.md#5-milestones-and-exit-criteria); the code is ahead of the milestone
-table (the campaign and co-op run), and what is still missing for 1.0 is mods, the dedicated server
-over the network, play over the internet and polish. The project does not publish dates.
+table (the campaign and co-op run), and what is still missing for 1.0 is mods with program code of
+their own, finding games over the internet and polish. The project does not publish dates.
 
 **Can I read the game's files with SS2RS?**
 Yes, partly. `gro-tool` lists, searches and prints the files in the archives (`stats`, `find`,
@@ -58,9 +58,10 @@ others join by address over plain UDP; the host decides everything and each clie
 movement. A player can join a level that is already running. The netcode is written fresh rather than
 copied from the original. How to start a game, ports and known gaps are in the
 [co-op guide](../COOP.md); the design is in the
-[design document](../superpowers/specs/2026-11-21-ss2rs-design.md). Not built: a dedicated server that
-serves a game over the network, finding games over the internet (no relay or NAT traversal; use a
-forwarded port or a VPN) and encryption.
+[design document](../superpowers/specs/2026-11-21-ss2rs-design.md). A server without a window or a
+player of its own is `ss2-app --dedicated` ([how to run one](../DEDICATED_SERVER.md)). Not built:
+finding games over the internet (no relay or NAT traversal; use a forwarded port, a VPN or a rented
+server) and encryption.
 
 **Will it be cross-platform?**
 PC (Windows, then Linux and macOS) is the main target; the nightly build has packages for all three.
@@ -92,9 +93,9 @@ game files or copies of them.
 ## Data and privacy
 
 **Does SS2RS collect data about me?**
-The repository contains no telemetry code. The planned playtest program is described as having
-**no telemetry by default** (T12-011), and the [PC 1.0 checklist](../PC_1_0_CHECKLIST.md) says the same.
-Those are plans, not guarantees for a build that does not exist yet.
+No. There is no telemetry in it. The game contacts the internet by itself for one thing: at its start
+it asks GitHub which release is the newest. GitHub sees your internet address, as any web page does, and
+the version of SS2RS you have; nothing else is sent. To switch it off: Options, Network, "Look for new versions".
 
 **Does SS2RS need an internet connection?**
 No: the game and the campaign run offline. Co-op needs a network between the players (a LAN, a VPN or

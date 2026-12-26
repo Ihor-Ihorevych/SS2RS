@@ -62,7 +62,7 @@ The engine is a behaviour port: it is made to act like the original, but some pl
 - **Look.** The original's shaders are rewritten, not translated, and every kind of material the game's levels, models and weapons use is drawn by a program of its own (glass, water, mirrors and shiny metal, ground, normal-mapped weapons and enemies). What still differs is small: the order in which the two sides of a see-through object are drawn (a cactus or an ice block can show it), the numbers of a randomly flickering light, and the oldest graphics-card tiers, which are not ported.
 - **Options that do nothing yet:** maximum decals (the original leaves no marks, so there is nothing for it to limit).
 - **Mods:** data mods such as Sam 2 Renovation run (the MODS page of the main menu); a mod with program code of its own, such as InSamnity 2, is named and not started.
-- **Android** is experimental: tried on one phone, with small menus. Co-op over the network works but is young: see the [co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md).
+- **Android** is experimental: tried on one phone. Co-op over the network works but is young: see the [co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md).
 - **Departure from the original on purpose:** your own weapons cannot destroy houses, towers and walls (one switch in `crates/ss2-game/src/entities_breakables.rs`).
 
 Found something wrong? Open an issue and say the level, the chapter and what you did.
