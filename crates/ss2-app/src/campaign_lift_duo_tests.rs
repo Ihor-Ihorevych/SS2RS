@@ -308,7 +308,7 @@ fn two_on_a_lift() {
                 }
                 guest_last = p;
             }
-            if trace && (t * 60.0).round() as u32 % 6 == 0 {
+            if trace && ((t * 60.0).round() as u32).is_multiple_of(6) {
                 eprintln!(
                     "LIFT DUO TRACE {t:.2} lift {} (guest sees {}) host {} guest {:?} he sees himself at {}",
                     super::super::stuck::at(lift.transform_point3(middle)),

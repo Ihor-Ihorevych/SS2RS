@@ -871,7 +871,7 @@ fn ride(
         if in_wall(&lift.d, feet) {
             inside += 1;
         }
-        if trace.is_some_and(|n| (t * 60.0).round() as u32 % n.max(1) == 0) {
+        if trace.is_some_and(|n| ((t * 60.0).round() as u32).is_multiple_of(n.max(1))) {
             eprintln!(
                 "LIFT TRACE {t:.2} he {} v {} {} place {} ({:.2} off) clip {:?} part {:?} under him {}",
                 super::at2(feet),
@@ -898,7 +898,7 @@ fn ride(
             }
             Doing::Walks => {
                 let arrived = goal.is_none_or(|g| flat(now.transform_point3(g), feet) < 0.4);
-                if arrived || lift.d.frames % 90 == 0 {
+                if arrived || lift.d.frames.is_multiple_of(90) {
                     let far: Vec<Vec3> = lift
                         .stands
                         .iter()
