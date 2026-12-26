@@ -22,17 +22,8 @@ pub(super) struct Setup {
 impl App {
     /// The level list of "Custom Level", in the original's order.
     pub(super) fn new_picker(&self) -> LevelPicker {
-        self.new_picker_with(crate::system_memory::known())
-    }
-
-    /// [`App::new_picker`] for a computer whose free memory is `memory`: with less than a level takes, the sentence that says
-    /// so stands over the list (T03-110).
-    fn new_picker_with(&self, memory: Option<crate::system_memory::SystemMemory>) -> LevelPicker {
         let mut picker = LevelPicker::new(self.levels.custom_entries());
         picker.select(&self.game.last_level);
-        if let Some(note) = crate::system_memory::shortage_note(memory) {
-            picker.set_note(&note);
-        }
         picker
     }
 
@@ -180,31 +171,6 @@ mod tests {
         assert_eq!(a.new_picker().focused(), Some("1_1_a"));
         a.keep_last_level("1_2_b");
         assert_eq!(a.new_picker().focused(), Some("1_2_b"));
-    }
-
-    #[test]
-    fn a_computer_with_little_free_memory_reads_why_over_the_list_of_levels() {
-        use crate::system_memory::SystemMemory;
-        let a = app();
-        let short = SystemMemory {
-            total_mib: 4096,
-            available_mib: 600,
-        };
-        let note = a.new_picker_with(Some(short)).note().map(str::to_owned);
-        assert!(
-            note.as_deref().is_some_and(|n| n.contains("600 MB")),
-            "{note:?}"
-        );
-        let roomy = SystemMemory {
-            total_mib: 16384,
-            available_mib: 9000,
-        };
-        assert_eq!(a.new_picker_with(Some(roomy)).note(), None);
-        assert_eq!(
-            a.new_picker_with(None).note(),
-            None,
-            "the system did not say"
-        );
     }
 
     #[test]

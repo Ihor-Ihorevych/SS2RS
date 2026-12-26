@@ -3118,7 +3118,6 @@ impl Renderer {
         })
     }
 
-    /// Make the GPU objects of image `handle` (its content is uploaded, or left transparent for a target).
     /// The picture `name` read again, if the reloader gives one of the size `size`.
     fn reload(&self, name: &str, size: (u32, u32)) -> Option<ImageRgba8> {
         let image = (self.image_reloader.as_ref()?)(name)?;
@@ -3127,6 +3126,7 @@ impl Renderer {
             .then_some(image)
     }
 
+    /// Make the GPU objects of image `handle` (its content is uploaded, or left transparent for a target).
     fn make_gpu_image(&mut self, handle: ImageHandle) {
         self.make_gpu_image_from(handle, None);
     }

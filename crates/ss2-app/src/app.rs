@@ -1296,8 +1296,6 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
         })
     });
-    // T03-110: how much memory is free is asked on a thread of its own, once.
-    crate::system_memory::start_probe();
     // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if options.dedicated {

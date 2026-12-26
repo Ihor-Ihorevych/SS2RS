@@ -74,7 +74,7 @@ HDD is not a reference tier.
 
 | Metric | Low | Mid | High | Needs |
 |---|---|---|---|---|
-| Process memory in a level (private bytes, driver included, mean / heaviest of 20 levels) | 795 / 850 MiB (working set 544 / 595) | not measured | 1,299 / 1,414 MiB (working set 590 / 662) | [§5.13](#513-main-memory-of-the-process-t03-110): 1920 x 1080, RTX 4050 Laptop; a computer with less than 1.5 GB free is told so over the list of levels |
+| Process memory in a level (private bytes, driver included, mean / heaviest of 20 levels) | 795 / 850 MiB (working set 544 / 595) | not measured | 1,299 / 1,414 MiB (working set 590 / 662) | [§5.13](#513-main-memory-of-the-process-t03-110): 1920 x 1080, RTX 4050 Laptop |
 | GPU memory in a level (high-water mark) | 215 MiB (Low tier) | 284 MiB (Medium tier) | 588 MiB (High tier) | the heaviest of the 58 levels at 1920 x 1080 with the tier's anti-aliasing, as the graphics library counts it; Ultra 646; at 3840 x 2160 288, 400, 950 and 998 ([§5.12](#512-graphics-memory-in-a-level-t04-157)) |
 | Cold start to main menu | TBD | TBD | TBD | measurement |
 | Warm level load (cache present) | TBD | TBD | TBD | measurement |
@@ -690,11 +690,10 @@ walk (two levels only, Medium: working set 640 and 900, private 900 and 1,200), 
 bodies and their weapons; no measurement here), a phone.
 
 **When memory is short:** a large allocation that fails ends the game without a word (the allocator's answer is an abort, which neither the panic
-hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to see it. Before it comes to that, the game
-asks the system once at the start, on a thread of its own (`/proc/meminfo` on Linux and Android; PowerShell and the .NET `ComputerInfo` on Windows (the
-memory available, caches included), a quarter of a second; no new dependency and no `unsafe`), writes the figures in the log, and when less than 1,536 MB is free puts one line over the
-list of levels ("Only 700 MB of memory is free; a level takes up to 1536 MB. Close other programs or set the quality to Low."). Another system, or an
-answer that cannot be read, shows nothing. The sentence cannot save a level that really needs more; it is there so that a closed window has a reason.
+hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to
+see it. A line that says so before a level was tried and left out: Windows tells how much memory is free only through `unsafe`, a new dependency
+or another program, and a game that starts PowerShell at every start is what virus scanners look for; on a phone 1.5 GB free is rare and the
+line would always stand there.
 
 ## 6. Regression policy
 
