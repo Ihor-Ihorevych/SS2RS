@@ -588,6 +588,10 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
     let mut ended_the_level = false;
     let mut continued = false;
     let mut next_who = 0.0;
+    // T08-122: the boss's health lost by each seat's hits (the seat that hurt him last in the frame), and what he took back.
+    let mut lost = [0.0f32; 8];
+    let mut healed = 0.0f32;
+    let mut boss_hp: Option<(EntityId, f32)> = None;
     let shooters = env("SS2_DUO_SHOOTERS").unwrap_or_else(|| "both".into());
     let at = env("SS2_DUO_AT").and_then(|v| v.parse::<f32>().ok());
     while run.d.on_level() && run.time() < cap {
@@ -607,8 +611,14 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
                     .unwrap_or(10.0);
             let boss_at = boss_view(&run.d).map(|b| b.1);
             eprintln!(
-                "DUO WHO t={time:.0}: boss at {boss_at:.0?}; {}",
-                run.who_line()
+                "DUO WHO t={time:.0}: boss at {boss_at:.0?}; {} | lost to seat 0/1 {:.0}/{:.0}, took back {healed:.0} | host: fire key {}, camera {}, health {:.0}, boss open {}",
+                run.who_line(),
+                lost[0],
+                lost[1],
+                run.d.firing,
+                run.d.session().gameplay().current_camera().is_some(),
+                run.d.session().health(),
+                boss_view(&run.d).is_some_and(|b| b.4 && !b.5)
             );
             if env("SS2_DUO_DIAG").is_some() {
                 eprintln!("DUO DIAG t={time:.0}: {}", run.diag_line());
@@ -746,6 +756,26 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
             bot.step(&mut run.d, &mut w)
         };
         run.after_frame(now, ok);
+        if let Some((id, _, hp, ..)) = boss_view(&run.d)
+            && run.d.playing().is_some()
+        {
+            if let Some((was_id, was)) = boss_hp
+                && was_id == id
+            {
+                if hp < was {
+                    let seat = run
+                        .d
+                        .session()
+                        .gameplay()
+                        .puppet(id)
+                        .map_or(0, |p| p.last_hurt_by_seat() as usize);
+                    lost[seat.min(7)] += was - hp;
+                } else {
+                    healed += hp - was;
+                }
+            }
+            boss_hp = Some((id, hp));
+        }
         step += 1;
         if step.is_multiple_of(EVERY) {
             run.look();
@@ -767,6 +797,15 @@ fn play(level: &str, stage: Stage, nth: usize, asks: &Arc<Asks>) -> Option<Ended
             started.elapsed().as_secs_f32(),
             snapshot(&run.d),
             run.who_line()
+        ),
+    );
+    w.say(
+        &run.d,
+        &format!(
+            "HITS the boss's health lost by the hits of seat 0 (the host) {:.0}, seat 1 {:.0}, others {:.0}; he took back {healed:.0}",
+            lost[0],
+            lost[1],
+            lost[2..].iter().sum::<f32>()
         ),
     );
     w.say(
@@ -888,6 +927,16 @@ impl Run {
                 .map(|w| w.ammo().count(ss2_game::weapon_data::AmmoKind::Bullets)),
             g.current_camera().is_some()
         );
+        if let Some(p) = self.d.playing() {
+            // T08-122: what stops the host's gun (`app.rs`: fire is held only when all of these are in order).
+            out += &format!(
+                "; host gun gates: cutscene lock lets fire {}, alive {}, weapons put down {}, hands busy {}",
+                p.cutscene_lock.fire_allowed(),
+                p.session.vitals().is_alive(),
+                p.session.weapons_put_down(),
+                p.session.hands_busy()
+            );
+        }
         out += &format!("; guest weapon/bullets {guest_ammo:?}");
         let boss_at = boss_view(&self.d).map(|b| (b.1, b.2, b.5, b.6));
         for (who, slot) in [("host", PlayerSlot(0)), ("guest", GUEST)] {
@@ -921,7 +970,14 @@ impl Run {
         let one = |slot: PlayerSlot| {
             let ride = g
                 .ride_of(ss2_game::entities::player_entity_id(u32::from(slot.0)))
-                .map(|(r, seat)| (puppet_label(g, r), seat));
+                .map(|(r, seat)| {
+                    (
+                        puppet_label(g, r),
+                        seat,
+                        g.ride_ammo(r, 0),
+                        g.ride_ammo(r, 1),
+                    )
+                });
             s.player_info(slot).map_or("not seated".to_string(), |p| {
                 format!(
                     "{}: {} {:.0}+{:.0} at {:.0?}, deaths {}, weapon {:?}, ride {:?}",
@@ -1158,9 +1214,11 @@ fn two_players_in_every_boss_fight() {
         eprintln!("no stage {stage_name}");
         return;
     };
-    let link = link_by(&env("SS2_GUEST_LINK").unwrap_or_default());
+    let word = env("SS2_GUEST_LINK").unwrap_or_default();
+    let link = link_by(&word);
     let asks = Arc::new(Asks {
         link,
+        bursts: bursts_by(&word),
         guest_does: false,
         most: 600.0,
         late: 0.0,
@@ -1265,6 +1323,7 @@ fn a_big_wave_for_two_players() {
     let stand = number("SS2_WAVE_SECONDS", 60.0);
     let asks = Arc::new(Asks {
         link: link_by(&env("SS2_GUEST_LINK").unwrap_or_default()),
+        bursts: bursts_by(&env("SS2_GUEST_LINK").unwrap_or_default()),
         guest_does: false,
         most: 3600.0,
         late: 0.0,

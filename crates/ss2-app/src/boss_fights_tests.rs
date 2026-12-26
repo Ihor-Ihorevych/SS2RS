@@ -718,6 +718,8 @@ pub(super) struct Bot {
     /// person, who lets go of the key), so a bot that holds the key down never fires again.
     dead_since: Option<f32>,
     was_dead: bool,
+    /// T08-122: the fire key stays up until this time after a respawn (the new body's weapon takes a moment to be ready).
+    quiet_until: f32,
     /// T08-118: whether a new place is taken every few seconds, whatever the boss's health does. The single player's bot
     /// stays where it stands while the boss loses health; beside a second shooter it then stands where it hits
     /// nothing for as long as the other one does the work.
@@ -747,6 +749,7 @@ impl Bot {
             mended: 0,
             dead_since: None,
             was_dead: false,
+            quiet_until: 0.0,
             keep_moving: false,
             pilot: (level == "6_5_bossarena")
                 .then(|| env("SS2_BOSSES_PILOT"))
@@ -760,17 +763,42 @@ impl Bot {
     pub(super) fn step(&mut self, d: &mut Driver, w: &mut Watch) -> bool {
         // T08-118: dead, he waits out the view of his body and presses fire once; alive again, he lets go for a frame.
         let alive = d.session().health() > 0.0;
-        if !alive || self.was_dead {
+        if !alive || self.was_dead || d.time() < self.quiet_until {
             let now = d.time();
             if alive {
+                if self.was_dead {
+                    self.quiet_until = now
+                        + env("SS2_BOSSES_QUIET")
+                            .and_then(|v| v.parse().ok())
+                            .unwrap_or(0.0);
+                }
                 self.was_dead = false;
                 self.dead_since = None;
                 d.set_firing(false);
             } else {
                 let since = *self.dead_since.get_or_insert(now);
                 self.was_dead = true;
-                d.set_firing(now - since > 1.5);
+                // T08-122: a person taps the key (the press that respawns must be one: `step_death` wants the key up before);
+                // `SS2_BOSSES_TAP` makes the bot do it, a key held down from before the view is over never respawns.
+                let held = now - since > 1.5;
+                d.set_firing(if env("SS2_BOSSES_TAP").is_some() {
+                    held && ((now - since) * 2.0) as i64 % 2 == 0
+                } else {
+                    held
+                });
             }
+            let before = d.refill;
+            let ok = d.frame();
+            if d.playing().is_some() {
+                w.observe(d, before);
+            }
+            return ok;
+        }
+        // T08-122: the hands are busy (the game spent the held fire key on a respawn or a restored chapter: the weapon waits
+        // for the next press, as it does for a person): the key goes up for a frame, as a person's would when the gun stays
+        // silent. Found in ZumZum's fight, where the host's gun was silent for 370 s after the arena script's respawn.
+        if d.firing && d.session().hands_busy() && d.session().gameplay().carried_prop().is_none() {
+            d.set_firing(false);
             let before = d.refill;
             let ok = d.frame();
             if d.playing().is_some() {
@@ -1125,8 +1153,8 @@ impl Bot {
             .map(|p| p.aim_point())
             .unwrap_or(at);
         d.playing_mut().session.look_at(aim);
-        // One press a shot: the fire key starts the rockets' series.
-        d.set_firing(!d.firing);
+        // One press a shot: the fire key starts the rockets' series (`SS2_BOSSES_MUTE`, T08-122: this one does not shoot).
+        d.set_firing(!d.firing && env("SS2_BOSSES_MUTE").is_none());
     }
 
     /// The Pyramid: the fighter shoots at the crystal and flies backwards as the Pyramid walks up to it.

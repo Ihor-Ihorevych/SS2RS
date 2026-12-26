@@ -565,6 +565,13 @@ impl Renderer {
         self.stats
     }
 
+    /// Which targets of the world's picture are held now (its depth, its multisampled colour, the weapon's own depth), for the tests
+    /// that must say something on a backend whose allocator reports nothing.
+    #[cfg(test)]
+    pub(crate) fn held_world_targets(&self) -> (bool, bool, bool) {
+        self.world.held_targets()
+    }
+
     /// What the GPU memory is holding now, from the allocator's own report (T03-108): the number of live allocations and their
     /// bytes, the bytes reserved in blocks, and the allocations by label (count and bytes), the largest first. Waits for the
     /// GPU's work to finish first, so that what was let go of is gone. `None` for a backend that does not report its memory.
