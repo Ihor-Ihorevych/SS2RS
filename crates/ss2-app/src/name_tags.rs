@@ -197,9 +197,9 @@ mod tests {
             h: 1080.0,
         };
         let tags = [
-            tag("AnnTheKleerHunter1012345", 0.5),
-            tag("BobbyBiomechCrusher20123", 0.51),
-            tag("CyrilTheZumZumSlayer3012", 0.52),
+            tag("ANNTHEKLEERHUNTER1012345", 0.5),
+            tag("BOBBYBIOMECHCRUSHER20123", 0.51),
+            tag("CYRILTHEZUMZUMSLAYER3012", 0.52),
         ];
         let mut list = DrawList::default();
         draw(&tags, &mut list, area);

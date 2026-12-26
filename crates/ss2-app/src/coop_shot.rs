@@ -206,15 +206,15 @@ impl TeamShot {
             chat.draw(&mut list);
         }
         let watched = self.names[1.min(self.players - 1)].as_str();
-        if self.has("watch") || self.has("out") {
-            if let Some(lines) = crate::spectate_hud::lines(
+        if (self.has("watch") || self.has("out"))
+            && let Some(lines) = crate::spectate_hud::lines(
                 self.has("out"),
                 Some(watched),
                 "Mouse Button 2",
                 "Space",
-            ) {
-                crate::spectate_hud::draw(&mut list, area, &lines);
-            }
+            )
+        {
+            crate::spectate_hud::draw(&mut list, area, &lines);
         }
         if self.has("wait") {
             crate::coop_app::draw_banner(&mut list, "Waiting for the host...", false);
