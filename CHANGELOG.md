@@ -39,7 +39,7 @@ mod author.
 - Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
 - Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally. When you ride, they aim ahead of the ride by its speed.
 - The balloons that collect power over ChiFang crackle with electricity, as in the original game. The rocket launchers that shoot by themselves no longer leave one more plume of smoke at their exhaust with every shot, and the smoke of some bosses ends with the move it belongs to.
-- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing.
+- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing. The giant bosses do not count: everybody in their arena stands inside their body.
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 - Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
