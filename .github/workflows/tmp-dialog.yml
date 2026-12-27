@@ -1,0 +1,57 @@
+name: tmp-dialog
+on:
+  push:
+    branches: ["T03-115-*"]
+permissions:
+  contents: read
+jobs:
+  dialog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-key: dialog
+          rustflags: ""
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev pkg-config xvfb imagemagick x11-utils zenity
+      - run: cargo test --locked -p ss2-platform --lib -- dialog
+      - run: cargo build --locked -p ss2-app
+      - name: try
+        run: |
+          mkdir -p shots
+          try() { # name, extra variables
+            name=$1; shift
+            rm -rf pkg; mkdir pkg; cp target/debug/ss2-app pkg/
+            cat > one.sh <<EOS
+          env $* pkg/ss2-app --portable > shots/$name.txt 2>&1 &
+          game=\$!
+          sleep 12
+          import -window root shots/$name.png || true
+          ps -eo pid,args | grep -E "zenity|kdialog|xmessage" | grep -v grep | cut -c1-300 | tee shots/$name.ps
+          kill -0 \$game && echo "still open" >> shots/$name.ps
+          pkill -x zenity; pkill -x kdialog; pkill -x xmessage
+          sleep 2
+          kill -0 \$game 2>/dev/null && echo "STILL RUNNING after the dialog" >> shots/$name.ps
+          kill \$game 2>/dev/null
+          true
+          EOS
+            xvfb-run -a -s "-screen 0 1280x720x24" bash one.sh || true
+            echo "== $name"; cat shots/$name.ps; tail -12 shots/$name.txt
+          }
+          ldconfig -p | grep libxkbcommon-x11 || echo "no libxkbcommon-x11"
+          try zenity-missing A=1
+          sudo apt-get install -y libxkbcommon-x11-0
+          try zenity-gpu SS2_GPU_BACKEND=dx12
+          sudo apt-get remove -y zenity
+          try xmessage SS2_GPU_BACKEND=dx12
+          sudo apt-get install -y kdialog
+          try kdialog SS2_GPU_BACKEND=dx12
+          try off SS2_GPU_BACKEND=dx12 SS2_NO_PAUSE=1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: dialog
+          path: shots
