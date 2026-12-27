@@ -827,6 +827,19 @@ The enemies are taken away and he is kept healthy, so only the ride is judged. A
 playing the clip that ends there (`brought to its start by hand`). A jumper jumps once a second. What it prints is game content: keep it out of the
 repository.
 
+### The ends of `1_6` and `3_3` (T09-710)
+
+The generic bot (`auto_*`) is lost in both levels, so their last chapters are played step by step in a real session, up to the exit
+(`campaign_endings_tests.rs`, two data-gated tests by hand, no window, under a minute each in an optimised build):
+
+```
+cargo test --release -p ss2-app --lib -- --ignored --nocapture --test-threads=1 the_end_of_
+```
+
+`NOT WALKED: ...` says where the player was put instead of walking there. In `3_3` he gets to the last symbol by himself: one column of the
+row stops 1.1 m over the floor, the others 3.6 m. Its jump pad throws him on to the next one, if he flies on from the pad's far side: at a
+run a throw carries him 16 m, and the columns are 20 m apart.
+
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
 Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that

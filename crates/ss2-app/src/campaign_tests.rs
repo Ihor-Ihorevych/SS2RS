@@ -41,6 +41,9 @@ mod answers;
 #[path = "campaign_auto_tests.rs"]
 mod auto;
 
+#[path = "campaign_endings_tests.rs"]
+mod endings;
+
 #[path = "campaign_heard_tests.rs"]
 mod heard;
 
@@ -463,16 +466,21 @@ impl Driver {
     /// The key that is bound to "use": the install's own profile is imported into the controls
     /// (`E` is not the use key of every profile), so the drive asks the bindings.
     fn use_key(&self) -> KeyCode {
+        self.key_for(crate::controls::USE)
+    }
+
+    /// The key that is bound to `action`.
+    fn key_for(&self, action: &str) -> KeyCode {
         self.a
             .controls
             .keys()
-            .bindings(crate::controls::USE)
+            .bindings(action)
             .iter()
             .find_map(|b| match b {
                 ss2_platform_api::Binding::Key(key) => Some(*key),
                 _ => None,
             })
-            .expect("the use action has a key")
+            .expect("the action has a key")
     }
 
     fn key(&mut self, key: KeyCode, pressed: bool) {
