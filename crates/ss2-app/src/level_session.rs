@@ -2834,8 +2834,14 @@ pub(crate) fn take_level_screenshot(
         .then(|| crate::viewmodel::load_left_viewmodel(&mut renderer, game.vfs(), weapon))
         .flatten();
     let two = left.is_some();
+    // A diagnostic: `SS2_SHOT_FIRED=0.4` draws the weapon as it is that many seconds after a shot (T09-890).
+    let fired = std::env::var("SS2_SHOT_FIRED").ok();
+    let fired = fired.and_then(|v| v.parse::<f32>().ok());
     for upload in [&mut right, &mut left].into_iter().flatten() {
         upload.set_hands(two, None);
+        if fired.is_some() {
+            upload.note_fired(0.0, 0.0);
+        }
         // T09-803: the plasma rifle shows the rounds of `--ammo`.
         if let Some(rounds) = view.hud.and_then(|h| h.ammo) {
             upload.set_rounds(rounds, 10.0);
@@ -2844,7 +2850,7 @@ pub(crate) fn take_level_screenshot(
     let vm = crate::viewmodel::pose_hands(
         right.as_ref(),
         left.as_ref(),
-        0.0,
+        fired.unwrap_or(0.0),
         &ss2_game::player_view::PlayerView::new(),
     );
     // No weapon in hand while a cutscene camera is the view.

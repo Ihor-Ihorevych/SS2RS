@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
+- The screens on the rocket and the grenade launcher work: they show the rocket or the grenade and count it down after a shot. A grenade waits in the launcher's tube, and the Serious Bomb's lighter has a flame and its fuse a spark.
 
 ### Fixed
 

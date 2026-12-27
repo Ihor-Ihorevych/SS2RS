@@ -67,6 +67,25 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
     }
 }
 
+/// Upload a static model part's mesh as a skinned one with a single bone ([`one_bone`]), with the further coordinates
+/// `uvs` says its material reads.
+pub(crate) fn create_one_bone_mesh(
+    renderer: &mut Renderer,
+    part: &ModelPart,
+    uvs: MeshUvs,
+) -> Result<SkinnedMeshHandle, ss2_render::RenderError> {
+    let mesh = one_bone(&part.mesh);
+    match (&part.mask_uvs, &part.third_uvs) {
+        (Some(second), Some(third)) if uvs.second && uvs.third => {
+            renderer.create_skinned_mesh_with_third_uvs(&mesh, second, third)
+        }
+        (Some(second), _) if uvs.second => {
+            renderer.create_skinned_mesh_with_second_uvs(&mesh, second)
+        }
+        _ => renderer.create_skinned_mesh(&mesh),
+    }
+}
+
 /// Which extra coordinates a carried static part's mesh is uploaded with (T04-084, T04-086): its model's own material
 /// reads shade textures there. A placement's own material comes from the same preset, so it reads them on the same
 /// UV maps.
@@ -298,23 +317,14 @@ pub(crate) fn build(
             let handles = model
                 .parts
                 .iter()
-                .map(|p| match &p.mask_uvs {
+                .map(|p| {
                     // T04-084: with its second coordinates when its shade textures read them.
-                    Some(uvs) if second_uvs_of(scene, p).second || mask_uvs_of(scene, p) => match p
-                        .third_uvs
-                        .as_deref()
-                        .filter(|_| second_uvs_of(scene, p).third)
-                    {
-                        Some(third) => renderer.create_skinned_mesh_with_third_uvs(
-                            &one_bone(&p.mesh),
-                            uvs,
-                            third,
-                        ),
-                        None => {
-                            renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
-                        }
-                    },
-                    _ => renderer.create_skinned_mesh(&one_bone(&p.mesh)),
+                    let uvs = second_uvs_of(scene, p);
+                    let uvs = MeshUvs {
+                        second: uvs.second || mask_uvs_of(scene, p),
+                        third: uvs.third,
+                    };
+                    create_one_bone_mesh(renderer, p, uvs)
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("carried model {}: {e}", model.name))?;

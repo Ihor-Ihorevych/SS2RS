@@ -72,6 +72,7 @@ use crate::beam_view::BeamModel;
 use crate::level_session::create_skinned_part_mesh;
 use crate::muzzle::{ShotSlot, ViewModelSlots, WeaponShots};
 use crate::puppet_render::model_draws;
+use crate::weapon_slots::Slots;
 
 /// The weapon of a level without a chapter (the test room): the Colt, one of the three default
 /// weapons (`docs/re/weapon-pickups.md` section 2: circular saw, zap gun, Colt) and the only one of the three
@@ -310,6 +311,8 @@ pub(crate) struct WeaponViewModel {
     spin: Spin,
     /// The plasma rifle's ampules (T09-803).
     ampules: Option<crate::ampules::Ampules>,
+    /// What sits in the model's slots: the launchers' displays, the grenade, the bomb's flame (T09-890).
+    slots: Slots,
     /// The left hand's weapon.
     left: bool,
     /// Both hands hold a weapon ([`WeaponViewModel::set_hands`]).
@@ -351,6 +354,38 @@ impl Motion {
             stretch: 1.0,
             backwards: false,
             from: None,
+        }
+    }
+
+    /// The clips behind the weapon at `time` since this motion began, for what they show and hide ([`crate::weapon_slots`]):
+    /// each one's number, how far into it the weapon is at the clip's own speed, and its length. None that runs backwards.
+    fn played(
+        &self,
+        clips: &[SkeletalAnimation],
+        idle: AnimationPlayer,
+        time: f32,
+    ) -> Vec<(usize, f32, f32)> {
+        let clip = self.player.animation as usize;
+        let Some(length) = clips.get(clip).map(|c| c.duration) else {
+            return Vec::new();
+        };
+        if self.backwards {
+            return Vec::new();
+        }
+        let since = time - self.player.start;
+        match self.player.mode {
+            PlayMode::Loop => vec![(clip, since, length)],
+            PlayMode::Once => {
+                let since = since / self.stretch;
+                if since < length {
+                    return vec![(clip, since, length)];
+                }
+                let next = idle.animation as usize;
+                let idle_length = clips.get(next).map_or(0.0, |c| c.duration);
+                let resting = (since - length) * self.stretch;
+                // Over: all of it has been, and the idle clip plays since.
+                vec![(clip, f32::INFINITY, length), (next, resting, idle_length)]
+            }
         }
     }
 
@@ -539,6 +574,23 @@ impl WeaponViewModel {
         skeleton.model_transforms(&local).unwrap_or_default()
     }
 
+    /// Which of the model's slots are seen at `time` (T09-890): the clip that plays, and the idle clip once a clip played
+    /// once is over, show and hide them.
+    fn seen_slots(&self, time: f32) -> Vec<bool> {
+        self.slots.seen(&self.motion.played(
+            &self.skinned.animations,
+            self.skinned.default_player(),
+            time,
+        ))
+    }
+
+    /// The model plays `motion` from `time` on.
+    fn play(&mut self, motion: Motion, time: f32) {
+        let seen = self.seen_slots(time);
+        self.slots.begin(seen);
+        self.motion = motion;
+    }
+
     /// The bone palette at `time`, for the pose scan (T09-881): every bone's matrix in the model's space.
     #[cfg(test)]
     pub(crate) fn drawn_palette(&self, time: f32) -> Vec<Mat4> {
@@ -600,17 +652,18 @@ impl WeaponViewModel {
                 }
                 _ => 1.0,
             };
-            self.motion = Motion {
+            let motion = Motion {
                 stretch,
                 backwards: state == WeaponState::PuttingDown,
                 from,
                 ..Motion::new(AnimationPlayer::once(animation, time))
             };
+            self.play(motion, time);
         } else if self.motion.backwards
             || (before == Some(WeaponState::Boring) && state != WeaponState::Idle)
         {
             // The trigger ends the bored clip at once.
-            self.motion = Motion::new(self.skinned.default_player());
+            self.play(Motion::new(self.skinned.default_player()), time);
         }
     }
 
@@ -642,10 +695,11 @@ impl WeaponViewModel {
                 .animations
                 .get(animation as usize)
                 .map_or(0.0, |a| a.duration);
-            self.motion = Motion {
+            let motion = Motion {
                 stretch: fire_stretch(length, recoil),
                 ..Motion::new(AnimationPlayer::once(animation, time))
             };
+            self.play(motion, time);
         }
     }
 }
@@ -758,6 +812,8 @@ pub(crate) struct WeaponFiles {
     shots: [WeaponShots; 2],
     /// The pictures of that ([`WeaponShots::named_pictures`]).
     pictures: Vec<(String, TextureData)>,
+    /// What each clip shows and hides in the model's slots (T09-890).
+    slot_changes: Vec<Vec<crate::weapon_slots::Change>>,
 }
 
 impl WeaponFiles {
@@ -835,12 +891,23 @@ pub(crate) fn read_weapon_files(vfs: &dyn Vfs, index: u16) -> Option<WeaponFiles
         Some((path, data))
     });
     let pictures = pictures.collect();
+    let slot_changes = built
+        .skinned
+        .as_ref()
+        .map(|skinned| crate::weapon_slots::clip_changes(vfs, &model_path, skinned))
+        .transpose()
+        .unwrap_or_else(|e| {
+            tracing::warn!(weapon = index, error = %e, "what the clips show and hide not read");
+            None
+        })
+        .unwrap_or_default();
     Some(WeaponFiles {
         model_path,
         view,
         built,
         shots,
         pictures,
+        slot_changes,
     })
 }
 
@@ -857,6 +924,7 @@ fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldW
         built,
         shots: [mut shots, mut left_shots],
         pictures,
+        slot_changes,
     } = files?;
     let Some(skinned) = built.skinned else {
         tracing::warn!(
@@ -901,6 +969,19 @@ fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldW
         // The view model is drawn without it.
         draw.refraction = None;
     }
+    let slots = match Slots::upload(
+        renderer,
+        &skinned,
+        slot_changes,
+        &built.materials,
+        &textures,
+    ) {
+        Ok(slots) => slots,
+        Err(e) => {
+            tracing::warn!(weapon = index, error = %e, "what sits in its slots not uploaded");
+            Slots::default()
+        }
+    };
     let player = skinned.default_player();
     let fire = fire_clip(&skinned);
     // The zap gun alone picks between two clips (`GetRecoilAnim`).
@@ -938,6 +1019,7 @@ fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldW
     left_shots.pictures = std::sync::Arc::clone(&shots.pictures);
     let right = WeaponViewModel {
         ampules: crate::ampules::Ampules::of(&skinned.animations),
+        slots,
         state: None,
         spin,
         shots,
@@ -966,6 +1048,9 @@ fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldW
 pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> ViewModel {
     let palette: Arc<[Mat4]> = upload.palette(time).into();
     let transform = upload.placement(view);
+    let slots = upload
+        .slots
+        .draws(&upload.seen_slots(time), transform, &palette);
     let draws = upload
         .draws
         .iter()
@@ -974,6 +1059,7 @@ pub(crate) fn pose(upload: &WeaponViewModel, time: f32, view: &PlayerView) -> Vi
             palette: Arc::clone(&palette),
             ..draw.clone()
         })
+        .chain(slots)
         .collect();
     ViewModel {
         draws,
@@ -1059,6 +1145,95 @@ mod tests {
         assert_eq!(x(&down, 10.0), 0.0);
         assert!((x(&down, 10.1) - 1.9).abs() < 1e-3);
         assert!((x(&down, 10.5) - 3.0).abs() < 1e-3);
+    }
+
+    /// T09-890: what the clips show and hide goes by the clip's own time, a shot's clip being stretched to its recoil;
+    /// once it is over the idle clip has its turn, and a clip played backwards has none.
+    #[test]
+    fn the_slots_follow_the_clip_that_plays_at_its_own_speed() {
+        let clip = |name: &str, duration: f32| SkeletalAnimation {
+            name: name.into(),
+            duration,
+            tracks: Vec::new(),
+        };
+        let clips = [clip("Idle", 2.0), clip("Fire", 0.5)];
+        let idle = AnimationPlayer::looping(0, 0.0);
+        let shot = Motion {
+            stretch: 2.0,
+            ..Motion::new(AnimationPlayer::once(1, 10.0))
+        };
+        assert_eq!(shot.played(&clips, idle, 10.5), [(1, 0.25, 0.5)]);
+        let over = shot.played(&clips, idle, 11.25);
+        assert_eq!(over, [(1, f32::INFINITY, 0.5), (0, 0.25, 2.0)]);
+        assert_eq!(
+            Motion::new(idle).played(&clips, idle, 3.0),
+            [(0, 3.0, 2.0)],
+            "the idle clip goes round"
+        );
+        let down = Motion {
+            backwards: true,
+            ..Motion::new(AnimationPlayer::once(1, 10.0))
+        };
+        assert_eq!(down.played(&clips, idle, 10.2), []);
+    }
+
+    /// T09-890: a model in a slot is drawn with the weapon, on its bone, while the slot is seen (no game files; needs a
+    /// graphics adapter).
+    #[test]
+    fn what_sits_in_a_slot_is_drawn_with_the_weapon() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let materials = [ss2_render_api::scene_data::MaterialData::FALLBACK];
+        let mut skinned = ss2_world::scene::test_skinned_bar_with_attachment();
+        let mut drawn = |skinned: &SkinnedModelData| {
+            let mesh = create_skinned_part_mesh(&mut renderer, &skinned.parts[0]).unwrap();
+            let slots = Slots::upload(&mut renderer, skinned, Vec::new(), &materials, &[]).unwrap();
+            let model = WeaponViewModel {
+                draws: model_draws(skinned, (&[mesh], &[]), &materials, &[]),
+                view: WeaponView {
+                    position: Vec3::new(0.3, -0.2, -0.5),
+                    heading_pitch_deg: (0.0, 0.0),
+                    fov_x_at_4_3: 1.0,
+                    double_position: Vec3::ZERO,
+                    double_heading_pitch_deg: (0.0, 0.0),
+                    double_fov_x_at_4_3: 1.0,
+                    bobbing_mul: 1.0,
+                    near: 0.1,
+                    spin_speed_deg: 0.0,
+                    charge: ChargeNumbers::default(),
+                },
+                motion: Motion::new(AnimationPlayer::once(0, 0.0)),
+                fire: None,
+                fire_second: None,
+                shot_count: 0,
+                shots: WeaponShots::default(),
+                displacement: Vec3::ZERO,
+                state: None,
+                spin: Spin::default(),
+                ampules: None,
+                slots,
+                skinned: skinned.clone(),
+                left: false,
+                two: false,
+                squeeze: 1.0,
+            };
+            // The bar is bent by a quarter turn, so the slot over its tip lies beside it.
+            pose(&model, 1.0, &PlayerView::new()).draws
+        };
+        let draws = drawn(&skinned);
+        assert_eq!(draws.len(), 2, "the bar and the cube in its slot");
+        let at = draws[1].transform.transform_point3(Vec3::ZERO);
+        let tip = Vec3::new(0.3, -0.2, -0.5) + Vec3::new(-0.5, 1.0, 0.0);
+        assert!(at.abs_diff_eq(tip, 1e-4), "{at}");
+        skinned.attachments[0].hidden = true;
+        assert_eq!(drawn(&skinned).len(), 1, "a hidden slot is not drawn");
     }
 
     #[test]
