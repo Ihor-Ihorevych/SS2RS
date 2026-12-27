@@ -690,11 +690,13 @@ fn a_static_models_clip_and_slot_are_there_for_its_effects() {
             Vec3::new(5.0, 0.0, 0.0),
         ),
     };
-    let mut draw = ScriptDraw::default();
-    draw.targets = Some(StaticTargets {
-        by_entity: BTreeMap::from([(id, target)]),
-        palettes: PaletteCache::default(),
-    });
+    let mut draw = ScriptDraw {
+        targets: Some(StaticTargets {
+            by_entity: BTreeMap::from([(id, target)]),
+            palettes: PaletteCache::default(),
+        }),
+        ..ScriptDraw::default()
+    };
     let slot = SlotAt {
         attachment: Some("muzzle".into()),
         local: Mat4::IDENTITY,

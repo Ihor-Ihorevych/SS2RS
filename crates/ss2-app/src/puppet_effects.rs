@@ -510,6 +510,7 @@ impl PuppetEffectsView {
     /// Play the effect events the puppets' animations have passed since the last call, and move the attached ones
     /// with their slots; `clips` tells all that the owner of a looping effect plays. The camera shakes that start now are
     /// returned: where, and the numbers.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn follow<'a>(
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
