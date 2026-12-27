@@ -256,6 +256,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "movie_decode"
+path = "fuzz_targets/movie_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "video_cues"
 path = "fuzz_targets/video_cues.rs"
 test = false

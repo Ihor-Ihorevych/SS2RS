@@ -67,6 +67,7 @@ jobs:
           - locate_text
           - lobby_text
           - net_chunks
+          - movie_decode
           - video_cues
           - preload_list
           - server_config

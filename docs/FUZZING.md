@@ -44,6 +44,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `locate_text` | `ss2_vfs::parse_reg_query`, `parse_library_folders`, `load_choice` | always an answer |
 | `lobby_text` | `ss2_ui::lobby::parse_address`, `normalize_invite` | read or refused; normalizing an invite twice changes nothing |
 | `net_chunks` | `ss2_net::join::ChunkSender` and `ChunkReceiver`, driven by `arbitrary` | an honest transfer (random order, repeats, drops) always delivers the blob intact; chunks with any header never panic or grow the receiver past its limit |
+| `movie_decode` | `ss2_video::Movie`: the headers, the sound track and the first pictures of an `.ogv` file | read or refused; the size stays within the player's limit; a picture has all its pixels |
 | `video_cues` | `ss2_video::parse_cues` and `companion_path` (the `.srt`/`.crt` files of a movie) | never fails; no more cues than lines; times and places are finite |
 | `preload_list` | `ss2_vfs::parse_preload`, `preload_path` | never fails; no more entries than bytes |
 | `server_config` | `ss2_server::config::ServerSettings::from_toml`, then `validate` | read or refused; what passes `validate` holds its ranges; the password is never printed |
@@ -183,3 +184,6 @@ find there needs a file made on purpose; the test shows that such a file gets th
 
 The five `coop_*` targets went through 300,000 inputs of the stable sweep in 13 minutes (a debug build with overflow checks, the
 slowest input 45 ms) without a find. While they were written, reading the host's side brought up the forged hello of T08-130.
+
+`movie_decode` came with T06-071, the same flaw in the movies: a frame size that asked for 206 GB. A one-off run of 100,000 movies
+with damaged packets and right checksums (an ordinary build, 932,000 pictures) found nothing more.

@@ -164,6 +164,12 @@ pub const TARGETS: &[Target] = &[
         seeds: seeds::net_chunks,
     },
     Target {
+        name: "movie_decode",
+        parsers: "ss2_video::Movie",
+        run: movie_decode,
+        seeds: seeds::movie_decode,
+    },
+    Target {
         name: "video_cues",
         parsers: "ss2_video::{parse_cues, companion_path}",
         run: video_cues,
