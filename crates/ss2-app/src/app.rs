@@ -3431,7 +3431,7 @@ impl App {
         }
         // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
         #[cfg(not(test))]
-        crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
+        crate::coop_net::set_mods(levels.mods().map_or(&[], |m| m.active.as_slice()));
         self.levels = Arc::new(levels);
         if let Some(r) = self.renderer.as_mut() {
             r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
