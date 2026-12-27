@@ -150,9 +150,16 @@ exists, and from itself otherwise; a later mod's pair wins.
 
 Saves remember the mods they were made with (`SaveInfo.mods`, ids in load order, empty for the plain game and for older
 saves). Loading a save made with other mods than the running ones says so on the HUD and loads anyway, so the two kinds of
-saves are never silently mixed. Co-op: the mod ids are part of the handshake hash (`mod_hash`), so a host with a mod refuses a
-client without it (and the reverse) with "your mods do not match the server's"; only the ids are compared, not versions or
-file contents.
+saves are never silently mixed. Co-op (T13-006): the handshake's `mod_hash` is a hash of the mods in load order, each by its id and a
+digest of its files (`ActiveMod::content`): for every mounted archive its name and `ArchiveVfs::fingerprint` (the path, size
+and CRC-32 of every entry, read from the archive's directory that is already in memory, never from the contents, so a mod of
+gigabytes costs nothing extra and the digest is made once, when the mod is mounted), then the pairs of its
+`ReplaceHistory.txt`. Another version of a mod, another file in it or another order is another hash; no mod is 0, as before,
+so players without mods still join a 0.1.1 host. A host and a guest with other mods refuse each other, and the guest reads
+which mods it has on and what to do (ask the host which mods are on and pick the same ones; the refusal does not carry the
+host's list, which needs a change of the messages and waits for the next network version). The LAN list marks a game with
+other mods ("OTHER MODS") before the guest tries. A 0.1.1 build with a mod on computes the older id-only hash, so it and a
+newer build with a mod refuse each other; with no mod on they play together.
 
 ## How it was verified
 

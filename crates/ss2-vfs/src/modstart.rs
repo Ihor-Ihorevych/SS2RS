@@ -14,6 +14,7 @@ use std::path::Path;
 
 use ss2_core::Result;
 
+use crate::digest::Digest;
 use crate::modinstall::{InstalledMods, open_mod_archives, scan_installed_mods};
 use crate::mods::parse_current_mod;
 use crate::{BASE_MOD_ID, DirectoryVfs, LayeredVfs, Vfs, VfsPath, mount_install, normalize_mod_id};
@@ -36,6 +37,10 @@ pub struct ActiveMod {
     pub id: String,
     /// The display name from the `.nfo` (the id when there is none).
     pub name: String,
+    /// A digest of the files of the mod that change the game (T13-006): its mounted archives, in mount order (each name and
+    /// [`crate::ArchiveVfs::fingerprint`], so another version or another file of the same id differs) and what its
+    /// `ReplaceHistory.txt` redirects. Read from the archives' directories, never from their contents; made once when the mod is mounted.
+    pub content: u64,
 }
 
 /// What [`start_mods`] made.
@@ -157,10 +162,16 @@ fn mount_requested(
     }
     // Open every archive first: a mod is mounted whole or not at all.
     let mut layers = Vec::new();
+    let mut digests: BTreeMap<String, Digest> = BTreeMap::new();
     for planned in &plan.mods {
+        let digest = digests
+            .entry(planned.id.clone())
+            .or_insert_with(Digest::new);
         for (name, archive) in
             open_mod_archives(dir, &installed, &planned.id).map_err(|e| format!("{e}."))?
         {
+            digest.bytes(name.to_ascii_lowercase().as_bytes());
+            digest.u64(archive.fingerprint());
             layers.push((format!("{}/{name}", planned.id), archive));
         }
     }
@@ -170,7 +181,12 @@ fn mount_requested(
     // What each mod says it replaces (`ReplaceHistory.txt`): a later mod's lines win.
     let mut redirects = BTreeMap::new();
     for planned in &plan.mods {
+        let digest = digests
+            .entry(planned.id.clone())
+            .or_insert_with(Digest::new);
         for (old, new) in replace_history_of(dir, vfs, &planned.id) {
+            digest.bytes(old.as_str().as_bytes());
+            digest.bytes(new.as_str().as_bytes());
             redirects.insert(old, new);
         }
     }
@@ -182,6 +198,7 @@ fn mount_requested(
         .map(|m| ActiveMod {
             id: m.id().to_owned(),
             name: m.info.name.clone(),
+            content: digests.get(m.id()).map_or(0, Digest::finish),
         })
         .collect())
 }
@@ -472,6 +489,46 @@ mod tests {
         let start = start_mods(dir.path(), Some(&names(&["SeriousSam2.mod"])), &[]).unwrap();
         assert!(start.active.is_empty() && start.notices.is_empty());
     }
+
+    /// T13-006: the content digest of a mod follows its files, not its folder or the machine.
+    #[test]
+    fn a_mods_content_digest_follows_its_files() {
+        let content = |dir: &Path| {
+            let start = start_mods(dir, Some(&names(&["alpha"])), &[]).unwrap();
+            assert_eq!(start.active.len(), 1);
+            start.active[0].content
+        };
+        let one = install();
+        let two = install();
+        let first = content(one.path());
+        assert_ne!(first, 0);
+        // The same files in another folder: the same digest (it is what two players compare).
+        assert_eq!(first, content(two.path()));
+        // The same mod id with a file that differs (another version of the mod): another digest.
+        crate::modinstall::fixture::write_gro(
+            &two.path().join("Content/Alpha"),
+            "z_AlphaUpdate_01.gro",
+            &[("Content/a.txt", "alpha-a3")],
+        );
+        assert_ne!(first, content(two.path()));
+        // The same bytes under another archive name load in another order: another digest.
+        let three = install();
+        std::fs::rename(
+            three.path().join("Content/Alpha/z_AlphaUpdate_01.gro"),
+            three.path().join("Content/Alpha/y_AlphaUpdate_01.gro"),
+        )
+        .unwrap();
+        assert_ne!(first, content(three.path()));
+        // What the mod's `ReplaceHistory.txt` redirects is part of the game too.
+        let four = install();
+        std::fs::write(
+            four.path().join("Content/Alpha/ReplaceHistory.txt"),
+            "\"Content/x.txt\" \"Content/a.txt\"\n",
+        )
+        .unwrap();
+        assert_ne!(first, content(four.path()));
+    }
+
     /// Data-gated (T13-003): the install's own mods. Renovation starts and wins files; InSamnity! 2 has program code of its own
     /// and is refused whole; the plain game is the plain stack. Skips without `SS2_DATA_DIR`.
     #[test]
