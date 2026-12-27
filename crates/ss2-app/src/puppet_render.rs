@@ -115,7 +115,7 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
 use ss2_world::scene::{
-    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData,
+    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData, SkinnedPart,
 };
 
 use crate::level_session::{
@@ -395,6 +395,52 @@ fn read_puppet_model(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel>
     }
 }
 
+/// The meshes of a model's finest level of detail, and those of each coarser one.
+pub(crate) type LevelMeshes = (Vec<SkinnedMeshHandle>, Vec<Vec<SkinnedMeshHandle>>);
+
+/// Put the meshes of `skinned` on the GPU, every level of detail of it, each drawn at its own distances.
+///
+/// # Errors
+/// The renderer refused one, or a number of the model's.
+pub(crate) fn upload_skinned_meshes(
+    renderer: &mut Renderer,
+    skinned: &SkinnedModelData,
+) -> Result<LevelMeshes, String> {
+    let said = |e: ss2_render::RenderError| e.to_string();
+    let mut upload = |parts: &[SkinnedPart]| {
+        let handles = parts.iter().map(|p| create_skinned_part_mesh(renderer, p));
+        handles.collect::<Result<Vec<_>, _>>().map_err(said)
+    };
+    let meshes = upload(&skinned.parts)?;
+    let coarser = skinned.lods.coarser.iter().map(|parts| upload(parts));
+    let coarser = coarser.collect::<Result<Vec<_>, _>>()?;
+    // T04-024b: each level's meshes are drawn only at the distances of that level.
+    if let Some(distances) = skinned.lods.distances() {
+        let levels = std::iter::once(&meshes).chain(&coarser);
+        for (level, handles) in levels.enumerate() {
+            for &mesh in handles {
+                let tag = MeshLod::new(distances.clone(), level as u8);
+                let tag = tag.map_err(|e| e.to_string())?;
+                renderer.set_skinned_mesh_lod(mesh, tag).map_err(said)?;
+            }
+        }
+    }
+    let cull = skinned.mesh_cull();
+    for &mesh in meshes.iter().chain(coarser.iter().flatten()) {
+        // T04-085: where the model's blended surfaces go in the draw order.
+        renderer
+            .set_skinned_mesh_fade_distance(mesh, skinned.fade_distance)
+            .map_err(said)?;
+        // T04-024c: every level is gone past the model's cull distance, fading out before it.
+        if let Some(cull) = &cull {
+            renderer
+                .set_skinned_mesh_cull(mesh, cull.clone())
+                .map_err(said)?;
+        }
+    }
+    Ok((meshes, coarser))
+}
+
 /// The second half of [`load_and_upload`]: what `built` is, on the GPU.
 fn upload_puppet_model(
     renderer: &mut Renderer,
@@ -432,63 +478,13 @@ fn upload_puppet_model(
         };
         textures.push(handle);
     }
-    let mut meshes = Vec::with_capacity(skinned.parts.len());
-    for part in &skinned.parts {
-        match create_skinned_part_mesh(renderer, part) {
-            Ok(h) => meshes.push(h),
-            Err(e) => {
-                tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
-                return None;
-            }
-        }
-    }
-    let mut lod_meshes = Vec::with_capacity(skinned.lods.coarser.len());
-    for parts in &skinned.lods.coarser {
-        let mut handles = Vec::with_capacity(parts.len());
-        for part in parts {
-            match create_skinned_part_mesh(renderer, part) {
-                Ok(h) => handles.push(h),
-                Err(e) => {
-                    tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
-                    return None;
-                }
-            }
-        }
-        lod_meshes.push(handles);
-    }
-    // T04-024b: each level's meshes are drawn only at the distances of that level.
-    if let Some(distances) = skinned.lods.distances() {
-        let levels = std::iter::once(&meshes).chain(&lod_meshes);
-        for (level, handles) in levels.enumerate() {
-            for &mesh in handles {
-                let tag = MeshLod::new(distances.clone(), level as u8);
-                if let Err(e) = tag.map_err(|e| e.to_string()).and_then(|tag| {
-                    renderer
-                        .set_skinned_mesh_lod(mesh, tag)
-                        .map_err(|e| e.to_string())
-                }) {
-                    tracing::warn!(model = model_path, error = %e, "puppet levels of detail not set");
-                    return None;
-                }
-            }
-        }
-    }
-    // T04-085: where the model's blended surfaces go in the draw order.
-    for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
-        if let Err(e) = renderer.set_skinned_mesh_fade_distance(mesh, skinned.fade_distance) {
-            tracing::warn!(model = model_path, error = %e, "puppet fade distance not set");
+    let (meshes, lod_meshes) = match upload_skinned_meshes(renderer, &skinned) {
+        Ok(meshes) => meshes,
+        Err(e) => {
+            tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
             return None;
         }
-    }
-    // T04-024c: every level is gone past the model's cull distance, fading out before it.
-    if let Some(cull) = skinned.mesh_cull() {
-        for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
-            if let Err(e) = renderer.set_skinned_mesh_cull(mesh, cull.clone()) {
-                tracing::warn!(model = model_path, error = %e, "puppet cull distance not set");
-                return None;
-            }
-        }
-    }
+    };
     show_attachments(&mut skinned.attachments, shown);
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);

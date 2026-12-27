@@ -713,11 +713,31 @@ impl LevelScene {
         paths: &[VfsPath],
         options: &LoadOptions,
     ) -> Vec<Result<u32>> {
-        self.append(Apart::read(vfs, paths, options))
+        self.append(Apart::read(vfs, paths, options, &|_| false))
+    }
+
+    /// [`Self::add_models`] that also keeps the animated build of every model `moves` is true for, in
+    /// [`LevelScene::skinned_models`] and not placed there either (RFC 0013, amendment 71). It has the materials and the
+    /// textures of the still one. The second number of each is its place there: `None` for a model that was not asked for,
+    /// that has no animated build, or that holds other models (those are only drawn on the still one).
+    pub fn add_moving_models(
+        &mut self,
+        vfs: &dyn Vfs,
+        paths: &[VfsPath],
+        options: &LoadOptions,
+        moves: &dyn Fn(&VfsPath) -> bool,
+    ) -> Vec<Result<(u32, Option<u32>)>> {
+        self.append_moving(Apart::read(vfs, paths, options, moves))
     }
 
     /// Put what was read apart behind what the scene has.
     fn append(&mut self, apart: Apart) -> Vec<Result<u32>> {
+        let added = self.append_moving(apart).into_iter();
+        added.map(|model| model.map(|(still, _)| still)).collect()
+    }
+
+    /// [`Self::append`], with the places of the animated builds.
+    fn append_moving(&mut self, apart: Apart) -> Vec<Result<(u32, Option<u32>)>> {
         let index = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
         let (first_texture, first_material) =
             (index(self.textures.len()), index(self.materials.len()));
@@ -732,7 +752,8 @@ impl LevelScene {
         apart
             .models
             .into_iter()
-            .map(|model| {
+            .zip(apart.moving)
+            .map(|(model, moving)| {
                 let mut model = model.map_err(|e| Error::invalid("substitute model", e))?;
                 // T09-907: those of the coarser levels of detail too.
                 let coarser = model.lods.coarser.iter_mut().flatten();
@@ -740,7 +761,17 @@ impl LevelScene {
                     part.material += first_material;
                 }
                 self.models.push(model);
-                Ok(index(self.models.len() - 1))
+                let moving = moving.map(|mut moving| {
+                    let coarser = moving.lods.coarser.iter_mut().flatten();
+                    for part in moving.parts.iter_mut().chain(coarser) {
+                        part.material += first_material;
+                    }
+                    // What it collides with is the still one's.
+                    moving.collision = None;
+                    self.skinned_models.push(moving);
+                    index(self.skinned_models.len() - 1)
+                });
+                Ok((index(self.models.len() - 1), moving))
             })
             .collect()
     }
@@ -751,26 +782,38 @@ impl LevelScene {
 struct Apart {
     /// Each model asked for, or why it could not be built.
     models: Vec<std::result::Result<ModelData, String>>,
+    /// The animated build of each, for those it was asked for.
+    moving: Vec<Option<SkinnedModelData>>,
     materials: Vec<MaterialData>,
     textures: Vec<TextureData>,
     skipped: Vec<String>,
 }
 
 impl Apart {
-    fn read(vfs: &dyn Vfs, paths: &[VfsPath], options: &LoadOptions) -> Self {
+    fn read(
+        vfs: &dyn Vfs,
+        paths: &[VfsPath],
+        options: &LoadOptions,
+        moves: &dyn Fn(&VfsPath) -> bool,
+    ) -> Self {
         let mut loader = Loader::new(vfs);
         let mut models = Vec::with_capacity(paths.len());
+        let mut moving = Vec::with_capacity(paths.len());
         let read = |path: &VfsPath| ReadModel::read(vfs, path);
         in_order(paths, MODELS_AHEAD, read, |path, read| {
-            models.push(
-                read.and_then(|read| loader.model_read(path, &read, true, UNLIT))
-                    .map(|built| built.model)
-                    .map_err(|e| format!("{}: {e}", path.as_str())),
-            );
+            let built = read.and_then(|read| loader.model_read(path, &read, true, UNLIT));
+            let (model, animated) = match built {
+                Ok(built) => (Ok(built.model), built.skinned),
+                Err(e) => (Err(format!("{}: {e}", path.as_str())), None),
+            };
+            let bare = |m: &SkinnedModelData| m.attachments.iter().all(|a| a.model.is_none());
+            moving.push(animated.filter(|m| moves(path) && bare(m)));
+            models.push(model);
         });
         let textures = loader.textures(options);
         Self {
             models,
+            moving,
             materials: loader.materials,
             textures,
             skipped: loader.skipped,
@@ -800,7 +843,8 @@ impl SubstituteModels {
         paths.sort_unstable();
         paths.dedup();
         let mut models = BTreeMap::new();
-        let read = |path: &VfsPath| Apart::read(vfs, std::slice::from_ref(path), options);
+        let read =
+            |path: &VfsPath| Apart::read(vfs, std::slice::from_ref(path), options, &|_| false);
         in_order(&paths, KEPT, read, |path, apart| {
             models.insert(path.clone(), Substitute::Read(apart));
         });

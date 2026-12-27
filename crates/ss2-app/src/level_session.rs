@@ -1674,13 +1674,15 @@ pub(crate) fn upload_world(
     layered_tags.extend(carried_layered.iter().map(|_| vec![None]));
     report.layered += carried_layered.len();
     layered.extend(carried_layered);
-    let scenery = SceneryDraws::new(
+    let mut scenery = SceneryDraws::new(
         scene,
         (&mut batches, &batch_tags),
         (&mut layered, &layered_tags),
         (&mut water, &water_tags),
         (&mut refraction, &refraction_tags),
     );
+    // T09-906: what broken trees turn into shakes and sways.
+    scenery.sway = crate::scenery_sway::Sway::new(renderer, scene, &textures);
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
     let mut all = batches.clone();
     push_attachments(scene, &attachments, &BTreeSet::new(), 0.0, &mut all);
@@ -2000,8 +2002,14 @@ fn upload_skinned(
     textures: &[TextureHandle],
     report: &mut UploadReport,
 ) -> Result<Vec<SkinnedDraw>, String> {
+    let placed: BTreeSet<u32> = scene.skinned_instances.iter().map(|i| i.model).collect();
     let mut meshes = Vec::with_capacity(scene.skinned_models.len());
-    for model in &scene.skinned_models {
+    for (m, model) in (0..).zip(&scene.skinned_models) {
+        // One that no placement here uses is somebody else's to draw (`mover_render`, `scenery_sway`).
+        if !placed.contains(&m) {
+            meshes.push(Vec::new());
+            continue;
+        }
         let handles = model
             .parts
             .iter()
@@ -2558,7 +2566,34 @@ pub(crate) fn take_level_screenshot(
                     &mut vis_things,
                 );
                 gameplay.set_door_collision(true);
+                // A diagnostic (T09-906): `SS2_SHOT_BROKEN=1` draws all that breaks at its next phase, standing still, and
+                // `SS2_SHOT_BROKEN=1,0.3` as it is that many seconds after it broke.
+                let broken = std::env::var("SS2_SHOT_BROKEN").ok();
+                let broken = broken.and_then(|v| {
+                    let (phase, after) = v.split_once(',').unwrap_or((&v, ""));
+                    Some((phase.parse::<usize>().ok()?, after.parse::<f32>().ok()))
+                });
+                if let Some((phase, after)) = broken {
+                    let (now, near) = (view.script, view.eye.map(Vec3::from_array));
+                    let near = near.unwrap_or(scene.start().position);
+                    let phases = vec![phase; scene.breakables.len()];
+                    let scenery = &mut uploaded.scenery;
+                    scenery.sway.break_all(&phases, after.map(|a| now - a));
+                    crate::scenery_render::show_phases(
+                        &mut renderer,
+                        &scene,
+                        &mut uploaded,
+                        Some(phases),
+                        near,
+                        now,
+                    )?;
+                    uploaded.scenery.sway.add(&scene, &mut draws);
+                }
                 draws.send(&mut renderer).map_err(|e| e.to_string())?;
+                uploaded
+                    .scenery
+                    .sway
+                    .pose(&mut renderer, &scene, view.script)?;
                 // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
                 let mut memo = PoseMemo::default();
                 pose_skinned_memo(&mut renderer, &scene, view.script, &mut memo)?;

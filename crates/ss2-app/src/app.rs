@@ -4701,6 +4701,30 @@ impl App {
             }
             (Scene::Playing, Some(Phase::Playing(playing))) => {
                 let mut step = Instant::now();
+                // What the ticks of this frame left to show and to be heard of (below). T09-906: a tree shakes from the
+                // frame it breaks in.
+                let mut events = playing.session.take_combat_fx();
+                if let Some(world) = playing.world.as_mut() {
+                    let time = playing.animation_time as f32;
+                    let sway = &mut world.scenery.sway;
+                    sway.hear(playing.session.scene(), &events, time);
+                }
+                // T09-163: the scenery that has broken shows its next phase. Before the pool of animated meshes, which holds
+                // what of it moves (T09-906).
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) = scenery_render::show(
+                        renderer,
+                        playing.session.scene(),
+                        world,
+                        playing.session.gameplay(),
+                        playing.session.camera().position,
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "broken scenery not drawn");
+                }
+                frame_stats::step(&mut self.stats, "broken scenery", &mut step);
                 // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
                 // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
                 // for any left unresolved. Items never spawn mid-level (only ever lose members,
@@ -4712,7 +4736,7 @@ impl App {
                 // since the renderer's one skinned pool would otherwise be resent for nothing
                 // every frame.
                 if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
+                    && let Some(world) = &mut playing.world
                 {
                     // T09-004: the rebuild trigger is now `(alive, corpses)`, not `alive` alone —
                     // a death moves a puppet from the first count to the second in the very same
@@ -4742,6 +4766,7 @@ impl App {
                     });
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
+                        || world.scenery.sway.is_stale()
                         || changed
                         || !playing.seat_bodies.keys().eq(others.iter())
                         // T09-009: somebody looks like somebody else now.
@@ -4792,6 +4817,9 @@ impl App {
                                 &mut draws,
                                 &mut playing.vis_things,
                             );
+                            // T09-906: and the broken scenery that moves.
+                            let sway = &mut world.scenery.sway;
+                            sway.add(playing.session.scene(), &mut draws);
                             match draws.send(renderer) {
                                 Ok(()) => {
                                     // T03-104: the level's own stay as they are, but the first time they are as sent.
@@ -4837,15 +4865,6 @@ impl App {
                     }
                 }
                 frame_stats::step(&mut self.stats, "puppets and doors", &mut step);
-                // T09-163: the scenery that has broken shows its next phase.
-                if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = playing.world.as_mut()
-                    && let Err(e) =
-                        scenery_render::show(renderer, world, playing.session.gameplay())
-                {
-                    tracing::warn!(error = %e, "broken scenery not drawn");
-                }
-                frame_stats::step(&mut self.stats, "broken scenery", &mut step);
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
                 // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into
                 // `item_batches` when one is made, picked up or moves (T09-115), which
@@ -4898,6 +4917,16 @@ impl App {
                     )
                 {
                     tracing::warn!(error = %e, "animated placements not posed");
+                }
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) = world.scenery.sway.pose(
+                        renderer,
+                        playing.session.scene(),
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "broken scenery not posed");
                 }
                 // T07-059: the placements a mover carries follow it (`mover_render` module docs).
                 // T09-882: on a co-op host they are drawn on from the tick, as the player's view is.
@@ -5544,7 +5573,6 @@ impl App {
                 // frame (a paused game holds them still) and seen from the final camera.
                 // T06-030: what the fight sounds like, from the same events the particles show.
                 frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
-                let mut events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
                     let broke = playing.particles.as_ref().map_or_else(Vec::new, |p| {
                         let flying = playing.session.projectiles();
