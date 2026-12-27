@@ -80,6 +80,9 @@ DCO sign-off.
    ```
    `replace` turns `[Unreleased]` in `CHANGELOG.md` into the new version with today's date and adds a
    fresh empty `[Unreleased]`.
+   Then write down what this version saves, so that no later one refuses its saves (T08-129, [SAVES.md](SAVES.md)); a test fails
+   until this is done: `SS2_BLESS_SAVE=1 SS2_BLESS_SAVE_TYPES=1 cargo test -p ss2-game --lib -- save_types an_earlier_build_s_save`,
+   and commit what it changes in `testdata/saves/`.
 4. **Commit and tag by hand** (DCO):
    ```
    git switch -c release-v0.2.0
