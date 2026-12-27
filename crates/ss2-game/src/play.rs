@@ -4420,7 +4420,7 @@ mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
-pub use scenery::add_destruction_substitutes;
+pub use scenery::{add_destruction_substitutes, register_destruction};
 
 /// How far inside or outside the box round a usable object's drawn model a hit may be and still be the object's own
 /// hull and not something standing in front of it ([`PlaySession::nothing_between`]).

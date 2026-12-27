@@ -12,7 +12,7 @@ use ss2_world::load::{LoadOptions, SubstituteModels};
 use ss2_world::scene::{Breakable, CollisionData, LevelScene, ModelData, PlacementRef};
 
 use super::PlaySession;
-use crate::entities::StaticSetup;
+use crate::entities::{GameplayWorld, StaticSetup};
 use crate::props::{PhaseData, destruction_chain};
 
 /// The destruction chains read so far, by model file.
@@ -332,12 +332,23 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
     setups
 }
 
+/// Give `gameplay` the breakable static models of `scene`, whose placements it has taken over
+/// ([`GameplayWorld::register_mover_parts`]): from then on one that was set apart is drawn as the phase it is at, and the
+/// models it breaks into are not there yet. Returns how many can break. A session does it in
+/// [`PlaySession::resolve_macro_files`]; a picture of a level without a session calls it itself (T04-160).
+pub fn register_destruction(
+    gameplay: &mut GameplayWorld,
+    vfs: &dyn Vfs,
+    scene: &LevelScene,
+) -> usize {
+    gameplay.register_static_breakables(static_setups(vfs, scene))
+}
+
 impl PlaySession {
     /// Give the game the level's breakable static models. Part of
     /// [`PlaySession::resolve_macro_files`].
     pub(super) fn resolve_static_destruction(&mut self, vfs: &dyn Vfs) {
-        let setups = static_setups(vfs, &self.scene);
-        let taken = self.gameplay.register_static_breakables(setups);
+        let taken = register_destruction(&mut self.gameplay, vfs, &self.scene);
         // T09-740: what a fighter dies on.
         match ss2_world::collision::entity_triangles(&self.scene) {
             Ok(owners) => self.gameplay.register_static_owners(&owners),
