@@ -26,7 +26,7 @@ the same folder, and it needs the files of your own Serious Sam 2 install. Playe
   --name NAME            the name players see
   --password WORD        what players have to type to get in
   --max-players N        how many can play at once, 1 to 7 (4)
-  --level NAME           the level to start in (1_1_jungle)
+  --level NAME           the level to start in (1_1_jungle); last: go on where the game was when the server ended
   --set KEY=VALUE        the difficulty or a rule of the game (repeatable), e.g. --set difficulty=hard --set friendly_fire=on
   --log-level LEVEL      off, error, warn, info (default), debug, trace
   --config FILE          read these from a file; an option on the command line wins
@@ -34,7 +34,7 @@ the same folder, and it needs the files of your own Serious Sam 2 install. Playe
   -h, --help             show this text
   -V, --version          show the version
 
-Type status, kick NUMBER or quit while it runs; Ctrl+C is quit too.
+Type status, kick NUMBER, map LEVEL or quit while it runs; Ctrl+C is quit too.
 ";
 
 /// What a run of this program should do.

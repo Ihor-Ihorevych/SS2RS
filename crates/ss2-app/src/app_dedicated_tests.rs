@@ -135,6 +135,52 @@ fn the_servers_owner_changes_the_level() {
     }
 }
 
+/// T08-140: a server writes down where its game is; one that is started after it goes on there.
+#[test]
+fn a_server_goes_on_where_the_one_before_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.options_path = Some(folder.path().join("options.toml"));
+    a.coop_menu_args = Some(CoopArgs {
+        role: CoopRole::Host { port: 0 },
+        name: "Server".into(),
+        dedicated: true,
+        max_players: None,
+        password: String::new(),
+    });
+    let file = a.place_file().unwrap();
+    assert_eq!(a.last_place(&file), None);
+    a.serve_from(TEST_ROOM_ID.to_owned());
+    until_playing(&mut a);
+    frames(&mut a, 0.1);
+    let here = |chapter: Option<&str>| Place {
+        level: TEST_ROOM_ID.to_owned(),
+        chapter: chapter.map(str::to_owned),
+    };
+    assert_eq!(a.last_place(&file), Some(here(None)));
+    // The players get to a chapter, and all of it is there again.
+    let server = a.dedicated.as_mut().unwrap();
+    server.is_at(TEST_ROOM_ID, Some("Second_Chapter"));
+    assert_eq!(a.last_place(&file), Some(here(Some("Second_Chapter"))));
+    // A server that goes on there does not forget the chapter before somebody comes.
+    a.go_on_at(here(Some("Second_Chapter")));
+    assert_eq!(a.start_level.as_deref(), Some(TEST_ROOM_ID));
+    assert_eq!(a.start_chapter.as_deref(), Some("Second_Chapter"));
+    frames(&mut a, FRAME.as_secs_f32());
+    assert!(!a.is_playing());
+    until_playing(&mut a);
+    frames(&mut a, 0.1);
+    assert_eq!(a.last_place(&file), Some(here(Some("Second_Chapter"))));
+    // Another level begins without one.
+    let server = a.dedicated.as_mut().unwrap();
+    server.is_at("1_2_ApproachingVillage", None);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(Place::parse(&text).unwrap().level, "1_2_ApproachingVillage");
+    assert_eq!(Place::parse(&text).unwrap().chapter, None);
+    assert_eq!(a.last_place(&file), None, "no such level here");
+    assert_eq!(Place::parse("nonsense"), None);
+}
+
 #[test]
 fn a_team_out_of_lives_goes_on_by_itself() {
     let mut a = server();

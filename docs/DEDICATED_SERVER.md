@@ -34,7 +34,9 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   from its chapter after 8, and after the last level the first one of the command line starts again.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
   and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
-- It writes no saves: a restart begins at `--level` again.
+- It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
+  Started with **`--level last`** it goes on there after a restart, a crash or an update (T08-140): the players begin at the chapter with the
+  weapons it gives, not with what they had. With another `--level` a restart begins there again.
 - On standard input: `status`, `kick NUMBER`, `map LEVEL`, `quit`. `map` takes everybody to another level, or starts the same one again,
   without the weapons they had (T08-138); alone it lists the levels. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
@@ -124,7 +126,7 @@ Group=ss2
 StateDirectory=ss2rs
 Environment=HOME=/var/lib/ss2rs
 WorkingDirectory=/var/lib/ss2rs
-ExecStart=/opt/ss2rs/ss2-app --dedicated --host 25600 --level 1_1_jungle --name "Our server" --data /srv/ss2
+ExecStart=/opt/ss2rs/ss2-app --dedicated --host 25600 --level last --name "Our server" --data /srv/ss2
 StandardInput=null
 Restart=on-failure
 RestartSec=10
@@ -165,7 +167,7 @@ ends with status 2.
 | `port` | `--host` | the UDP port, 25600 |
 | `max_players` | `--max-players` | 1 to 7, 4 |
 | `password` | `--password` | 1 to 128 bytes; it is handed on as an option, so other accounts of the machine may see it in the list of processes |
-| `level` | `--level` | the level to start in, `1_1_jungle` |
+| `level` | `--level` | the level to start in, `1_1_jungle`; `last` goes on where the game was |
 | `log_level` | `--log-level` | `off`, `error`, `warn`, `info`, `debug` or `trace` |
 | `difficulty` | `--set difficulty=` | `tourist`, `easy`, `normal`, `hard` or `serious` |
 | `[rules]` | `--set RULE=` each | the rules of the game: `true` or `false`, or a number. The game checks names and values at its start |

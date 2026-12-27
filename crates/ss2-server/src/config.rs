@@ -40,7 +40,7 @@ pub struct ServerSettings {
     pub max_players: Option<u8>,
     /// `--password`: what players have to type; `None` for an open server.
     pub password: Option<String>,
-    /// `--level`: the level to start in.
+    /// `--level`: the level to start in (`last`: where the game was when the server ended).
     pub level: Option<String>,
     /// `--data`: the folder with the Serious Sam 2 install.
     pub data_dir: Option<String>,
@@ -202,7 +202,7 @@ impl ServerSettings {
              # max_players = 4\n\n\
              # What players have to type to get in. Without this line everybody may join.\n\
              # password = \"a word\"\n\n\
-             # The level to start in.\n\
+             # The level to start in; \"last\" goes on where the game was when the server ended.\n\
              # level = \"1_1_jungle\"\n\n\
              # off, error, warn, info, debug or trace.\n\
              # log_level = \"info\"\n\n\

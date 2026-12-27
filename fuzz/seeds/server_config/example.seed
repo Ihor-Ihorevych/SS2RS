@@ -16,7 +16,7 @@
 # What players have to type to get in. Without this line everybody may join.
 # password = "a word"
 
-# The level to start in.
+# The level to start in; "last" goes on where the game was when the server ended.
 # level = "1_1_jungle"
 
 # off, error, warn, info, debug or trace.

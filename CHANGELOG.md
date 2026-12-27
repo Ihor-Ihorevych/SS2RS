@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
+- A server started with `--level last` goes on in the level and chapter its game had reached, after a restart or an update.
 - `map LEVEL` typed on a server's console takes everybody to another level.
 - A server's owner chooses the difficulty and the co-op rules on the command line (`--set difficulty=hard --set friendly_fire=on`) or in the server's settings file.
 
