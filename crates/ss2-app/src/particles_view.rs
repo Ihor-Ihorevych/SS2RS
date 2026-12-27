@@ -39,7 +39,7 @@ use crate::item_particles::ItemParticles;
 use crate::load_ahead::{Prepared, key_of, memo};
 use crate::power_up_look::{PowerUpEffects, Sparks};
 use crate::projectile_render::GlowRun;
-use crate::puppet_effects::{PuppetEffectsView, SlotPlace};
+use crate::puppet_effects::{ClipsOf, PuppetEffectsView, SlotPlace};
 use crate::puppet_render::Playing;
 
 /// Effect files read so far, by lower-case path (`None`: it could not be read).
@@ -232,11 +232,47 @@ impl LevelParticles {
         self.prepare_puppets(gameplay, vfs);
     }
 
-    /// Read what the animations of the level's puppets play at their slots (T09-014).
+    /// Read what the animations of the level's puppets (T09-014) and static models (T09-905) play at their slots.
     pub(crate) fn prepare_puppets(&mut self, gameplay: &GameplayWorld, vfs: &dyn Vfs) {
         let kinds = gameplay.puppet_kinds();
-        let kinds = kinds.into_iter().map(|(params, _)| params).collect();
+        let mut kinds: Vec<String> = kinds.into_iter().map(|(params, _)| params).collect();
+        let models = gameplay.animated_static_models().into_iter();
+        kinds.extend(models.map(str::to_owned));
         self.puppets.prepare_all(kinds, &mut self.files, vfs);
+    }
+
+    /// The static models' part of what [`Self::follow_puppets`] is to follow (T09-905): the clips that play something.
+    pub(crate) fn static_clips<'a>(&self, gameplay: &'a GameplayWorld) -> Vec<Playing<'a>> {
+        crate::script_anim::static_playing(gameplay, |model| self.puppets.plays(model))
+    }
+
+    /// For a still of a level whose scripts have run (T09-905): two seconds of what the static models' clips start, as
+    /// `draw` has posed them at `time`. Nothing is run when none starts anything.
+    pub(crate) fn settle_static_clips(
+        &mut self,
+        gameplay: &mut GameplayWorld,
+        scene: &LevelScene,
+        draw: &crate::script_anim::ScriptDraw,
+        time: f32,
+        eye: Vec3,
+        vfs: &dyn Vfs,
+    ) {
+        self.prepare_puppets(gameplay, vfs);
+        if self.static_clips(gameplay).is_empty() {
+            return;
+        }
+        for _ in 0..120 {
+            let world = &*gameplay;
+            let models = &scene.skinned_models;
+            let place = |id, at: &crate::puppet_effects::SlotAt| {
+                draw.slot_matrix(models, world, id, at, time)
+            };
+            let fade = crate::script_anim::STATIC_MODEL_FADE;
+            let clips = |id| crate::script_anim::running(world, id, fade).collect();
+            let playing = self.static_clips(world).into_iter();
+            let _ = self.follow_puppets(playing, &place, &clips, eye, vfs);
+            self.update(gameplay, 1.0 / 60.0, eye);
+        }
     }
 
     /// Play the effects the drawn puppets' animations have reached ([`PuppetEffectsView::follow`]); call it before
@@ -245,11 +281,13 @@ impl LevelParticles {
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
         place: &SlotPlace<'_>,
+        clips: &ClipsOf<'_>,
         eye: Vec3,
         vfs: &dyn Vfs,
     ) -> Vec<(Vec3, ShakingParams)> {
+        let (system, files) = (&mut self.system, &mut self.files);
         self.puppets
-            .follow(playing, place, eye, &mut self.system, &mut self.files, vfs)
+            .follow(playing, place, clips, eye, system, files, vfs)
     }
 
     /// Play the effects of the power-ups the seen players have ([`PowerUpEffects::follow`]); before [`Self::update`] too.

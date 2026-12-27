@@ -52,7 +52,7 @@ const VOICES: usize = 64;
 /// The most static models' animation sounds at once. **Chosen.**
 const STATIC_VOICES: usize = 32;
 /// How far into a newly started animation an event still counts, seconds.
-const LATE: f32 = 0.1;
+pub(crate) const LATE: f32 = 0.1;
 /// How long a looping animation sound fades out when its animation ends.
 const LOOP_CUT: Duration = Duration::from_millis(15);
 
