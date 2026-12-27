@@ -35,6 +35,7 @@ impl GameplayWorld {
         };
         p.position = position;
         p.model_transform = transform;
+        p.vigour.show(position);
         true
     }
 

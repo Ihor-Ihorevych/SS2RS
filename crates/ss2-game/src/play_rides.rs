@@ -46,7 +46,7 @@ const AFTER_RIDE_PROTECTION: f32 = 1.0;
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
-use crate::entities::BarrierMover;
+use crate::entities::{BarrierMover, ball_in_the_air, ball_moving_ratio, moving_ratio};
 use crate::hitscan::ScatterRng;
 use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
@@ -126,6 +126,9 @@ pub(super) struct RideDrive {
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
     seated_for: f32,
+    /// Seconds a rolling ball has been in the air (T06-090).
+    #[serde(default)]
+    aloft: f32,
 }
 
 /// The saved state of a ride from before `thrust` existed: free to walk.
@@ -498,6 +501,7 @@ impl PlaySession {
             },
             sequence: None,
             seated_for: 0.0,
+            aloft: 0.0,
         });
         // Look the way the ride faces.
         let (sin, cos) = yaw.sin_cos();
@@ -847,6 +851,27 @@ impl PlaySession {
             // A walking ride steps as fast as it goes.
             self.gameplay
                 .set_ride_motion(drive.ride, drive.body.velocity);
+            // T06-090: its engine goes by the keys, a rolling ball's noise by its rolling.
+            if let RideKind::Ground(mobility) = profile.kind {
+                let asked = if busy {
+                    0.0
+                } else {
+                    input.movement.x.hypot(input.movement.z)
+                };
+                drive.aloft = if drive.body.grounded {
+                    0.0
+                } else {
+                    drive.aloft + dt
+                };
+                let share = if mobility.ball_jump.is_none() {
+                    asked
+                } else if drive.aloft > 0.0 {
+                    ball_in_the_air(drive.aloft)
+                } else {
+                    ball_moving_ratio(drive.body.velocity.length(), mobility.forward)
+                };
+                self.gameplay.set_ride_sound(drive.ride, share);
+            }
             // T09-238: what it runs into takes its kick.
             if let RideKind::Ground(mobility) = profile.kind {
                 self.ride_kicks(drive.ride, [before, drive.body.velocity], mobility.forward);
@@ -998,6 +1023,10 @@ impl PlaySession {
         };
         let before = drive.flight.velocity;
         flight.step(&mut drive.flight, keys, look, self.scene.gravity, dt);
+        // T06-090: its engine goes by the velocity his keys ask for.
+        let asked = keys * Vec3::new(flight.right.top, flight.up.top, flight.front.top);
+        self.gameplay
+            .set_ride_sound(drive.ride, moving_ratio(asked.length(), flight.front.top));
         // The ride is no collider while he sits in it.
         let to = ride_flight::fly_through(
             &self.physics,

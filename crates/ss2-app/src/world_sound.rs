@@ -296,15 +296,27 @@ impl Voices {
         }
     }
 
-    pub(crate) fn play(&mut self, audio: &mut dyn Audio, sound: SoundId, params: &PlayParams) {
+    /// Gives back the voice that started.
+    pub(crate) fn play(
+        &mut self,
+        audio: &mut dyn Audio,
+        sound: SoundId,
+        params: &PlayParams,
+    ) -> Option<VoiceId> {
         // What has ended, or was too quiet to be mixed, takes no place.
         self.playing.retain(|voice| audio.is_playing(*voice));
         while self.playing.len() >= self.most {
             audio.stop(self.playing.remove(0), CUT);
         }
         match audio.play(sound, params) {
-            Ok(voice) => self.playing.push(voice),
-            Err(why) => tracing::warn!("sound not played: {why}"),
+            Ok(voice) => {
+                self.playing.push(voice);
+                Some(voice)
+            }
+            Err(why) => {
+                tracing::warn!("sound not played: {why}");
+                None
+            }
         }
     }
 

@@ -866,6 +866,14 @@ impl GameplayWorld {
         }
     }
 
+    /// How loud the engine of `ride`, which a player drives, is this tick: the `share` of its own speed he asks of it, 0 to 1
+    /// (T06-090, [`PuppetRuntime::moving_sound_ratio`]).
+    pub fn set_ride_sound(&mut self, ride: EntityId, share: f32) {
+        if let Some(puppet) = self.puppets.get_mut(&ride) {
+            puppet.vigour.hear(share.clamp(0.0, 1.0));
+        }
+    }
+
     /// Whether `ride` moves now: driven by a player, at a walking pace or more; on its own, its
     /// movement animation is not the standing one (T09-169: its riders' moving clip).
     #[must_use]
@@ -1166,6 +1174,9 @@ impl GameplayWorld {
             });
             roll.turn = rolled(roll.turn, at - roll.last, radius);
             roll.last = at;
+            if let Some(ball) = self.puppets.get_mut(&id) {
+                ball.vigour.show_rolling();
+            }
         }
     }
 

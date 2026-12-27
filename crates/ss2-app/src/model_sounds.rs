@@ -362,6 +362,9 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
 pub(crate) enum AnimCue {
     /// This event of the model's sound scheme.
     Scheme(String),
+    /// This event of the scheme, said by the puppet itself: it comes from the one source its cries come from, so either cuts
+    /// the other (T06-090; `psae_psstSoundSourceType` 0).
+    Voice(String),
     /// A foot comes down (`SAnimEventStep`, `CAnimEventStep`): the ground's step sound, at the
     /// attachment slot of the model the event names (T06-035).
     Step(Option<String>),
@@ -393,6 +396,25 @@ fn delay_of(animation: &Animation, event: &AnimEvent) -> f32 {
     ((event.frame - animation.first_frame as f32) * animation.seconds_per_frame).max(0.0)
 }
 
+/// What `event` asks to be heard; `None` when it is no sound event.
+fn cue_of(event: &AnimEvent) -> Option<AnimCue> {
+    if event.class.ends_with("AnimEventStep") {
+        let slot = event.name_param("aes_idAttachment");
+        return Some(AnimCue::Step(slot.map(str::to_owned)));
+    }
+    let name = event
+        .name_param("ssae_idSound")
+        .filter(|_| event.class.ends_with("SoundAnimEvent"))?
+        .to_owned();
+    // T06-090: 0 is the puppet's voice, 1 the source of its moving loop, 2 any free one.
+    let own_voice = event.param("psae_psstSoundSourceType") == Some(&EventValue::Int(0));
+    Some(if own_voice {
+        AnimCue::Voice(name)
+    } else {
+        AnimCue::Scheme(name)
+    })
+}
+
 /// Every sound and footstep event in the animations of the model file `model` (T06-030,
 /// T06-016: what a puppet's or a static model's animations sound like).
 pub(crate) fn anim_sounds(
@@ -415,15 +437,8 @@ pub(crate) fn anim_sounds(
         };
         for animation in &set.animations {
             for event in &animation.events {
-                let cue = if event.class.ends_with("AnimEventStep") {
-                    AnimCue::Step(event.name_param("aes_idAttachment").map(str::to_owned))
-                } else {
-                    match event.name_param("ssae_idSound") {
-                        Some(name) if event.class.ends_with("SoundAnimEvent") => {
-                            AnimCue::Scheme(name.to_owned())
-                        }
-                        _ => continue,
-                    }
+                let Some(cue) = cue_of(event) else {
+                    continue;
                 };
                 out.push(AnimSound {
                     clip: animation.name.clone(),
@@ -596,6 +611,43 @@ fn try_weapon_cues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T06-090: a sound event of source type 0 is the puppet's own voice, any other is not.
+    #[test]
+    fn a_sound_event_of_the_voice_source_is_the_puppet_s_voice() {
+        use ss2_format_ans::EventParam;
+        let event = |source: Option<i64>| {
+            let param = |owner: &str, name: &str, value| EventParam {
+                owner: owner.into(),
+                name: name.into(),
+                value,
+            };
+            let mut params = vec![param(
+                "CSamSoundAnimEvent",
+                "ssae_idSound",
+                EventValue::Name("Roar".into()),
+            )];
+            params.extend(source.map(|s| {
+                param(
+                    "SPuppetSoundAnimEvent",
+                    "psae_psstSoundSourceType",
+                    EventValue::Int(s),
+                )
+            }));
+            AnimEvent {
+                class: "SPuppetSoundAnimEvent".into(),
+                frame: 1.0,
+                flags: 0,
+                only_in_first_loop: false,
+                params,
+            }
+        };
+        let roar = || "Roar".to_owned();
+        assert_eq!(cue_of(&event(Some(0))), Some(AnimCue::Voice(roar())));
+        for other in [Some(1), Some(2), None] {
+            assert_eq!(cue_of(&event(other)), Some(AnimCue::Scheme(roar())));
+        }
+    }
 
     /// T06-066: an alternative's flag 4 goes into how it is played.
     #[test]
