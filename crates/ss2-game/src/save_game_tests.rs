@@ -311,19 +311,24 @@ fn a_walk_config_without_its_air_numbers_keeps_the_players() {
     assert_eq!(number("air_brake"), 22.5);
 }
 
-/// The same for what a save holds besides the state: the weapons and the header.
-#[test]
-fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
-    use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
+/// A player with no weapon.
+fn empty_hands() -> PlayerWeapons {
+    use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons};
     let vfs = ss2_vfs::MemoryVfs::from_files([]).expect("an empty vfs");
     let mut cache = crate::weapon_data::WeaponDataCache::new(false);
-    let weapons = PlayerWeapons::new(
+    PlayerWeapons::new(
         OwnedWeapons::EMPTY,
         AutoChangeWeapon::Off,
         999,
         &mut cache,
         &vfs,
-    );
+    )
+}
+
+/// The same for what a save holds besides the state: the weapons and the header.
+#[test]
+fn a_save_without_a_field_of_its_weapons_or_header_still_loads() {
+    let weapons = empty_hands();
     let bytes = rmp_serde::to_vec_named(&weapons).expect("encodes");
     let (tried, refused) = refused_without_each_field(&bytes, &|packed| {
         rmp_serde::from_slice::<PlayerWeapons>(packed)
@@ -762,9 +767,10 @@ fn a_save_file_that_may_not_be_changed_keeps_its_content_whatever_the_system_doe
 
 // ---- the fixture: a save an earlier build made must still load ----
 
-/// Where the committed save is: a synthetic level (the test room of our own code), no game content.
-fn fixture_path() -> std::path::PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/saves/test_room_format_1.ss2save")
+/// Where the committed saves are, each of a synthetic level (the test room of our own code), no game content:
+/// `test_room_format_1` of 2026-12-24 and `test_room_<version>` of each released version.
+fn fixtures() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/saves")
 }
 
 /// The session the fixture was saved from.
@@ -820,17 +826,28 @@ field needs `#[serde(alias = \"old name\")]`, a new field a default, a removed o
 file cannot be kept readable, raise `FORMAT` (and `OLDEST_FORMAT`) in save_game.rs and make a new fixture with \
 SS2_BLESS_SAVE=1.";
 
-/// `SS2_BLESS_SAVE=1 cargo test -p ss2-game --lib an_earlier_build_s_save` writes the fixture again.
+/// `SS2_BLESS_SAVE=1 cargo test -p ss2-game --lib an_earlier_build_s_save` writes the fixture of this version.
 #[test]
 fn an_earlier_build_s_save_of_a_synthetic_level_still_loads() {
-    let path = fixture_path();
     if std::env::var_os("SS2_BLESS_SAVE").is_some() {
-        let save = SaveGame::of(info(), &fixture_session(), None).expect("encodes");
-        std::fs::create_dir_all(path.parent().expect("a folder")).expect("folder");
+        let path = fixtures().join(concat!("test_room_", env!("CARGO_PKG_VERSION"), ".ss2save"));
+        let weapons = empty_hands();
+        let save = SaveGame::of(info(), &fixture_session(), Some(&weapons)).expect("encodes");
         save.write(&path).expect("writes");
         let _ = std::fs::remove_file(backup_path(&path));
     }
-    let save = SaveGame::read(&path).unwrap_or_else(|e| {
+    let saves: Vec<_> = files_in(&fixtures())
+        .into_iter()
+        .filter(|name| name.ends_with(".ss2save"))
+        .collect();
+    assert!(saves.len() >= 2, "{saves:?}");
+    for name in saves {
+        the_fixture_loads(&fixtures().join(name));
+    }
+}
+
+fn the_fixture_loads(path: &Path) {
+    let save = SaveGame::read(path).unwrap_or_else(|e| {
         panic!(
             "the committed save {} does not read: {e}\n{WHAT_TO_DO}",
             path.display()

@@ -514,3 +514,7 @@ mod tests;
 #[cfg(test)]
 #[path = "save_left_out_tests.rs"]
 mod left_out;
+
+#[cfg(test)]
+#[path = "save_types_tests.rs"]
+mod save_types_tests;

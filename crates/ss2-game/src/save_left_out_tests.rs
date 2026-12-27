@@ -333,7 +333,7 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
 ];
 
-fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+pub(super) fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir)
         .expect("a folder of sources")
         .flatten()
