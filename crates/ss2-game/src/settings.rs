@@ -28,6 +28,7 @@ use crate::difficulty::Difficulty;
 use crate::entities::Speaker;
 use crate::radar::RadarPlace;
 use crate::rules::GameRuleToggles;
+use crate::weapon_switch::AutoChangeWeapon;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
@@ -423,8 +424,18 @@ pub struct GameplaySettings {
     /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, off unless chosen; T10-130).
     pub sprinting: bool,
     /// The profile's "Auto aim" (`en_bAutoAiming`, `opslAutoAim`; T09-240): shots bend towards a puppet near the view ray (`crate::auto_aim`). On unless
-    /// chosen otherwise (the engine's own default; the original's profile default was not read).
+    /// chosen otherwise, which is the engine's own choice: a new profile of the original has it off (T09-891, `T09-893`).
     pub auto_aiming: bool,
+    /// The profile's "Auto weapon change" (`opslAutoWeaponChange`, T09-891): whether a weapon picked up comes to hand. Always, unless chosen
+    /// otherwise, as in a new profile of the original.
+    pub auto_weapon_change: AutoChangeWeapon,
+    /// The profile's "View bobbing" (`opslViewBobbing`, T09-891): the view leans as Sam goes sideways. On, as in the original.
+    pub view_bobbing: bool,
+    /// The profile's "Use auto jump" (`opslUseAutoJump`, T09-891): Sam jumps onto what is in his way by himself. On, as in the original.
+    pub auto_jump: bool,
+    /// The profile's "Flip fire buttons" (`opslFlipFireButtons`, T09-891): with a weapon of his choice in each hand, the first fire button fires
+    /// the left hand and the second the right one. On, as in the original; on a gamepad it means the opposite, there too.
+    pub flip_fire_buttons: bool,
     /// The profile's "Prefers third person view" (`en_bPrefersThirdPersonView`, `opslPrefersThirdPersonView`; T09-224): a level starts with the camera behind Sam.
     pub prefers_third_person: bool,
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
@@ -455,6 +466,10 @@ impl Default for GameplaySettings {
             combo_weapons: false,
             sprinting: false,
             auto_aiming: true,
+            auto_weapon_change: AutoChangeWeapon::On,
+            view_bobbing: true,
+            auto_jump: true,
+            flip_fire_buttons: true,
             prefers_third_person: false,
             vertical_weapons_list: false,
             puppet_radar: RadarPlace::Off,
@@ -920,7 +935,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 32] = [
+pub const GAMEPLAY_ROWS: [&str; 36] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -933,6 +948,10 @@ pub const GAMEPLAY_ROWS: [&str; 32] = [
     "combo_weapons",
     "sprinting",
     "auto_aim",
+    "auto_weapon_change",
+    "view_bobbing",
+    "auto_jump",
+    "flip_fire_buttons",
     "prefers_third_person",
     "vertical_weapons_list",
     "crosshair_picture",
@@ -1527,6 +1546,39 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
             on_off(defaults.auto_aiming),
         ),
         RowSpec::new(
+            "auto_weapon_change",
+            "Auto weapon change",
+            RowKind::Choice(
+                AutoChangeWeapon::WORDS
+                    .iter()
+                    .map(|w| w.0.to_owned())
+                    .collect(),
+            ),
+            defaults.auto_weapon_change.word(),
+        )
+        .hint("A weapon you pick up comes to your hand at once."),
+        RowSpec::new(
+            "view_bobbing",
+            "View bobbing",
+            RowKind::Toggle,
+            on_off(defaults.view_bobbing),
+        )
+        .hint("The view leans as you go sideways."),
+        RowSpec::new(
+            "auto_jump",
+            "Use auto jump",
+            RowKind::Toggle,
+            on_off(defaults.auto_jump),
+        )
+        .hint("Sam jumps onto low things by himself. In a friend's game he always does."),
+        RowSpec::new(
+            "flip_fire_buttons",
+            "Flip fire buttons",
+            RowKind::Toggle,
+            on_off(defaults.flip_fire_buttons),
+        )
+        .hint("Combo weapons: the first fire button is the left hand's. On a gamepad it is the reverse."),
+        RowSpec::new(
             "prefers_third_person",
             "Prefers third person view",
             RowKind::Toggle,
@@ -1841,6 +1893,14 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     ));
     out.push(("sprinting".to_owned(), on_off(g.sprinting).to_owned()));
     out.push(("auto_aim".to_owned(), on_off(g.auto_aiming).to_owned()));
+    for (id, word) in [
+        ("auto_weapon_change", g.auto_weapon_change.word()),
+        ("view_bobbing", on_off(g.view_bobbing)),
+        ("auto_jump", on_off(g.auto_jump)),
+        ("flip_fire_buttons", on_off(g.flip_fire_buttons)),
+    ] {
+        out.push((id.to_owned(), word.to_owned()));
+    }
     out.push((
         "prefers_third_person".to_owned(),
         on_off(g.prefers_third_person).to_owned(),
@@ -2302,6 +2362,12 @@ fn read_back(
     s.gameplay.combo_weapons = get("combo_weapons")? == "on";
     s.gameplay.sprinting = get("sprinting")? == "on";
     s.gameplay.auto_aiming = get("auto_aim")? == "on";
+    let change = get("auto_weapon_change")?;
+    s.gameplay.auto_weapon_change = AutoChangeWeapon::from_word(&change)
+        .ok_or_else(|| format!("auto_weapon_change {change:?} is not a rule"))?;
+    s.gameplay.view_bobbing = get("view_bobbing")? == "on";
+    s.gameplay.auto_jump = get("auto_jump")? == "on";
+    s.gameplay.flip_fire_buttons = get("flip_fire_buttons")? == "on";
     s.gameplay.prefers_third_person = get("prefers_third_person")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     let radar = get("puppet_radar")?;

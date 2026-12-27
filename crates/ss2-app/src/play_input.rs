@@ -16,7 +16,7 @@ use ss2_platform_api::{Binding, GamepadAxis, InputEvent, TouchPhase};
 use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
-    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
+    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, InHand, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
     LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON,
     USE,
 };
@@ -68,6 +68,14 @@ pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
         } => Some(false),
         _ => None,
     }
+}
+
+/// Whether the first fire button fires the left hand (T09-891): with a weapon of the player's own choice in `each_hand`,
+/// as his option "Flip fire buttons" says with a mouse, and the other way round on a gamepad, where the first button is
+/// the right trigger (`docs/re/players-session-classes.md`). The buttons on a screen, which the original has not, are
+/// taken as a gamepad's.
+pub(crate) fn flips_fire(option: bool, hand: InHand, each_hand: bool) -> bool {
+    each_hand && (option == (hand == InHand::Keys))
 }
 
 /// A frame's mouse movement `current` after the smoothing: the original averages it with the frame before's `previous` when "Mouse smoothing" is on.
@@ -131,6 +139,8 @@ pub(crate) struct PlayControls {
     pressed_since_frame: BTreeSet<Binding>,
     /// What was tapped (down and up again between two frames) and counts as held for the frame just taken.
     tapped: Tapped,
+    /// The two fire buttons change places ([`Self::set_flip_fire`]).
+    flip_fire: bool,
     look: Vec2,
     /// Average each frame's mouse movement with the frame before's (the options' "Mouse smoothing"); [`Self::set_mouse_smoothing`].
     smoothing: bool,
@@ -299,14 +309,28 @@ impl PlayControls {
         }
     }
 
-    /// The fire key, held (T09-036).
+    /// The fire key, held (T09-036); with a weapon of the player's choice in each hand, the button of the right one.
     pub(crate) fn fire_held(&self) -> bool {
-        self.action_held(FIRE) || self.tapped.fire
+        self.fire_buttons()[usize::from(self.flip_fire)]
     }
 
-    /// The alternative fire key, held.
+    /// The alternative fire key, held; with a weapon of the player's choice in each hand, the button of the left one.
     pub(crate) fn alt_fire_held(&self) -> bool {
-        self.action_held(ALT_FIRE) || self.tapped.alt_fire
+        self.fire_buttons()[usize::from(!self.flip_fire)]
+    }
+
+    /// The first and the second fire button.
+    fn fire_buttons(&self) -> [bool; 2] {
+        [
+            self.action_held(FIRE) || self.tapped.fire,
+            self.action_held(ALT_FIRE) || self.tapped.alt_fire,
+        ]
+    }
+
+    /// Whether the two fire buttons change places now ([`flips_fire`]): said before each frame, so that the weapons in
+    /// hand and what a co-op host is told (which hand fires) agree.
+    pub(crate) fn set_flip_fire(&mut self, on: bool) {
+        self.flip_fire = on;
     }
 
     /// Whether the hand grenade button was pressed since the last call. One press, one throw:
@@ -510,6 +534,32 @@ mod tests {
             pressed,
             repeat: false,
         }
+    }
+
+    /// T09-891: which hand each button fires, and that nothing else takes them for one another.
+    #[test]
+    fn the_fire_buttons_change_places_with_a_weapon_in_each_hand() {
+        for hand in [InHand::Keys, InHand::Pad, InHand::Finger] {
+            assert!(!flips_fire(true, hand, false) && !flips_fire(false, hand, false));
+            let mouse = hand == InHand::Keys;
+            assert_eq!(flips_fire(true, hand, true), mouse, "{hand:?}");
+            assert_eq!(flips_fire(false, hand, true), !mouse, "{hand:?}");
+        }
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        let button = |button, pressed| InputEvent::MouseButton { button, pressed };
+        c.on_event(&button(MouseButton::Left, true));
+        assert_eq!((c.fire_held(), c.alt_fire_held()), (true, false));
+        c.set_flip_fire(true);
+        assert_eq!((c.fire_held(), c.alt_fire_held()), (false, true));
+        let input = c.frame(0.016);
+        assert_eq!((input.fire, input.alt_fire), (false, true));
+        // A tap shorter than a frame is of the same hand.
+        c.on_event(&button(MouseButton::Left, false));
+        assert!(!c.frame(0.016).alt_fire);
+        c.on_event(&button(MouseButton::Right, true));
+        c.on_event(&button(MouseButton::Right, false));
+        let input = c.frame(0.016);
+        assert_eq!((input.fire, input.alt_fire), (true, false));
     }
 
     /// T03-105: the sprint switch of the touch controls stays on when the player stops, pauses or lets go of the stick, whatever the

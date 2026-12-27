@@ -101,6 +101,46 @@ fn the_view_of_a_walker_that_a_platform_carries_is_drawn_on_with_the_platform() 
     assert!((s.camera().position - still).length() < 1.0e-4);
 }
 
+/// T09-891: the option "View bobbing" takes the lean of the view as the player goes sideways, and that only.
+#[test]
+fn the_view_leans_as_the_player_goes_sideways_unless_he_chose_not() {
+    let mut s = session();
+    let sideways = PlayInput {
+        movement: Vec3::new(1.0, 0.0, 0.0),
+        ..PlayInput::default()
+    };
+    run(&mut s, &sideways, 0.5);
+    let lean = |s: &PlaySession| s.rendered_camera(16.0 / 9.0).right().y.abs();
+    assert!(lean(&s) > 0.005, "{}", lean(&s));
+    s.set_view_bobbing(false);
+    assert!(lean(&s) < 1.0e-5, "{}", lean(&s));
+}
+
+/// T09-891: the option "Use auto jump" is the player's at this machine; the legs of a guest, whose choice nothing tells the
+/// host, keep it.
+#[test]
+fn a_player_climbs_what_is_in_his_way_by_himself_unless_he_chose_not() {
+    let highest = |auto_jump: bool| {
+        let mut s = session();
+        s.set_auto_jump(auto_jump);
+        // In front of the room's high step (1 m), which he can only jump onto.
+        s.walker.position = Vec3::new(-3.0, 0.0, 1.0);
+        (0..180).fold(0.0f32, |top, _| {
+            s.update(&forward(), 1.0 / 60.0);
+            top.max(s.feet().y)
+        })
+    };
+    let (with, without) = (highest(true), highest(false));
+    assert!(with > without + 0.4, "{with} against {without}");
+
+    let mut s = session();
+    let guest = crate::coop::PlayerSlot(1);
+    assert!(s.seat_player(guest, "Guest"));
+    s.set_auto_jump(false);
+    assert!(!s.walk_now().auto_jump);
+    assert_eq!(s.as_seat(guest, |s| s.walk_now().auto_jump), Some(true));
+}
+
 #[test]
 fn a_started_shaker_shakes_the_rendered_camera_and_not_the_player_s_own_eye() {
     // T09-255: the thunder of `1_7`.
