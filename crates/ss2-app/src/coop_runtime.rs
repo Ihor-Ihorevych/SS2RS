@@ -418,6 +418,10 @@ pub trait HostLink {
     fn poll(&mut self, now_us: u64) -> Vec<HostLinkEvent>;
     /// Sends a client its snapshot of host tick `tick`; `acked_input_tick` is its last used input.
     fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]);
+    /// Whether the line of `slot` takes a snapshot now (T08-142).
+    fn takes_snapshot(&self, _slot: u8) -> bool {
+        true
+    }
     /// The ticks of the snapshots `slot` confirmed lately, oldest first (T08-056); empty when the
     /// link cannot tell.
     fn acked_snapshots(&self, _slot: u8) -> Vec<u32> {
@@ -984,6 +988,9 @@ impl<L: HostLink> HostRuntime<L> {
                     seat.of_old_level = false;
                     game.resync_client(*slot);
                     self.link.reset_baseline(*slot);
+                }
+                if !self.link.takes_snapshot(*slot) {
+                    continue;
                 }
                 game.set_client_ack(*slot, self.tick, &self.link.acked_snapshots(*slot));
                 viewers.push(PlayerSlot(*slot));

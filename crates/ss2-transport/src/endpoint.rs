@@ -39,6 +39,8 @@ use crate::{MAX_DATAGRAM, Transport};
 const FIRST_PAUSE_US: u64 = 50_000;
 /// How far behind the host's tick an input may arrive and still be handed out in order.
 const MAX_CATCH_UP_TICKS: u32 = 120;
+/// A client that plays sends something in every frame: one from whom nothing came for this long stands still.
+const QUIET_US: u64 = 100_000;
 /// A line that loses this many of a thousand packets is one that loses packets.
 const LOSSY_PERMILLE: u32 = 10;
 /// What a confirmation may take beyond one and a half round trips before it is overdue: the frames of the two machines.
@@ -328,6 +330,7 @@ struct HostClient {
     snaps: SnapshotHistory,
     /// T08-062: round trip and loss as the host sees them.
     quality: crate::link_quality::LinkQuality,
+    pace: crate::pace::Pace,
     /// T10-014b: the number of the last thing the client said.
     said: u32,
     /// T08-114: when a hello of a client that was in the game already was last taken for a return.
@@ -361,6 +364,22 @@ impl HostClient {
                 .rtt_us()
                 .map_or(unknown.pause_us, |rtt| rtt * 3 / 2 + REPEAT_SLACK_US),
         }
+    }
+
+    /// Whether nothing came from this client for some frames: his machine stands still, which says nothing of the line (over a
+    /// full one his inputs still come).
+    fn is_quiet(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.heard_us) >= QUIET_US
+    }
+
+    /// T08-142: whether the line takes another snapshot now. One that has confirmed nothing for long is sent whole ones, which
+    /// have times of their own.
+    fn has_room(&self, now_us: u64) -> bool {
+        let s = &self.snaps;
+        s.acked.is_none()
+            || now_us.saturating_sub(s.last_progress_us) >= STALL_US
+            || self.is_quiet(now_us)
+            || self.pace.is_open(now_us)
     }
 
     /// Whether an event waits for its confirmation (`latest`: the last event's number) and this client has confirmed none.
@@ -578,6 +597,7 @@ impl<T: Transport> HostEndpoint<T> {
                         self.resume = None;
                         if let Some(mut c) = self.held_clients.remove(&slot) {
                             c.snaps = SnapshotHistory::new(now);
+                            c.pace = Default::default();
                             c.heard_us = now;
                             c.answer = Answer {
                                 ever: true,
@@ -609,6 +629,7 @@ impl<T: Transport> HostEndpoint<T> {
                             next_tick: 0,
                             snaps: SnapshotHistory::new(now),
                             quality: Default::default(),
+                            pace: Default::default(),
                             said: 0,
                             back_us: now,
                             heard_us: now,
@@ -782,6 +803,9 @@ impl<T: Transport> HostEndpoint<T> {
         self.server.heard_from(peer, now_us);
         if let Some(c) = self.clients.get_mut(&peer) {
             c.answer.heard();
+            if c.is_quiet(now_us) {
+                c.pace.forget_sent();
+            }
             c.heard_us = now_us;
         }
         match msg {
@@ -824,6 +848,7 @@ impl<T: Transport> HostEndpoint<T> {
                 if let Some(c) = self.clients.get_mut(&peer) {
                     if tick <= self.tick {
                         c.quality.note_ack(tick, recent, now_us);
+                        c.pace.note_ack(tick, now_us);
                     }
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
@@ -938,6 +963,17 @@ impl<T: Transport> HostEndpoint<T> {
         events
     }
 
+    /// Whether [`send_snapshot`](Self::send_snapshot) would send the client in `slot` anything now. A line that carries less than
+    /// it is given gets fewer snapshots (T08-142, [`crate::pace`]): there is no need to make one that is not sent.
+    #[must_use]
+    pub fn takes_snapshot(&self, slot: u8) -> bool {
+        let now = self.transport.now_us;
+        self.clients
+            .values()
+            .find(|c| c.slot == slot)
+            .is_none_or(|c| c.has_room(now))
+    }
+
     /// Sends the snapshot of `tick` to the client in `slot`, split over datagrams. `acked_input_tick`
     /// (see [`input_ack`](Self::input_ack)) tells the client which of its inputs the host has.
     ///
@@ -946,7 +982,8 @@ impl<T: Transport> HostEndpoint<T> {
     /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
     /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A client that was not heard for a
     /// second is sent one whole snapshot a second and no repeats (T08-135). A blob that would need more than 1024 fragments is dropped.
-    /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130).
+    /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130), nor to one whose line is full
+    /// ([`takes_snapshot`](Self::takes_snapshot)).
     pub fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
         self.tick = self.tick.max(tick.saturating_add(1));
         let now = self.transport.now_us;
@@ -954,6 +991,9 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         };
         if c.owes_answer(self.log.latest_seq()) {
+            return;
+        }
+        if !c.has_room(now) {
             return;
         }
         let unheard = c.is_unheard(now);
@@ -1046,6 +1086,8 @@ impl<T: Transport> HostEndpoint<T> {
                 now,
             );
         } else {
+            // (A whole one goes out over a while and is repeated: how long its confirmation takes says nothing of the line.)
+            c.pace.note_sent(tick, now);
             send_fragments(
                 &mut self.transport,
                 peer,
