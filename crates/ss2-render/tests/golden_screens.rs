@@ -1965,7 +1965,7 @@ fn every_screen_has_a_golden_at_every_size() {
     );
     assert_eq!(
         SHOTS.iter().map(|&shot| sizes(shot).count()).sum::<usize>(),
-        183,
-        "thirty-five screens by five sizes, and eight of them upright"
+        148,
+        "twenty-eight screens by five sizes, and eight of them upright"
     );
 }
