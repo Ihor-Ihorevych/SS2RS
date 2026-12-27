@@ -235,6 +235,38 @@ mod tests {
         }
     }
 
+    /// What the game of a player with an older version does after a "yes" (T12-031): the newest published release is found by GitHub's
+    /// "latest" mark, fetched, compared with its `SHA256SUMS`, put in the place of the program and started there. After every release
+    /// on each system by `.github/workflows/after-release.yml`; by hand: `cargo test -p ss2-app --lib -- --ignored the_newest_release`.
+    #[test]
+    #[ignore = "downloads the newest release"]
+    fn the_newest_release_arrives_and_takes_the_place_of_a_program() {
+        let address = fetch::redirect(LATEST).expect("GitHub answers");
+        let version = Version::of_redirect(&address).expect("a published release");
+        let game = tempfile::tempdir().expect("a folder");
+        let program = game.path().join(install::app_name());
+        for (file, old) in [
+            (program.clone(), "old"),
+            (game.path().join("NOTICE"), "old"),
+        ] {
+            std::fs::write(file, old).expect("written");
+        }
+        fetch_and_install(version, &program).expect("installed");
+        install::starts_as(&program, version).expect("starts from the player's folder");
+        let size = std::fs::metadata(&program).map_or(0, |m| m.len());
+        println!("{version} is in place: {size} bytes");
+        assert!(size > 10_000_000);
+        assert!(std::fs::read(game.path().join("NOTICE")).is_ok_and(|text| text.len() > 100));
+        // What the next start of the game removes.
+        install::tidy(&program);
+        let left: Vec<_> = std::fs::read_dir(game.path())
+            .expect("the folder")
+            .flatten()
+            .map(|f| f.file_name())
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+
     /// The whole way with the real programs and the real GitHub, from the nightly build (it has the version of this one's sources, or a
     /// newer one). By hand: `cargo test -p ss2-app --lib -- --ignored the_nightly_build_arrives --nocapture`.
     #[test]

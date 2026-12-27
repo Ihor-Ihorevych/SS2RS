@@ -102,6 +102,9 @@ DCO sign-off.
    and offers it (T12-029, [PACKAGING.md](PACKAGING.md) section 5). It finds it by the names of section 4 and by GitHub's "latest"
    mark, so leave "Set as the latest release" on and "Set as a pre-release" off, and never replace or rename a file of a published
    release: a fault is mended with the next patch version.
+7. **Look at the `after-release` run.** Publishing starts it by itself: on Windows, Linux (the oldest system promised and the newest)
+   and macOS the game's own updater finds the release, downloads it, checks it, puts it in place of a program and starts it (T12-031).
+   A red one means that players on that system cannot get or start the version.
 
 To rehearse the packaging without a tag, run the **release** workflow manually
 (*Actions > release > Run workflow*); it builds and uploads the archives as workflow artifacts and
