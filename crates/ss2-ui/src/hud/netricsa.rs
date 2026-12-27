@@ -99,6 +99,12 @@ const LIST_SCALE: f32 = 0.2;
 const HINT_SCALE: f32 = 0.15;
 /// The most the player's text size makes the page's letters bigger.
 const MAX_GROW: f32 = 1.5;
+/// The room bigger letters leave to the frame of their box, and the share of a row of the statistics they may take (a line
+/// of the font has some air over and under its letters).
+const FIT_MARGIN: f32 = 6.0;
+const STAT_FILL: f32 = 1.1;
+/// The width of the hint line under the panel, which keeps clear of the health and the ammo in the corners.
+const HINT_WIDTH: f32 = 390.0;
 /// The size of a line in the fallback font, canvas units, and how many characters of it fit a line.
 const FALLBACK_PX: f32 = 14.0;
 const FALLBACK_COLUMNS: usize = 36;
@@ -474,6 +480,10 @@ impl NetricsaPage {
         let g = grow(m, font);
         let pitch = line_pitch(font) * g;
         let level_label = self.say("ETRSHUD.Netricsa.Level=LEVEL");
+        // The two stand left of the right box, whose title begins on their height.
+        let wide = text_width(font, &level_label, LIST_SCALE)
+            + line_units(m, font, &self.level.name, LIST_SCALE);
+        let g = fitted(g, wide, OBJ_LEFT - LEVEL_REL.0 - LEVEL_GAP - FIT_MARGIN);
         let label_width = text_width(font, &level_label, LIST_SCALE * g);
         text(
             m,
@@ -576,10 +586,22 @@ impl NetricsaPage {
         let font = res.messages;
         let g = grow(m, font);
         if !self.description {
+            // The rows do not scroll, so bigger letters end where the box does (T10-185).
             let middle = bx + bw * 0.5;
-            let mut y = by + STAT_TOP;
-            for (label, value) in statistic_rows(&self.level, &self.strings) {
-                let at = |x: f32| m.point(x, y - pitch / 2.0);
+            let rows = statistic_rows(&self.level, &self.strings);
+            let count = rows.len().max(1) as f32;
+            let spacing = (STAT_SPACING * g.max(1.0)).min((bh - 2.0 * FIT_MARGIN) / count);
+            let line = line_pitch(font);
+            let mut g = fitted(g, line, spacing * STAT_FILL);
+            for (label, value) in &rows {
+                for (words, room) in [(label, bw * 0.5), (value, bw * 0.5 - STAT_GAP)] {
+                    g = fitted(g, line_units(m, font, words, LIST_SCALE), room - FIT_MARGIN);
+                }
+            }
+            let lowest = bh - FIT_MARGIN - spacing * (count - 0.5);
+            let mut y = by + STAT_TOP.min(lowest);
+            for (label, value) in rows {
+                let at = |x: f32| m.point(x, y - line * g / 2.0);
                 text(
                     m,
                     out,
@@ -600,7 +622,7 @@ impl NetricsaPage {
                     HAlign::Left,
                     WHITE,
                 );
-                y += STAT_SPACING.max(pitch);
+                y += spacing;
             }
             return;
         }
@@ -648,13 +670,16 @@ impl NetricsaPage {
         let font = res.messages;
         let g = grow(m, font);
         let (px, py, _, _) = PANEL;
+        let title = self.say("ETRSHUD.Netricsa.MissionObjectives=MISSION OBJECTIVES");
+        let title_room = bx + bw - FIT_MARGIN - px - TITLE_REL.0;
+        let title_grow = fitted(g, line_units(m, font, &title, LIST_SCALE), title_room);
         text(
             m,
             out,
             font,
-            &self.say("ETRSHUD.Netricsa.MissionObjectives=MISSION OBJECTIVES"),
+            &title,
             m.point(px + TITLE_REL.0, py + TITLE_REL.1),
-            LIST_SCALE * g,
+            LIST_SCALE * title_grow,
             HAlign::Left,
             PALE_BLUE,
         );
@@ -766,20 +791,28 @@ impl NetricsaPage {
                 if size_of(image).is_some() { image } else { key }
             }),
         };
-        for (image, text_rel) in [
-            (picture(HudImage::NetricsaKeyTab, |p| p.exit), EXIT_TEXT_REL),
-            (
-                picture(HudImage::NetricsaKeyEnter, |p| p.toggle),
-                USE_TEXT_REL,
-            ),
-        ] {
+        let exit = self.say("ETRSHUD.Netricsa.Exit=exit");
+        let exit_picture = picture(HudImage::NetricsaKeyTab, |p| p.exit);
+        let use_picture = picture(HudImage::NetricsaKeyEnter, |p| p.toggle);
+        // Bigger letters keep the middle of the line, and push the second key along instead of running into it.
+        let lift = line_pitch(res.messages) * (g - 1.0).max(0.0) / 2.0;
+        let use_width = use_picture
+            .and_then(size_of)
+            .map_or(0.0, |(w, _)| w * BAR_STRETCH + 4.0);
+        let exit_end = EXIT_TEXT_REL.0 + line_units(m, res.messages, &exit, LIST_SCALE * g);
+        let use_x = if g > 1.0 {
+            USE_TEXT_REL.0.max(exit_end + FIT_MARGIN + use_width)
+        } else {
+            USE_TEXT_REL.0
+        };
+        for (image, text_x) in [(exit_picture, EXIT_TEXT_REL.0), (use_picture, use_x)] {
             let Some((image, (w, h))) = image.and_then(|i| Some((i, size_of(i)?))) else {
                 continue;
             };
             let (w, h) = (w * BAR_STRETCH, h * BAR_STRETCH);
             out.image(
                 image,
-                rect_of(m, px + text_rel.0 - w - 4.0, by + (bar_h - h) / 2.0, w, h),
+                rect_of(m, px + text_x - w - 4.0, by + (bar_h - h) / 2.0, w, h),
                 WHITE,
             );
         }
@@ -787,8 +820,8 @@ impl NetricsaPage {
             m,
             out,
             res.messages,
-            &self.say("ETRSHUD.Netricsa.Exit=exit"),
-            m.point(px + EXIT_TEXT_REL.0, py + EXIT_TEXT_REL.1),
+            &exit,
+            m.point(px + EXIT_TEXT_REL.0, py + EXIT_TEXT_REL.1 - lift),
             LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
@@ -803,29 +836,35 @@ impl NetricsaPage {
             out,
             res.messages,
             &toggle,
-            m.point(px + USE_TEXT_REL.0, py + USE_TEXT_REL.1),
+            m.point(px + use_x, py + USE_TEXT_REL.1 - lift),
             LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
         );
-        let [r, g, b, _] = PALE_BLUE.0;
+        let hint = if self.pad.is_some() {
+            self.say(
+                "SS2RSNetricsa.HintPad=D-PAD UP / DOWN: objectives    LEFT / RIGHT: description",
+            )
+        } else {
+            self.say(
+                "SS2RSNetricsa.HintKeys=UP / DOWN: objectives    PAGE UP / PAGE DOWN: description",
+            )
+        };
+        let hint_grow = fitted(
+            g,
+            line_units(m, res.messages, &hint, HINT_SCALE),
+            HINT_WIDTH,
+        );
+        let [red, green, blue, _] = PALE_BLUE.0;
         text(
             m,
             out,
             res.messages,
-            &if self.pad.is_some() {
-                self.say(
-                    "SS2RSNetricsa.HintPad=D-PAD UP / DOWN: objectives    LEFT / RIGHT: description",
-                )
-            } else {
-                self.say(
-                    "SS2RSNetricsa.HintKeys=UP / DOWN: objectives    PAGE UP / PAGE DOWN: description",
-                )
-            },
+            &hint,
             m.point(px + PANEL.2 / 2.0, py + PANEL.3 + 6.0),
-            HINT_SCALE * g,
+            HINT_SCALE * hint_grow,
             HAlign::Center,
-            Color([r, g, b, 0.7]),
+            Color([red, green, blue, 0.7]),
         );
     }
 }
@@ -851,6 +890,23 @@ fn grow(m: &HudMetrics, font: Option<&BitmapFont>) -> f32 {
         Some(font) => m.font_px(LIST_SCALE, font.line_height(), grow) / m.len(LIST_SCALE),
         None => grow,
     }
+}
+
+/// `grow` as far as something `size` long at the original's letters has `room` for it; never smaller than the original's
+/// letters on that account.
+fn fitted(grow: f32, size: f32, room: f32) -> f32 {
+    if size > 0.0 {
+        grow.min((room / size).max(1.0))
+    } else {
+        grow
+    }
+}
+
+/// The width of `line` on the canvas as it is drawn: letters keep their shape where the canvas is stretched over a wide
+/// window, so there they take fewer of its units.
+fn line_units(m: &HudMetrics, font: Option<&BitmapFont>, line: &str, scale: f32) -> f32 {
+    let across = rect_of(m, 0.0, 0.0, 1.0, 0.0).w;
+    text_width(font, line, scale) * m.len(1.0) / across
 }
 
 /// The distance between two lines of the list, canvas units.
@@ -1111,6 +1167,79 @@ mod tests {
         let (plain, big) = (draw_at(1.0), draw_at(1.5));
         assert_ne!(plain, big);
         assert_eq!(draw_at(1.0), plain);
+    }
+
+    /// T10-185: whatever the text size, the letters stay inside the panel (the hint line stands under it), the statistics
+    /// in their box, and the two keys' words apart. The letters here are as big as those of the install's font.
+    #[test]
+    fn bigger_letters_stay_inside_their_boxes() {
+        let glyph = GlyphRect {
+            x: 0,
+            y: 0,
+            w: 48,
+            h: 90,
+            x_offset: 0,
+            advance: 50,
+        };
+        let f = BitmapFont::new(
+            HudImage::MessageFont,
+            (64, 128),
+            vec![glyph],
+            vec![0; 256],
+            102,
+        )
+        .expect("a font");
+        for (size, text) in [
+            ((1280, 720), 1.0),
+            ((1280, 720), 1.5),
+            ((2400, 1080), 1.5),
+            ((1024, 768), 1.25),
+        ] {
+            let m = HudMetrics::new(size.0, size.1).unwrap();
+            let m = m.with_text_scale(text);
+            let res = HudResources {
+                numbers: Some(&f),
+                messages: Some(&f),
+                image_size: &all_pictures,
+            };
+            let mut page = NetricsaPage::new(objectives(3)).with_level(level());
+            let mut out = HudFrame::default();
+            page.draw(&m, &res, &mut out);
+            let letters: Vec<Rect> = out
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    HudCmd::Image { image, rect, .. } if *image == HudImage::MessageFont => {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            let (px, py, pw, ph) = PANEL;
+            let panel = rect_of(&m, px, py, pw, ph);
+            let under = m.point(0.0, py + ph).y;
+            let hint: Vec<&Rect> = letters.iter().filter(|r| r.y >= under).collect();
+            assert!(!hint.is_empty());
+            for r in letters.iter().filter(|r| r.y < under) {
+                assert!(
+                    r.x >= panel.x && r.x + r.w <= panel.x + panel.w,
+                    "{r:?} beside {panel:?} at {size:?}, {text}"
+                );
+            }
+            // The statistics end over the bar of keys, whose words begin at `BAR_REL`.
+            let bar = m.point(0.0, py + BAR_REL.1 - 4.0).y;
+            let box_end = m.point(0.0, py + PANEL.3 * LEFT_BOTTOM + 4.0).y;
+            assert!(
+                letters
+                    .iter()
+                    .filter(|r| r.y < bar)
+                    .all(|r| r.y + r.h <= box_end),
+                "a row runs into the keys at {size:?}, {text}"
+            );
+            // The hint is never smaller than the original's page would have it.
+            let height = hint[0].h / (m.len(HINT_SCALE) * 90.0);
+            assert!((0.999..1.501).contains(&height), "{height}");
+        }
     }
 
     #[test]

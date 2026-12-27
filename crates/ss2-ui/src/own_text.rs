@@ -178,6 +178,23 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.JoinOther",
         "Different version: {name} runs another build. Use the same one.",
     ),
+    // The same for a game with other mods (T13-006).
+    (
+        "SS2RSMsg.GameOtherMods",
+        "{level}   {players}/{max}   OTHER MODS",
+    ),
+    (
+        "SS2RSMsg.JoinOtherMods",
+        "Different mods: {name} plays with other mods than you. Ask the host which mods are on and use the same ones, in the same order (MODS page of the main menu). If the host plays without mods, switch yours off.",
+    ),
+    (
+        "SS2RSMsg.ModsDifferNone",
+        "Different mods: You have no mod on, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off",
+    ),
+    (
+        "SS2RSMsg.ModsDiffer",
+        "Different mods: You have these mods on: {mods}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off",
+    ),
     // The lists of saves, demos, movies, mods, players.
     ("SS2RSMsg.NewSave", "NEW SAVE"),
     ("SS2RSMsg.QuickSave", "QUICK SAVE"),
@@ -651,6 +668,9 @@ mod tests {
             "something else",
         ] {
             texts.push(refused_text(reason, "10.0.0.5:25600"));
+        }
+        for own in [&[][..], &["Renovation".to_owned(), "Extra".to_owned()]] {
+            texts.push(mods_differ_text(own));
         }
         for reason in [
             "the host stopped",

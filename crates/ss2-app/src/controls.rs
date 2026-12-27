@@ -759,18 +759,41 @@ impl KeyMap {
                 self.set_keys(info.id, keys);
             }
         }
+        // T03-120: a standard key that came later is not taken from what the player's own profile does with it.
+        let given = |action: &str| profile.get(action).is_some_and(|k| !k.is_empty());
+        for (_, action, binding) in ADDED.iter().filter(|(_, action, _)| !given(action)) {
+            if self.is_used_by(*binding, given) {
+                self.map.unbind(action, *binding);
+            }
+        }
         self
     }
 
-    /// The actions `file` names replace what these have, gamepad buttons included.
+    /// Whether one of the actions `chosen` says yes to uses `binding`.
+    fn is_used_by(&self, binding: Binding, chosen: impl Fn(&str) -> bool) -> bool {
+        let using = self.map.actions_using(binding);
+        using.iter().any(|a| chosen(a.as_str()))
+    }
+
+    /// The actions `file` names replace what these have, gamepad buttons included. An action it says nothing of is newer than
+    /// the file, or its line was not understood: it keeps what it has but for the inputs that do something the file names
+    /// (T03-120).
     #[must_use]
     pub(crate) fn with_file(mut self, file: &ActionMap) -> Self {
         let named: Vec<String> = file.actions().map(|a| a.as_str().to_owned()).collect();
-        for name in named {
+        for name in &named {
             if ACTIONS.iter().any(|a| a.id == name) {
-                self.map.clear(&name);
-                for &b in file.bindings(&name).iter().filter(|b| !is_reserved(**b)) {
+                self.map.clear(name);
+                for &b in file.bindings(name).iter().filter(|b| !is_reserved(**b)) {
                     self.map.bind(name.as_str(), b);
+                }
+            }
+        }
+        let own = |action: &str| named.iter().any(|n| n == action);
+        for info in ACTIONS.iter().filter(|a| !own(a.id)) {
+            for binding in self.map.bindings(info.id).to_vec() {
+                if self.is_used_by(binding, own) {
+                    self.map.unbind(info.id, binding);
                 }
             }
         }
