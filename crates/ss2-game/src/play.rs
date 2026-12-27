@@ -289,6 +289,9 @@ pub struct PlaySession {
     zoom_fov_multiplier: f32,
     /// How strongly shakers move this player's view, 0 to 1 ([`Self::set_shake_strength`]).
     shake_strength: f32,
+    /// The player's options "View bobbing" and "Use auto jump" ([`Self::set_view_bobbing`], [`Self::set_auto_jump`]).
+    view_bobbing: bool,
+    auto_jump: bool,
     /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
     view_ahead: f32,
     /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
@@ -604,6 +607,8 @@ impl PlaySession {
             body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
+            view_bobbing: true,
+            auto_jump: true,
             view_ahead: 0.0,
             ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,
@@ -1516,6 +1521,7 @@ impl PlaySession {
                     air_level: self.gameplay.air_control_override(),
                 };
                 let gravity = self.scene.gravity;
+                let walk_config = self.walk_now();
                 // T09-081: the enabled barrier fields that stop a player are part of the world
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
@@ -1540,7 +1546,7 @@ impl PlaySession {
                     &mut self.gameplay,
                     &self.physics,
                     &world,
-                    &self.walk,
+                    &walk_config,
                     gravity,
                     &walk,
                     dt,
@@ -3511,6 +3517,29 @@ impl PlaySession {
         self.shake_strength = strength.clamp(0.0, 1.0);
     }
 
+    /// Whether the view leans as the player goes sideways: his option "View bobbing" (T09-891), given every frame. As in
+    /// the original it holds nothing else: the weapon in view and a landing move the picture either way.
+    pub fn set_view_bobbing(&mut self, on: bool) {
+        self.view_bobbing = on;
+    }
+
+    /// Whether the player jumps onto what is in his way by himself: his option "Use auto jump" (T09-891), given every
+    /// frame. It holds for the player at this machine in his own game; see [`Self::walk_now`].
+    pub fn set_auto_jump(&mut self, on: bool) {
+        self.auto_jump = on;
+    }
+
+    /// The numbers the player walks by now. A co-op guest's legs are the host's work, and nothing a guest sends says
+    /// what he chose (a stand-in: the original tells its server), so a guest always has the auto jump, on both machines.
+    /// Saves keep [`Self::walk`] as it was, which 0.1.1 would otherwise read without the auto jump for good.
+    pub(crate) fn walk_now(&self) -> WalkConfig {
+        let own = self.replica.is_none() && self.active == self.local;
+        WalkConfig {
+            auto_jump: self.walk.auto_jump && (self.auto_jump || !own),
+            ..self.walk.clone()
+        }
+    }
+
     /// [`Self::rendered_camera`] before the level's shakers move it.
     fn unshaken_camera(&self, aspect: f32) -> Camera {
         // T10-020b: the view of the player lying dead.
@@ -3548,7 +3577,9 @@ impl PlaySession {
         // T09-015g: the circular saw shakes the eye while it cuts.
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
-        camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        if self.view_bobbing {
+            camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        }
         // T07-018: the swim wobble.
         let [heading, pitch, bank] = self.view.swim_wobble(f64::from(self.play_time));
         if heading != 0.0 || pitch != 0.0 || bank != 0.0 {

@@ -42,8 +42,10 @@ trigger keeps that phase (so the Uzis, 0.12 s each, fire in uneven pairs).
 **Combo weapons** (any weapon in each hand) are a session option of the original, off by default; here
 `ss2-app --combo-weapons` or the "Combo weapons" row of the Options menu (also `combo_weapons = true` in
 `settings.toml`; the row works at once, mid-level). With it, **Z** switches combo wielding on and off, holding **Left Alt** makes the number
-keys and the wheel choose the left hand's weapon (never the Serious Bomb), and while combo wielding is on the left
-mouse button fires the right hand and the right button the left. A second row of ammunition shows left of the first
+keys and the wheel choose the left hand's weapon (never the Serious Bomb), and while combo wielding is on each
+hand has its own fire button: with the mouse the left button fires the left hand and the right button the right one, on a gamepad
+the right trigger the right hand and the left trigger the left one. "Flip fire buttons" in Options, Game swaps them (on, as in a new
+profile of the original; T09-891). A second row of ammunition shows left of the first
 when the two weapons use different kinds. The weapon list leaves out the Serious Bomb's key while the left hand
 is being chosen. The saw's, the minigun's and the beam's sounds and the charge sound have sources for each hand. The
 combo weapons pickup is not made: no level places one (`docs/re/weapon-pickups.md` section 5).

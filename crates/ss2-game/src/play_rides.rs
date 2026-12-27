@@ -1026,7 +1026,7 @@ impl PlaySession {
         let puppet = self.gameplay.puppet(drive.ride);
         let radius = puppet.map_or(1.0, |p| p.hull.radius).clamp(0.5, 2.0);
         let legged = puppet.is_some_and(|p| p.legged);
-        let config = ground_config(&self.walk, mobility, radius, legged);
+        let config = ground_config(&self.walk_now(), mobility, radius, legged);
         let top = mobility.forward.max(1e-3);
         let along = input.movement.z;
         // A walker that turns to its way goes where the key points at its full speed.

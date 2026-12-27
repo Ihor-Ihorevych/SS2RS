@@ -201,6 +201,27 @@ fn hud_state(a: &App) -> ss2_ui::hud::HudState {
     }
 }
 
+/// T09-891: the option "View bobbing" is in force in the running level, on as on the original's page.
+#[test]
+fn the_view_leans_sideways_as_the_option_says() {
+    let lean = |on: Option<bool>| {
+        let mut a = app();
+        if let Some(on) = on {
+            a.game.gameplay.view_bobbing = on;
+        }
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        until_playing(&mut a);
+        run_script(&mut a, [key(KeyCode::D, true)]);
+        for index in 1..30 {
+            let delta = 1.0 / 60.0;
+            a.frame(&FrameInfo { index, delta });
+        }
+        session(&a).rendered_camera(16.0 / 9.0).right().y.abs()
+    };
+    assert!(lean(None) > 0.005 && lean(Some(true)) > 0.005);
+    assert!(lean(Some(false)) < 1.0e-5);
+}
+
 /// T09-006, T10-003: the HUD is fed the player's own health, armour, lives and score while playing,
 /// even headless (no window, no renderer): `App::advance` reads them, drawing is the renderer's.
 #[test]

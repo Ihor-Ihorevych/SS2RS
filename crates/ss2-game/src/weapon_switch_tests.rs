@@ -453,6 +453,23 @@ fn auto_change_off_never_switches_and_on_always_does() {
     assert!(on.is_switching(), "`On` always switches");
 }
 
+/// T09-891: the player's option holds for the next weapon he takes, in a game that was made with another.
+#[test]
+fn the_rule_of_the_change_follows_the_player_s_option() {
+    let d = data(0.0, 0.0, None, 0, 0);
+    let vfs = MemoryVfs::new();
+    let mut cache = cache_with(&[(0, d), (6, d), (12, d)]);
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(6);
+    let rule = AutoChangeWeapon::OnlyIfStronger;
+    let mut pw = PlayerWeapons::new(owned, rule, 6, &mut cache, &vfs);
+    pw.receive_weapon(12);
+    assert!(!pw.is_switching(), "the Colt is weaker than the launcher");
+    pw.set_auto_change(AutoChangeWeapon::On);
+    pw.receive_weapon(0);
+    assert!(pw.is_switching(), "any weapon comes to hand");
+}
+
 #[test]
 fn stepping_is_deterministic() {
     fn run() -> (Option<u16>, Vec<InventoryEvent>) {

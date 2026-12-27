@@ -92,10 +92,10 @@ fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
     assert_eq!(a.crosshair.index, 0);
-    // Options, the Game page, down past the difficulty, the six speech boxes, the puppet radar and its offset, the combo weapons, the sprinting, auto aim, third person and the weapons list rows to the
+    // Options, the Game page, down past the difficulty, the six speech boxes, the puppet radar and its offset, the combo weapons, the sprinting, auto aim, the four options after it, third person and the weapons list rows to the
     // crosshair picture, one step on.
     let mut keys = vec![Down, Enter, Enter];
-    keys.extend([Down; 14]);
+    keys.extend([Down; 18]);
     keys.push(Right);
     taps(&mut a, &keys);
     assert_eq!(a.game.crosshair.picture, Some(1));
