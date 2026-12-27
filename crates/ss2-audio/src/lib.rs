@@ -23,6 +23,7 @@ pub mod reverb;
 pub mod ring;
 mod speakers;
 pub mod stream;
+mod vorbis_headers;
 pub mod wav;
 
 #[cfg(test)]

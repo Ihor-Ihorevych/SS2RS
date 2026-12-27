@@ -926,6 +926,7 @@ dependencies = [
  "cpal",
  "lewton",
  "libc",
+ "ogg",
  "ss2-audio-api",
  "ss2-core",
  "ss2-vfs",

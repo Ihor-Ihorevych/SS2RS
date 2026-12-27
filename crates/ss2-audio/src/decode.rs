@@ -5,8 +5,8 @@
 //! `docs/re/audio.md`, and every one of them is a case here. The Vorbis decoding is the `lewton` crate (pure Rust, safe).
 //!
 //! A file from outside (a mod, a damaged archive) must never crash the program or allocate without limit: every size is checked against what
-//! the file actually holds, the channel count and the length are limited ([`MAX_CHANNELS`], [`MAX_FRAMES`]), and a panic inside the Vorbis
-//! decoder is caught and becomes an error. See `docs/AUDIO_DECODERS.md`.
+//! the file actually holds, the channel count and the length are limited ([`MAX_CHANNELS`], [`MAX_FRAMES`]), the Vorbis headers are looked through
+//! before the decoder reserves memory for what they promise (`vorbis_headers`), and a panic inside that decoder is caught and becomes an error. See `docs/AUDIO_DECODERS.md`.
 
 use std::io::Cursor;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -659,6 +659,7 @@ pub fn decode_wav(bytes: &[u8]) -> Result<Pcm> {
 // Vorbis
 
 fn open_vorbis(bytes: &[u8]) -> Result<OggStreamReader<Cursor<&[u8]>>> {
+    crate::vorbis_headers::check(&mut Cursor::new(bytes))?;
     let reader = catch_unwind(AssertUnwindSafe(|| {
         OggStreamReader::new(Cursor::new(bytes))
     }))

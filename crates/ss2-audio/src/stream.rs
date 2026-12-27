@@ -40,6 +40,7 @@ use ss2_core::{Error, Result};
 use ss2_vfs::{ReadSeek, Vfs, VfsPath};
 
 use crate::decode::{MAX_CHANNELS, MAX_RATE, last_granule};
+use crate::vorbis_headers;
 
 /// How big a piece of the file's end is read to find its last page (an Ogg page is at most 65,307 bytes).
 const TAIL_BYTES: u64 = 70_000;
@@ -139,7 +140,11 @@ impl OggDecoder {
     }
 
     fn new_reader(source: Box<dyn ReadSeek>) -> Result<Reader> {
-        let buffered = BufReader::with_capacity(READ_BUFFER, source);
+        let mut buffered = BufReader::with_capacity(READ_BUFFER, source);
+        vorbis_headers::check(&mut buffered)?;
+        buffered
+            .seek(SeekFrom::Start(0))
+            .map_err(|e| Error::invalid("ogg stream", format!("cannot seek: {e}")))?;
         catch_unwind(AssertUnwindSafe(|| OggStreamReader::new(buffered)))
             .map_err(|_| {
                 Error::invalid(
