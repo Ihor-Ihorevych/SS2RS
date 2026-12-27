@@ -1325,10 +1325,8 @@ fn only_a_legged_mount_jumps_by_itself() {
     assert!(super::ground_config(&walk, mobility, 1.44, true).auto_jump);
 }
 
-/// T09-243: a hovercraft jumps off the ground at its own speed, and on landing its model dips
-/// and bobs on the spring about the body instead of stopping dead.
-#[test]
-fn a_hovercraft_jumps_and_bobs_on_its_spring() {
+/// A hover fighter by the numbers of its parameter file, on a plain spring.
+fn jet_craft() -> RideProfile {
     let hover = crate::hover::Hover {
         spring: 50.0,
         damping: 0.1,
@@ -1338,7 +1336,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         side: (50.0, 50.0),
         joint: None,
     };
-    let (mut s, ride) = session_with(RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 20.0,
@@ -1365,7 +1363,14 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// T09-243: a hovercraft jumps off the ground at its own speed, and on landing its model dips
+/// and bobs on the spring about the body instead of stopping dead.
+#[test]
+fn a_hovercraft_jumps_and_bobs_on_its_spring() {
+    let (mut s, ride) = session_with(jet_craft());
     press_use(&mut s);
     for _ in 0..30 {
         s.update(&PlayInput::default(), DT);
@@ -2768,4 +2773,111 @@ fn a_rider_who_gets_off_and_on_again_or_into_another_seat_is_followed_on_every_s
     host.as_seat(PlayerSlot(2), |s| assert!(s.enter_ride(ride, 0)));
     let told = step(&mut host, &mut first, &mut second);
     assert_eq!(told[2], Some((ride, 0)));
+}
+
+/// A flat, open floor, 600 m wide.
+fn wide_floor() -> ss2_physics::query::QueryWorld {
+    let mut scene = LevelScene::test_room();
+    scene.instances.truncate(1);
+    scene.instances[0].transform.scale = Vec3::new(600.0, 0.2, 600.0);
+    build_static(&scene).unwrap()
+}
+
+/// A session on a plain floor in a hover fighter that goes ahead at 20 m/s.
+fn craft_at_full_speed() -> (PlaySession, ss2_sim::EntityId) {
+    let (mut s, ride) = session_with(jet_craft());
+    press_use(&mut s);
+    s.physics = wide_floor();
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&ahead, DT);
+    }
+    (s, ride)
+}
+
+/// How fast the craft goes along its own front.
+fn along(s: &PlaySession) -> f32 {
+    let drive = s.drive.as_ref().unwrap();
+    drive
+        .body
+        .velocity
+        .dot(ss2_core::math::Quat::from_rotation_y(drive.yaw) * Vec3::NEG_Z)
+}
+
+/// T09-895: with a rider at the controls the front motor brakes a hovercraft as hard as it speeds
+/// it up (30 m/s2), not at the file's deceleration (15): from 20 m/s it is still after 20^2 / 60,
+/// some 6.7 m, where it took 13.
+#[test]
+fn a_ridden_hovercraft_brakes_as_hard_as_it_speeds_up() {
+    let (mut s, _) = craft_at_full_speed();
+    assert!((along(&s) - 20.0).abs() < 0.1, "{}", along(&s));
+    let from = s.drive.as_ref().unwrap().body.position;
+    let mut ticks = 0;
+    while along(&s) > 0.01 && ticks < 300 {
+        s.update(&PlayInput::default(), DT);
+        ticks += 1;
+    }
+    let way = (s.drive.as_ref().unwrap().body.position - from).length();
+    assert!((way - 20.0 * 20.0 / 60.0).abs() < 0.8, "{way} m");
+    assert!(
+        (ticks as f32 * DT - 20.0 / 30.0).abs() < 0.1,
+        "{ticks} ticks"
+    );
+}
+
+/// T09-895: the key the other way brakes no harder and no softer, and the craft then backs away
+/// at the same rate up to its speed backward (12 m/s).
+#[test]
+fn a_reversed_key_turns_a_hovercraft_round_at_the_same_rate() {
+    let (mut s, _) = craft_at_full_speed();
+    let back = PlayInput {
+        movement: Vec3::NEG_Z,
+        ..PlayInput::default()
+    };
+    let half = (0.5 / DT).round() as usize;
+    for _ in 0..half {
+        s.update(&back, DT);
+    }
+    let after = 20.0 - 30.0 * half as f32 * DT;
+    assert!((along(&s) - after).abs() < 0.1, "{} {after}", along(&s));
+    for _ in 0..60 {
+        s.update(&back, DT);
+    }
+    assert!((along(&s) + 12.0).abs() < 0.1, "{}", along(&s));
+}
+
+/// T09-895: the keys are turned by the view, not by the hull that still follows it: with the view
+/// a quarter to the right the forward key pushes a craft at rest to that side at once.
+#[test]
+fn a_hovercraft_goes_where_the_player_looks_while_it_turns() {
+    let (mut s, _) = session_with(jet_craft());
+    press_use(&mut s);
+    s.physics = wide_floor();
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    s.update(&ahead, DT);
+    let drive = s.drive.as_ref().unwrap();
+    assert!(
+        crate::facing::wrap(drive.yaw).abs() < 0.3,
+        "the hull has hardly turned: {}",
+        drive.yaw
+    );
+    let velocity = drive.body.velocity;
+    // One tick of the side motor (50 m/s2); the front motor adds its own for what the hull has already turned.
+    assert!(
+        (velocity.x - 50.0 * DT).abs() < 0.1 && velocity.x > velocity.z.abs(),
+        "it goes to the look: {velocity}"
+    );
 }

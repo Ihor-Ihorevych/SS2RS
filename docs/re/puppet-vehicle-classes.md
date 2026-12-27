@@ -27,7 +27,7 @@ What an implementer needs first:
 1. **The movement model is chosen by the Character class and checked by the parameter class** (`puppet-classes.md` section 3.2): a rolling-ball entity given an aircraft file prints `Parameters for character ... are not of proper class`.
 2. **The turret is the one model that does not move**: `GetDeclaredNominalVelocity` answers 0, `OnStep` is empty, the gun turns on two joints named `GunLR` (left-right) and `GunUD` (up-down) with the speed `tpp_fRotationSpeed` (180 in 13 files, 300 in one) and acceleration and deceleration `tpp_fGunAcceleration`, `tpp_fGunDecceleration` (400 in all), limited by the instance members `tpe_fUpJointLimitEul` and `tpe_fDnJointLimitEul`; it can be **attached to a parent entity** (`tpe_henParent`, `tpe_qvRelToParent`, both replicated; `macSetParent` is the script function; errors: `Cannot attach turret (%1) to parent (%2), parent doesn't provide a mechanism.` and `... only turrets with valid mechanism and joint in root part can be attached to a parent entity.`). `ShouldExamineThreatSound` answers no: a turret does not turn towards sounds. **Medium** (`AttachToParent` read; the rest profile). **The turning itself is now read in full** (T01-142, `LerpToDesiredVelocityAndLook`): despite the method's name, the gun is **not lerped in script code** — the function computes the desired aim as Euler angles and hands each joint's `CJointLimit` the physics engine's own joint-motor parameters (force, angular velocity limit, desired angle); the physics step that follows does the actual turning. This is likely the general pattern for the other models' movement steps too (none of the others were read to confirm it, open question 1).
 3. **Aircraft are always "in the air"** (`GetDipContent` answers `DC_AIR`, `MovingIn3DArea` yes); their step uses per-axis limits (`app_fMaxFrontVel`, `app_fMaxUpVel`, `app_fMaxRightVel`) and accelerations, three angular accelerations and velocities and leaning (`vehicles.md`).
-4. **The hovercraft is not a flyer** (`MovingIn3DArea` no, `CanRotateInPlace` no): it hovers on a spring joint (`CHovercraftJoint`, error `Can't find main hovercraft joint`) with jumps; its `OnStep` throws the riders out in some state.
+4. **The hovercraft is not a flyer** (`MovingIn3DArea` no; `CanRotateInPlace` answers yes): it hovers on a spring joint (`CHovercraftJoint`, error `Can't find main hovercraft joint`) with jumps; its `OnStep` throws the riders out in some state.
 5. **The rolling ball is driven by torque**: `GetTorque` returns zero until `rbpp_fNonBrakingPeriodAfterImpulse` has passed since the last force impulse and then a torque along the look direction (or along the velocity when it has none), scaled by the body mass and the ball radius (the radius is half the size of the first round hull of the body, default 1); the rider's seat is a hybrid body with a ball joint, turned to the rider's heading with `rbpp_fSeatRotationVelocity` (360). **Medium** (`GetTorque`, `GetRollingBallRadius` read). **The rule (T09-795, medium):** in each step an angular motor is set on the ball: its axis is level, square to the wished way, its speed is the wished speed (`rbpp_fMaxLinearVelocity` times the length of the wish) over the radius, zero without a wish, and its torque is that which speeds up a ball rolling without slipping by the acceleration `a` (`rbpp_fLinearAccel`): mass times radius times `a`, plus the moment of inertia times `a` over the radius. The motor holds the ball's whole turning, each axis of the world limited by itself, so what rolls another way is braked too. Nothing pushes the ball along but the friction of the floor. A push counts only when the damage of the burst has reached `rbpp_slAccumulatedImpulseNonBraking`; `rbpp_bDiscardVelocityUponImpulse` (1 by default, 0 in the enemy ball's file) would first take the ball its speed and turning.
 
 ## Evidence
@@ -163,7 +163,7 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 
 | Method | What it does | Basis |
 |---|---|---|
-| `CanRotateInPlace` | No. | R |
+| `CanRotateInPlace` | Yes (an earlier reading of this page said no; T09-895). | R |
 | `EnforcePuppetMoveLook` | Applies the desired move and look to the hover joint. | N |
 | `GetCurrentAcceleration` | The front acceleration `hpp_fFrontAcceleration` (warning `Hovercraft puppet %1 has invalid parameters`). | P |
 | `GetCurrentDeceleration` | The front deceleration `hpp_fFrontDecceleration`. | P |
@@ -176,6 +176,14 @@ Columns: method; what it does; **Basis** (`R` the function was decompiled and re
 | `PostReceiveUpdate` | Base net update plus the hover joint state. | P |
 | `ResetDynamicMembers` | Base reset plus the jump members. | P |
 | `SetCurrentMechanism` | Base switch plus the hover setup (error `... root joint doesn't exist or is not of CHovercraftJoint class`). | P |
+
+#### How a ridden hovercraft speeds up and brakes (read, T09-895)
+
+From `LerpToDesiredVelocityAndLook`, `EnforcePuppetMoveLook`, `CPuppetEntity::ProcessOperatorInput` and `CalculateMovingAndRotatingRatio`. **High.**
+
+- **The keys** are held to a level length of 1 (forward and aside together are 0.71 each), turned by the look's heading (its pitch does not count) and shared out on the body's own front and right axes. So a craft that still turns to the look already goes that way.
+- **The front motor** takes the craft to the wanted front speed with `GetCurrentAcceleration` times its mass, whether it speeds up, slows down or turns round. `GetCurrentDeceleration` is used only for a craft that steers itself and has nowhere left to go. With the 30 and 15 m/s2 of the files of the craft a player can ride, one stops from 20 m/s in 6.7 m, not 13.3.
+- **The side motor** uses the side deceleration when nothing at all is asked of the side, else the side acceleration (both 50 in the files of the craft a player can ride).
 
 #### The hover joint and the bank (read in full, T09-796)
 
