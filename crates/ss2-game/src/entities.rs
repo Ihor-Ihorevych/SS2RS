@@ -238,6 +238,7 @@ pub use ride_kicks::RideKicks;
 #[path = "entities_props.rs"]
 mod props_glue;
 pub use air::Vigour;
+pub(crate) use air::{ball_in_the_air, ball_moving_ratio, moving_ratio};
 // T09-158: weight plates, motors and carried props.
 #[path = "entities_plates.rs"]
 mod plates_glue;
@@ -6453,6 +6454,10 @@ impl GameplayWorld {
                 }
             }
             puppet.moments.note_riding(seated.contains(&puppet.entity));
+            // T06-090: a ride with a player in it sounds as he drives it.
+            if !ridden.contains(&puppet.entity) {
+                puppet.vigour.ask_nothing();
+            }
             if puppet.ko_restart_gate > 0.0 {
                 puppet.ko_restart_gate = (puppet.ko_restart_gate - dt).max(0.0);
             }

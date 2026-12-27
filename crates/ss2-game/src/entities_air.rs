@@ -72,6 +72,19 @@ const PLAYER_RADIUS: f32 = 0.4;
 /// are kept at most 0.2 m inside him, [`crate::hull::Crowd`]).
 const KICK_REACH: f32 = 0.1;
 
+/// How long a co-op guest watches a puppet before it says how fast it goes, seconds.
+const SHOWN_WINDOW: f32 = 0.2;
+
+/// How far a co-op guest saw a puppet go since it last worked out its speed (T06-090).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shown {
+    last: Option<Vec3>,
+    way: f32,
+    time: f32,
+    /// It is a rolling ball.
+    rolls: bool,
+}
+
 /// What a puppet's healing and flight remember.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -101,6 +114,13 @@ pub struct Vigour {
     /// The speed its mover asked of it in its last step, metres a second (T06-037).
     #[serde(default)]
     wish: f32,
+    /// How loud it moves, where something else than its mover says it (T06-090): the keys of who rides it, or on a co-op
+    /// guest what is seen of it. Of the moment, so not saved.
+    #[serde(skip)]
+    heard: Option<f32>,
+    /// What a co-op guest sees of its way (T06-090).
+    #[serde(skip)]
+    shown: Shown,
     /// A rolling ball's own top speed, before the difficulty's and the brain's shares.
     #[serde(default)]
     ball_top: f32,
@@ -178,6 +198,45 @@ impl Vigour {
     /// Note the speed its mover asked of the puppet in this step (T06-037).
     pub(super) fn note_wish(&mut self, speed: f32) {
         self.wish = speed;
+    }
+
+    /// Nothing is asked of it until its mover asks, and nobody rides it (T06-090): the start of its step.
+    pub(super) fn ask_nothing(&mut self) {
+        self.wish = 0.0;
+        self.heard = None;
+    }
+
+    /// It moves at `share` of its own speed for the ear, 0 to 1 (T06-090).
+    pub(super) fn hear(&mut self, share: f32) {
+        self.heard = Some(share);
+    }
+
+    /// A co-op guest draws it at `at` now (T06-090).
+    pub(super) fn show(&mut self, at: Vec3) {
+        if let Some(last) = self.shown.last.replace(at) {
+            self.shown.way += at.distance(last);
+        }
+    }
+
+    /// A co-op guest found that it is a rolling ball.
+    pub(super) fn show_rolling(&mut self) {
+        self.shown.rolls = true;
+    }
+
+    /// The speed a co-op guest saw it go at, once in each [`SHOWN_WINDOW`].
+    fn shown_speed(&mut self, dt: f32) -> Option<f32> {
+        self.shown.time += dt;
+        if self.shown.time < SHOWN_WINDOW {
+            return None;
+        }
+        let speed = self.shown.way / self.shown.time;
+        (self.shown.way, self.shown.time) = (0.0, 0.0);
+        // Put somewhere else by its host, not gone there.
+        Some(if speed > super::MAX_TRACKED_SPEED {
+            0.0
+        } else {
+            speed
+        })
     }
 
     /// The speed its mover asked of it, a flier's own velocity, or a ball's rolling: what the
@@ -593,6 +652,10 @@ pub(super) fn launch(kicker: Vec3, feet: Vec3, kick: &Kick) -> Vec3 {
 
 /// A rolling ball sounds at full volume from this fraction of its top speed up.
 const BALL_SOUND_FULL: f32 = 0.5;
+/// How long its rolling takes to fade out in the air, seconds.
+const BALL_SOUND_FADE: f32 = 0.2;
+/// The nominal speed of a copy whose files name none, for its moving sound, metres a second.
+const SHOWN_SPEED: f32 = 5.0;
 
 /// What fraction of its `nominal` speed a puppet going `speed` moves at, for the volume of its
 /// moving sound: nothing at rest, all of it from the nominal speed up (T06-037).
@@ -608,27 +671,54 @@ pub fn moving_ratio(speed: f32, nominal: f32) -> f32 {
 }
 
 /// The same for a rolling ball, which has its own rule: it is as loud as it can be at half its
-/// top speed. It is taken to be on the ground the whole time (**stand-in**: the port's ball keeps
-/// its height; the original also fades it out over 0.2 s after it leaves the ground).
+/// top speed. For one that nobody rides it is taken to be on the ground the whole time (**stand-in**; a ridden one that
+/// jumps goes by [`ball_in_the_air`]).
 #[must_use]
 pub fn ball_moving_ratio(speed: f32, top: f32) -> f32 {
     moving_ratio(speed, top * BALL_SOUND_FULL)
+}
+
+/// How loud a ball rolls on `seconds` after it left the ground: it fades out over 0.2 s, whatever its speed (T06-090).
+#[must_use]
+pub fn ball_in_the_air(seconds: f32) -> f32 {
+    (1.0 - seconds / BALL_SOUND_FADE).clamp(0.0, 1.0)
 }
 
 impl PuppetRuntime {
     /// The fraction of its own speed the puppet moves at, 0 to 1: what its moving sound goes by
     /// (T06-037, `GetPuppetMovingSoundRatio`). The speed is the one its **mover** asks, not the
     /// ground it gained: a puppet held up by a wall or a crowd still sounds as if it ran. A flying
-    /// boss and a rolling ball have a velocity of their own. `fallback` is the nominal speed of a
-    /// puppet whose files name none.
+    /// boss and a rolling ball have a velocity of their own. A ride goes by what its rider asks of it
+    /// ([`GameplayWorld::set_ride_sound`], T06-090), a co-op guest's copy by what it is seen to do. `fallback` is the nominal
+    /// speed of a puppet whose files name none.
     #[must_use]
     pub fn moving_sound_ratio(&self, fallback: f32) -> f32 {
+        if let Some(share) = self.vigour.heard {
+            return share;
+        }
         let speed = self.vigour.sound_speed(self.flies_free());
         if self.vigour.is_ball() {
             return ball_moving_ratio(speed, self.vigour.ball_top());
         }
         let rnd = crate::enemy_attacks::deterministic_unit(self.entity);
         moving_ratio(speed, self.nominal_speed(rnd, fallback))
+    }
+
+    /// How loud a co-op guest hears this copy move, `dt` seconds on (T06-090): its mover is the host's and what it asked is
+    /// not told, so it goes by the speed of its movement animation, which is that same speed, and for a model without one
+    /// (the craft, most fliers) by the way it is seen to go (a **stand-in**: a host's craft goes by its rider's keys).
+    pub(super) fn hear_copy(&mut self, dt: f32) {
+        let seen = self.vigour.shown_speed(dt);
+        let Some(speed) = self.locomotion.speed().or(seen) else {
+            return;
+        };
+        let rnd = crate::enemy_attacks::deterministic_unit(self.entity);
+        let nominal = self.nominal_speed(rnd, SHOWN_SPEED);
+        self.vigour.hear(if self.vigour.shown.rolls {
+            ball_moving_ratio(speed, nominal)
+        } else {
+            moving_ratio(speed, nominal)
+        });
     }
 
     /// Whether running into something that never breaks kills it (module docs): `normal` is the
