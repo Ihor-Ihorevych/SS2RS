@@ -27,6 +27,11 @@ fn iterations() -> usize {
         .unwrap_or(3000)
 }
 
+/// Only the targets whose name starts with `SS2_FUZZKIT_ONLY`, for a long sweep of a few.
+fn chosen(target: &Target) -> bool {
+    std::env::var("SS2_FUZZKIT_ONLY").map_or(true, |only| target.name.starts_with(&only))
+}
+
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
 }
@@ -105,7 +110,7 @@ fn every_target_survives_its_seeds_and_a_few_thousand_damaged_inputs() {
     let n = iterations();
     let mut failures = Vec::new();
     let mut slowest = (Duration::ZERO, "");
-    for (t, target) in TARGETS.iter().enumerate() {
+    for (t, target) in TARGETS.iter().enumerate().filter(|(_, t)| chosen(t)) {
         let seeds: Vec<Vec<u8>> = (target.seeds)().into_iter().map(|s| s.bytes).collect();
         assert!(!seeds.is_empty(), "target `{}` has no seeds", target.name);
         let mut rng = Rng::new(0xF00D_0000 + t as u64);
