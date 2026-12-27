@@ -7,9 +7,10 @@
 //! when it is seen first; [`pool`]) and is drawn with the world's lighting and fog, or full bright with its own lightmap
 //! like a lightmapped static batch (RFC 0013 amendment 10, T04-047).
 //!
-//! The renderer keeps no CPU copy of world data but the vertices of skinned meshes with [`shapes`]. When the GPU device is rebuilt (or [`crate::Renderer::clear_world`]
-//! is called) every mesh, texture and batch is dropped and [`crate::Renderer::world_generation`] changes; the
-//! owner of the level uploads it again. Handles from an older generation are refused.
+//! The renderer keeps no CPU copy of world data but the vertices of skinned meshes with [`shapes`]. When the GPU
+//! device is rebuilt (or [`crate::Renderer::clear_world`] is called) every mesh, texture and batch is dropped and
+//! [`crate::Renderer::world_generation`] changes; the owner of the level uploads it again. Handles from an older
+//! generation are refused.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

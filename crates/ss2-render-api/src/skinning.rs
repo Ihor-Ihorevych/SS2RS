@@ -384,8 +384,9 @@ pub struct SkeletonData {
     names: Vec<String>,
     /// Name to the first bone index with that name.
     name_indices: BTreeMap<String, usize>,
-    /// What each channel is called.
-    #[serde(default)]
+    /// What each channel is called. A save holds skeletons (the doors and the movers whose hulls a clip moves): one
+    /// without channels is written as 0.1.1 wrote it, and one of 0.1.1 is read as having none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     channels: Vec<String>,
 }
 
