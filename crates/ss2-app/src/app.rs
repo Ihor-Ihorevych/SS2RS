@@ -4681,8 +4681,19 @@ impl App {
                     // (`door_render` module docs) instead of a second, separate `set_skinned`
                     // call that would just overwrite the puppets' own.
                     let others = other_seats(&playing.session);
+                    // T04-164: somebody has another power-up now, or lost one, and looks it.
+                    let changed = self.levels.vfs().is_some_and(|vfs| {
+                        let looks = playing.puppet_cache.load_power_ups(renderer, vfs);
+                        crate::power_up_look::tell_bodies(
+                            looks,
+                            &mut playing.session,
+                            &mut playing.player_body,
+                            &mut playing.seat_bodies,
+                        )
+                    });
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
+                        || changed
                         || !playing.seat_bodies.keys().eq(others.iter())
                         // T09-009: somebody looks like somebody else now.
                         || playing.player_body.look_id()
@@ -5254,12 +5265,17 @@ impl App {
                         || !playing.session.vitals().is_alive()
                         // T09-222: behind the player his body holds the weapons.
                         || playing.session.renders_in_third_person();
-                    let vm = viewmodel::pose_hands(
+                    let mut vm = viewmodel::pose_hands(
                         playing.viewmodel.as_ref().filter(|_| !zoomed),
                         playing.left_viewmodel.as_ref().filter(|_| !zoomed),
                         playing.animation_time as f32,
                         &view,
                     );
+                    // T04-164: the player's power-ups show on them.
+                    if let (Some(vm), Some(looks)) = (&mut vm, playing.puppet_cache.power_ups()) {
+                        let active = crate::power_up_look::active(&playing.session);
+                        looks.dress_draws(&looks.worn(&active), &mut vm.draws);
+                    }
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
@@ -5558,6 +5574,14 @@ impl App {
                         // T09-500: the shakes the animations start (a heavy enemy's steps).
                         for (place, params) in shakes {
                             playing.session.gameplay_mut().shake_from(place, params);
+                        }
+                        // T04-164: the sparks of the players' power-ups.
+                        if let Some(looks) = cache.power_ups() {
+                            let me = playing.session.local_player();
+                            let bodies = std::iter::once((me, &playing.player_body))
+                                .chain(playing.seat_bodies.iter().map(|(s, b)| (*s, b)));
+                            let sparks = crate::power_up_look::sparks(looks, bodies);
+                            particles.follow_power_ups(&sparks, vfs);
                         }
                     }
                     particles.set_density(self.quality.particle_density);

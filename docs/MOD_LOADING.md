@@ -182,7 +182,7 @@ Zurich and Verdana families) reach whatever loads them. What the engine **never 
 |---|---|---|
 | `Menus/*.rsc` (136 redirects, 74 differ from the base) and `Databases/MenuLayout.rsc` | the look of the menu screens and three more screens (`CMSRenovationOptions`, `CMSAchievements`, `CMSModSelection`) | the menus are laid out in code from the original's numbers (`ss2-ui` `menu_skin`), so the layout, the added screens and the menu cursor picture are not used; the fonts do come through |
 | `Databases/Cameras.rsc` | pitch limits and distances of several ride cameras and third-person cameras differ (for example a pitch range of -90 to 70 degrees becomes -45 to 45) | the table is in code (`RideCamera::named`) |
-| `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | nothing reads the file: the engine has no such effect for the base game either |
+| `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | read since T04-164 (`ss2_game::power_up_looks`), for the base game too: a player with a power-up wears its material and has its sparks; not looked at with Renovation on |
 | `Databases/SimpleHudBarParams*.rsc` | only its font | no code reads the file |
 | `GlobalGameParameters.rsc`: the default crosshair picture entry | `Crosshair01` instead of the console crosshair | the crosshair comes from `PlayerCrosshairs.rsc`, which is read |
 | `Sam2Renovation.ini`, the 26 `.module` redirects | the mod's own engine settings and program code | never part of a data mod |

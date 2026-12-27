@@ -97,6 +97,8 @@ const CORNER: f32 = 32.0;
 /// The scales of the fonts (`SeriousVerdana_HD`), in canvas units per texel.
 const LIST_SCALE: f32 = 0.2;
 const HINT_SCALE: f32 = 0.15;
+/// The most the player's text size makes the page's letters bigger.
+const MAX_GROW: f32 = 1.5;
 /// The size of a line in the fallback font, canvas units, and how many characters of it fit a line.
 const FALLBACK_PX: f32 = 14.0;
 const FALLBACK_COLUMNS: usize = 36;
@@ -469,16 +471,17 @@ impl NetricsaPage {
         }
 
         // The level's name.
-        let pitch = line_pitch(font);
+        let g = grow(m, font);
+        let pitch = line_pitch(font) * g;
         let level_label = self.say("ETRSHUD.Netricsa.Level=LEVEL");
-        let label_width = text_width(font, &level_label, LIST_SCALE);
+        let label_width = text_width(font, &level_label, LIST_SCALE * g);
         text(
             m,
             out,
             font,
             &level_label,
             m.point(px + LEVEL_REL.0, py + LEVEL_REL.1),
-            LIST_SCALE,
+            LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
         );
@@ -488,7 +491,7 @@ impl NetricsaPage {
             font,
             &self.level.name,
             m.point(px + LEVEL_REL.0 + label_width + LEVEL_GAP, py + LEVEL_REL.1),
-            LIST_SCALE,
+            LIST_SCALE * g,
             HAlign::Left,
             WHITE,
         );
@@ -571,6 +574,7 @@ impl NetricsaPage {
         pitch: f32,
     ) {
         let font = res.messages;
+        let g = grow(m, font);
         if !self.description {
             let middle = bx + bw * 0.5;
             let mut y = by + STAT_TOP;
@@ -582,7 +586,7 @@ impl NetricsaPage {
                     font,
                     &label,
                     at(middle),
-                    LIST_SCALE,
+                    LIST_SCALE * g,
                     HAlign::Right,
                     PALE_BLUE,
                 );
@@ -592,17 +596,17 @@ impl NetricsaPage {
                     font,
                     &value,
                     at(middle + STAT_GAP),
-                    LIST_SCALE,
+                    LIST_SCALE * g,
                     HAlign::Left,
                     WHITE,
                 );
-                y += STAT_SPACING;
+                y += STAT_SPACING.max(pitch);
             }
             return;
         }
         let (x, y) = (bx + DESC_MARGIN, by + DESC_MARGIN);
         let (w, h) = (bw - 2.0 * DESC_MARGIN, bh - 2.0 * DESC_MARGIN);
-        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE);
+        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE * g);
         let mut rows = Vec::new();
         wrap(font, room, &self.level.description, |line| {
             rows.push(line.trim_end().to_owned());
@@ -617,7 +621,7 @@ impl NetricsaPage {
                 font,
                 line,
                 m.point(x, y + n as f32 * pitch),
-                LIST_SCALE,
+                LIST_SCALE * g,
                 HAlign::Left,
                 PALE_BLUE,
             );
@@ -642,6 +646,7 @@ impl NetricsaPage {
         pitch: f32,
     ) {
         let font = res.messages;
+        let g = grow(m, font);
         let (px, py, _, _) = PANEL;
         text(
             m,
@@ -649,7 +654,7 @@ impl NetricsaPage {
             font,
             &self.say("ETRSHUD.Netricsa.MissionObjectives=MISSION OBJECTIVES"),
             m.point(px + TITLE_REL.0, py + TITLE_REL.1),
-            LIST_SCALE,
+            LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
         );
@@ -657,7 +662,7 @@ impl NetricsaPage {
         let (x, y) = (bx + left, by + top);
         let (w, h) = (bw - left - right, bh - top - bottom);
         let lines = ((h / pitch) as usize).max(1);
-        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE);
+        let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE * g);
         let rows = self.rows(font, room);
         self.max_first = rows.len().saturating_sub(lines);
         self.first = self.first.min(self.max_first);
@@ -670,7 +675,7 @@ impl NetricsaPage {
                 font,
                 line,
                 m.point(x, y + n as f32 * pitch),
-                LIST_SCALE,
+                LIST_SCALE * g,
                 HAlign::Left,
                 Color([1.0, 1.0, 1.0, alpha]),
             );
@@ -743,6 +748,7 @@ impl NetricsaPage {
         (px, py): (f32, f32),
     ) {
         let size_of = |image| (res.image_size)(image).map(|(w, h)| (w as f32, h as f32));
+        let g = grow(m, res.messages);
         let (bx, by) = (px + BAR_REL.0, py + BAR_REL.1);
         let bar_h = size_of(HudImage::NetricsaButtonBar).map_or(0.0, |(_, h)| h * BAR_STRETCH);
         if bar_h > 0.0 {
@@ -783,7 +789,7 @@ impl NetricsaPage {
             res.messages,
             &self.say("ETRSHUD.Netricsa.Exit=exit"),
             m.point(px + EXIT_TEXT_REL.0, py + EXIT_TEXT_REL.1),
-            LIST_SCALE,
+            LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
         );
@@ -798,7 +804,7 @@ impl NetricsaPage {
             res.messages,
             &toggle,
             m.point(px + USE_TEXT_REL.0, py + USE_TEXT_REL.1),
-            LIST_SCALE,
+            LIST_SCALE * g,
             HAlign::Left,
             PALE_BLUE,
         );
@@ -817,7 +823,7 @@ impl NetricsaPage {
                 )
             },
             m.point(px + PANEL.2 / 2.0, py + PANEL.3 + 6.0),
-            HINT_SCALE,
+            HINT_SCALE * g,
             HAlign::Center,
             Color([r, g, b, 0.7]),
         );
@@ -833,6 +839,17 @@ fn rect_of(m: &HudMetrics, x: f32, y: f32, w: f32, h: f32) -> Rect {
         y: a.y,
         w: b.x - a.x,
         h: b.y - a.y,
+    }
+}
+
+/// How much bigger than the original's the page's letters are drawn: the player's text size (T10-010b, at most
+/// [`MAX_GROW`], the boxes scroll but the statistics do not), and never below the smallest line the screen allows
+/// ([`HudMetrics::with_min_text`], for a small screen held close). 1 with the defaults, which draw the page as before.
+fn grow(m: &HudMetrics, font: Option<&BitmapFont>) -> f32 {
+    let grow = m.text.min(MAX_GROW);
+    match font {
+        Some(font) => m.font_px(LIST_SCALE, font.line_height(), grow) / m.len(LIST_SCALE),
+        None => grow,
     }
 }
 
@@ -1057,6 +1074,43 @@ mod tests {
 
     fn all_pictures(_: HudImage) -> Option<(u32, u32)> {
         Some((64, 64))
+    }
+
+    /// T10-010b: the page's letters follow the player's text size and the smallest line of a small screen, and with
+    /// the defaults they are as the original's.
+    #[test]
+    fn the_letters_follow_the_text_size_and_the_smallest_line() {
+        let f = font();
+        let m = HudMetrics::new(1280, 720).unwrap();
+        assert_eq!(grow(&m, Some(&f)), 1.0);
+        assert_eq!(grow(&m, None), 1.0);
+        assert_eq!(grow(&m.with_text_scale(1.25), Some(&f)), 1.25);
+        assert_eq!(grow(&m.with_text_scale(2.0), Some(&f)), MAX_GROW);
+        // A line may not be below 60 pixels here, which is more than the page's 0.2 canvas units a texel give.
+        let small = m.with_min_text(60.0);
+        let line = f.line_height() as f32;
+        assert!(grow(&small, Some(&f)) > 1.0);
+        assert!(small.font_px(LIST_SCALE, f.line_height(), grow(&small, Some(&f))) * line >= 59.0);
+    }
+
+    #[test]
+    fn a_bigger_text_size_draws_the_page_bigger_and_still_in_order() {
+        let draw_at = |text: f32| {
+            let m = HudMetrics::new(1280, 720).unwrap().with_text_scale(text);
+            let f = font();
+            let res = HudResources {
+                numbers: Some(&f),
+                messages: Some(&f),
+                image_size: &|_| None,
+            };
+            let mut page = NetricsaPage::new(objectives(3)).with_level(level());
+            let mut out = HudFrame::default();
+            page.draw(&m, &res, &mut out);
+            out
+        };
+        let (plain, big) = (draw_at(1.0), draw_at(1.5));
+        assert_ne!(plain, big);
+        assert_eq!(draw_at(1.0), plain);
     }
 
     #[test]

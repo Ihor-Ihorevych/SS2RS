@@ -1,8 +1,8 @@
-# Playing a level (playable MVP)
+# Playing
 
-`ss2-app` can load any level of your own Serious Sam 2 install and let you walk or fly through it. There are no
-enemies, weapons, sounds or lighting yet; the movement numbers are provisional (tuned by feel, not measured from the
-original game). See the [design](superpowers/specs/2026-11-27-playable-mvp-design.md) for what is in and out.
+`ss2-app` plays the campaign and every other level of your own Serious Sam 2 install, alone or [in co-op](COOP.md). What
+works and what is still rough is in the [README](https://github.com/Ihor-Ihorevych/SS2RS#play-it); how to get the game
+running is in [Install](user/install.md). This page has the start options, the controls, saving and what looks different.
 
 ## Starting
 
@@ -50,7 +50,7 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Next / previous weapon | mouse wheel up / down, `B` / `V` (on release) | right / left shoulder button |
 | Toggle last weapon | not bound by default | |
 | Switch walking / flying (a cheat: the level then gives no bonus) | L | not bound by default |
-| Combo wielding on / off (with `--combo-weapons` or the Options row "Combo weapons" on the Gameplay tab) | Z | D-pad left |
+| Combo wielding on / off (with `--combo-weapons` or "Combo weapons" in Options, Game) | Z | D-pad left |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc, or the mouse's Back side button | Start |
 | Quick save / quick load | F6 / F9 | through the pause menu |
@@ -65,10 +65,10 @@ gives you a second weapon and takes it away again; right after, and whenever the
 Options, Game options, Controls, **MOVE TOUCH BUTTONS** lets you drag every button and the stick to where you like them.
 
 The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
-horizontal one at the top or the vertical one at the right edge (Options, Gameplay tab, "Vertical weapons list", `--set
+horizontal one at the top or the vertical one at the right edge (Options, Game, "Vertical weapons list", `--set
 vertical_weapons_list=on`, or `vertical_weapons_list = true` in `settings.toml`); see [Weapons](WEAPONS.md).
 
-**Options** (main menu and pause menu) has five tabs: Video (display mode, resolution, vsync, field of view), Graphics (the quality options), Audio (five volumes), Gameplay (difficulty, combo weapons, the weapons list, mouse sensitivity, invert look) and Accessibility. Arrow keys or the stick move and change values, Enter or Space applies a button, Esc goes back; the mouse works too. Most values apply at once; the display mode and the resolution wait for **Apply** and then ask "Keep these settings?" (Enter or YES keeps; Esc, NO or 15 seconds puts them back). What is chosen is saved in `settings.toml` and `options.toml` next to it. See [the settings screen](SETTINGS_SCREEN.md).
+**Options** (main menu and pause menu) opens a page of four, as in the original: **Game** (difficulty, speech and subtitles, combo weapons, sprinting, the weapons list, the crosshair; from there **Controls** and **Accessibility**), **Video** (display mode, resolution, quality, field of view; from there **Advanced video options**), **Audio** (the volumes) and **Network** (co-op). Arrow keys or the stick move and change values, Enter or Space applies a button, Esc goes back; the mouse works too. Most values apply at once; the display mode and the resolution wait for **Apply** and then ask "Keep these settings?" (Enter or YES keeps; Esc, NO or 15 seconds puts them back). What is chosen is saved in `settings.toml` and `options.toml` next to it. See [the settings screen](SETTINGS_SCREEN.md).
 
 The mouse is captured while you play; after switching to another window, click to take it back.
 
@@ -79,7 +79,7 @@ The mouse is captured while you play; after switching to another window, click t
 ## What you will notice
 
 - Levels have their baked lightmaps (about 99 % of lit objects; the rest keep a flat light from the camera), their
-  sky, distance haze and bloom. There are no water surfaces, animated models or dynamic lights yet.
+  sky, distance haze and bloom, moving water, and shaped shadows of characters and props.
 - In a haze the sky stays visible. The original draws the whole sky in the flat fog colour there; to get that, start
   with `--set sky_fog=on` (or set `sky_fog = true` in `settings.toml`).
 - Collision uses each model's own collision mesh; the few models without one (about 10 of 2,000) collide with

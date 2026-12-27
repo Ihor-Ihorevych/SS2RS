@@ -20,9 +20,10 @@ No. It is an unofficial, independent project. It is not affiliated with, endorse
 Croteam or Devolver Digital.
 
 **How was the engine written?**
-Under the [clean-room policy](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/CLEANROOM.md). Specs
-are written from the game's files and from observation, and implementers write Rust from those specs.
-Decompiler output is not used for code, and no code from Serious Sam 1 is copied.
+Under the [clean-room policy](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/CLEANROOM.md). How the game
+behaves is learned from its files, from watching it and from studying its programs, a local decompile
+included; the code is our own Rust. Nothing decompiled is copied, translated or published, and no code from
+Serious Sam 1 is copied.
 
 **Can I put game files in a mod or a bug report?**
 No. The [modding policy](../MODDING_POLICY.md) forbids mods that contain game files. The
@@ -126,5 +127,5 @@ Work is taken from the roadmap by claiming a task first. Testing and bug reports
 
 **Can I write a mod?**
 Yes, a data mod in the original's own format: SS2RS loads those (see [Mods](#mods)), and
-[Mod validation](../MOD_VALIDATION.md) describes a checker for them. Tools of our own and documentation for
-modders are planned (T13-010).
+[Mod validation](../MOD_VALIDATION.md) describes a checker for them. [Start here](../modding/start-here.md) leads
+through the guides for modders, with a tutorial. A mod with program code of its own cannot be written yet (T13-005).
