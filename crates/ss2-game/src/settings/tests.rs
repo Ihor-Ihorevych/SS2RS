@@ -58,6 +58,10 @@ fn everything_different() -> GameSettings {
         combo_weapons: true,
         sprinting: true,
         auto_aiming: false,
+        auto_weapon_change: AutoChangeWeapon::Off,
+        view_bobbing: false,
+        auto_jump: false,
+        flip_fire_buttons: false,
         prefers_third_person: true,
         vertical_weapons_list: true,
         puppet_radar: crate::radar::RadarPlace::RightBottom,
@@ -1972,6 +1976,44 @@ fn the_rules_round_trip_through_the_options_text() {
     let bad =
         GameSettings::default().with_options_text("max_lives = \"0\"\nuse_lives = \"maybe\"\n");
     assert_eq!(bad.rules, RulesSettings::default());
+}
+
+/// T09-891: four more boxes of the original's advanced options, each at the value a new profile of it has.
+#[test]
+fn the_player_s_own_options_start_as_in_the_original_and_an_older_file_has_none() {
+    let mut screen = default_screen();
+    let want = GameplaySettings {
+        auto_weapon_change: AutoChangeWeapon::On,
+        view_bobbing: true,
+        auto_jump: true,
+        flip_fire_buttons: true,
+        ..GameplaySettings::default()
+    };
+    assert_eq!(pending_settings(&screen).unwrap().gameplay, want);
+    for (word, rule) in [
+        ("off", AutoChangeWeapon::Off),
+        ("only if stronger", AutoChangeWeapon::OnlyIfStronger),
+        ("on", AutoChangeWeapon::On),
+    ] {
+        screen.set_text("auto_weapon_change", word).unwrap();
+        let g = pending_settings(&screen).unwrap().gameplay;
+        assert_eq!(g.auto_weapon_change, rule);
+    }
+    assert!(screen.set_text("auto_weapon_change", "perhaps").is_err());
+    let text = everything_different().options_text();
+    let back = GameSettings::default().with_options_text(&text).gameplay;
+    assert_eq!(back.auto_weapon_change, AutoChangeWeapon::Off);
+    assert!(!back.view_bobbing && !back.auto_jump && !back.flip_fire_buttons);
+    // A file of 0.1.1 has no such rows.
+    let old = GameSettings::default().with_options_text("auto_aim = \"off\"\n");
+    assert!(!old.gameplay.auto_aiming);
+    assert_eq!(
+        GameplaySettings {
+            auto_aiming: true,
+            ..old.gameplay
+        },
+        want
+    );
 }
 
 #[test]

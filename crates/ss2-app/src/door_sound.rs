@@ -116,7 +116,7 @@ impl DoorAudio {
             Vec::new()
         });
         for event in &events {
-            if let AnimCue::Scheme(name) = &event.cue {
+            if let AnimCue::Scheme(name) | AnimCue::Voice(name) = &event.cue {
                 self.book.choices(audio, vfs, model, name);
             }
         }
@@ -157,7 +157,7 @@ impl DoorAudio {
                 .filter(|e| e.clip.eq_ignore_ascii_case(door.clip))
                 .filter(|e| passes(e, before, door.openness))
                 .filter_map(|e| match &e.cue {
-                    AnimCue::Scheme(name) => Some(name.clone()),
+                    AnimCue::Scheme(name) | AnimCue::Voice(name) => Some(name.clone()),
                     AnimCue::Step(_) => None,
                 })
                 .collect();

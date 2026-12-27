@@ -491,6 +491,26 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
+        "A weapon you pick up comes to your hand at once.",
+        "SS2RSPanel.RowWeaponChange",
+    ),
+    (
+        "Panel",
+        "The view leans as you go sideways.",
+        "SS2RSPanel.RowViewBobbing",
+    ),
+    (
+        "Panel",
+        "Sam jumps onto low things by himself. In a friend's game he always does.",
+        "SS2RSPanel.RowAutoJump",
+    ),
+    (
+        "Panel",
+        "Combo weapons: the first fire button is the left hand's. On a gamepad it is the reverse.",
+        "SS2RSPanel.RowFlipFire",
+    ),
+    (
+        "Panel",
         "Keep these settings? Reverting in {n} s",
         "SS2RSPanel.Keep",
     ),

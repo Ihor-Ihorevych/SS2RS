@@ -7,9 +7,10 @@
 //! when it is seen first; [`pool`]) and is drawn with the world's lighting and fog, or full bright with its own lightmap
 //! like a lightmapped static batch (RFC 0013 amendment 10, T04-047).
 //!
-//! The renderer keeps no CPU copy of world data. When the GPU device is rebuilt (or [`crate::Renderer::clear_world`]
-//! is called) every mesh, texture and batch is dropped and [`crate::Renderer::world_generation`] changes; the
-//! owner of the level uploads it again. Handles from an older generation are refused.
+//! The renderer keeps no CPU copy of world data but the vertices of skinned meshes with [`shapes`]. When the GPU
+//! device is rebuilt (or [`crate::Renderer::clear_world`] is called) every mesh, texture and batch is dropped and
+//! [`crate::Renderer::world_generation`] changes; the owner of the level uploads it again. Handles from an older
+//! generation are refused.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,6 +41,7 @@ use crate::world::layered::LayerTexture;
 use crate::world::passes::{GpuPass, PassLook};
 use crate::world::pipelines::{Plain, Program, Side};
 use crate::world::pool::{Pool, Region, Uniform};
+use crate::world::shapes::{MeshShapes, Shaped};
 
 mod bits;
 pub(crate) mod crumbs;
@@ -53,6 +55,7 @@ pub(crate) mod passes;
 mod pipelines;
 pub(crate) mod pool;
 pub(crate) mod refraction;
+mod shapes;
 mod texture_key;
 pub(crate) mod water;
 
@@ -386,6 +389,8 @@ struct GpuSkinnedMesh {
     inverse_bind: Vec<Mat4>,
     /// The box around the bind pose, in the mesh's own space (what a model is lit for, RFC 0013 amendment 19).
     bounds: Aabb,
+    /// The shapes it can take (RFC 0013 amendment 70); `None` for most.
+    shapes: Option<MeshShapes>,
 }
 
 struct GpuSkinnedDraw {
@@ -438,6 +443,16 @@ struct GpuSkinnedDraw {
     lit_for: Option<(Mat4, u64)>,
     /// What draws it in the refraction pass instead of the plain draws.
     refraction: Option<refraction::GpuSkinnedRefraction>,
+    /// Its own vertices, if its pose has shown a shape of its mesh.
+    shaped: Option<Shaped>,
+}
+
+impl GpuSkinnedDraw {
+    /// The vertices it is drawn with, `mesh` being its mesh: that one's, or its own while a shape shows.
+    fn vertices<'a>(&'a self, mesh: &'a GpuSkinnedMesh) -> wgpu::BufferSlice<'a> {
+        let own = || self.shaped.as_ref()?.slice(mesh.shapes.as_ref()?);
+        own().unwrap_or_else(|| mesh.vertices.slice(..))
+    }
 }
 
 /// The boxes the first draws of the skinned pool are lit for among themselves, kept while only the draws after them
@@ -2214,6 +2229,7 @@ impl WorldGpu {
             inverse_bind: mesh.inverse_bind.clone(),
             bounds: Aabb::from_points(mesh.vertices.iter().map(|v| Vec3::from(v.position)))
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
+            shapes: MeshShapes::of(mesh),
         });
         Ok(SkinnedMeshHandle {
             index,
@@ -2366,6 +2382,7 @@ impl WorldGpu {
             .transpose()?;
         Ok(GpuSkinnedDraw {
             refraction,
+            shaped: None,
             mesh,
             plain: Plain::of(d.shade.as_ref(), cutoff),
             look: SkinnedDraw {
@@ -2510,7 +2527,7 @@ impl WorldGpu {
             // The view model's pass draws what is there.
             let pool = self.pool.get_mut();
             for g in &mut new {
-                Self::write_pending(pool, &self.skinned_meshes, g);
+                Self::write_pending(device, pool, &self.skinned_meshes, g);
             }
         }
         let mut boxes = lit_boxes(new.iter().map(|g| (&g.given, g.lit_box)));
@@ -2644,7 +2661,12 @@ impl WorldGpu {
 
     /// Write the palettes given with [`Self::set_bone_palette_shared`] of the draws that are drawn in a view from
     /// `frustum` (every draw that [`WorldGpu::encode`] draws in it, and the ones the refraction pass draws).
-    fn write_pending_palettes(&mut self, frustum: &Frustum, view_limit: (Vec3, f32)) {
+    fn write_pending_palettes(
+        &mut self,
+        device: &wgpu::Device,
+        frustum: &Frustum,
+        view_limit: (Vec3, f32),
+    ) {
         let pool = self.pool.get_mut();
         for d in &mut self.skinned {
             if d.pending.is_none() && !d.instance_stale {
@@ -2656,18 +2678,38 @@ impl WorldGpu {
             {
                 continue;
             }
-            Self::write_pending(pool, &self.skinned_meshes, d);
+            Self::write_pending(device, pool, &self.skinned_meshes, d);
         }
     }
 
     /// Write the place and the pose of `d` that were kept back.
-    fn write_pending(pool: &mut Pool, meshes: &[GpuSkinnedMesh], d: &mut GpuSkinnedDraw) {
+    fn write_pending(
+        device: &wgpu::Device,
+        pool: &mut Pool,
+        meshes: &[GpuSkinnedMesh],
+        d: &mut GpuSkinnedDraw,
+    ) {
         if std::mem::take(&mut d.instance_stale) {
             pool.write_matrices(&d.region, MATRIX_AT, std::iter::once(d.transform));
         }
         if let Some(palette) = d.pending.take() {
-            Self::write_palette(pool, &d.region, &meshes[d.mesh as usize], &palette);
+            let mesh = &meshes[d.mesh as usize];
+            Self::write_palette(pool, &d.region, mesh, &palette);
+            if let Some(shapes) = &mesh.shapes {
+                shapes.show(device, pool, &mut d.shaped, &palette);
+            }
         }
+    }
+
+    /// How many draws are drawn with vertices of their own, because a shape of their mesh shows.
+    #[cfg(test)]
+    pub(crate) fn shaped_draws(&self) -> usize {
+        let own = |d: &&GpuSkinnedDraw| {
+            let mesh = &self.skinned_meshes[d.mesh as usize];
+            d.vertices(mesh).buffer() != &mesh.vertices
+        };
+        let all = self.skinned.iter().chain(&self.viewmodel_draws);
+        all.filter(own).count()
     }
 
     /// Send what the pool holds back, before what was encoded with it is submitted.
@@ -2890,7 +2932,7 @@ impl WorldGpu {
         let view_limit = (camera.position, self.view_distance);
         self.lod.begin_frame(camera, aspect, self.view_distance);
         self.update_levels(queue);
-        self.write_pending_palettes(&frustum, view_limit);
+        self.write_pending_palettes(device, &frustum, view_limit);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
@@ -3177,7 +3219,7 @@ impl WorldGpu {
                 let mesh = &self.skinned_meshes[d.mesh as usize];
                 pass.set_bind_group(1, &d.material, &[]);
                 pass.set_bind_group(2, &d.palette_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, d.vertices(mesh));
                 pass.set_vertex_buffer(1, d.region.slice(MATRIX_AT, 64));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
@@ -3571,7 +3613,7 @@ impl WorldGpu {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         pass.set_bind_group(1, &d.material, &[]);
         pass.set_bind_group(2, &d.palette_group, &[]);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+        pass.set_vertex_buffer(0, d.vertices(mesh));
         pass.set_vertex_buffer(1, d.region.slice(MATRIX_AT, 64));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));

@@ -2649,6 +2649,12 @@ impl Renderer {
         self.world.instances_made
     }
 
+    /// How many skinned draws are drawn with a shape of their mesh, for the tests.
+    #[cfg(test)]
+    pub(crate) fn shaped_draws(&self) -> usize {
+        self.world.shaped_draws()
+    }
+
     /// How many skinned draws GPU objects have been made for, for the tests.
     #[cfg(test)]
     pub(crate) fn skinned_built(&self) -> u64 {

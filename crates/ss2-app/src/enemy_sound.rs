@@ -14,6 +14,10 @@
 //! cries, so either cuts the other. The voice moves with the puppet ([`EnemyAudio::follow`]) and stops when the puppet dies or is taken away; the
 //! death cry plays to its end.
 //!
+//! **The sounds of its animations** (T06-090): an animation's sound event that names the puppet's voice (a roar, a grunt, the
+//! shot of a gun turret) comes from that same source: it cuts the cry before it, and the next cry cuts it
+//! ([`EnemyAudio::spoke`]).
+//!
 //! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is; the mixer chooses which are
 //! heard, by loudness); a death cry stays where
 //! the puppet died once its body is gone from the game. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
@@ -293,6 +297,19 @@ impl EnemyAudio {
             }
             true
         });
+    }
+
+    /// The animation of `entity` started `voice` on the source of its cries (T06-090): what it was saying is cut, and the
+    /// voice is moved, ended and cut as a cry is.
+    pub(crate) fn spoke(&mut self, audio: &mut dyn Audio, entity: EntityId, voice: VoiceId) {
+        let now = Speaking {
+            voice,
+            dying: false,
+            met: false,
+        };
+        if let Some(old) = self.speaking.insert(entity, now) {
+            audio.stop(old.voice, CUT_FADE);
+        }
     }
 
     /// The sound ranges the parameter file `params` sets (cached).

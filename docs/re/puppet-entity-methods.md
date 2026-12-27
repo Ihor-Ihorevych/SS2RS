@@ -528,7 +528,7 @@ The tables below; section titles are ours.
 | `GetFreeSoundSource` | Finds a free sound source (`PSST_AVAILABLE`). | N |
 | `StartMovingSound` | Starts the moving sound (scheme `Moving`). | P |
 | `StartNotMovingSound` | Starts the not-moving sound (`NotMoving`). | P |
-| `GetPuppetMovingSoundRatio` | How strongly the moving sound plays (base: 0). | N |
+| `GetPuppetMovingSoundRatio` | How strongly the moving sound plays: the speed asked of the puppet (`GetDesiredMovingSpeed`: under an operator the length of his keys times the nominal speed, for an aircraft the speed asked on its three axes) over its nominal speed, 0 to 1. A rolling ball: its real speed over half its nominal speed, and off the ground `1 - 5 t` for 0.2 s. Read, T06-090. | N |
 | `OnAnimEventProduceEffect` | Animation event: starts an effect. | P |
 | `OnAnimEventProduceShakeEffect` | Animation event: shakes the camera. | P |
 | `OnAnimEventProduceSound` | Animation event: plays a sound. | P |

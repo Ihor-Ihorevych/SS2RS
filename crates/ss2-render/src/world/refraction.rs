@@ -693,7 +693,7 @@ impl RefractionGpu {
                 pass.set_pipeline(&self.skinned_pipeline);
                 pass.set_bind_group(1, &r.look.material, &[]);
                 pass.set_bind_group(3, &d.palette_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, d.vertices(mesh));
                 pass.set_vertex_buffer(1, r.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.second_uvs().slice(..));
                 pass.set_index_buffer(mesh.indices.slice(..));
