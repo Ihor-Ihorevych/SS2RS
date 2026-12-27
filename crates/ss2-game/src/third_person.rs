@@ -15,6 +15,8 @@
 //!   player) over his eyes (`GetViewOrigin`; T09-230: it was over his feet), and the camera is
 //!   that distance back from it along the whole look,
 //!   so it rises as the player looks down (the same placement as a ride's, [`RideCamera::place`]).
+//!   T13-003d: the camera also limits the look while the view is behind the player (`ClampLookDirEul`:
+//!   the player's camera allows 90 degrees down and 70 up); the first person has no such limit.
 //! * **Walls.** Once a step a sphere of [`PROBE_RADIUS`] is swept from that point to the camera.
 //!   The camera stands at a fraction of the way out ([`pulled_in`]): a hit pulls it in at once to
 //!   [`WALL_GAP`] short of the wall, and with the way clear it goes back out by a third of the
@@ -76,7 +78,7 @@ use crate::facing;
 use crate::model_clips::{BlastEvent, BlastKind, ModelClips};
 use crate::motion::{MA_CAN_MOVE_BACKWARD, MA_CAN_STRAFE_H};
 use crate::moving_anim::{self, Locomotion, Selector, Step, pose};
-use crate::rides::RideCamera;
+use crate::ride_cameras::{Cameras, RideCamera};
 
 /// The single player's parameter file.
 pub const PLAYER_PARAMS: &str = "content/serioussam2/databases/entityparams/playerpuppet.ep";
@@ -95,7 +97,7 @@ pub const EASE_OUT: f32 = 1.0 / 3.0;
 pub const AIM_START: f32 = 1.5;
 
 /// The player's camera parameters (`SCameras`, `SOperatingParams` of `playerpuppet.ep`).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PlayerCameras {
     /// The third-person camera (`pp_id3rdPersonCamera`).
     pub camera: RideCamera,
@@ -140,7 +142,7 @@ impl PlayerCameras {
         };
         if let Some(cameras) = member(&params.root, "pp_cCameras").and_then(ParamValue::as_object) {
             if let Some(ParamValue::Ident(name)) = member(cameras, "pp_id3rdPersonCamera") {
-                out.camera = RideCamera::named(name);
+                out.camera = Cameras::read(vfs).named(name);
             }
             if let Some(v) = number(cameras, "pp_fMinMissAimDistance") {
                 out.min_miss_aim = v;

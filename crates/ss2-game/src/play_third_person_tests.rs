@@ -161,6 +161,26 @@ fn the_profile_preference_sets_the_view_without_the_key_and_the_key_still_turns_
     assert!(!s.third_person());
 }
 
+/// T13-003d: the camera behind the player limits their look (the game's own to 70 degrees up), the first person does not.
+#[test]
+fn behind_the_player_the_look_goes_no_higher_than_the_camera_allows() {
+    let mut s = session_at(Vec3::ZERO);
+    let degrees = |s: &PlaySession| s.camera.pitch().to_degrees();
+    let straight = |up: f32| PlayInput {
+        look: ss2_core::math::Vec2::new(0.0, -up * 1e5),
+        ..PlayInput::default()
+    };
+    s.update(&straight(1.0), DT);
+    assert!(degrees(&s) > 89.0, "{}", degrees(&s));
+    toggle(&mut s);
+    assert!((degrees(&s) - 70.0).abs() < 1e-3, "{}", degrees(&s));
+    // Also the view a co-op frame sends.
+    let (_, sent) = s.turn_view(straight(1.0).look);
+    assert!((sent.to_degrees() - 70.0).abs() < 1e-3, "{sent}");
+    s.update(&straight(-1.0), DT);
+    assert!(degrees(&s) < -89.0, "{}", degrees(&s));
+}
+
 /// Make a box of half size `half` at `at`, on `layers`, the only moving collider, and take one step of the view.
 fn step_with_box(s: &mut PlaySession, at: Vec3, half: Vec3, layers: Layers) {
     s.physics.set_dynamic(vec![DynamicCollider {

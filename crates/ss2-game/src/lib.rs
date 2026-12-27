@@ -93,6 +93,7 @@ pub mod puppet_anim;
 pub mod puppet_body;
 pub mod puppet_tools;
 pub mod radar;
+pub mod ride_cameras;
 pub mod ride_flight;
 pub mod rides;
 pub mod rules;
