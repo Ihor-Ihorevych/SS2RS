@@ -43,6 +43,8 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Jump (walking), rise (flying) | Space | South (A / Cross) |
 | Crouch, sink (flying) | Ctrl or C | B |
 | Sprint (if "Enable sprinting" is on, Options, Game: off as in the original), fly faster | Shift | left stick click |
+| Sprint without holding the key: on / off (if "Enable sprinting" is on) | X | |
+| Reload (the Colts) | R | |
 | Netricsa | Tab | Back |
 | View from behind | H | Y |
 | Co-op: mark a place / chat / scoreboard (held) | G / T / F2 | D-pad down / D-pad right / right stick click |

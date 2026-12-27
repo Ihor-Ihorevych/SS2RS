@@ -1642,6 +1642,12 @@ impl AppAudio {
         }
     }
 
+    /// Whether a line of the scripts is said or about to be.
+    #[cfg(test)]
+    pub(crate) fn has_a_line(sounds: &LevelAudio) -> bool {
+        sounds.speech.has_a_line()
+    }
+
     /// A sound played once beside a line (a found secret's jingle).
     pub(crate) fn jingle(&mut self, sounds: &mut LevelAudio, sound: &str) {
         if let Some(audio) = &mut self.audio {

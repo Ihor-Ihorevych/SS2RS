@@ -185,6 +185,8 @@ fn level_sounds(
     playing.said.step(dt);
     if !playing.session.vitals().is_alive() {
         playing.said.clear();
+        // T09-892: and who was talking to him or for him stops in the middle of the word.
+        sound.clear_speech(&mut playing.sounds);
     }
     for line in playing.session.gameplay_mut().take_script_messages() {
         // T08-055: a line to another seat is not for this screen.
@@ -597,7 +599,7 @@ fn start_at_chapter(session: &mut PlaySession, name: &str) {
 /// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
 /// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
 /// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is the player's
-/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead or riding, while the
+/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead, rides or carries a thing, while the
 /// sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own override) or when
 /// `hud_bShowCrosshair` is off.
 fn hud_state_of(
@@ -714,13 +716,13 @@ fn hud_state_of(
         // T09-802: a player who went on without lives sees neither element, as in the original.
         lives: if frozen { None } else { mode.lives_left() },
         score: (!frozen).then(|| mode.score()),
-        crosshair: (crosshair.show && alive && !zoomed && !playing.session.weapons_put_down())
-            .then_some(CrosshairShown {
-                index: crosshair.index,
-                size: crosshair.size_share(),
-                // T09-191: an enemy under the crosshair gives it its health colour.
-                color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
-            }),
+        // T09-892: nor with a thing in his hands.
+        crosshair: (crosshair.show && alive && !zoomed && !riding).then_some(CrosshairShown {
+            index: crosshair.index,
+            size: crosshair.size_share(),
+            // T09-191: an enemy under the crosshair gives it its health colour.
+            color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
+        }),
         weapons: weapon_list,
         vehicle,
         vehicle_ammo,
@@ -3726,6 +3728,11 @@ impl App {
                     InHand::of(self.touch_prefs.enabled, self.pad_in_use),
                     each_hand,
                 ));
+                // T09-892: the switch that keeps Sam sprinting says where it stands.
+                let may_sprint = playing.session.game_mode().rules().toggles().sprint_enabled;
+                if let Some(on) = self.controls.take_sprint_switched(may_sprint) {
+                    self.hud.sprint_always(on);
+                }
                 // T10-104: the accessibility options' hold-or-toggle modes.
                 self.controls.set_hold_modes(
                     self.game.accessibility.crouch,
@@ -3757,6 +3764,19 @@ impl App {
                 {
                     self.chat.not_sent();
                 }
+                // T09-892: the reload key; a client's host does it to his copy of these weapons as well.
+                if self.controls.take_reload()
+                    && playing.session.vitals().is_alive()
+                    && !playing.session.hands_busy()
+                    && playing.session.gameplay().current_camera().is_none()
+                {
+                    if let Some(weapons) = playing.weapons.as_mut() {
+                        weapons.ask_reload();
+                    }
+                    if let Some(coop) = self.coop.as_mut().filter(|coop| coop.is_client()) {
+                        coop.note_reload();
+                    }
+                }
                 if let Some(coop) = &mut self.coop {
                     // T09-012: the mark key; the host works out what the player looks at.
                     if mark {
@@ -3776,6 +3796,11 @@ impl App {
                         } else {
                             None
                         };
+                        if seq.is_some()
+                            && let Some(weapons) = playing.weapons.as_mut()
+                        {
+                            weapons.mark_busy();
+                        }
                         coop.note_grenade(seq.unwrap_or(0));
                     }
                     // T08-045: the host seat's inventory is the truth. The host tells its clients what its own
@@ -4202,9 +4227,13 @@ impl App {
                     && playing.session.gameplay().current_camera().is_none()
                     && let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
-                    && let Err(e) = playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs)
                 {
-                    tracing::warn!(error = %e, "no hand grenade to throw");
+                    match playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs) {
+                        // Whoever throws is not bored.
+                        Ok(Some(_)) => weapons.mark_busy(),
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!(error = %e, "no hand grenade to throw"),
+                    }
                 }
 
                 // T09-016: items touched this frame — health/armour/treasure/life/power-up/key

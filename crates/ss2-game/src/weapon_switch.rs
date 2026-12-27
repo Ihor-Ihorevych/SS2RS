@@ -358,6 +358,9 @@ pub struct PlayerWeapons {
     /// T09-038: the ammunition the co-op host last said this player has (a client's copy only).
     #[serde(skip)]
     host_ammo: Option<[u16; AMMO_KIND_COUNT]>,
+    /// The reload key was pressed ([`Self::ask_reload`]).
+    #[serde(skip)]
+    reload_asked: bool,
 }
 
 impl PlayerWeapons {
@@ -397,6 +400,7 @@ impl PlayerWeapons {
             choose_held: false,
             choosing_left: false,
             alt_trigger: false,
+            reload_asked: false,
             host_ammo: None,
         };
         let mut discarded = Vec::new();
@@ -437,6 +441,21 @@ impl PlayerWeapons {
     /// the rule it was made with until then.)
     pub fn set_auto_change(&mut self, rule: AutoChangeWeapon) {
         self.auto_change = rule;
+    }
+
+    /// The reload key (T09-892): at the next step each hand's weapon fills its magazine, if it has one that has been shot
+    /// from ([`WeaponMachine::reload`]).
+    pub fn ask_reload(&mut self) {
+        self.reload_asked = true;
+    }
+
+    /// The player did something else with his hands than fire what is in them (he threw a hand grenade): the bored clip
+    /// waits its five seconds anew.
+    pub fn mark_busy(&mut self) {
+        let left = self.left.as_mut().map(|l| &mut l.machine);
+        for machine in self.machine.as_mut().into_iter().chain(left) {
+            machine.mark_busy();
+        }
     }
 
     /// Whether the two hands fire with their own buttons (combo wielding).
@@ -1063,6 +1082,7 @@ impl PlayerWeapons {
             return out;
         }
         self.clock += f64::from(dt);
+        let reload = std::mem::take(&mut self.reload_asked);
         if self.riding {
             return out;
         }
@@ -1119,6 +1139,32 @@ impl PlayerWeapons {
 
         if !self.list_up() {
             self.pressed_slot = None;
+        }
+
+        // T09-892: the reload key, the right hand first.
+        if reload {
+            if let Some(weapon) = self.current
+                && let Some(data) = cache.get(vfs, weapon)
+                && let Some(machine) = self.machine.as_mut()
+            {
+                let events = machine.reload(&data.timing);
+                out.extend(
+                    events
+                        .into_iter()
+                        .map(|event| InventoryEvent::Weapon { weapon, event }),
+                );
+            }
+            if let Some(left) = self.left.as_mut()
+                && let Some(data) = cache.get(vfs, left.weapon)
+            {
+                let weapon = left.weapon;
+                let events = left.machine.reload(&data.timing);
+                out.extend(
+                    events
+                        .into_iter()
+                        .map(|event| InventoryEvent::Left { weapon, event }),
+                );
+            }
         }
 
         // Step the held weapon (put-down, bring-up, or ordinary idle/firing) with this tick.

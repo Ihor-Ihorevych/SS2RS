@@ -593,11 +593,17 @@ impl HudView {
         }
     }
 
-    /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
+    /// The player chooses the left hand's weapon, or no longer does.
     pub(crate) fn set_choosing_left(&mut self, choosing: bool) {
         self.hud.set_choosing_left(choosing);
     }
 
+    /// T09-892: the sprint switch was set.
+    pub(crate) fn sprint_always(&mut self, on: bool) {
+        self.hud.sprint_always(on);
+    }
+
+    /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
     pub(crate) fn extra_life(&mut self, by_score: bool) {
         let text = self.strings.translate(EXTRA_LIFE_MESSAGE).into_owned();
         self.hud.extra_life(&text, by_score);
