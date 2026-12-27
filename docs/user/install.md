@@ -85,8 +85,7 @@ the game says so in the main menu and, if you say yes, downloads it and restarts
 
 There is also the [`nightly` pre-release](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`
 with the same packages. It has the newest changes and can be broken: take the release unless you want to try something that is
-not in it yet. On a phone a nightly build and a release may be signed with different keys, and then one does not install over the
-other: remove the first one, which deletes its saves.
+not in it yet.
 
 The packages are Windows (zip), Linux and macOS on Apple silicon (tar.gz), an Android APK and a `SHA256SUMS` file. No game
 content is in them. They are **unsigned** until 1.0, so Windows or macOS may show a warning.
