@@ -92,8 +92,8 @@ is in [Mod validation](../MOD_VALIDATION.md).
 
 ## Where to get a build
 
-Versioned releases are on [GitHub Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases). The first is **0.1.0**, a
-beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md). When a newer release is out,
+Versioned releases are on [GitHub Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases). The newest one listed there is
+the one to take. All of them so far are a beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKLIST.md). When a newer release is out,
 the game says so in the main menu and, if you say yes, downloads it and restarts (on Android the browser opens the APK).
 
 There is also the [`nightly` pre-release](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`

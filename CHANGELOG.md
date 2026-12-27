@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-27
+
+Fixes for 0.1.0, most of them for co-op, for Linux and for people who host a server. **0.1.0 and 0.1.1 play together.** If 0.1.0 does not update itself, download this version by hand once: it cannot update in a folder with Cyrillic, Chinese or other letters that are not those of the system's language, and its Linux package starts on very new systems only. The known issues listed under 0.1.0 still apply.
+
 ### Added
 
 - `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
@@ -23,26 +27,26 @@ mod author.
 
 ### Fixed
 
-- A sound or movie file in a mod that is damaged on purpose can no longer close the game.
-- `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
-- Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number of his own.
+- Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number.
 - Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
-- Co-op: on a slow connection, or with a host whose upload is slow, a big fight no longer runs seconds behind. The host notices that a player's line is full and sends him fewer updates instead of late ones.
+- Co-op: on a slow connection, or with a host whose upload is slow, a big fight no longer runs seconds behind. The host notices that a player's line is full and sends fewer updates instead of late ones.
 - Co-op: with a far away friend on a bad line, the sounds, kills and messages of a busy fight no longer come more than a second late, and a host sends a far away player far less data.
 - Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
-- Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now his game stood still for about seven seconds.
-- Co-op through a tunnel (ngrok): when the connection hangs, the game connects again by itself after five seconds. Until now it waited until the player lost his seat.
+- Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now the game stood still for about seven seconds.
+- Co-op through a tunnel (ngrok): when the connection hangs, the game connects again by itself after five seconds. Until now it waited until the player's seat was lost.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
-- Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
-- Linux, macOS and Android: the dates in the save list are in your own time zone.
+- `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
+- Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language.
 - Windows: the screen no longer goes dark while you play with a gamepad, watch a long cutscene or wait for the other players.
-- Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language. In 0.1.0 this fails: download the new version by hand once if it does.
-- Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
-- Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
-- Linux: the sound no longer crackles while the processor is busy, and no longer breaks up all the time where PipeWire is set to longer steps.
+- Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
+- Linux: the sound no longer crackles as soon as the processor is busy, and no longer breaks up all the time where PipeWire is set to longer steps.
 - Linux: when the game cannot start or stops with an error, a message window says why. Started with a double click it used to end without a word.
 - Linux: on a desktop without the library `libxkbcommon-x11` the game says which package to install. Until now it only crashed.
-- Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
+- Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
+- Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
+- Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
+- Linux, macOS and Android: the dates in the save list are in your own time zone.
+- A sound or movie file in a mod that is damaged on purpose can no longer close the game.
 
 ## [0.1.0] - 2026-12-27
 
