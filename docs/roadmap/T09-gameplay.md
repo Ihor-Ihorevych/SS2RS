@@ -286,7 +286,7 @@ codebase does not have at all yet.
   column A's ammunition-ratio rule) — T09-025b's own `App::apply_carry` only ever keeps what the
   player already owned/carried (column A/C cell 0/2's "current inventory" half), so a chapter that
   is meant to grant or strip weapons on arrival does neither yet · `M` · `P1` · Deps: T09-025b
-- [ ] **T09-069** · Level transition: co-op, unlocks and the save note (split off T09-025b): the
+- [~] **T09-069** [INPRG @Ihor-Ihorevych · branch `T09-069-level-transition-co-op` · 2026-12-27] · Level transition: co-op, unlocks and the save note (split off T09-025b): the
   real co-op `ExitGate`/ghosting once co-op player states exist (T09-012); `LevelResult`/unlocks
   from `level_progress` feeding `campaign::unlocks_after` (T09-023b); `CampaignNote` embedded in a
   save (T08-022b); and the unlock set reaching the cheats console, the mode manager and the
