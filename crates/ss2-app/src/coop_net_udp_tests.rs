@@ -1035,7 +1035,8 @@ fn wandering(who: usize, seconds: f32) -> NetInput {
 
 /// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): `SS2_LIVE_CLIENTS` players (2) without a window join a server that
 /// really runs, stand still for `SS2_LIVE_SECS` seconds (30), or walk and shoot with `SS2_LIVE_PLAY=1`, and say how that went. They
-/// leave at once when somebody else is there. `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
+/// leave at once when somebody else is there, unless `SS2_LIVE_OTHERS=1` says that this is meant to be; then `SS2_LIVE_NAME` gives
+/// them other names than `Test1` and on. `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
 #[test]
 #[ignore = "joins the server named by SS2_LIVE"]
 fn live_server() {
@@ -1050,6 +1051,8 @@ fn live_server() {
     let secs = number("SS2_LIVE_SECS", 30);
     let count = number("SS2_LIVE_CLIENTS", 2) as usize;
     let play = number("SS2_LIVE_PLAY", 0) == 1;
+    let others = number("SS2_LIVE_OTHERS", 0) == 1;
+    let name = std::env::var("SS2_LIVE_NAME").unwrap_or_else(|_| "Test".to_owned());
     let start = std::time::Instant::now();
     let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
     struct Guest {
@@ -1058,14 +1061,19 @@ fn live_server() {
         joined: Option<u64>,
         got_at: u64,
         longest_wait: u64,
+        waited_at: u64,
+        /// Until when he loads the host's next level.
+        loads_until: Option<u64>,
     }
     let mut guests: Vec<Guest> = (1..=count)
         .map(|n| Guest {
-            rt: app_client(&addr, &format!("Test{n}"), "", now()).unwrap(),
+            rt: app_client(&addr, &format!("{name}{n}"), "", now()).unwrap(),
             game: FakeReplica::default(),
             joined: None,
             got_at: 0,
             longest_wait: 0,
+            waited_at: 0,
+            loads_until: None,
         })
         .collect();
     let mut last = now();
@@ -1077,6 +1085,17 @@ fn live_server() {
             if i > 0 && n < 5_000_000 {
                 continue;
             }
+            // The host went to another level: a while of loading, as on a real machine, then a new game.
+            if guest.joined.is_some() && guest.rt.pending_level().is_some() {
+                if n < *guest.loads_until.get_or_insert(n + 3_000_000) {
+                    guest.rt.idle(n);
+                    continue;
+                }
+                guest.loads_until = None;
+                let level = guest.rt.pending_level().map(|a| a.level.clone());
+                println!("LIVE {} s: guest {i} has loaded {level:?}", n / 1_000_000);
+                guest.rt.rebind(&mut guest.game);
+            }
             let before = guest.game.snapshots.len();
             let input = if play {
                 wandering(i, n as f32 / 1e6)
@@ -1087,14 +1106,14 @@ fn live_server() {
             guest.rt.frame(&mut guest.game, &input, dt, n);
             if let (None, ConnState::Connected(slot)) = (guest.joined, guest.rt.state()) {
                 guest.joined = Some(n);
-                if usize::from(slot.0) > count || (i == 0 && slot.0 != 1) {
+                if !others && (usize::from(slot.0) > count || (i == 0 && slot.0 != 1)) {
                     println!("LIVE somebody else is playing: leaving");
                     return;
                 }
             }
             if guest.game.snapshots.len() > before {
-                if guest.got_at > 0 {
-                    guest.longest_wait = guest.longest_wait.max(n - guest.got_at);
+                if guest.got_at > 0 && n - guest.got_at > guest.longest_wait {
+                    (guest.longest_wait, guest.waited_at) = (n - guest.got_at, n);
                 }
                 guest.got_at = n;
             }
@@ -1106,13 +1125,14 @@ fn live_server() {
         let tick = |s: Option<&(u32, u32, Vec<u8>)>| s.map_or(0, |s| s.0);
         let bytes: usize = game.snapshots.iter().map(|s| s.2.len()).sum();
         println!(
-            "LIVE {:?} joined after {:?} ms, {} snapshots of {} bytes over {} host ticks, longest wait {} ms, {} events, level {:?}",
+            "LIVE {:?} joined after {:?} ms, {} snapshots of {} bytes over {} host ticks, longest wait {} ms (over after {} s), {} events, level {:?}",
             rt.state(),
             guest.joined.map(|j| j / 1000),
             game.snapshots.len(),
             bytes / game.snapshots.len().max(1),
             tick(game.snapshots.last()) - tick(game.snapshots.first()),
             guest.longest_wait / 1000,
+            guest.waited_at / 1_000_000,
             game.events.len(),
             rt.announced().map(|a| a.level.clone())
         );

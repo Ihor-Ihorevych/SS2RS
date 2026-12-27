@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use ss2_platform_api::{AppControl, AppHandler as _, FrameInfo};
 
 use super::{App, FIRST_LEVEL, Phase};
+use crate::play::TEST_ROOM_ID;
 
 /// The server's frame: one step of the game (`TICK_HZ`).
 const FRAME: Duration = Duration::from_micros(1_000_000 / ss2_game::coop::TICK_HZ as u64);
@@ -26,6 +27,9 @@ const LONGEST_FRAME: Duration = Duration::from_millis(250);
 const STATISTICS_SECONDS: f32 = 15.0;
 /// How long a team lies dead with no lives left before it goes on (chosen).
 const GAME_OVER_SECONDS: f32 = 8.0;
+
+/// What can be typed on the server's console.
+const ORDERS: &str = "status, kick NUMBER, map LEVEL or quit";
 
 /// What the server remembers besides the game.
 #[derive(Debug, Default)]
@@ -41,6 +45,8 @@ pub(super) struct Dedicated {
 enum Order {
     Status,
     Kick(u8),
+    /// Another level, or the names of all of them.
+    Map(Option<String>),
     Quit,
     Unknown,
 }
@@ -62,10 +68,11 @@ fn quit_on_signal(_say: mpsc::Sender<String>) {}
 
 fn order(line: &str) -> Option<Order> {
     let mut words = line.split_whitespace();
-    let order = match (words.next()?, words.next().map(str::parse)) {
+    let order = match (words.next()?, words.next()) {
         ("status", None) => Order::Status,
         ("quit" | "exit" | "stop", None) => Order::Quit,
-        ("kick", Some(Ok(slot))) => Order::Kick(slot),
+        ("kick", Some(slot)) => slot.parse().map_or(Order::Unknown, Order::Kick),
+        ("map", level) => Order::Map(level.map(str::to_owned)),
         _ => Order::Unknown,
     };
     Some(order)
@@ -81,14 +88,32 @@ impl App {
             return Err("a server needs the game's files: name their folder with --data".into());
         }
         let wanted = level.unwrap_or_else(|| FIRST_LEVEL.to_owned());
-        let entries = self.levels.entries();
-        let first = entries
-            .iter()
-            .find(|e| e.id.eq_ignore_ascii_case(&wanted))
-            .map(|e| e.id.clone())
+        let first = self
+            .level_named(&wanted)
             .ok_or_else(|| format!("the game has no level {wanted:?}"))?;
         self.serve_from(first);
         Ok(())
+    }
+
+    /// The level of that name, however its letters are written.
+    fn level_named(&self, name: &str) -> Option<String> {
+        let mut entries = self.levels.entries().into_iter();
+        entries
+            .find(|e| e.id.eq_ignore_ascii_case(name))
+            .map(|e| e.id)
+    }
+
+    /// The players go to another level, or start this one again (T08-138). They begin it as a level that is chosen, without
+    /// the weapons of the one they leave.
+    fn change_level(&mut self, level: String) {
+        tracing::info!("the game goes to {level}");
+        self.drop_pending_carry();
+        self.campaign_ending = false;
+        self.pending_end_movie = None;
+        if let Some(server) = &mut self.dedicated {
+            server.waited = 0.0;
+        }
+        self.start_level = Some(level);
     }
 
     fn serve_from(&mut self, first: String) {
@@ -115,7 +140,7 @@ impl App {
                 }
             })
             .map_err(|e| format!("cannot read the console: {e}"))?;
-        tracing::info!("dedicated server: type status, kick NUMBER or quit (Ctrl+C)");
+        tracing::info!("dedicated server: type {ORDERS} (Ctrl+C)");
         let rules = self.game.changed_rules();
         tracing::info!(
             "the rules of the game: {} difficulty, {}",
@@ -182,9 +207,16 @@ impl App {
                     tracing::info!("nobody has the number {slot}");
                 }
             }
-            Some(Order::Unknown) => {
-                tracing::info!("unknown: type status, kick NUMBER or quit");
+            Some(Order::Map(Some(name))) => match self.level_named(&name) {
+                Some(level) => self.change_level(level),
+                None => tracing::info!("the game has no level {name:?}: type map for their names"),
+            },
+            Some(Order::Map(None)) => {
+                let entries = self.levels.entries().into_iter().map(|e| e.id);
+                let names: Vec<_> = entries.filter(|id| id != TEST_ROOM_ID).collect();
+                tracing::info!("the levels: {}", names.join(", "));
             }
+            Some(Order::Unknown) => tracing::info!("unknown: type {ORDERS}"),
         }
     }
 

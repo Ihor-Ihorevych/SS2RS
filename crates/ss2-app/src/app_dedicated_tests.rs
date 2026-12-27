@@ -111,6 +111,30 @@ fn a_server_leaves_the_statistics_by_itself_and_starts_over_after_the_last_level
     assert_eq!(session(&mut a).seat_count(), 0);
 }
 
+/// T08-138: `map` takes the server to a level at any moment, also from the statistics of the one before.
+#[test]
+fn the_servers_owner_changes_the_level() {
+    let mut a = server();
+    frames(&mut a, 0.2);
+    a.obey("map no_such_level");
+    frames(&mut a, 0.1);
+    assert!(a.is_playing(), "a wrong name changes nothing");
+    for statistics in [false, true] {
+        if statistics {
+            a.level_over(Some("1_1_jungle".into()), None);
+            frames(&mut a, 1.0);
+            assert!(a.level_end.is_some());
+        }
+        a.obey(&format!("map {}", TEST_ROOM_ID.to_uppercase()));
+        frames(&mut a, FRAME.as_secs_f32());
+        assert!(!a.is_playing() && a.level_end.is_none());
+        until_playing(&mut a);
+        assert!(session(&mut a).stats().time < 0.1, "from its start");
+        assert!(a.coop.is_some(), "the players stay connected");
+        assert!(a.pending_carry.is_none());
+    }
+}
+
 #[test]
 fn a_team_out_of_lives_goes_on_by_itself() {
     let mut a = server();
@@ -131,6 +155,12 @@ fn the_console_knows_its_orders() {
     assert_eq!(order(" status "), Some(Order::Status));
     assert_eq!(order("kick 2"), Some(Order::Kick(2)));
     assert_eq!(order("kick Ann"), Some(Order::Unknown));
+    assert_eq!(order("kick"), Some(Order::Unknown));
+    assert_eq!(order("map"), Some(Order::Map(None)));
+    assert_eq!(
+        order("map 1_2_ApproachingVillage"),
+        Some(Order::Map(Some("1_2_ApproachingVillage".into())))
+    );
     assert_eq!(order("quit"), Some(Order::Quit));
 }
 
