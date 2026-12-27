@@ -342,7 +342,8 @@ pub struct SkeletalAnimation {
     pub name: String,
     /// The length of one pass, in seconds (above 0).
     pub duration: f32,
-    /// The animated bones; a bone without a track keeps its rest pose.
+    /// The animated bones; a bone without a track keeps its rest pose. A channel of the skeleton has its track here
+    /// too, its number the translation along x ([`SkeletonData::with_channels`]).
     pub tracks: Vec<BoneTrack>,
 }
 
@@ -1286,6 +1287,11 @@ impl LevelScene {
                 out.skinned_meshes += bytes_of(&m.vertices)
                     + bytes_of(&m.indices)
                     + bytes_of(&m.inverse_bind)
+                    + (m.shapes.iter())
+                        .map(|s| {
+                            bytes_of(&s.vertices) + bytes_of(&s.positions) + bytes_of(&s.normals)
+                        })
+                        .sum::<usize>()
                     + m.lightmap_uvs.as_deref().map_or(0, bytes_of)
                     + part.mask_uvs.as_deref().map_or(0, bytes_of)
                     + part.third_uvs.as_deref().map_or(0, bytes_of);
@@ -1568,7 +1574,8 @@ impl LevelScene {
         let bad = |detail: String| Err(Error::invalid("level scene", detail));
         for (i, model) in self.skinned_models.iter().enumerate() {
             let what = format!("skinned model {i} ({})", model.name);
-            let bones = model.skeleton.bones().len();
+            // A channel has a matrix in every palette as a bone has, and tracks (RFC 0013 amendment 70).
+            let bones = model.skeleton.pose_len();
             for (j, part) in model.parts.iter().enumerate() {
                 if let Err(e) = part.mesh.validate() {
                     return bad(format!("{what} part {j}: {e}"));
@@ -2013,6 +2020,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
                 indices,
                 inverse_bind: skeleton.inverse_binds(),
                 lightmap_uvs: None,
+                shapes: Vec::new(),
             },
             material: 0,
             mask_uvs: None,

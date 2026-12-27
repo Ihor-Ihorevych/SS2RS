@@ -137,6 +137,9 @@ pub struct Surface {
     pub master: Option<usize>,
     /// The shapes the surface can take (`.22`); empty for most.
     pub morphs: Vec<MorphShape>,
+    /// Why each of its shapes that is not in [`Surface::morphs`] was left out, for a message: a broken shape does not
+    /// cost the surface.
+    pub broken_morphs: Vec<String>,
 }
 
 impl Surface {
@@ -315,7 +318,7 @@ struct RawSurface {
     #[meta(name = "20", default)]
     master: MasterIndex,
     #[meta(name = "22", default)]
-    morphs: Vec<RawMorph>,
+    morphs: RawMorphs,
     #[meta(name = "23", default)]
     name: u32,
 }
@@ -333,6 +336,20 @@ struct RawMorph {
     positions: Vec<collision::RawVector>,
     #[meta(name = "5")]
     normals: Vec<collision::RawVector>,
+}
+
+/// `CRenderMeshSurface.22`: the shapes, or why one cannot be read. Never an error: a surface is drawn without them.
+#[derive(Default)]
+struct RawMorphs(Vec<std::result::Result<RawMorph, String>>);
+
+impl ss2_meta::FromValue for RawMorphs {
+    fn from_value(value: &ss2_meta::Value, types: &ss2_meta::TypeSystem) -> Result<Self> {
+        let ss2_meta::Value::List(shapes) = value else {
+            return Ok(Self(vec![Err("the morph shapes are no list".to_string())]));
+        };
+        let read = |v| RawMorph::from_value(v, types).map_err(|e| e.to_string());
+        Ok(Self(shapes.iter().map(read).collect()))
+    }
 }
 
 /// `CRenderMeshSurface.20`: a section-local surface index, −1 (also when absent) for none.
@@ -634,11 +651,14 @@ impl Mesh {
         }
 
         let material = material_ref(container, decoded, s.material);
-        let morphs = s
-            .morphs
-            .iter()
-            .map(|m| morph_shape(container, m, vertices))
-            .collect::<Result<_>>()?;
+        let (mut morphs, mut broken_morphs) = (Vec::new(), Vec::new());
+        for morph in &s.morphs.0 {
+            let read = morph.as_ref().map_err(Clone::clone);
+            match read.and_then(|m| morph_shape(container, m, vertices)) {
+                Ok(m) => morphs.push(m),
+                Err(why) => broken_morphs.push(why),
+            }
+        }
         Ok(Surface {
             indices,
             positions,
@@ -654,22 +674,23 @@ impl Mesh {
             name: ident(container, s.name),
             master: None,
             morphs,
+            broken_morphs,
         })
     }
 }
 
-/// The shape `raw` of a surface with `vertex_count` vertices.
+/// The shape `raw` of a surface with `vertex_count` vertices, or what is wrong with it.
 fn morph_shape(
     container: &Container<'_>,
     raw: &RawMorph,
     vertex_count: usize,
-) -> Result<MorphShape> {
+) -> std::result::Result<MorphShape, String> {
     let name = ident(container, raw.name);
     let (n, p, q) = (raw.vertices.len(), raw.positions.len(), raw.normals.len());
     if (p, q) != (n, n) {
-        return Err(bad(format!(
+        return Err(format!(
             "the morph shape `{name}` moves {n} vertices and has {p} positions and {q} normals"
-        )));
+        ));
     }
     let vertices = raw
         .vertices
@@ -679,12 +700,10 @@ fn morph_shape(
                 .ok()
                 .filter(|&v| (v as usize) < vertex_count)
                 .ok_or_else(|| {
-                    bad(format!(
-                        "the morph shape `{name}` moves vertex {v} of {vertex_count}"
-                    ))
+                    format!("the morph shape `{name}` moves vertex {v} of {vertex_count}")
                 })
         })
-        .collect::<Result<_>>()?;
+        .collect::<std::result::Result<_, _>>()?;
     Ok(MorphShape {
         name,
         relative: raw.relative != 0,
@@ -1562,16 +1581,25 @@ mod tests {
     }
 
     #[test]
-    fn a_broken_morph_shape_is_refused_with_a_reason() {
+    fn a_broken_morph_shape_is_left_out_with_a_reason_and_the_mesh_stays() {
         let (spec, idx, vtx) = quad();
+        let plain = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+        // Between two good ones, which stay.
         let err = |morph: Morph| {
             let spec = Spec {
-                morphs: vec![morph],
+                morphs: vec![blink(), morph, blink()],
                 ..quad().0
             };
-            Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx))
-                .unwrap_err()
-                .to_string()
+            let mesh = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+            let s = &mesh.lods[0].surfaces[0];
+            let whole = &plain.lods[0].surfaces[0];
+            assert_eq!(
+                (&s.positions, &s.indices),
+                (&whole.positions, &whole.indices)
+            );
+            assert_eq!(s.morphs.len(), 2);
+            assert_eq!(s.broken_morphs.len(), 1);
+            s.broken_morphs[0].clone()
         };
         let mut far = blink();
         far.vertices[0] = spec.vertices;
@@ -1582,6 +1610,22 @@ mod tests {
         let mut short = blink();
         short.normals.pop();
         assert!(err(short).contains("1 normals"));
+        // A member of another type than the shapes' is a reason too, not an error.
+        let file = mesh_file(&quad().0, 0xFFFF_FFFF, &idx, &vtx);
+        let types = Container::parse(&file)
+            .unwrap()
+            .decode_objects()
+            .unwrap()
+            .types;
+        let read = |v| {
+            <RawMorphs as ss2_meta::FromValue>::from_value(&v, &types)
+                .unwrap()
+                .0
+        };
+        let number = ss2_meta::Value::I32(7);
+        assert!(matches!(read(number.clone())[..], [Err(_)]));
+        let list = ss2_meta::Value::List(vec![number]);
+        assert!(matches!(read(list)[..], [Err(_)]));
     }
 
     #[test]
