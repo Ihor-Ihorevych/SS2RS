@@ -72,6 +72,9 @@ jobs:
           - server_config
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux build dependencies
+        # The fuzz crate builds the sound and platform crates too, as every Linux job does.
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: nightly
@@ -104,9 +107,6 @@ jobs:
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Not yet run on Linux by a maintainer (only ss2-game was run under Miri, on Windows, where
-    # file-system calls are unsupported): do not let a first failure hide the fuzz result.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -117,4 +117,6 @@ jobs:
         env:
           # The tests that use temporary files need the real file system.
           MIRIFLAGS: -Zmiri-disable-isolation
-        run: cargo +nightly miri test -p ss2-game -p ss2-platform-api -p ss2-core --lib
+        # Miri runs a test some hundred times slower: ss2-core alone takes six minutes, and the thousands of tests of ss2-game
+        # would take hours (T12-032), so it is not here.
+        run: cargo +nightly miri test -p ss2-platform-api -p ss2-core --lib
