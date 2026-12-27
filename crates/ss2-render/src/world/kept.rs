@@ -73,6 +73,13 @@ pub(super) struct GpuBatchLook {
     pub(super) passes: Vec<GpuPass>,
 }
 
+impl GpuBatchLook {
+    /// The shade look of its own surface.
+    pub(super) fn shade(&self) -> Option<&ShadeLook> {
+        self.source.shade.as_ref()
+    }
+}
+
 /// What a look is searched by; the ones found are then compared in full.
 type Key = (
     Option<TextureHandle>,
