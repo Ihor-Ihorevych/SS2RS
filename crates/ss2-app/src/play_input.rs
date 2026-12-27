@@ -431,6 +431,7 @@ impl PlayControls {
         self.use_object = false;
         self.throw_grenade = false;
         self.reload = false;
+        self.sprint_switched = false;
         self.ping = false;
         self.chat = false;
         self.weapons.release_all();
@@ -613,8 +614,11 @@ mod tests {
         // A press in a menu is no order for the game after it.
         c.on_event(&key(KeyCode::R, false));
         c.on_event(&key(KeyCode::R, true));
+        c.on_event(&key(KeyCode::X, false));
+        c.on_event(&key(KeyCode::X, true));
         c.forget_presses();
         assert!(!c.take_reload());
+        assert_eq!(c.take_sprint_switched(true), None);
     }
 
     /// T03-105: the sprint switch of the touch controls stays on when the player stops, pauses or lets go of the stick, whatever the

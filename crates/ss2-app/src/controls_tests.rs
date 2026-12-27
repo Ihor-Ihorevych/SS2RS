@@ -198,6 +198,55 @@ fn an_older_file_gets_the_buttons_that_are_new_where_they_are_free() {
     assert_eq!(standard.load_over(Some(&path)), without);
 }
 
+/// T03-120: whoever had bound R or X before the reload key and the sprint switch came (a file of 0.1.1, or the profile of the
+/// original) keeps that key to what he bound it to: it does not reload or switch the sprint as well.
+#[test]
+fn a_key_of_the_player_s_own_does_not_get_a_new_action_too() {
+    let standard = KeyMap::standard();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    // As 0.1.1 wrote it: every action it knew, and its number.
+    let write_old = |keys: &KeyMap| {
+        keys.save(&path).unwrap();
+        let mut file: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        file.insert("revision".to_owned(), toml::Value::Integer(1));
+        let actions = file["actions"].as_table_mut().unwrap();
+        for new in [RELOAD, TOGGLE_SPRINT] {
+            actions.remove(new).unwrap();
+        }
+        std::fs::write(&path, toml::to_string(&file).unwrap()).unwrap();
+    };
+    let own = standard.clone().with_rows(|id| match id {
+        "key_use" => Some("R".to_owned()),
+        "key_crouch" => Some("X".to_owned()),
+        "key_reload" | "key_toggle_sprint" => Some(String::new()),
+        _ => None,
+    });
+    write_old(&own);
+    let read = standard.clone().load_over(Some(&path));
+    assert_eq!(
+        (read.names(USE), read.names(CROUCH)),
+        (own.names(USE), own.names(CROUCH))
+    );
+    assert!(read.names(RELOAD).is_empty(), "R is for using things");
+    assert!(read.names(TOGGLE_SPRINT).is_empty(), "X is for crouching");
+    // Whoever had them free gets them.
+    write_old(&standard);
+    assert_eq!(standard.clone().load_over(Some(&path)), standard);
+    // The same with the keys of the original's profile, and over it.
+    let profile = BTreeMap::from([(USE.to_owned(), vec![key(KeyCode::R)])]);
+    let from_profile = standard.clone().with_profile(&profile);
+    assert_eq!(from_profile.names(USE), ["R"]);
+    assert!(from_profile.names(RELOAD).is_empty());
+    assert_eq!(from_profile.names(TOGGLE_SPRINT), ["X"]);
+    // One that gives both the same key is as he had it.
+    let profile = BTreeMap::from([
+        (USE.to_owned(), vec![key(KeyCode::R)]),
+        (RELOAD.to_owned(), vec![key(KeyCode::R)]),
+    ]);
+    assert_eq!(standard.with_profile(&profile).names(RELOAD), ["R"]);
+}
+
 #[test]
 fn the_ini_gives_the_mouse() {
     let text = "inp_bMouseSmoothing = 1;\ninp_fMouseSensitivity = 1.5;\ninp_bInvertMouseY = 1;\n";

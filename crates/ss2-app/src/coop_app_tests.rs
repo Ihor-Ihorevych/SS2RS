@@ -102,6 +102,32 @@ fn a_banner_covers_the_screen_or_a_strip() {
     assert!(strip.quads[0].rect.h < ss2_ui::CANVAS_H);
 }
 
+/// T10-185: the renderer draws two rows of a line at most, about 52 of the big letters or 74 of the small ones each, and
+/// the second row of a line lies over the line below it.
+#[test]
+fn a_long_reason_stands_in_the_banner_whole() {
+    let rows = |text: &str| {
+        let mut list = ss2_ui::DrawList::default();
+        super::draw_banner(&mut list, text, true);
+        list.texts
+    };
+    let mods = ["Renovation".to_owned(), "Extra".to_owned()];
+    let sentence = ss2_ui::coop_addr::mods_differ_text(&mods);
+    let drawn = rows(&sentence);
+    assert!(
+        drawn.iter().all(|r| r.text.chars().count() <= 74),
+        "{drawn:?}"
+    );
+    let whole: Vec<&str> = drawn.iter().map(|r| r.text.as_ref()).collect();
+    assert_eq!(whole.join(" "), sentence, "no word is lost");
+    assert!(drawn.windows(2).all(|p| p[1].pos.y >= p[0].pos.y + 40.0));
+    // A short reason is as it was, and the lines of a list keep their spaces.
+    assert_eq!(rows("Lost the host").len(), 1);
+    let list = rows("Waiting for players\n\n10.0.0.1:25600   10.0.0.2:25600");
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[2].text, "10.0.0.1:25600   10.0.0.2:25600");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // T08-058: `CoopApp` over real UDP sockets on 127.0.0.1, with the follow logic the app runs around it.
 // ---------------------------------------------------------------------------------------------------------------

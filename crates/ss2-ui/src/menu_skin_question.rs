@@ -16,33 +16,55 @@ const BOX_WIDTH_LARGE: f32 = 548.0;
 const LABEL_MIDDLE: (f32, f32) = (322.0, 238.0);
 /// The most lines the small box holds.
 const MAX_LINES: usize = 4;
+/// Where a message ends at the latest, over the buttons, and how much room it has from there up to the top of the box.
+const LABEL_BOTTOM: f32 = 317.0;
+const LABEL_ROOM: f32 = 197.0;
+/// The shares of the font's own size a message is tried at until it fits its room (T10-185): a few of ours, a list of mods
+/// in them, are longer than any of the original's.
+const SIZES: [f32; 4] = [1.0, 0.85, 0.7, 0.6];
 
 impl MenuSkin {
     /// The screen dimmed, the box and `text` in it, wrapped and centred as the original's message label does.
     pub(super) fn draw_popup_message(&self, text: &str, out: &mut HudFrame) {
         let zurich = &self.zurich;
         out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
-        // A line's height on the canvas; the text keeps its shape, so its width is counted in the font's own units.
-        let height = zurich.line_height() as f32 * ZURICH_SCALE * SY;
-        let grow = out.menu_grow(height);
-        let wrap = |room: f32| {
-            let texels = (room * SX / (ZURICH_SCALE * SY * grow)) as i32;
+        // A line's height on the canvas and what it grows by; the text keeps its shape, so its width is counted in the
+        // font's own units.
+        let sized = |size: f32| {
+            let height = zurich.line_height() as f32 * ZURICH_SCALE * SY * size;
+            (height, out.menu_grow(height))
+        };
+        let wrap = |room: f32, size: f32| {
+            let texels = (room * SX / (ZURICH_SCALE * SY * size * sized(size).1)) as i32;
             let mut lines = Vec::new();
             zurich.wrap(text, texels, |line: &str| lines.push(line.to_string()));
             lines
         };
-        let mut lines = wrap(LABEL_WIDTH);
+        // How far the lines stand apart, and how high they are together.
+        let extent = |lines: usize, size: f32| {
+            let (height, grow) = sized(size);
+            let step = height * grow * 1.1;
+            (step, step * lines.saturating_sub(1) as f32 + height)
+        };
+        let mut lines = wrap(LABEL_WIDTH, 1.0);
         let mut room = LABEL_WIDTH;
         let mut box_width = BOX_WIDTH;
+        let mut size = 1.0;
         if lines.len() > MAX_LINES {
-            lines = wrap(LABEL_WIDTH_LARGE);
             room = LABEL_WIDTH_LARGE;
             box_width = BOX_WIDTH_LARGE;
+            for share in SIZES {
+                size = share;
+                lines = wrap(LABEL_WIDTH_LARGE, size);
+                if extent(lines.len(), size).1 <= LABEL_ROOM * SY {
+                    break;
+                }
+            }
         }
+        let height = sized(size).0;
+        let (step, total) = extent(lines.len(), size);
         menu_box(out, box_width);
-        let step = height * grow * 1.1;
-        let total = step * lines.len().saturating_sub(1) as f32 + height;
-        let top = LABEL_MIDDLE.1 * SY - total / 2.0;
+        let top = (LABEL_MIDDLE.1 * SY - total / 2.0).min(LABEL_BOTTOM * SY - total);
         for (i, line) in lines.iter().enumerate() {
             let at = Vec2 {
                 x: LABEL_MIDDLE.0 * SX,

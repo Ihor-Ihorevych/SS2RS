@@ -867,8 +867,10 @@ impl PlayerBody {
     pub(crate) fn shadow(&self, cache: &PuppetModelCache) -> Option<(Aabb, Mat4, Pose)> {
         let seen = self.shown && !self.shadowless;
         let (first, parts) = self.slot.filter(|_| seen)?;
-        let bounds = cache.models.get(self.model())?.as_ref()?.bounds?;
-        let points = crate::combat_particles::bone_points(self.transform, &self.palette);
+        let model = cache.models.get(self.model())?.as_ref()?;
+        let bounds = model.bounds?;
+        let skeleton = &model.skinned.skeleton;
+        let points = crate::combat_particles::bone_points(self.transform, skeleton, &self.palette);
         (points.len() > 1).then(|| (bounds, self.transform, (first..first + parts, points)))
     }
 

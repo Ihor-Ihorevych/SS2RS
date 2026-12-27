@@ -804,7 +804,23 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
     use ss2_ui::geometry::COVER;
     use ss2_ui::{CANVAS_H, CANVAS_W, Color, Quad, Rect, TextAlign, TextRun, Vec2};
     const STEP: f32 = 46.0;
-    let lines: Vec<&str> = text.lines().collect();
+    // T10-185: the renderer cuts a line off after its second row, and lays that one over the line below. So only a sentence
+    // that stands alone may take two rows; what is longer is broken here, into rows of the smaller letters.
+    const BIG_ROW: usize = 52;
+    const SMALL_ROW: usize = 74;
+    let alone = text.lines().count() < 2;
+    let mut lines: Vec<(String, f32)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let length = line.chars().count();
+        if i == 0 && length <= BIG_ROW * if alone { 2 } else { 1 } {
+            lines.push((line.to_owned(), 48.0));
+        } else if length <= SMALL_ROW {
+            lines.push((line.to_owned(), 34.0));
+        } else {
+            let rows = ss2_ui::notice::wrap(line, SMALL_ROW);
+            lines.extend(rows.into_iter().map(|row| (row, 34.0)));
+        }
+    }
     let extra = lines.len().saturating_sub(1) as f32 * STEP;
     let first_y = CANVAS_H * 0.46 - extra / 2.0;
     let (y, h, alpha) = if cover {
@@ -821,14 +837,14 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
         },
         color: Color([0.0, 0.0, 0.0, alpha]),
     });
-    for (i, line) in lines.iter().enumerate() {
+    for (i, (line, size)) in lines.into_iter().enumerate() {
         list.texts.push(TextRun {
             pos: Vec2 {
                 x: CANVAS_W / 2.0,
                 y: first_y + STEP * i as f32,
             },
-            text: (*line).to_owned().into(),
-            size: if i == 0 { 48.0 } else { 34.0 },
+            text: line.into(),
+            size,
             color: Color([1.0, 0.9, 0.5, 1.0]),
             align: TextAlign::Center,
             wrap: None,

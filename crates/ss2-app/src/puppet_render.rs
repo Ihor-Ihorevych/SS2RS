@@ -1796,7 +1796,7 @@ pub(crate) fn bone_positions(
         return Vec::new();
     };
     let palette = slot.palette(&model.skinned, time);
-    crate::combat_particles::bone_points(slot.transform, &palette)
+    crate::combat_particles::bone_points(slot.transform, &model.skinned.skeleton, &palette)
 }
 
 /// What the pose scan (T09-881) reads of a drawn body at `time`: the draw's model-to-world matrix, every bone's matrix in

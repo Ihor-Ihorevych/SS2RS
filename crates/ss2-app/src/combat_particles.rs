@@ -37,6 +37,7 @@ use ss2_game::world_sounds::SHALLOW_WATER_MATERIAL;
 use ss2_particles::sim::look_along;
 use ss2_particles::{EffectHandle, Owner, ParticleSystem, Placement};
 use ss2_physics::query::PhysMaterialId;
+use ss2_render_api::skinning::SkeletonData;
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::scene::LevelScene;
@@ -915,11 +916,12 @@ fn player_bubbles(vfs: &dyn Vfs) -> Result<Vec<Weighted>, String> {
     combat_fx_data::model_effects(vfs, &bytes, BUBBLES_EVENT)
 }
 
-/// The world positions of a model's bones: its model-to-world matrix applied to each bone's place in the palette of
-/// bone-to-model matrices.
-pub(crate) fn bone_points(transform: Mat4, bones: &[Mat4]) -> Vec<Vec3> {
-    bones
-        .iter()
+/// The world positions of the bones of a model with `skeleton`: its model-to-world matrix applied to each bone's place in
+/// the `palette` of bone-to-model matrices. What stands behind the bones in it are the weights of the model's shapes
+/// (T04-166), which are no places.
+pub(crate) fn bone_points(transform: Mat4, skeleton: &SkeletonData, palette: &[Mat4]) -> Vec<Vec3> {
+    let bones = skeleton.bones().len();
+    (palette.iter().take(bones))
         .map(|b| transform.transform_point3(b.transform_point3(Vec3::ZERO)))
         .filter(|p| p.is_finite())
         .collect()
