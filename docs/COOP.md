@@ -102,7 +102,9 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   per second (3.4 Mbit/s) at most for each guest. For the host of a game of four (three guests) the upload is 0.3 to 0.5 Mbit/s on
   average in the campaign with peaks of 2 to 3 Mbit/s, and about 3 Mbit/s on average and 10 Mbit/s at most in the biggest waves;
   a home line of 5 Mbit/s upload carries the campaign, 10 Mbit/s the waves. A guest far away (180 ms there and back) is
-  sent up to twice as much, for he is always several snapshots behind (T08-141); the other guests are not. A snapshot is capped at about 6 kB per client apart from what every attacker needs; far enemies are sent less often.
+  sent up to twice as much, for he is always several snapshots behind (T08-141); the other guests are not.
+  When a guest's line or the host's upload carries less than the fight takes, he gets fewer snapshots a second and not late ones
+  (T08-142): on 40 kB per second about 17 a second instead of 30, a quarter of a second old. A snapshot is capped at about 6 kB per client apart from what every attacker needs; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
 - **Player limit:** 4 players with the host unless the host sets another number on SESSION SETTINGS (2 to 8). Who comes after
   that is refused with "The host is full".

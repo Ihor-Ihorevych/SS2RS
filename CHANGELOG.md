@@ -27,6 +27,7 @@ mod author.
 - `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
 - Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number of his own.
 - Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
+- Co-op: on a slow connection, or with a host whose upload is slow, a big fight no longer runs seconds behind. The host notices that a player's line is full and sends him fewer updates instead of late ones.
 - Co-op: with a far away friend on a bad line, the sounds, kills and messages of a busy fight no longer come more than a second late, and a host sends a far away player far less data.
 - Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
 - Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now his game stood still for about seven seconds.
