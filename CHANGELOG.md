@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- For people who run servers and testers: `net-tool proxy` sits between a game and a co-op server and makes the line bad (a delay, lost packets, a slow link) with no change to either, so a build can be tried at 100 ms and 2 % loss.
+
 ## [0.1.1] - 2026-12-27
 
 Fixes for 0.1.0, most of them for co-op, for Linux and for people who host a server. **0.1.0 and 0.1.1 play together.** If 0.1.0 does not update itself, download this version by hand once: it cannot update in a folder with Cyrillic, Chinese or other letters that are not those of the system's language, and its Linux package starts on very new systems only. The known issues listed under 0.1.0 still apply.
