@@ -23,9 +23,11 @@ use std::sync::{Mutex, PoisonError};
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
 use ss2_game::entities::PlayerCorpse;
+use ss2_game::items::PowerUpIndex;
 use ss2_game::moving_anim::pose;
 use ss2_game::play::PlaySession;
 use ss2_game::player_look::{self, PlayerLook};
+use ss2_game::power_up_looks::Worn;
 use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
 use ss2_render_api::particles::ParticleVertex;
 
@@ -455,6 +457,13 @@ pub(crate) struct PlayerBody {
     /// T09-009: who this player chose to look like, and the character when it is not Sam.
     look_id: String,
     look: Option<PlayerLook>,
+    /// The power-ups he has, as far as they are to be seen (T04-164).
+    power_ups: Vec<PowerUpIndex>,
+    /// What he wears because of them, and what his draws in the pool wear.
+    wears: Worn,
+    built_with: Worn,
+    /// One of them takes his shadow away.
+    shadowless: bool,
 }
 
 /// The least time between two flashes shown for another player's shots: a held minigun sends an event every
@@ -559,6 +568,26 @@ impl PlayerBody {
         self.waiting && cache.body_arrived(self.model())
     }
 
+    /// These are the power-ups to be seen on him now (T04-164). Whether the puppets' part of the pool is to be rebuilt
+    /// for his new look.
+    pub(crate) fn has_power_ups(
+        &mut self,
+        looks: &PowerUpLooks,
+        active: Vec<PowerUpIndex>,
+    ) -> bool {
+        if self.power_ups != active {
+            self.wears = looks.worn(&active);
+            self.shadowless = !looks.casts_shadow(&active);
+            self.power_ups = active;
+        }
+        self.wears != self.built_with
+    }
+
+    /// The power-ups to be seen on him and where he stands, while he is drawn.
+    pub(crate) fn seen_power_ups(&self) -> Option<(&[PowerUpIndex], Mat4)> {
+        self.shown.then_some((&self.power_ups, self.transform))
+    }
+
     /// Who the player chose to look like.
     pub(crate) fn look_id(&self) -> &str {
         &self.look_id
@@ -607,6 +636,7 @@ impl PlayerBody {
         self.shown = false;
         self.slot = None;
         self.waiting = false;
+        self.built_with = self.wears.clone();
         match body_at(renderer, vfs, cache, self.model()) {
             BodyState::Ready => {}
             // T03-098: a character chosen after the level began is read by a thread; his body stays out of the picture
@@ -627,7 +657,11 @@ impl PlayerBody {
         let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
         };
+        let first = draws.draws.len();
         self.slot = Some(draws.push_model(model, hidden()));
+        if let Some(looks) = cache.power_ups() {
+            looks.dress_draws(&self.wears, &mut draws.draws[first..]);
+        }
     }
 
     /// Follow the weapons in his hands (right, left) every frame, so that a weapon taken while the view is behind
@@ -831,7 +865,8 @@ impl PlayerBody {
     /// What his shadow is made of while his body is seen (T04-011): his model's box, his place, and the skinned
     /// instances and bones of his pose.
     pub(crate) fn shadow(&self, cache: &PuppetModelCache) -> Option<(Aabb, Mat4, Pose)> {
-        let (first, parts) = self.slot.filter(|_| self.shown)?;
+        let seen = self.shown && !self.shadowless;
+        let (first, parts) = self.slot.filter(|_| seen)?;
         let bounds = cache.models.get(self.model())?.as_ref()?.bounds?;
         let points = crate::combat_particles::bone_points(self.transform, &self.palette);
         (points.len() > 1).then(|| (bounds, self.transform, (first..first + parts, points)))
@@ -885,6 +920,10 @@ impl PlayerBody {
                 continue;
             };
             for part in look.parts.iter() {
+                let mut passes = part.passes.clone();
+                if let Some(looks) = cache.power_ups() {
+                    looks.dress(&self.wears, &mut passes);
+                }
                 batches.push(WorldBatch {
                     mesh: part.mesh,
                     texture: part.texture,
@@ -893,7 +932,7 @@ impl PlayerBody {
                     instances: vec![world],
                     lightmap: None,
                     shade: part.shade.clone(),
-                    passes: part.passes.clone(),
+                    passes,
                 });
             }
         }

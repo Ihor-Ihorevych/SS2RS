@@ -198,6 +198,7 @@ mod tests {
             material: MaterialRef::None,
             name: String::new(),
             master: None,
+            morphs: Vec::new(),
         }
     }
 

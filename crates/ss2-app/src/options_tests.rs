@@ -515,3 +515,70 @@ fn a_phone_is_offered_no_window_to_choose() {
         "Left and right change a value; it takes effect at once."
     );
 }
+
+/// T10-053: a row of the options that only this game has, its hint and its words are said in German. The words that read the same in both
+/// languages are named here.
+#[test]
+fn every_row_the_original_has_no_box_for_is_said_in_german() {
+    use ss2_game::settings::labels;
+    const SAME: [&str; 10] = [
+        "Normal",
+        "Ultra",
+        "Gamma",
+        "Bloom",
+        "FXAA",
+        "Magenta",
+        "Cyan",
+        "Serious",
+        "Tourist",
+        "Uzi / Minigun",
+    ];
+    let german = ss2_ui::l10n::own_table("deu");
+    let build = |strings: &StringTable| {
+        panel(
+            &GameSettings::default(),
+            &[(1920, 1080), (1280, 720)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            Some(ss2_platform::touch_controls::TouchSettings::default()),
+            true,
+            strings,
+            &crate::options::NetShown {
+                languages: &["deu".to_owned()],
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: true,
+            },
+        )
+        .unwrap()
+    };
+    let (english, said) = (build(&StringTable::new()), build(&german));
+    let mut missing = Vec::new();
+    for tab in 0..english.screen().tab_names().len() {
+        for row in english.screen().rows_in(tab) {
+            let other = said.screen().row(&row.id).unwrap();
+            let named = labels::row_key(&row.id).is_some();
+            if !named && other.label == row.label && !SAME.contains(&row.label.as_str()) {
+                missing.push(format!("ROW {} | {}", row.id, row.label));
+            }
+            let hint = ss2_ui::say_menu(&german, "Panel", row.hint);
+            if !row.hint.is_empty() && hint == row.hint {
+                missing.push(format!("HINT {} | {}", row.id, row.hint));
+            }
+            for (word, shown) in english.screen().words_of(&row.id) {
+                let Some(key) = labels::word_key(&row.id, &word, &shown) else {
+                    continue;
+                };
+                if german.translate(&format!("{key}={shown}")) == shown
+                    && !SAME.contains(&shown.as_str())
+                    && !key.contains(".Option")
+                {
+                    missing.push(format!("WORD {key} | {shown}"));
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
+}

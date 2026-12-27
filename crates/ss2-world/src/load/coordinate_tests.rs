@@ -63,6 +63,7 @@ fn surface() -> Surface {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     }
 }
 

@@ -155,7 +155,8 @@ impl App {
     /// A short line on the HUD, and in the log.
     pub(super) fn note(&mut self, text: &str) {
         tracing::info!("{text}");
-        self.hud.say(Talker::Netricsa, text, NOTE_SECONDS);
+        let said = ss2_ui::own_text::say(self.hud.strings(), text).into_owned();
+        self.hud.say(Talker::Netricsa, &said, NOTE_SECONDS);
     }
 
     /// Write the game into the file `file` of the save folder, listed under `name` (empty: by its file name).
@@ -251,7 +252,8 @@ impl App {
     /// Tell the player on the HUD what went wrong with a save.
     pub(super) fn save_problem(&mut self, text: &str) {
         tracing::warn!("{text}");
-        self.hud.say(Talker::Netricsa, text, PROBLEM_SECONDS);
+        let said = ss2_ui::own_text::say(self.hud.strings(), text).into_owned();
+        self.hud.say(Talker::Netricsa, &said, PROBLEM_SECONDS);
     }
 
     /// Tell the player what the save writer reported, once a level is being played.

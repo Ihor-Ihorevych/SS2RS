@@ -2006,7 +2006,9 @@ impl App {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
-                    self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                    let said =
+                        ss2_ui::own_text::say(self.hud.strings(), "Game loaded").into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
                     // T09-875: the rest of a conversation is said again.
                     session.gameplay_mut().say_again(spoken);
@@ -2014,7 +2016,8 @@ impl App {
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
                     let text = format!("Cannot load: {e}");
-                    self.hud.say(Talker::Netricsa, &text, 4.0);
+                    let said = ss2_ui::own_text::say(self.hud.strings(), &text).into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 4.0);
                 }
             }
         }
@@ -3431,7 +3434,7 @@ impl App {
         }
         // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
         #[cfg(not(test))]
-        crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
+        crate::coop_net::set_mods(levels.mods().map_or(&[], |m| m.active.as_slice()));
         self.levels = Arc::new(levels);
         if let Some(r) = self.renderer.as_mut() {
             r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
@@ -4580,6 +4583,7 @@ impl App {
                 self.draw_list.clear();
                 if let Some(setup) = &self.setup {
                     setup.screen.draw(&mut self.draw_list);
+                    ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                     skinned = self.menu_view.build_list(&self.draw_list);
                 }
                 theme::BACKGROUND
@@ -4617,6 +4621,7 @@ impl App {
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 self.draw_list.clear();
                 picker.draw(&mut self.draw_list);
+                ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                 skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
@@ -4676,8 +4681,19 @@ impl App {
                     // (`door_render` module docs) instead of a second, separate `set_skinned`
                     // call that would just overwrite the puppets' own.
                     let others = other_seats(&playing.session);
+                    // T04-164: somebody has another power-up now, or lost one, and looks it.
+                    let changed = self.levels.vfs().is_some_and(|vfs| {
+                        let looks = playing.puppet_cache.load_power_ups(renderer, vfs);
+                        crate::power_up_look::tell_bodies(
+                            looks,
+                            &mut playing.session,
+                            &mut playing.player_body,
+                            &mut playing.seat_bodies,
+                        )
+                    });
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
+                        || changed
                         || !playing.seat_bodies.keys().eq(others.iter())
                         // T09-009: somebody looks like somebody else now.
                         || playing.player_body.look_id()
@@ -5249,12 +5265,17 @@ impl App {
                         || !playing.session.vitals().is_alive()
                         // T09-222: behind the player his body holds the weapons.
                         || playing.session.renders_in_third_person();
-                    let vm = viewmodel::pose_hands(
+                    let mut vm = viewmodel::pose_hands(
                         playing.viewmodel.as_ref().filter(|_| !zoomed),
                         playing.left_viewmodel.as_ref().filter(|_| !zoomed),
                         playing.animation_time as f32,
                         &view,
                     );
+                    // T04-164: the player's power-ups show on them.
+                    if let (Some(vm), Some(looks)) = (&mut vm, playing.puppet_cache.power_ups()) {
+                        let active = crate::power_up_look::active(&playing.session);
+                        looks.dress_draws(&looks.worn(&active), &mut vm.draws);
+                    }
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
@@ -5554,6 +5575,14 @@ impl App {
                         for (place, params) in shakes {
                             playing.session.gameplay_mut().shake_from(place, params);
                         }
+                        // T04-164: the sparks of the players' power-ups.
+                        if let Some(looks) = cache.power_ups() {
+                            let me = playing.session.local_player();
+                            let bodies = std::iter::once((me, &playing.player_body))
+                                .chain(playing.seat_bodies.iter().map(|(s, b)| (*s, b)));
+                            let sparks = crate::power_up_look::sparks(looks, bodies);
+                            particles.follow_power_ups(&sparks, vfs);
+                        }
                     }
                     particles.set_density(self.quality.particle_density);
                     particles.sync(playing.session.gameplay_mut());
@@ -5750,6 +5779,7 @@ impl App {
             .and_then(crate::coop_app::CoopApp::banner)
             && self.state.scene == Scene::Playing
         {
+            let text = ss2_ui::own_text::say(self.hud.strings(), &text);
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
         // T09-775: the team's deaths.
@@ -5771,7 +5801,11 @@ impl App {
             && let Some(lines) = &self.spectating
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
-            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
+            let strings = self.hud.strings();
+            let lines = lines
+                .clone()
+                .map(|l| ss2_ui::own_text::say(strings, &l).into_owned());
+            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), &lines);
         }
         // T08-061 end.
         // T08-048: the co-op scoreboard.

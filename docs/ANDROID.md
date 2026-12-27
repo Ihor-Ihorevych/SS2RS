@@ -142,7 +142,7 @@ that passes the check and remembers it), `ss2_import::Backend::{all_files_access
 two movie archives (the story movies need them). That is all the engine mounts (`ss2_vfs::mount_install`), about 3 GB for
 the full game, so **the phone needs that much free**; the import checks the free space first and says so. **Left behind** (and
 named on the progress screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor
-files and profiles, about 680 MB; mods are not loaded by this engine yet), `Help`, `Temp` and the logs. If the picked
+files and profiles, about 680 MB; the import does not bring mods over yet, T03-061), `Help`, `Temp` and the logs. If the picked
 folder is one or two levels above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
 
 **Resuming.** A file is written as `name.gro.part` and renamed when whole, so a stop at any moment (cancel, an error, a

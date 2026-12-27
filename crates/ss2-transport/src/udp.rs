@@ -138,4 +138,8 @@ impl Transport for UdpTransport {
             self.by_addr.remove(&addr);
         }
     }
+
+    fn tracked_peers(&self) -> usize {
+        self.by_addr.len()
+    }
 }

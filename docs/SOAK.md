@@ -50,6 +50,43 @@ Thirty minutes, eight bots, lead 6 (debug build, about 1.5 s each):
 Ten hours, sixteen bots, bad_wifi with one bot leaving and rejoining every 30 seconds: 1,199 leaves and 1,215 joins, the server and the bots agreed at the end, no false disconnects, 9.7 % of ticks without input (lead 6 is tight for that link), mismatched 0.
 The bandwidth by the size model is about 4 to 10 kbit/s up and 3 kbit/s down per bot; it is **not a measurement**.
 
+## A host that runs for days: the churn tests (T08-029b)
+
+The bots above test the session layer in virtual time. The question of a server that stays up for days with people coming and going is another one: does
+anything it keeps grow with the number of guests that came, or get slower? It was answered by **reading what is kept per client and per connection**, and by two tests
+that count the server's own state after thousands of joins. No game data and no window; both run in `cargo test`.
+
+**What is kept, and what bounds it** (`HostEndpoint::sizes()`, which now also counts the session's and the seat keeper's tables and the addresses of the transport):
+seated clients and held seats (the seats of the game, at most 7), strangers told "unknown peer" (64, forgotten after 2 s), thrown-out clients (a minute), refused addresses (256, the
+oldest forgotten with its transport entry), password failures (1024, evicted when the table is full), the log of events (2048), the snapshots kept per client (64), the transport's
+address table (4096 at most, and every `forget` takes one out), the TCP tunnel's connections (16, closed after 30 s of silence), the loop's seats, inputs and deferred events, and the game's own lists
+(`PlaySession::sizes`, measured by T03-108). Everything is bounded by a constant or by the seats; **nothing grew with the number of guests.**
+
+- `crates/ss2-transport/tests/churn.rs`: a host and a model of UDP that keeps an address table as `UdpTransport` does, 50 ms steps of virtual time. Guests arrive by a seeded roll, from a pool of
+  seven names so that names meet: they leave with a goodbye, vanish without one (the seat is held, then freed), go quiet and **come back with the same game** (same token), **start the game
+  again under the same name** (another token and port), are refused (wrong password, another build, a full game, a name that is taken), or are thrown out by the host; strangers send
+  nonsense and the things a client says, from addresses that are used once. Every ten seconds of virtual time each table is checked against its bound; at the end, after everybody's machine goes off
+  and five minutes pass, everything but the bounded lists (the log, the refused addresses and the failures) must be empty. The test in `cargo test` is twenty virtual minutes (about 4 s in a debug build; it requires more than 50 joins and some returns to a held seat); the same test with `--ignored` is twelve hours
+  (`SS2_CHURN_HOURS`, `SS2_CHURN_SEEDS`): in one run 2,978 joins, 148 returns to a held seat, 628 games started again, 831 refused guests, 320 thrown out and 86,000 strangers in 35 s of a release build on a busy PC; peaks were
+  3 clients, 3 held seats, 2 strangers, 4 thrown out, 256 refused, 49 snapshots, 194 addresses and 379 password failures, whatever the length of the run (they rise to their bound and stay there). **It fails** when a table is not emptied (checked by taking out the line that frees the held client's table entry).
+- `crates/ss2-app/src/coop_churn_tests.rs`: the host's loop and a **real game** (`PlaySession` in the test room) over a scripted link, 1,000 guests: they come in a rotating seat under a rotating name, load, play
+  eight ticks of input, say things, and leave or come back and leave. The lengths of every list of the loop and of the game (about 130, `PlaySession::sizes`) after round 8 are compared with those
+  after round 1000: none is longer, and only the host's own seat is left.
+
+**Found by it, and fixed:** while the host was busy with something that is not play (a level that loads, the statistics, which a hosted game may show for minutes), `HostRuntime::idle` kept every
+event of the clients for the next frame, **the things a player said included, without a number**: a client that sends its "say" message without end (the wire takes a new number each time)
+made the host's memory grow by the second, and the frame that follows lets five through and drops the rest. Now at most five of a seat wait. (The same test failed before the fix with 1,000 of
+1,000 waiting.)
+
+**Not a leak but worth knowing:** the 256 refused addresses and the password failures that belong to them stay until newer ones push them out, however old (a few kilobytes); and a refused address
+that is forgotten gets a new peer number when it comes back, which also clears its lockout (the transport numbers peers up for ever); both are bounded and were left as they are.
+
+**Not covered:** bots as separate processes against `ss2-server` over a real socket (`live_server` in `ss2-app` is the tool for that against a running server: `docs/DEDICATED_SERVER.md`); the wall-clock speed of
+a host after days (the tables that make a host slower are the ones counted here, and they are flat); the memory of the process itself (the evening tool of T03-108 measures that); a client's tables
+(a player does not stay for days).
+
+The nightly workflow runs both churn tests (four seeds of a virtual day each) and the bot soak for ten virtual hours with one bot leaving and rejoining every 30 s (T12-016, a few minutes in a release build).
+
 ## Not covered (follow-up T08-029b)
 
 - **A game**: state hashes compared between a server simulation and bot copies (the desync detector the roadmap line names), prediction and reconciliation, snapshots. They need the simulation (T08-002, T08-003 integration, T08-007, T08-009).

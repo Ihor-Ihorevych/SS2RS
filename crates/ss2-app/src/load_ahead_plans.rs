@@ -137,6 +137,7 @@ pub(crate) fn play_plan(step: &PlayStep) -> Option<(String, Plan)> {
         PlayStep::Body => "body".to_owned(),
         PlayStep::Held(i) => format!("held {i}"),
         PlayStep::Look(m) => format!("look {}", key_of(m)),
+        PlayStep::PowerUps => crate::power_up_look::LOOKS.to_owned(),
     };
     let plan: Plan = Box::new(move |vfs, out| match &step {
         PlayStep::Kind(params) => {
@@ -157,6 +158,10 @@ pub(crate) fn play_plan(step: &PlayStep) -> Option<(String, Plan)> {
         PlayStep::Body => body(vfs, PLAYER_MODEL, out),
         PlayStep::Held(weapon) => crate::puppet_render::plan_held(vfs, *weapon, out),
         PlayStep::Look(model) => body(vfs, model, out),
+        PlayStep::PowerUps => {
+            let looks = crate::power_up_look::read_looks(vfs);
+            out.put(crate::power_up_look::LOOKS, "", looks);
+        }
     });
     Some((key, plan))
 }

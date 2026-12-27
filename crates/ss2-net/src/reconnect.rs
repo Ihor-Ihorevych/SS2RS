@@ -208,6 +208,11 @@ impl SeatKeeper {
         self.held.len()
     }
 
+    /// How many players are seated now (T08-029b: a measurement of what only grows).
+    pub fn active_count(&self) -> usize {
+        self.active.len()
+    }
+
     /// The lowest slot below `max_players` that is neither in use nor held (the slot a **new** player may take), or `None`.
     pub fn free_slot(&self, max_players: u8) -> Option<u8> {
         (0..max_players).find(|s| !self.active.contains_key(s) && !self.is_held(*s))

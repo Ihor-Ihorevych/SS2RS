@@ -29,9 +29,11 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// The mark of a found game (T08-080).
-fn build_of(compat: &Compat) -> Build {
+/// The mark of a found game (T08-080): its build, then (T13-006) whether it plays with the same mods as this game (`mods_hash` is
+/// what its answer says, [`coop_net::mod_hash`] is ours).
+fn build_of(compat: &Compat, mods_hash: u64) -> Build {
     match compat {
+        Compat::Compatible(_) if coop_net::mods_differ(mods_hash) => Build::OtherMods,
         Compat::Compatible(_) => Build::Same,
         Compat::VersionMismatch { local, remote } if remote < local => Build::Older,
         Compat::VersionMismatch { .. } => Build::Newer,
@@ -179,7 +181,7 @@ impl LanSearch {
                 players: e.info.players,
                 max_players: e.info.max_players,
                 locked: e.info.password,
-                build: build_of(&e.compat),
+                build: build_of(&e.compat, e.info.mods_hash),
             })
             .collect();
         // Joinable first, then by name: the order does not jump from scan to scan.
@@ -223,7 +225,7 @@ mod tests {
                 players: e.info.players,
                 max_players: e.info.max_players,
                 locked: e.info.password,
-                build: build_of(&e.compat),
+                build: build_of(&e.compat, e.info.mods_hash),
             })
             .collect()
     }
@@ -275,12 +277,29 @@ mod tests {
                 schema_hash: hash,
             };
             theirs.version.minor = minor;
-            build_of(&check_handshake(&ours, &theirs))
+            build_of(&check_handshake(&ours, &theirs), coop_net::mod_hash())
         };
         let (minor, hash) = (reply.protocol.minor, reply.schema_hash);
         assert_eq!(mark(minor, hash), Build::Same);
         assert_eq!(mark(1, hash), Build::Older);
         assert_eq!(mark(minor + 1, hash), Build::Newer);
         assert_eq!(mark(minor, hash ^ 1), Build::Other);
+    }
+
+    /// T13-006: a host of this build that plays with other mods is marked before the guest tries (this test runs with no mod on).
+    #[test]
+    fn a_host_with_other_mods_is_marked_before_the_join() {
+        let ours = coop_net::handshake();
+        let compat = check_handshake(&ours, &ours);
+        assert_eq!(coop_net::mod_hash(), 0, "the tests run with no mod on");
+        assert_eq!(build_of(&compat, 0), Build::Same);
+        assert_eq!(build_of(&compat, 0x1234), Build::OtherMods);
+        // A host of another build is told by its build first: that is what the guest has to fix.
+        let mut older = ours;
+        older.version.minor = 1;
+        assert_eq!(
+            build_of(&check_handshake(&ours, &older), 0x1234),
+            Build::Older
+        );
     }
 }

@@ -80,9 +80,10 @@ impl MenuSkin {
             };
             Self::line(out, zurich, &row.label, at, text_height, left, color, room);
             if !row.right.is_empty() {
+                let right_text = self.say("Coop", &row.right);
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
-                Self::text(out, verdana, small, &row.right, x, y, right, PALE_BLUE);
+                Self::text(out, verdana, small, &right_text, x, y, right, PALE_BLUE);
             }
         }
         if view.more_above {

@@ -1850,21 +1850,21 @@ fn every_row_with_a_key_has_the_originals_key_shape_and_pages_translate_by_title
     // rows of ours that the original has no box for keep their words
     assert_eq!(row_key("fov"), None);
     assert_eq!(row_key("ui_volume"), None);
-    // every page the hub names has a key except the two that open from the game page
+    // every page the hub names has a key (ours for the pages that open from the game page)
     let mut screen = default_screen();
     let mut hub = options_hub(&screen).unwrap();
     let titled: Vec<String> = hub.pages.iter().map(|p| p.title.clone()).collect();
     assert_eq!(
         titled.iter().filter(|t| page_key(t).is_some()).count(),
-        5,
+        7,
         "{titled:?}"
     );
-    // a lookup that upper-cases the English text shows up on the rows with a key only, and on the pages with one
+    // a lookup that upper-cases the English text shows up on every row and every page (rows of ours have a key of ours)
     localize(&mut screen, Some(&mut hub), &|t| {
         t.split_once('=').map_or(t, |(_, e)| e).to_uppercase()
     });
     assert_eq!(screen.row("quality_preset").unwrap().label, "QUALITY");
-    assert_eq!(screen.row("fov").unwrap().label, "Field of view");
+    assert_eq!(screen.row("fov").unwrap().label, "FIELD OF VIEW");
     assert!(hub.pages.iter().any(|p| p.title == "VIDEO OPTIONS"));
 }
 

@@ -95,6 +95,7 @@ mod ping_marks;
 mod play;
 mod play_input;
 mod player_sound;
+mod power_up_look;
 mod profiles;
 mod profiling;
 mod projectile_render;
@@ -409,7 +410,7 @@ fn launch(
     };
     // T13-001b: a co-op host and its clients must play with the same mods; the handshake carries a hash of them.
     if let Some(game) = &game {
-        coop_net::set_mods(&game.mods().ids());
+        coop_net::set_mods(&game.mods().active);
     }
     // T08-004: a server has neither a sound device nor somebody to show a wizard to.
     let dedicated = coop_runtime::launch_args().is_some_and(|a| a.dedicated);
