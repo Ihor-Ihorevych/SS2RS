@@ -35,7 +35,7 @@ built yet, so the fix is to wait for them. For the install steps, see
 The program writes a log file `ss2-app.log` and prints the same text in the terminal where you start it. On Windows the
 file is `%LOCALAPPDATA%\SS2RS\logs\ss2-app.log`; on Linux `~/.local/state/SS2RS/logs/ss2-app.log`; in portable mode (`--portable`,
 or an empty file `ss2-portable` next to the program) it is in `ss2-data/logs` next to the program. Set the `SS2_LOG` variable to
-change the detail, for example `SS2_LOG=debug`. When the program cannot start or stops with an error, the text window beside the game says so and waits for Enter before it closes (`SS2_NO_PAUSE=1` turns the waiting off). If the program panics it also writes a crash report, `crash-<number>.txt`, to
+change the detail, for example `SS2_LOG=debug`. When the program cannot start or stops with an error, the text window beside the game says so and waits for Enter before it closes (`SS2_NO_PAUSE=1` turns the waiting off). On Linux, started without a terminal, it shows a message window instead. If the program panics it also writes a crash report, `crash-<number>.txt`, to
 the `crashes` folder inside the log folder: attach it to your report (see the next section).
 
 ## What to include in a report
