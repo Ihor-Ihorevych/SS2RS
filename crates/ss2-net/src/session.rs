@@ -800,6 +800,11 @@ impl SessionServer {
         true
     }
 
+    /// The player at `peer` is known to be somewhere else now: the peer is dropped as if it had been silent too long.
+    pub fn give_up(&mut self, peer: PeerId) {
+        self.remove(peer, LeaveReason::TimedOut);
+    }
+
     /// Advance time: drop peers that have been silent too long and send keepalives to quiet ones.
     /// `server_tick` is what new clients are told.
     pub fn tick(&mut self, now_us: u64, server_tick: u64) -> Vec<Outgoing> {

@@ -156,6 +156,18 @@ impl SeatKeeper {
         Outcome::Held
     }
 
+    /// The seat of the connected player whose `token` and `name` these are. The token is compared in constant time against every one.
+    pub fn seat_of(&self, token: &Token, name: &str) -> Option<u8> {
+        let mut found = None;
+        for (slot, (of, t)) in &self.active {
+            // No early exit, as in `claim`.
+            if constant_time_eq(t, token) && of.eq_ignore_ascii_case(name) {
+                found = Some(*slot);
+            }
+        }
+        found
+    }
+
     /// Whether a seat is currently held for a returning player.
     pub fn is_held(&self, slot: u8) -> bool {
         self.held.values().any(|r| r.slot == slot)
@@ -457,6 +469,22 @@ mod tests {
         assert!(!k.release(2), "once");
         assert_eq!((k.held_for("Sam"), k.held_count()), (None, 0));
         assert_eq!(k.claim(&token(1), "Sam", 1), Claim::Unknown);
+    }
+
+    #[test]
+    fn a_connected_player_is_known_by_his_token_and_name_together() {
+        let mut k = keeper();
+        k.player_joined(1, "Sam", token(1));
+        k.player_joined(2, "Kwongo", token(2));
+        assert_eq!(k.seat_of(&token(2), "KWONGO"), Some(2));
+        assert_eq!(k.seat_of(&token(2), "Sam"), None, "his token, not his name");
+        assert_eq!(k.seat_of(&token(3), "Sam"), None, "his name, not his token");
+        k.player_left(2, LeaveReason::TimedOut, 0, 0);
+        assert_eq!(
+            k.seat_of(&token(2), "Kwongo"),
+            None,
+            "a held seat is claimed"
+        );
     }
 
     #[test]

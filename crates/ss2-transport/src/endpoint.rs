@@ -547,6 +547,7 @@ impl<T: Transport> HostEndpoint<T> {
                         self.resume = None;
                         if let Some(mut c) = self.held_clients.remove(&slot) {
                             c.snaps = SnapshotHistory::new(now);
+                            c.heard_us = now;
                             c.answer = Answer {
                                 ever: true,
                                 ..Answer::awaited()
@@ -618,8 +619,15 @@ impl<T: Transport> HostEndpoint<T> {
             && !self.clients.contains_key(&peer)
             && let Some(token) = token_of(token)
         {
-            // T08-115: his line or his game broke a moment ago: his seat is held from now on, not only after the timeout.
-            if self.server.give_up_silent(name, now_us) {
+            // T08-136: he is in the game, and his address is another one now (a phone that went from Wi-Fi to mobile data, a
+            // router that gave him another port): the token says that it is he, so there is nothing to wait for.
+            let seat = self.seats.seat_of(&token, name);
+            let old = self.clients.iter().find(|(_, c)| Some(c.slot) == seat);
+            if let Some(old) = old.map(|(peer, _)| *peer) {
+                self.server.give_up(old);
+                self.drain_server_events();
+            } else if self.server.give_up_silent(name, now_us) {
+                // T08-115: his line or his game broke a moment ago: his seat is held from now on, not only after the timeout.
                 self.drain_server_events();
             }
             self.hello_token = Some((peer, token));
