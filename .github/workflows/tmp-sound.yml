@@ -59,17 +59,22 @@ jobs:
           record() { timeout 9 parecord -d out.monitor --file-format=wav "shots/$1.wav" & sleep 1; }
           load() { for _ in $(seq "$1"); do (while :; do :; done) & echo $! >> busy; done; }
           rest() { [ -e busy ] && kill $(cat busy); rm -f busy; }
-          for buffer in 256 512 1024 2048; do
-            for per in 0 2 4; do
-              for turn in 1 2 3; do
-                load $((per * $(nproc)))
-                record "b$buffer-load$per-$turn"
-                SS2_TRIAL_BUFFER=$buffer SS2_LOG=info target/debug/ss2-app --play-sound Sounds/tone.wav --data data > "shots/b$buffer-load$per-$turn.txt" 2>&1
-                sleep 1; pkill parecord; rest; sleep 1
-                echo "R $HOW $(grep -o 'buffer.*frames\|by the driver' "shots/b$buffer-load$per-$turn.txt" | head -1 | cut -c1-20) $(grep -o '[0-9]* times late' "shots/b$buffer-load$per-$turn.txt") $(python3 .github/trial/tone.py check "shots/b$buffer-load$per-$turn.wav" | sed 's/, 44100 Hz, 2 channels//')"
-              done
+          one() { # name buffer load-per-core
+            load $(($3 * $(nproc)))
+            record "$1"
+            SS2_TRIAL_BUFFER=$2 SS2_LOG=info target/debug/ss2-app --play-sound Sounds/tone.wav --data data > "shots/$1.txt" 2>&1
+            sleep 1; pkill parecord; rest; sleep 1
+            echo "R $HOW $(grep -o 'buffer.*frames\|by the driver' "shots/$1.txt" | head -1 | cut -c1-20) $(grep -o '[0-9]* underruns' "shots/$1.txt") $(grep -o '[0-9]* times late' "shots/$1.txt") $(python3 .github/trial/tone.py check "shots/$1.wav" | sed 's/, 44100 Hz, 2 channels//')"
+          }
+          for buffer in 512 1024; do for turn in 1 2 3; do one "b$buffer-load8-$turn" $buffer 8; done; done
+          for buffer in 512 1024; do for turn in 1 2; do one "b$buffer-load16-$turn" $buffer 16; done; done
+          if [ "$HOW" = pipewire ]; then
+            for q in 512 1024 2048; do
+              pw-metadata -n settings 0 clock.force-quantum $q
+              sleep 1
+              for buffer in 256 512 1024; do for per in 0 4; do one "q$q-b$buffer-load$per" $buffer $per; done; done
             done
-          done
+          fi
           nproc
           EOS
           cat > alsa.sh <<'EOS'
