@@ -354,8 +354,15 @@ impl HostClient {
     }
 
     /// T08-141: how the events are repeated on this client's line: a third time at once when it loses packets, and after that
-    /// when the confirmation is overdue.
+    /// when the confirmation is overdue. What is lost on a full line did not fit, and repeats fill it more (T08-142): there each
+    /// goes out once until it is overdue.
     fn repeat(&self) -> Repeat {
+        if let Some(late_us) = self.pace.late_us() {
+            return Repeat {
+                copies: 1,
+                pause_us: late_us * 3 / 2 + REPEAT_SLACK_US,
+            };
+        }
         let unknown = Repeat::default();
         Repeat {
             copies: if self.is_lossy() { unknown.copies } else { 2 },

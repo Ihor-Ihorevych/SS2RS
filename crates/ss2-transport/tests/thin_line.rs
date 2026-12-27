@@ -226,3 +226,51 @@ fn a_longer_way_is_not_taken_for_a_full_line() {
         assert!(came[14..].iter().all(|n| *n >= 28), "{came:?}");
     }
 }
+
+/// What a full line loses did not fit. Every event went out three times then, the line got fuller, and at 20 kB a second a
+/// player waited nine seconds for a snapshot.
+#[test]
+fn a_full_line_is_not_filled_with_repeated_events() {
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let up = LinkConfig {
+        latency_us: 25_000,
+        ..LinkConfig::default()
+    };
+    let down = LinkConfig {
+        bandwidth_bytes_per_sec: Some(20_000),
+        queue_limit_bytes: 64_000,
+        ..up.clone()
+    };
+    let mut host = HostEndpoint::new(Impaired::asymmetric(ht, down, up, 5), HostConfig::new(hs()));
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
+    let (mut now, mut last, mut longest_ms, mut came, mut events) = (0, 0, 0, 0, 0);
+    for step in 0..2400u32 {
+        now += STEP;
+        host.set_tick(step);
+        let _ = host.poll(now);
+        for e in client.poll(now) {
+            match e {
+                ClientEvent::Snapshot { .. } => {
+                    came += 1;
+                    longest_ms = longest_ms.max((now - last) / 1000);
+                    last = now;
+                }
+                ClientEvent::Event { .. } => events += 1,
+                _ => {}
+            }
+        }
+        if step % 2 == 0 {
+            host.send_snapshot(1, step, 0, &world(step / 2, 2000));
+        }
+        host.send_event(&[7; 60]);
+        host.flush(now);
+        client.flush(now);
+    }
+    let whole = host.stats().full_snapshots;
+    println!("{came} came, {longest_ms} ms apart at most, {whole} whole; {events} events");
+    assert!(longest_ms <= 1000 && came >= 200, "{came}, {longest_ms} ms");
+    assert!(whole <= 2, "{whole} whole ones");
+    assert!(events >= 2300, "{events} events");
+}

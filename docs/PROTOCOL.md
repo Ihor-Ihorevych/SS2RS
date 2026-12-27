@@ -113,6 +113,7 @@ wire format) and belongs there.
 | 0.0 (event) | T06-069: event tag 24 `Say` ends with a byte that is 1 when a character of the level says the line (`SayPuppet`), and then the host's entity of him (`u64`): every machine plays it from where he stands. `coop_events::LAYOUT` 13. |
 | 0.0 (no change of layout) | T08-130: a host numbers its events from a random number below 2^31, not from 1, and sends a newcomer the first event alone until he has confirmed it. A client must take whatever number the first packet starts at, as it does after a late join. |
 | 0.0 (no change of layout) | T08-141: the events of one packet need not follow one another without a gap (each has its number), and one that was sent comes again after a round, after three when the line loses packets, and then when its confirmation is overdue. A snapshot may be made against one the client has not confirmed yet; a client that never got that one drops it, as before. |
+| 0.0 (no change of layout) | T08-142: while a client's confirmations are late (its line is full) the host sends it fewer snapshots, and each event once until its confirmation is overdue. |
 
 ## LAN discovery packets (T08-019b)
 

@@ -166,6 +166,14 @@ impl Pace {
         self.full_us = None;
     }
 
+    /// What a confirmation takes lately when that is late: the line is full.
+    #[must_use]
+    pub fn late_us(&self) -> Option<u64> {
+        self.best_us
+            .is_some_and(|best| self.lately_us > best + SLACK_US)
+            .then_some(self.lately_us)
+    }
+
     /// Whether another snapshot may go out now.
     #[must_use]
     pub fn is_open(&self, now_us: u64) -> bool {
