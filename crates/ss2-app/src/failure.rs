@@ -3,7 +3,8 @@
 //! The Windows program is started by a double click, and the console window it opens closes the moment the program
 //! ends, so a message printed at the end was never read. On Windows the text below is printed and the window waits for
 //! Enter first (only when a player started the game and a terminal is there to answer; a dedicated server, which a script
-//! may start again, a picture or a report, a service and a pipe do not wait). Set
+//! may start again, a picture or a report, a service and a pipe do not wait). A Linux desktop opens no console at all, so there
+//! the text comes in a window of its own when no terminal shows it (T03-115). Set
 //! `SS2_NO_PAUSE=1` to turn the waiting off (a developer who starts the program in a terminal on purpose).
 
 use std::io::{BufRead, IsTerminal};
@@ -66,13 +67,24 @@ pub(crate) fn pause_is_off(value: Option<&str>) -> bool {
     value.is_some_and(|v| !v.is_empty() && v != "0")
 }
 
-/// Print `closing_text` and, on Windows in a terminal, wait for Enter so that the window can be read.
+/// Whether the text needs a window of its own: a player started the game and no terminal shows what it prints.
+pub(crate) fn needs_a_window(player: bool, stderr_is_terminal: bool, opted_out: bool) -> bool {
+    player && !stderr_is_terminal && !opted_out
+}
+
+/// Print `closing_text`; on Windows in a terminal wait for Enter so that the window can be read, and on a Linux desktop without a
+/// terminal show it in a window.
 pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
-    eprint!(
-        "{}",
-        closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path))
-    );
+    let text = closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path));
+    eprint!("{text}");
     let opted_out = pause_is_off(std::env::var(NO_PAUSE_ENV).ok().as_deref());
+    if needs_a_window(
+        PLAYER.load(Ordering::Relaxed),
+        std::io::stderr().is_terminal(),
+        opted_out,
+    ) {
+        ss2_platform::dialog::show_error("Serious Sam 2 (SS2RS)", &text);
+    }
     if should_wait(
         cfg!(windows),
         PLAYER.load(Ordering::Relaxed),
@@ -203,6 +215,14 @@ mod tests {
             "a pipe or a service has nobody to press Enter"
         );
         assert!(!should_wait(true, true, true, true));
+    }
+
+    #[test]
+    fn a_text_nobody_can_see_gets_a_window() {
+        assert!(needs_a_window(true, false, false));
+        assert!(!needs_a_window(true, true, false), "the terminal has it");
+        assert!(!needs_a_window(false, false, false), "a server, a script");
+        assert!(!needs_a_window(true, false, true), "turned off");
     }
 
     #[test]

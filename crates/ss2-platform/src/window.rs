@@ -359,10 +359,10 @@ fn what_is_missing(text: &str) -> Option<PlatformError> {
     if let Some(library) = library {
         return Some(PlatformError::Missing(format!(
             "SS2RS needs the system library {library}, which is not installed. Install it and start SS2RS again:\n  \
-             Debian, Ubuntu, Mint:  sudo apt install {library}{0}\n  \
-             Fedora:                sudo dnf install {library}\n  \
-             Arch:                  sudo pacman -S {library}\n  \
-             openSUSE:              sudo zypper install {library}{0}",
+             Debian, Ubuntu, Mint: sudo apt install {library}{0}\n  \
+             Fedora: sudo dnf install {library}\n  \
+             Arch: sudo pacman -S {library}\n  \
+             openSUSE: sudo zypper install {library}{0}",
             if library == "libxkbcommon" { "0" } else { "-0" }
         )));
     }
