@@ -59,6 +59,11 @@ impl Shown {
         std::mem::take(&mut self.hidden)
     }
 
+    /// The desktop says itself that nobody sees the window.
+    pub(crate) fn hide(&mut self) {
+        self.hidden = true;
+    }
+
     /// Nothing else is to be done at `now`; the last frame began at `last_frame`.
     pub(crate) fn idle(&mut self, now: Instant, last_frame: Instant) -> Idle {
         let asked = *self.asked.get_or_insert(now);

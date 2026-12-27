@@ -691,11 +691,23 @@ impl Driver<'_> {
             Idle::Wait(nap) => flow = ControlFlow::WaitUntil(now + nap),
             Idle::Frame => self.frame(event_loop),
             Idle::Hide => {
-                self.told_size(event_loop, 0, 0);
+                self.seen(event_loop, false);
                 self.frame(event_loop);
             }
         }
         event_loop.set_control_flow(flow);
+    }
+
+    /// Somebody can see the window, or nobody can: the app is told a hidden window as a minimised one, which has no size.
+    fn seen(&mut self, event_loop: &ActiveEventLoop, seen: bool) {
+        if !seen {
+            self.shown.hide();
+            self.told_size(event_loop, 0, 0);
+        } else if self.shown.word(Instant::now())
+            && let Some((width, height)) = self.window.as_ref().map(PlatformWindow::size)
+        {
+            self.told_size(event_loop, width, height);
+        }
     }
 
     /// The window has this size now, as far as the app is concerned.
@@ -774,6 +786,12 @@ impl ApplicationHandler for Driver<'_> {
             return;
         }
         let observed = match event {
+            // macOS says it in so many words. Nothing waits for the screen there while the window is hidden, and the frames ran
+            // as fast as a core can (2,300 a second). An X server says it too, but of a window that is only covered.
+            WindowEvent::Occluded(hidden) if cfg!(target_os = "macos") => {
+                self.seen(event_loop, !hidden);
+                return;
+            }
             // A hidden window is told its size when it is seen again.
             WindowEvent::Resized(_) if self.shown.is_hidden() => return,
             WindowEvent::Resized(size) => {
@@ -848,12 +866,7 @@ impl ApplicationHandler for Driver<'_> {
             WindowEvent::RedrawRequested => {
                 if self.told_when_to_show {
                     self.app.show_picture();
-                    if self.shown.word(Instant::now())
-                        && let Some((width, height)) =
-                            self.window.as_ref().map(PlatformWindow::size)
-                    {
-                        self.told_size(event_loop, width, height);
-                    }
+                    self.seen(event_loop, true);
                 }
                 self.frame(event_loop);
                 return;
