@@ -20,6 +20,8 @@
 //! [`PlaySession::update`] hands the AI each tick. [`PlaySession::active_power_ups`] is the HUD's
 //! own read.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
@@ -252,6 +254,9 @@ fn carry_walker(
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
+    /// The boxes of the usable things the scene places (`None`: it does not place this one), kept because the prompt asks for
+    /// them in every frame, and finding one takes a walk over every point of its model (T09-883).
+    usage_boxes: RefCell<BTreeMap<ss2_sim::EntityId, Option<Aabb>>>,
     physics: QueryWorld,
     walk: WalkConfig,
     walker: Walker,
@@ -578,6 +583,7 @@ impl PlaySession {
         let start = scene.start().position;
         let mut session = Self {
             scene,
+            usage_boxes: RefCell::default(),
             physics,
             walk,
             walker: Walker::new(start),
@@ -741,6 +747,7 @@ impl PlaySession {
             enemies,
         } = spawned;
         self.gameplay = gameplay;
+        self.usage_boxes.get_mut().clear();
         self.enemy_files = enemies;
         self.gameplay.set_gravity(self.scene.gravity);
         // The birth `Self::new` told the empty world it replaces.
@@ -3243,16 +3250,39 @@ impl PlaySession {
         }
     }
 
-    /// Whether the view rests on a prop that says it can be taken now (the prompt "press to take",
-    /// T09-176): the original says so only of a prop whose flags ask for the message (T09-124); any
-    /// other that can be taken is taken without a word.
+    /// What the player is told the use key would do now, if anything. Asked in every frame, so what the view rests on is worked
+    /// out once (T09-883).
+    ///
+    /// * [`UsePrompt::Ride`]: the ride of [`Self::ride_to_enter`].
+    /// * [`UsePrompt::Take`]: the original says so only of a prop whose flags ask for the message (T09-124, T09-176); any other
+    ///   that can be taken is taken without a word.
+    /// * [`UsePrompt::Use`]: something usage is on for (T09-167).
+    /// * [`UsePrompt::Locked`]: a door that cannot be opened (T09-177); a door that can be used says so instead.
     #[must_use]
-    pub fn prop_to_take_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && self.gameplay.carried_prop().is_none()
-            && matches!(self.used_in_view(), Some(InView::Take(prop))
-                if self.gameplay.prop(prop).is_some_and(|p| p.says_take()))
+    pub fn use_prompt(&self) -> Option<UsePrompt> {
+        if self.riding().is_some() || !self.vitals.is_alive() {
+            return None;
+        }
+        match self.used_in_view() {
+            None => {
+                if let Some(ride) = self.ride_in_view() {
+                    let tilted = !self.gameplay.ride_is_fixed(ride);
+                    return Some(UsePrompt::Ride { tilted });
+                }
+            }
+            Some(InView::Take(prop)) => {
+                let says = self.gameplay.prop(prop).is_some_and(|p| p.says_take());
+                if says && self.gameplay.carried_prop().is_none() {
+                    return Some(UsePrompt::Take);
+                }
+            }
+            Some(InView::Use(_)) => {
+                if !self.carrying() {
+                    return Some(UsePrompt::Use);
+                }
+            }
+        }
+        self.locked_door_in_view().then_some(UsePrompt::Locked)
     }
 
     /// How far the use key reaches from the eye (`CPlayerBrainEntity::GetUsageDistance`, T09-731): the
@@ -3271,11 +3301,7 @@ impl PlaySession {
 
     /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
     /// door is locked" (T09-177, [`GameplayWorld::locked_door`]).
-    #[must_use]
-    pub fn locked_door_in_view(&self) -> bool {
-        if self.riding().is_some() || !self.vitals.is_alive() {
-            return false;
-        }
+    fn locked_door_in_view(&self) -> bool {
         let camera = self.camera();
         ss2_physics::ballistics::ray_hit(
             &self.physics,
@@ -3343,17 +3369,34 @@ impl PlaySession {
     /// whose manipulation flags say it can be used.
     #[must_use]
     pub fn usable_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && !self.carrying()
-            && matches!(self.used_in_view(), Some(InView::Use(_)))
+        self.use_prompt() == Some(UsePrompt::Use)
     }
 
     /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
     /// person's size standing at its position.
     fn usage_bounds(&self, target: &UsageTarget) -> Aabb {
+        let placed = *self
+            .usage_boxes
+            .borrow_mut()
+            .entry(target.entity)
+            .or_insert_with(|| self.placed_box(target.entity));
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
+            let half = Vec3::new(0.75, 0.0, 0.75);
+            Aabb {
+                min: target.position - half,
+                max: target.position + half + Vec3::Y * 2.0,
+            }
+        })
+    }
+
+    /// The box round the model the level's scene draws for `entity`, where the scene places it.
+    fn placed_box(&self, entity: ss2_sim::EntityId) -> Option<Aabb> {
         let scene = &self.scene;
-        let placed = target.static_serial.and_then(|serial| {
+        self.gameplay.static_serial_of(entity).and_then(|serial| {
             let is_it = |i: &&Instance| i.entity == Some(serial);
             let still = scene
                 .instances
@@ -3376,17 +3419,6 @@ impl PlaySession {
                 .find(|i| i.entity == Some(serial))?;
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
-        });
-        let prop = || {
-            let (min, max) = self.gameplay.prop_box(target.entity)?;
-            Some(Aabb { min, max })
-        };
-        placed.or_else(prop).unwrap_or_else(|| {
-            let half = Vec3::new(0.75, 0.0, 0.75);
-            Aabb {
-                min: target.position - half,
-                max: target.position + half + Vec3::Y * 2.0,
-            }
         })
     }
 
@@ -4429,6 +4461,22 @@ const USE_SIGHT_SLACK: f32 = 0.25;
 /// The use reach's share of the distance between the camera and the eyes while the view is behind
 /// the player ([`PlaySession::usage_reach`]).
 const THIRD_PERSON_REACH_FACTOR: f32 = 1.25;
+
+/// What the player is told the use key would do ([`PlaySession::use_prompt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsePrompt {
+    /// Get into a ride; one that is `tilted` too far to get into is righted instead (T09-245).
+    Ride {
+        /// The key rights it.
+        tilted: bool,
+    },
+    /// Take a prop.
+    Take,
+    /// Use a thing.
+    Use,
+    /// Nothing: the door is locked.
+    Locked,
+}
 
 /// What the use key works on in the player's view ([`PlaySession::use_object`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

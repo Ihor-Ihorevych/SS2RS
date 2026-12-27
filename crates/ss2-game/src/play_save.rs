@@ -220,6 +220,7 @@ session_state! {
         coop_views: "what each co-op client was sent; a client that follows the host into the loaded level is sent it whole",
         spectate: "whom a dead player watches; nobody is dead in a save",
         scene: "the level's own, the fresh session has it",
+        usage_boxes: "found again in the scene when they are asked for",
         enemy_files: "read from the level's files",
         physics: "the level's static collision; the moving part is made again from the world at the end of `lay_state`",
         zoom_fov_multiplier: "the scope is the app's and a load starts unzoomed (a stand-in: a game saved through the scope comes back out of it)",

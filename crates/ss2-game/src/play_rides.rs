@@ -343,18 +343,15 @@ impl PlaySession {
         if self.riding().is_some() || !self.vitals.is_alive() || self.used_in_view().is_some() {
             return None;
         }
+        self.ride_in_view()
+    }
+
+    /// The ride with the free seat the view points nearest to, whatever else it rests on.
+    pub(super) fn ride_in_view(&self) -> Option<EntityId> {
         let camera = self.camera();
         self.gameplay
             .ride_to_board(camera.position, camera.forward())
             .map(|(ride, _)| ride)
-    }
-
-    /// Whether the ride [`Self::ride_to_enter`] names is tilted too far to get into (T09-245): the
-    /// prompt over it says "to fix" and the use key rights it.
-    #[must_use]
-    pub fn ride_to_fix(&self) -> bool {
-        self.ride_to_enter()
-            .is_some_and(|ride| !self.gameplay.ride_is_fixed(ride))
     }
 
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
