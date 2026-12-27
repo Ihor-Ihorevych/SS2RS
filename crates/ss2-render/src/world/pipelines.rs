@@ -12,6 +12,9 @@
 //! cutoff alone and a solid one leaves nothing out. They are built behind the loading screen
 //! ([`crate::Renderer::prepare_pipelines`]); a draw whose pipeline is not built, whose placements are turned round in some
 //! instances only or are fading out takes the general one, and the picture is the same either way.
+//!
+//! A surface that has two sides and lies over what is behind it by alpha is drawn twice, one side at a time
+//! ([`OneSidePipelines`], T04-167).
 
 use std::sync::OnceLock;
 
@@ -24,6 +27,7 @@ use super::{
     DEPTH_FORMAT, INSTANCE_FLOATS, ShadeLook, WIDE_UV_STRIDE, WorldGpu, coverage_write_mask,
     multisample,
 };
+use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
 
 /// What a plain material's pipeline knows of it.
@@ -86,6 +90,70 @@ impl Side {
     }
 }
 
+/// The pipelines that draw one side alone of the surfaces of one shader that blend with alpha (T04-167). The original
+/// draws such a surface twice when it has two sides, first the side turned away from the eye and then the one turned to
+/// it (every material but the refracting one), so the near side of an ice block lies over its far one whatever the order
+/// of its triangles. A surface that writes its depth needs no order, and a blend that adds or multiplies has none.
+#[derive(Default)]
+pub(super) struct OneSidePipelines {
+    /// The static ones, then the skinned ones: the one that leaves out the counter-clockwise side, then the one that
+    /// leaves out the clockwise side.
+    built: [OnceLock<[wgpu::RenderPipeline; 2]>; 2],
+}
+
+impl OneSidePipelines {
+    /// What the two sides of a placement whose front is `side` are drawn with, the far side first; `None` when they are
+    /// not built or the front differs in the placements: the surface is then drawn once, with both.
+    pub(super) fn far_side_first(
+        &self,
+        side: Option<Side>,
+        skinned: bool,
+    ) -> Option<[&wgpu::RenderPipeline; 2]> {
+        let [clockwise, counter_clockwise] = self.built[usize::from(skinned)].get()?;
+        Some(match side? {
+            Side::AsMade => [clockwise, counter_clockwise],
+            Side::Mirrored => [counter_clockwise, clockwise],
+        })
+    }
+
+    /// Build the static or the skinned ones with `make` (skinned or not, the side to leave out); `false` when all are
+    /// there.
+    pub(super) fn build_next(
+        &self,
+        make: impl Fn(bool, wgpu::Face) -> wgpu::RenderPipeline,
+    ) -> bool {
+        let Some(next) = self.built.iter().position(|b| b.get().is_none()) else {
+            return false;
+        };
+        self.built[next].get_or_init(|| {
+            [wgpu::Face::Front, wgpu::Face::Back].map(|left_out| make(next == 1, left_out))
+        });
+        true
+    }
+}
+
+/// Draw with `both`, or when the two sides have pipelines of their own ([`OneSidePipelines::far_side_first`]) once with
+/// each.
+pub(super) fn draw_sides(
+    pass: &mut Drawing<'_>,
+    both: &wgpu::RenderPipeline,
+    sides: Option<[&wgpu::RenderPipeline; 2]>,
+    draw: impl Fn(&mut Drawing<'_>),
+) {
+    match sides {
+        Some(sides) => {
+            for side in sides {
+                pass.set_pipeline(side);
+                draw(pass);
+            }
+        }
+        None => {
+            pass.set_pipeline(both);
+            draw(pass);
+        }
+    }
+}
+
 /// One use of the world shader.
 #[derive(Clone, Copy)]
 pub(super) enum Program {
@@ -97,10 +165,11 @@ pub(super) enum Program {
         cut_out: bool,
         cull: Option<wgpu::Face>,
     },
-    /// A surface laid over what is behind it.
+    /// A surface laid over what is behind it, without the side `cull` names.
     Blended {
         skinned: bool,
         blend: wgpu::BlendState,
+        cull: Option<wgpu::Face>,
     },
     /// The sky, where the world left the depth buffer empty (`WorldGpu::encode_sky`).
     Sky,
@@ -115,6 +184,8 @@ pub(super) struct WorldPipelines {
     samples: u32,
     /// By [`slot`].
     plain: [OnceLock<wgpu::RenderPipeline>; PLAIN],
+    /// Of the surfaces blended with alpha.
+    pub(super) one_side: OneSidePipelines,
 }
 
 /// How many plain pipelines there are: static or skinned, solid or cut out, and three ways to cull.
@@ -142,6 +213,7 @@ impl WorldPipelines {
             format,
             samples,
             plain: Default::default(),
+            one_side: OneSidePipelines::default(),
         }
     }
 
@@ -161,7 +233,7 @@ impl WorldPipelines {
         self.plain[slot(skinned, of.cut_out, cull)].get()
     }
 
-    /// Build one more of the plain pipelines; `false` when all are there.
+    /// Build one more of the plain pipelines or two that draw one side; `false` when all are there.
     pub(super) fn build_next(&self, device: &wgpu::Device) -> bool {
         for skinned in [false, true] {
             for cut_out in [false, true] {
@@ -181,7 +253,17 @@ impl WorldPipelines {
                 }
             }
         }
-        false
+        let Some(blend) = super::blend_state(ParticleBlend::Alpha) else {
+            return false;
+        };
+        self.one_side.build_next(|skinned, left_out| {
+            let program = Program::Blended {
+                skinned,
+                blend,
+                cull: Some(left_out),
+            };
+            self.make(device, "world blended, one side", program)
+        })
     }
 
     /// The pipeline for one use of the shader.
@@ -195,7 +277,7 @@ impl WorldPipelines {
         let samples = self.samples;
         let (skinned, blend) = match program {
             Program::Opaque { skinned } | Program::Plain { skinned, .. } => (skinned, None),
-            Program::Blended { skinned, blend } => (skinned, Some(blend)),
+            Program::Blended { skinned, blend, .. } => (skinned, Some(blend)),
             Program::Sky => (false, None),
         };
         // Whether a cut-out's edge is written as coverage, which only a multisampled target has.
@@ -211,6 +293,9 @@ impl WorldPipelines {
         if let Program::Plain { cut_out, cull, .. } = program {
             constants.push(("PLAIN", 1.0));
             constants.push(("CUT_OUT", if cut_out { 1.0 } else { 0.0 }));
+            cull_mode = cull;
+        }
+        if let Program::Blended { cull, .. } = program {
             cull_mode = cull;
         }
         // Blended surfaces are depth-tested against the opaque ones but do not hide what is drawn after them.
@@ -318,8 +403,8 @@ impl WorldPipelines {
                     write_mask,
                 })],
             }),
-            // Only a plain material's pipeline culls faces: elsewhere the shader leaves out the back of a one-sided
-            // material's faces, which a mirrored placement in the same draw turns round (T04-141).
+            // Only a plain material's pipeline and those that draw one side cull faces: elsewhere the shader leaves out
+            // the back of a one-sided material's faces, which a mirrored placement in the same draw turns round (T04-141).
             primitive: wgpu::PrimitiveState {
                 cull_mode,
                 ..Default::default()

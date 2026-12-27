@@ -21,6 +21,7 @@ use ss2_render_api::scene_data::{
 use ss2_render_api::skinning::SkinnedVertex;
 use wgpu::util::DeviceExt;
 
+use super::pipelines::{OneSidePipelines, Side};
 use super::pool::Uniform;
 use super::{
     AnimatedMaterial, AnimatedUniform, DEPTH_FORMAT, GpuTexture, INSTANCE_FLOATS, ShadeLook,
@@ -116,6 +117,13 @@ pub(crate) enum PassShader {
     LitProgram,
 }
 
+/// Every one of them.
+const SHADERS: [PassShader; 3] = [
+    PassShader::World,
+    PassShader::Program,
+    PassShader::LitProgram,
+];
+
 /// A [`PassLook`] on the GPU.
 pub(crate) struct GpuPass {
     pub(crate) shader: PassShader,
@@ -126,6 +134,8 @@ pub(crate) struct GpuPass {
     pub(crate) animated: Option<AnimatedMaterial>,
     /// Drawn in place of its draw ([`PassLook::replaces_base`]).
     pub(crate) replaces_base: bool,
+    /// It has two sides and blends with alpha: the far one is drawn first ([`OneSidePipelines`]).
+    pub(crate) far_side_first: bool,
     /// A map of its program is on the mesh's second coordinates (RFC 0013 amendment 62): a static draw binds them in
     /// the tangents' place.
     pub(crate) second_uvs: bool,
@@ -211,6 +221,8 @@ pub(crate) struct PassesGpu {
     world: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     lit_program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
+    /// Those of each shader that draw one side of a surface blended with alpha, in the order of [`SHADERS`].
+    one_side: [OneSidePipelines; 3],
     /// A white cube, for a reflection without a cube map.
     white_cube: wgpu::TextureView,
     cube_sampler: wgpu::Sampler,
@@ -355,6 +367,7 @@ impl PassesGpu {
             world: Default::default(),
             program: Default::default(),
             lit_program: Default::default(),
+            one_side: Default::default(),
             white_cube,
             cube_sampler,
         }
@@ -374,8 +387,8 @@ impl PassesGpu {
         };
         slot.get_or_init(|| {
             (
-                self.build(device, shader, mode, false),
-                self.build(device, shader, mode, true),
+                self.build(device, shader, mode, false, None),
+                self.build(device, shader, mode, true, None),
             )
         })
     }
@@ -393,7 +406,30 @@ impl PassesGpu {
                 return true;
             }
         }
-        false
+        let alpha = ParticleBlend::ALL
+            .iter()
+            .position(|m| *m == ParticleBlend::Alpha);
+        alpha.is_some_and(|alpha| {
+            SHADERS.iter().zip(&self.one_side).any(|(shader, sides)| {
+                sides.build_next(|skinned, left_out| {
+                    self.build(device, *shader, alpha, skinned, Some(left_out))
+                })
+            })
+        })
+    }
+
+    /// What the two sides of the pass `p` are drawn with on a placement whose front is `side`, the far one first; `None`
+    /// when it is drawn once ([`OneSidePipelines::far_side_first`]).
+    pub(super) fn far_side_first(
+        &self,
+        p: &GpuPass,
+        side: Option<Side>,
+        skinned: bool,
+    ) -> Option<[&wgpu::RenderPipeline; 2]> {
+        let shader = SHADERS.iter().position(|s| *s == p.shader)?;
+        p.far_side_first
+            .then(|| self.one_side[shader].far_side_first(side, skinned))
+            .flatten()
     }
 
     /// The pipelines of a pass already built by [`PassesGpu::pipelines`].
@@ -414,6 +450,7 @@ impl PassesGpu {
         shader: PassShader,
         mode: usize,
         skinned: bool,
+        cull_mode: Option<wgpu::Face>,
     ) -> wgpu::RenderPipeline {
         let blend_mode = ParticleBlend::ALL[mode];
         let vertex = std::mem::size_of::<MeshVertex>() as u64;
@@ -525,7 +562,10 @@ impl PassesGpu {
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                cull_mode,
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 // The original's "less or equal" in reverse-Z: the pass lands where its first config drew.
@@ -853,6 +893,7 @@ impl WorldGpu {
             material,
             animated,
             replaces_base: look.replaces_base,
+            far_side_first: !look.one_sided && blend == ParticleBlend::Alpha,
             second_uvs: look.program.reads_second_uvs(),
         })
     }
