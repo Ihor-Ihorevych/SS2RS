@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
+
 ## [0.1.0] - 2026-12-27
 
 The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of *Serious Sam 2*; no game files are included.

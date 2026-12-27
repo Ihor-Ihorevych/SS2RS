@@ -61,7 +61,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 | Windows x64 | application manifest in `ss2-app.exe` (per-monitor DPI awareness, Windows 10 baseline, long paths, UTF-8 code page) | IMPLEMENTED (`crates/ss2-app/build.rs`, tested by `crates/ss2-app/tests/windows_manifest.rs`, T03-026) |
 | Windows x64 | installer (WiX/MSI or Inno Setup) | PROPOSED, after the zip: T03-035 |
 | Windows x64 | code signing | OPEN: T03-035; no certificate in the repo. Release notes say the binaries are unsigned |
-| Linux x64 | tar.gz (`ss2rs-<ver>-x86_64-unknown-linux-gnu.tar.gz`) | IMPLEMENTED (workflow) |
+| Linux x64 | tar.gz (`ss2rs-<ver>-x86_64-unknown-linux-gnu.tar.gz`) | IMPLEMENTED (workflow). Built on Ubuntu 22.04, so it needs glibc 2.35 or newer; a step of `release.yml` fails when a program needs more (T12-030). Also needs `libasound2` and `libudev1`, which a desktop has |
 | Linux x64 | AppImage | PROPOSED, T03-011 (`P2`, open). See 2.1 |
 | Linux x64 | Flatpak | PROPOSED, T03-011 (open). See 2.1 |
 | macOS arm64 | tar.gz with the two binaries in a folder (`ss2rs-<ver>-aarch64-apple-darwin.tar.gz`) | IMPLEMENTED (workflow, tags and manual runs only). Not a `.app` |

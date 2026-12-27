@@ -95,7 +95,8 @@ DCO sign-off.
    matches the workspace version, builds the binaries for each platform with the `dist` profile,
    packages them, and creates a **draft** GitHub release with the archives, a `SHA256SUMS` file and
    the changelog section as notes.
-6. **Verify, then publish.** Download an archive on each platform you can reach, run
+6. **Verify, then publish.** For a platform you cannot reach, read in the log of its `package` job that the smoke test ran on
+   the system the package promises (Linux: the oldest one, T12-030). Download an archive on each platform you can reach, run
    `ss2-app --smoke-frames 5`, confirm it contains **no game content** (§4), then publish the draft.
    A release is only ever published by a human. **Publishing reaches the players:** the game looks for the newest release at its start
    and offers it (T12-029, [PACKAGING.md](PACKAGING.md) section 5). It finds it by the names of section 4 and by GitHub's "latest"
