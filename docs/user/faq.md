@@ -58,7 +58,8 @@ movement. A player can join a level that is already running. The netcode is writ
 copied from the original. How to start a game, ports and known gaps are in the
 [co-op guide](../COOP.md); the design is in the
 [design document](../superpowers/specs/2026-11-21-ss2rs-design.md). A server without a window or a
-player of its own is `ss2-app --dedicated` ([how to run one](../DEDICATED_SERVER.md)). Not built:
+player of its own is `ss2-server` in the package ([how to run one](../DEDICATED_SERVER.md)); in 0.1.0 it is
+`ss2-app --dedicated`, because the `ss2-server` of that release does nothing yet. Not built:
 finding games over the internet (no relay or NAT traversal; use a forwarded port, a VPN or a rented
 server) and encryption.
 

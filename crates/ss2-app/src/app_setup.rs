@@ -186,6 +186,7 @@ mod tests {
             },
             name: "Ann".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         };
         a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());

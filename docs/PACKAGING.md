@@ -16,7 +16,7 @@ repo, not agreed) or **OPEN** (no decision, or blocked by an open task). Release
   | Item | Source | Status |
   |---|---|---|
   | `ss2-app` (window; `--smoke-frames`, `--screenshot`, `--size`) | `crates/ss2-app` | IMPLEMENTED (workflow) |
-  | `ss2-server` | `crates/ss2-server` | IMPLEMENTED (workflow); the binary only prints `not implemented yet` |
+  | `ss2-server` | `crates/ss2-server` | IMPLEMENTED (workflow); starts the `ss2-app` beside it as a server (T08-131, `docs/DEDICATED_SERVER.md`) |
   | `LICENSE`, `NOTICE`, `README.md` | repository root | IMPLEMENTED (workflow) |
   | `gro-tool` (lists and extracts files of a player's install) | `tools/gro-tool` | OPEN: built, not in the list. Shipping it changes `release.yml` and RELEASING section 4 |
 
@@ -143,7 +143,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 ## 7. Gaps and open questions
 
 1. The guard cannot check archives or folders outside git; the archive check stays manual until section 1.1's PROPOSED step is adopted.
-2. `ss2-server` is a stub; decide whether its archive ships in 0.1.0 (RELEASING section 4).
+2. (Closed by T08-131: `ss2-server` is a server.)
 3. Whether `gro-tool` ships (section 1).
 4. The packaged `README.md` does not yet explain `SS2_DATA_DIR` to players.
 5. macOS: no `.app`, no Intel archive, no codesign or notarisation, no Apple Developer account.

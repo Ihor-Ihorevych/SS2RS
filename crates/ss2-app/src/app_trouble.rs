@@ -178,6 +178,7 @@ mod tests {
             role: crate::coop_runtime::CoopRole::Host { port: 0 },
             name: "Host".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         };
         a.enter_coop(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());

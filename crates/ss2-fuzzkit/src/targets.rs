@@ -689,22 +689,31 @@ pub fn preload_list(data: &[u8]) {
     }
 }
 
-/// `ss2-server`: the TOML configuration file. Read or refused; settings that pass [`validate`] hold what it promises,
-/// and the password is never printed.
+/// `ss2-server`: the TOML settings file. Read or refused; settings without [`problems`] give the game options it takes, and
+/// the password is never printed.
 ///
-/// [`validate`]: ss2_server::config::ServerSettings::validate
+/// [`problems`]: ss2_server::config::ServerSettings::problems
 pub fn server_config(data: &[u8]) {
     use ss2_server::config::ServerSettings;
     let Ok(settings) = ServerSettings::from_toml(&text(data)) else {
         return;
     };
-    let _ = settings.log_filter();
     if settings.password.is_some() {
         assert!(format!("{settings:?}").contains("password: Some(\"<set>\")"));
     }
-    if settings.validate().is_empty() {
-        assert!(settings.bind.parse::<std::net::SocketAddr>().is_ok());
-        assert!((1..=64).contains(&settings.max_players));
-        assert!((1..=1000).contains(&settings.tick_hz));
+    if settings.problems().is_empty() {
+        let arguments = settings.arguments(&[]);
+        for pair in arguments.chunks(2) {
+            let [option, value] = pair else {
+                panic!("an option without a value: {arguments:?}");
+            };
+            assert!(option.starts_with("--") && !value.is_empty() && !value.contains('\0'));
+            // The game takes any word for a password; elsewhere it would read this as the next option.
+            assert!(option == "--password" || !value.starts_with("--"));
+        }
+        assert!(
+            settings.arguments(&arguments).is_empty(),
+            "given options win"
+        );
     }
 }

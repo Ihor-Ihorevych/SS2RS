@@ -615,6 +615,34 @@ fn a_full_host_says_so() {
     assert!(text.starts_with("The host is full"), "{text}");
 }
 
+/// T08-131: the seat of the machine a server runs on is nobody's, so a server for two lets two in.
+#[test]
+fn as_many_can_play_on_a_dedicated_server_as_it_says() {
+    assert_eq!(
+        super::seats_for(4, false),
+        4,
+        "a host at home is one of them"
+    );
+    assert_eq!(
+        super::seats_for(8, true),
+        8,
+        "there are no more than eight seats"
+    );
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let mut rig = Rig::new(super::host_for(t, "", super::seats_for(2, true)), port);
+    let addr = format!("127.0.0.1:{port}");
+    for (name, slot) in [("Ann", 1), ("Bob", 2)] {
+        let c = join_udp(&mut rig, &addr, name);
+        assert!(
+            rig.run_until(400, |r| r.connected(c) == Some(slot)),
+            "{name}"
+        );
+    }
+    let c = join_udp(&mut rig, &addr, "Cid");
+    assert!(rig.run_until(400, |r| refusal_of(r, c).is_some()));
+}
+
 /// What a client of this build reads from a host announcing `hs`; the host seats nobody.
 fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
     refused_by_hosting(hs, MOD_HASH)
