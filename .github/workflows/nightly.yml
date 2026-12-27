@@ -126,3 +126,20 @@ jobs:
         # Miri runs a test some hundred times slower: ss2-core alone takes six minutes, and the thousands of tests of ss2-game
         # would take hours (T12-032), so it is not here.
         run: cargo +nightly miri test -p ss2-platform-api -p ss2-core --lib
+
+  soak:
+    # T12-016: the co-op host kept for days (docs/SOAK.md): guests come, play, go without a goodbye, come back, are refused, and the host's
+    # tables must stay within their bounds and be empty when they are gone; and the bots of `net-tool netsim soak` for ten virtual hours.
+    # No game data, no window; a few minutes. It fails only when a bound is broken or a bot is wrongly dropped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: The host's tables after thousands of joins (four seeds of a virtual day)
+        env:
+          SS2_CHURN_HOURS: "24"
+          SS2_CHURN_SEEDS: "4"
+        run: cargo test -p ss2-transport --release --test churn -- --include-ignored --nocapture
+      - name: Sixteen bots for ten virtual hours, one leaving and rejoining every 30 s, on a bad line
+        run: cargo run --release -p net-tool -- netsim soak --preset bad_wifi --bots 16 --minutes 600 --churn-seconds 30

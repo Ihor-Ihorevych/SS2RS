@@ -665,19 +665,32 @@ fn refused_by_hosting(hs: ss2_net::protocol::Handshake, mods: u64) -> String {
     ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr)
 }
 
-/// T13-001b: a host that plays with a mod does not seat a client without it, and says so.
+/// T13-001b, T13-006: a host that plays with a mod does not seat a client without it, or with another version of it, and the
+/// guest reads which mods it has on and what to do.
 #[test]
 fn a_host_with_a_mod_refuses_a_client_without_it() {
-    let sam2 = hash_of_mods(&["sam2renovation".to_string()]);
+    let sam2 = hash_of_mods(&[("sam2renovation", 7)]);
     assert_ne!(sam2, MOD_HASH);
-    assert_ne!(sam2, hash_of_mods(&["insamnity2".to_string()]));
+    assert_eq!(
+        hash_of_mods(&[]),
+        MOD_HASH,
+        "no mod keeps the plain game's value"
+    );
+    assert_ne!(sam2, hash_of_mods(&[("insamnity2", 7)]));
+    // The same id with other files (another version) is another game.
+    assert_ne!(sam2, hash_of_mods(&[("sam2renovation", 8)]));
+    assert_eq!(sam2, hash_of_mods(&[("sam2renovation", 7)]));
     assert_ne!(
-        hash_of_mods(&["a".to_string(), "b".to_string()]),
-        hash_of_mods(&["b".to_string(), "a".to_string()]),
+        hash_of_mods(&[("a", 1), ("b", 2)]),
+        hash_of_mods(&[("b", 2), ("a", 1)]),
         "the order of loading is part of the game"
     );
     let text = refused_by_hosting(handshake(), sam2);
-    assert!(text.contains("mods do not match"), "{text}");
+    assert!(
+        text.starts_with("Different mods: You have no mod on")
+            && text.contains("Ask the host which mods are on"),
+        "{text}"
+    );
 }
 
 #[test]

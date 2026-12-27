@@ -122,6 +122,9 @@ pub enum Build {
     Newer,
     /// The versions agree but the message formats do not: not from the same source.
     Other,
+    /// The same build, but the host plays with other mods than this game does (T13-006): another mod, another version of one, or
+    /// another order. The host would refuse the join.
+    OtherMods,
 }
 
 /// What the app must do.
@@ -913,7 +916,16 @@ impl CoopMenu {
             Build::Older => Some("an older build. The host needs to update."),
             Build::Newer => Some("a newer build. Update this game."),
             Build::Other => Some("another build. Use the same one."),
+            Build::OtherMods => None,
         };
+        if game.build == Build::OtherMods {
+            let text = format!(
+                "Different mods: {} plays with other mods than you. Ask the host which mods are on and use the same ones, in the same order (MODS page of the main menu). If the host plays without mods, switch yours off.",
+                game.name
+            );
+            self.tell(&text, None);
+            return None;
+        }
         if let Some(fix) = fix {
             let text = format!("Different version: {} runs {fix}", game.name);
             self.tell(&text, None);
@@ -1207,6 +1219,7 @@ impl CoopMenu {
             Build::Older => "   OLDER VERSION",
             Build::Newer => "   NEWER VERSION",
             Build::Other => "   DIFFERENT VERSION",
+            Build::OtherMods => "   OTHER MODS",
         };
         format!(
             "{}   {}/{}{mark}",

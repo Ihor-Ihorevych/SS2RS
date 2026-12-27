@@ -211,6 +211,7 @@ impl App {
             return;
         }
         if let Some(line) = self.updates.line() {
+            let line = ss2_ui::own_text::say(self.hud.strings(), &line).into_owned();
             self.draw_list.texts.push(TextRun {
                 pos: Vec2 {
                     x: CANVAS_W - 40.0,

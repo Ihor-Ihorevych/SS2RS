@@ -740,19 +740,136 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "SS2RSMenu.DeleteWhich",
     ),
     ("SelectDifficulty", "F1 settings", "SS2RSMenu.KeySetup"),
+    (
+        "Panel",
+        "Co-op only: every player can take each ammunition pack once.",
+        "SS2RSPanel.Hint.ammo_stays",
+    ),
+    (
+        "Panel",
+        "Co-op only: nobody finds or gets a Serious Bomb.",
+        "SS2RSPanel.Hint.disable_serious_bombs",
+    ),
+    (
+        "Panel",
+        "How many times each spawner makes its enemies. From the next level.",
+        "SS2RSPanel.Hint.enemy_multiplier",
+    ),
+    (
+        "Panel",
+        "Co-op only: per cent of one more enemy for each player in the game.",
+        "SS2RSPanel.Hint.enemy_multiplier_per_player",
+    ),
+    (
+        "Panel",
+        "Co-op only: per cent of extra enemy toughness for each extra player.",
+        "SS2RSPanel.Hint.enemy_strength_per_player",
+    ),
+    (
+        "Panel",
+        "Per cent of extra toughness of every enemy. From the next level.",
+        "SS2RSPanel.Hint.extra_enemy_strength",
+    ),
+    (
+        "Panel",
+        "Co-op only: players can hurt each other.",
+        "SS2RSPanel.Hint.friendly_fire",
+    ),
+    (
+        "Panel",
+        "Co-op only: every player can take each health and armor item once.",
+        "SS2RSPanel.Hint.health_armor_stay",
+    ),
+    (
+        "Panel",
+        "The port a game you host listens on. Friends need it open on your router.",
+        "SS2RSPanel.Hint.host_port",
+    ),
+    (
+        "Panel",
+        "Shooting costs no ammunition. Applies at once.",
+        "SS2RSPanel.Hint.infinite_ammo",
+    ),
+    (
+        "Panel",
+        "When the game starts it asks GitHub for a newer version. It downloads one only if you say yes.",
+        "SS2RSPanel.Hint.look_for_updates",
+    ),
+    (
+        "Panel",
+        "How many lives a new game starts with (only when lives are used).",
+        "SS2RSPanel.Hint.max_lives",
+    ),
+    (
+        "Panel",
+        "How many players a game you host takes, you included. From the next game.",
+        "SS2RSPanel.Hint.max_players",
+    ),
+    (
+        "Panel",
+        "Shows ping, loss and traffic in a corner during a co-op game.",
+        "SS2RSPanel.Hint.net_graph",
+    ),
+    (
+        "Panel",
+        "Host only: asks your router (UPnP) to forward the host port while you host. From the next game.",
+        "SS2RSPanel.Hint.open_router_port",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. Enter, then type; Enter keeps it.",
+        "SS2RSPanel.Hint.player_name",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. A, then type; Start keeps it.",
+        "SS2RSPanel.Hint.player_name_pad",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. Tap it, then type; ENTER keeps it.",
+        "SS2RSPanel.Hint.player_name_touch",
+    ),
+    (
+        "Panel",
+        "Co-op only: you come back where you died, not where the chapter starts.",
+        "SS2RSPanel.Hint.respawn_in_place",
+    ),
+    (
+        "Panel",
+        "Your own rockets throw you into the air. Applies at once.",
+        "SS2RSPanel.Hint.rocket_jumping",
+    ),
+    (
+        "Panel",
+        "The scoreboard (held in a co-op game) lists each player's ping and loss.",
+        "SS2RSPanel.Hint.scoreboard_ping",
+    ),
+    (
+        "Panel",
+        "Off: you come back after every death without losing anything but time.",
+        "SS2RSPanel.Hint.use_lives",
+    ),
+    (
+        "Panel",
+        "Co-op only: every player can take each weapon once. Off: the first one takes it.",
+        "SS2RSPanel.Hint.weapons_stay",
+    ),
+    ("Panel", "MOVE TOUCH BUTTONS", "SS2RSPanel.Arrange"),
     ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
     ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];
 
-/// `text`, a text of ours on the screen `page`, in the language of `strings`; as it is without a key or a translation.
-pub(crate) fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a, str> {
+/// `text`, a text of ours on the screen `page` ("Panel", "Coop", ...), in the language of `strings`; as it is without a key or a translation.
+pub fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a, str> {
     let key = KEYS
         .iter()
         .find(|(p, t, _)| *p == page && *t == text)
         .map(|(_, _, key)| *key);
     match key {
         Some(key) => Cow::Owned(strings.translate(&format!("{key}={text}")).into_owned()),
-        None => Cow::Borrowed(text),
+        // A message of ours that is built in parts (`crate::own_text`).
+        None => crate::own_text::say(strings, text),
     }
 }
 

@@ -1,0 +1,734 @@
+//! Our own messages in the player's language (T10-053, T10-151): the sentences the game says that the original's text tables have no key for.
+//!
+//! The menus and the HUD build many of these from parts: "Cannot load: {why}", "Friends on your network join with {list}". The code that builds them writes
+//! English, so a sentence is put into the language in force **where it is shown**: it is matched against the templates of [`MESSAGES`] (English text with
+//! `{name}` holes, each with a key of its own, `SS2RSMsg.*`), the translation of the template is taken from the string tables
+//! ([`crate::l10n::own_table`] has the German one), and the holes are filled with what the English sentence had in them. What a hole holds is put into
+//! the language too when it is a sentence of ours (the "why" of "Cannot load: {why}"). A sentence no template fits is shown as it was written, so a
+//! text that has no entry reads English, never wrong.
+//!
+//! A hole named `list` holds addresses joined by " or "; the joining word is translated too.
+//!
+//! **Stand-in:** German is the only language that has lines (`own_deu.txt`); every other one reads English.
+
+use std::borrow::Cow;
+
+use crate::l10n::StringTable;
+
+/// The joining word of two addresses: the one template a list is said by (not in [`MESSAGES`]: it would fit any text with an " or " in it).
+const OR: (&str, &str) = ("SS2RSMsg.Or", "{a} or {b}");
+
+/// The deepest a hole is translated in turn ("Cannot load: {why}" where the why has a hole of its own).
+const DEPTH: usize = 3;
+
+/// The key and the English text of every message of ours that is built in parts or shown by a screen that has no key for it.
+///
+/// A text without a hole must be said as it is; a hole must have a word of text before it (two holes side by side, or a hole that is the whole text, would
+/// fit anything).
+pub const MESSAGES: &[(&str, &str)] = &[
+    // The co-op addresses (`coop_addr`).
+    (
+        "SS2RSMsg.JoinNone",
+        "No network address found: join with this PC's IP address and port {port}",
+    ),
+    (
+        "SS2RSMsg.JoinList",
+        "Friends on your network join with {list}",
+    ),
+    ("SS2RSMsg.HostingPort", "Hosting on UDP port {port}"),
+    ("SS2RSMsg.HostingList", "Hosting. Others join at {list}"),
+    (
+        "SS2RSMsg.InviteOver",
+        "{near}, over the internet at {address}",
+    ),
+    (
+        "SS2RSMsg.InternetNote",
+        "Over the internet: forward UDP port {port} on your router, or run: ngrok tcp {port}",
+    ),
+    (
+        "SS2RSMsg.RouterAsking",
+        "Asking the router to open UDP port {port}...",
+    ),
+    ("SS2RSMsg.RouterPublic", "Over the internet: {address}"),
+    (
+        "SS2RSMsg.RouterFailed",
+        "The router did not open the port. {reason}. Or run: ngrok tcp {port}",
+    ),
+    (
+        "SS2RSMsg.RouterShared",
+        "The router's outside address {address} is not a public one (your provider shares it), so a port cannot be forwarded.\nRun: ngrok tcp {port}  (docs/COOP.md)",
+    ),
+    // What is wrong with a typed address.
+    (
+        "SS2RSMsg.AddressEmpty",
+        "Type the host's address, like 192.168.1.20:25600",
+    ),
+    (
+        "SS2RSMsg.AddressBadPort",
+        "The port after the colon is a number from 1 to 65535",
+    ),
+    (
+        "SS2RSMsg.AddressBadCharacter",
+        "The address has a character it cannot have (a space?)",
+    ),
+    (
+        "SS2RSMsg.AddressMalformed",
+        "That is not an address. Use HOST or HOST:PORT, like 192.168.1.20:25600",
+    ),
+    // How a join ended.
+    (
+        "SS2RSMsg.CannotResolve",
+        "Could not resolve that address. Check how it is spelled and try again",
+    ),
+    (
+        "SS2RSMsg.NoConnection",
+        "Could not open a network connection on this PC",
+    ),
+    ("SS2RSMsg.DifferentVersion", "Different version: {reason}"),
+    ("SS2RSMsg.Refused", "Refused: {reason}"),
+    (
+        "SS2RSMsg.NoAnswer",
+        "No answer from {address}. Is the host running and the port open?",
+    ),
+    (
+        "SS2RSMsg.NameTaken",
+        "That name is taken on this host. Pick another name and join again",
+    ),
+    (
+        "SS2RSMsg.NameRefused",
+        "That name cannot be used. Pick another name",
+    ),
+    (
+        "SS2RSMsg.HostFull",
+        "The host is full. Try again when someone leaves",
+    ),
+    (
+        "SS2RSMsg.HostNewer",
+        "Different version: the host is newer ({numbers}). Update this game",
+    ),
+    (
+        "SS2RSMsg.HostNewerPlain",
+        "Different version: the host is newer. Update this game",
+    ),
+    (
+        "SS2RSMsg.HostOlder",
+        "Different version: the host is older ({numbers}). The host needs to update",
+    ),
+    (
+        "SS2RSMsg.HostOlderPlain",
+        "Different version: the host is older. The host needs to update",
+    ),
+    (
+        "SS2RSMsg.OtherSource",
+        "Different version: the builds are not from the same source",
+    ),
+    ("SS2RSMsg.Banned", "You are banned from this host"),
+    ("SS2RSMsg.HostStopped", "The host stopped the game"),
+    (
+        "SS2RSMsg.HostSilent",
+        "Lost the host: no answer for a minute. Check your network, then join again",
+    ),
+    ("SS2RSMsg.YouLeft", "You left the game"),
+    ("SS2RSMsg.Removed", "The host removed you: {why}"),
+    ("SS2RSMsg.Lost", "Connection lost: {reason}"),
+    ("SS2RSMsg.LeftCoop", "Left the co-op game"),
+    // The banner of a joined or hosted game.
+    (
+        "SS2RSMsg.WaitLevel",
+        "Waiting for the host to choose the level...",
+    ),
+    ("SS2RSMsg.Connecting", "Connecting to {address}..."),
+    (
+        "SS2RSMsg.Reconnecting",
+        "Reconnecting to the host... {seconds}",
+    ),
+    ("SS2RSMsg.ReconnectingPlain", "Reconnecting to the host..."),
+    (
+        "SS2RSMsg.WaitSnapshot",
+        "Waiting for the host's first snapshot...",
+    ),
+    ("SS2RSMsg.WaitHost", "Waiting for the host..."),
+    ("SS2RSMsg.CannotLoadLevel", "Cannot load {name}: {why}"),
+    // The list of found games: what is wrong with a game's build.
+    (
+        "SS2RSMsg.GamePassword",
+        "{level}   {players}/{max}   PASSWORD",
+    ),
+    (
+        "SS2RSMsg.GameOlder",
+        "{level}   {players}/{max}   OLDER VERSION",
+    ),
+    (
+        "SS2RSMsg.GameNewer",
+        "{level}   {players}/{max}   NEWER VERSION",
+    ),
+    (
+        "SS2RSMsg.GameOther",
+        "{level}   {players}/{max}   DIFFERENT VERSION",
+    ),
+    (
+        "SS2RSMsg.JoinOlder",
+        "Different version: {name} runs an older build. The host needs to update.",
+    ),
+    (
+        "SS2RSMsg.JoinNewer",
+        "Different version: {name} runs a newer build. Update this game.",
+    ),
+    (
+        "SS2RSMsg.JoinOther",
+        "Different version: {name} runs another build. Use the same one.",
+    ),
+    // The lists of saves, demos, movies, mods, players.
+    ("SS2RSMsg.NewSave", "NEW SAVE"),
+    ("SS2RSMsg.QuickSave", "QUICK SAVE"),
+    ("SS2RSMsg.AutoSave", "AUTOSAVE"),
+    ("SS2RSMsg.NoMovies", "No movies."),
+    ("SS2RSMsg.NoDemos", "No demos."),
+    ("SS2RSMsg.NoMods", "No mods are installed."),
+    ("SS2RSMsg.NoSaves", "No saved games."),
+    ("SS2RSMsg.Damaged", "Damaged save"),
+    ("SS2RSMsg.OtherVersionSave", "Save of another version"),
+    ("SS2RSMsg.JustNow", "just now"),
+    ("SS2RSMsg.MinAgo", "{n} min ago"),
+    ("SS2RSMsg.HoursAgo", "{n} h ago"),
+    ("SS2RSMsg.DaysAgo", "{n} days ago"),
+    ("SS2RSMsg.InUse", "IN USE"),
+    ("SS2RSMsg.ModOn", "ON"),
+    ("SS2RSMsg.ModOff", "OFF"),
+    ("SS2RSMsg.ModNotRun", "NOT RUN"),
+    ("SS2RSMsg.OnOffOrder", "on / off, left / right: order"),
+    // The short line over a list.
+    ("SS2RSMsg.CannotSaveNow", "The game cannot be saved now."),
+    ("SS2RSMsg.CannotLoad", "Cannot load: {why}"),
+    ("SS2RSMsg.CannotSave", "Cannot save: {why}"),
+    ("SS2RSMsg.CannotContinue", "Cannot continue: {why}"),
+    ("SS2RSMsg.CannotPlay", "Cannot play: {why}"),
+    ("SS2RSMsg.ThrownOut", "{name} was thrown out."),
+    ("SS2RSMsg.PlayerLeft", "That player has left."),
+    ("SS2RSMsg.NotSaved", "The game was not saved: {why}"),
+    (
+        "SS2RSMsg.NextNotSaved",
+        "The next level was not saved: {why}",
+    ),
+    ("SS2RSMsg.GameLoaded", "Game loaded"),
+    (
+        "SS2RSMsg.BackupLoaded",
+        "The saved game is damaged. The one before it was loaded.",
+    ),
+    (
+        "SS2RSMsg.OtherMods",
+        "This game was saved with {saved} and is loaded with {now}. It may not play as it did.",
+    ),
+    ("SS2RSMsg.NoMod", "no mods"),
+    ("SS2RSMsg.NotNow", "not now"),
+    (
+        "SS2RSMsg.OnlyHost",
+        "only the host can do that in a co-op game",
+    ),
+    ("SS2RSMsg.NoSaveFolder", "there is no save folder"),
+    ("SS2RSMsg.NoLevelPlayed", "no level is being played"),
+    ("SS2RSMsg.NoSavedGame", "there is no saved game"),
+    (
+        "SS2RSMsg.SaveLevelMissing",
+        "this save is of the level \"{id}\", which this game does not have",
+    ),
+    (
+        "SS2RSMsg.OnlyHostRestart",
+        "Only the host can restart the level",
+    ),
+    (
+        "SS2RSMsg.ChatNotSent",
+        "Not sent: the host does not answer.",
+    ),
+    // The mod page.
+    ("SS2RSMsg.ModStatusBlocked", "Cannot be turned on"),
+    ("SS2RSMsg.ModStatusRunning", "On: running now"),
+    ("SS2RSMsg.ModStatusStarts", "On: starts when you leave"),
+    ("SS2RSMsg.ModStatusStops", "Off: stops when you leave"),
+    ("SS2RSMsg.ModStatusOff", "Off"),
+    ("SS2RSMsg.ModBy", "By {author}"),
+    ("SS2RSMsg.ModCannotRun", "Cannot run: {why}."),
+    (
+        "SS2RSMsg.ModDataOnly",
+        "Data only: it changes the game's files, not its program.",
+    ),
+    ("SS2RSMsg.ModNeeds", "Needs {mods} (turned on with it)."),
+    (
+        "SS2RSMsg.ModLoaded",
+        "Loaded {n} of {total}; a later mod wins.",
+    ),
+    ("SS2RSMsg.ModFileOne", "Mod file {id}.mod; 1 archive."),
+    ("SS2RSMsg.ModFileMany", "Mod file {id}.mod; {n} archives."),
+    (
+        "SS2RSMsg.ModSharesNone",
+        "It shares no file with another mod.",
+    ),
+    (
+        "SS2RSMsg.ModShares",
+        "Files other mods have too: {won} won, {lost} lost.",
+    ),
+    (
+        "SS2RSMsg.ModNativeSelf",
+        "it needs program code of its own ({modules}), which this game cannot run",
+    ),
+    (
+        "SS2RSMsg.ModNativeOther",
+        "that one has program code of its own ({modules}), which this game cannot run",
+    ),
+    (
+        "SS2RSMsg.ModArchive",
+        "its archive {archive} cannot be opened",
+    ),
+    (
+        "SS2RSMsg.ModMissing",
+        "it needs the mod {id}, which is not installed",
+    ),
+    ("SS2RSMsg.ModNeedsBad", "it needs the mod {id}, and {why}"),
+    ("SS2RSMsg.ModCannotOn", "{name} cannot be turned on: {why}."),
+    ("SS2RSMsg.ModStays", "{name} stays: another mod needs it."),
+    (
+        "SS2RSMsg.ModOrder",
+        "A mod is loaded after the mods it needs.",
+    ),
+    (
+        "SS2RSMsg.ModNotSaved",
+        "The choice could not be saved: {why}",
+    ),
+    (
+        "SS2RSMsg.ModNoFolder",
+        "There is no folder to keep the choice in.",
+    ),
+    ("SS2RSMsg.ModCannotList", "Cannot list the mods: {why}"),
+    (
+        "SS2RSMsg.ModCannotChange",
+        "The mods could not be changed: {why}",
+    ),
+    (
+        "SS2RSMsg.ModCommandLine",
+        "--mod chose the mods of this run; this choice counts from the next start without it.",
+    ),
+    (
+        "SS2RSMsg.ModLeave",
+        "The mods change when you leave this page.",
+    ),
+    // Files that could not be written, the updater, the links.
+    (
+        "SS2RSMsg.WriteSettings",
+        "Your settings could not be saved.\nThe disk may be full or the folder may be read-only. They hold until the game is closed.",
+    ),
+    (
+        "SS2RSMsg.WriteRecords",
+        "Your best times could not be saved.\nThe disk may be full or the folder may be read-only.",
+    ),
+    (
+        "SS2RSMsg.WriteProfiles",
+        "Your choice of character could not be saved.\nThe disk may be full or the folder may be read-only.",
+    ),
+    (
+        "SS2RSMsg.UpdateFailed",
+        "The update did not work; the game is as it was.\nThe download page opens in your browser.",
+    ),
+    (
+        "SS2RSMsg.UpdateWhere",
+        "The new version is at\ngithub.com/Ihor-Ihorevych/SS2RS/releases",
+    ),
+    ("SS2RSMsg.UpdateGetting", "Getting SS2RS {version}: {mb} MB"),
+    (
+        "SS2RSMsg.TelegramLink",
+        "The Telegram group: {link}\nThe link could not be opened from here.",
+    ),
+    (
+        "SS2RSMsg.NoRoom",
+        "{name} does not fit in the graphics memory: lower the Texture size in the video options.",
+    ),
+    (
+        "SS2RSMsg.LevelNotLoaded",
+        "{name} could not be loaded: {why}",
+    ),
+    (
+        "SS2RSMsg.OneCharacter",
+        "There is only one character to choose.",
+    ),
+    ("SS2RSMsg.DemoLoadingPad", "Loading the demo...  (B: back)"),
+    (
+        "SS2RSMsg.DemoLoadingKeys",
+        "Loading the demo...  (Esc: back)",
+    ),
+    ("SS2RSMsg.OutOfLives", "Out of lives - watching {name}"),
+    ("SS2RSMsg.Watching", "Watching {name}"),
+    (
+        "SS2RSMsg.WatchKeys",
+        "{next}: next player   {previous}: previous player",
+    ),
+    // The lists of the single player setup and of the level picker.
+    ("SS2RSMsg.SetupTitle", "SINGLE PLAYER SETTINGS"),
+    ("SS2RSMsg.SetupDifficulty", "DIFFICULTY"),
+    ("SS2RSMsg.SetupMultiplier", "ENEMY MULTIPLIER"),
+    ("SS2RSMsg.SetupMaxMultiplier", "ENEMY MAX MULTIPLIER"),
+    ("SS2RSMsg.SetupRocketJumping", "ENABLE ROCKET JUMPING"),
+    ("SS2RSMsg.SetupCombo", "USE COMBO WEAPONS"),
+    ("SS2RSMsg.SetupSprinting", "ENABLE SPRINTING"),
+    ("SS2RSMsg.SetupLives", "USE LIVES"),
+    ("SS2RSMsg.SetupStart", "START GAME"),
+    ("SS2RSMsg.SetupSelect", "SELECT LEVEL"),
+    ("SS2RSMsg.SetupYes", "YES"),
+    ("SS2RSMsg.SetupNo", "NO"),
+    ("SS2RSMsg.SetupNone", "NONE"),
+    ("SS2RSMsg.SetupEasy", "EASY"),
+    ("SS2RSMsg.SetupHard", "HARD"),
+    (
+        "SS2RSMsg.SetupWarning",
+        "Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk.",
+    ),
+    (
+        "SS2RSMsg.SetupHintPad",
+        "A: choose    Left/Right: change    B: back",
+    ),
+    (
+        "SS2RSMsg.SetupHintTouch",
+        "Tap a box to change it, drag them to see the others.",
+    ),
+    (
+        "SS2RSMsg.SetupHintKeys",
+        "Enter: choose    Left/Right: change    Esc or right button: back",
+    ),
+    ("SS2RSMsg.PickerTitle", "Choose a level"),
+    ("SS2RSMsg.PickerEmpty", "No levels found in the game data"),
+    (
+        "SS2RSMsg.PickerHintPad",
+        "A: play    Left/Right: a page    B: back",
+    ),
+    (
+        "SS2RSMsg.PickerHintTouch",
+        "Tap a level to play it, drag the list to see the others.",
+    ),
+    (
+        "SS2RSMsg.PickerHintKeys",
+        "Enter: play    Left/Right or wheel: scroll    Esc or right button: back",
+    ),
+];
+
+/// The parts of `template`: the text before the first hole, then the name of each hole with the text after it.
+fn parts(template: &str) -> (&str, Vec<(&str, &str)>) {
+    let Some(first) = template.find('{') else {
+        return (template, Vec::new());
+    };
+    let head = &template[..first];
+    let mut holes = Vec::new();
+    let mut rest = &template[first..];
+    while let Some(open) = rest.find('{') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else { break };
+        let name = &after[..close];
+        let tail = &after[close + 1..];
+        let end = tail.find('{').unwrap_or(tail.len());
+        holes.push((name, &tail[..end]));
+        rest = &tail[end..];
+    }
+    (head, holes)
+}
+
+/// What `text` has in the holes of `template`, by name in the order they stand; `None` when it is not the template's sentence.
+fn fit<'a>(template: &str, text: &'a str) -> Option<Vec<(String, &'a str)>> {
+    let (head, holes) = parts(template);
+    let mut rest = text.strip_prefix(head)?;
+    if holes.is_empty() {
+        return rest.is_empty().then(Vec::new);
+    }
+    let mut found = Vec::with_capacity(holes.len());
+    for (i, (name, tail)) in holes.iter().enumerate() {
+        let last = i + 1 == holes.len();
+        let value = if last {
+            let body = rest.strip_suffix(tail)?;
+            rest = "";
+            body
+        } else {
+            let at = rest.find(tail)?;
+            let value = &rest[..at];
+            rest = &rest[at + tail.len()..];
+            value
+        };
+        if value.is_empty() {
+            return None;
+        }
+        found.push(((*name).to_owned(), value));
+    }
+    Some(found)
+}
+
+/// How much of `template` is fixed text: of two that fit, the one with more of it is the sentence meant.
+fn fixed_len(template: &str) -> usize {
+    let (head, holes) = parts(template);
+    head.len() + holes.iter().map(|(_, tail)| tail.len()).sum::<usize>()
+}
+
+/// The sentence for one line (or one run of lines) of `text`, if a template fits it.
+fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
+    let (key, english, found) = MESSAGES
+        .iter()
+        .filter_map(|(key, english)| fit(english, text).map(|found| (*key, *english, found)))
+        .max_by_key(|(_, english, _)| fixed_len(english))?;
+    let mut said = strings.translate(&format!("{key}={english}")).into_owned();
+    for (name, value) in found {
+        let value = if depth == 0 {
+            Cow::Borrowed(value)
+        } else if name == "list" {
+            Cow::Owned(list(strings, value))
+        } else {
+            say_at(strings, value, depth - 1)
+        };
+        said = said.replace(&format!("{{{name}}}"), &value);
+    }
+    Some(said)
+}
+
+/// Addresses joined by " or ", the joining word in the language in force.
+fn list(strings: &StringTable, text: &str) -> String {
+    let mut parts = text.split(" or ");
+    let mut said = parts.next().unwrap_or_default().to_owned();
+    for next in parts {
+        let joined = strings
+            .translate(&format!("{}={}", OR.0, OR.1))
+            .into_owned();
+        said = joined.replace("{a}", &said).replace("{b}", next);
+    }
+    said
+}
+
+fn say_at<'a>(strings: &StringTable, text: &'a str, depth: usize) -> Cow<'a, str> {
+    if let Some(said) = one(strings, text, depth) {
+        return Cow::Owned(said);
+    }
+    if !text.contains('\n') {
+        return Cow::Borrowed(text);
+    }
+    // A text of several lines: a template may span some of them, the others stand alone.
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    let mut i = 0;
+    'next: while i < lines.len() {
+        for j in (i + 1..=lines.len()).rev() {
+            if let Some(said) = one(strings, &lines[i..j].join("\n"), depth) {
+                out.push(said);
+                i = j;
+                continue 'next;
+            }
+        }
+        out.push(lines[i].to_owned());
+        i += 1;
+    }
+    Cow::Owned(out.join("\n"))
+}
+
+/// `text`, one of our messages, in the language of `strings`; as it is when no template of [`MESSAGES`] fits it or when `strings` has no line for it.
+#[must_use]
+pub fn say<'a>(strings: &StringTable, text: &'a str) -> Cow<'a, str> {
+    if strings.is_empty() || text.is_empty() {
+        return Cow::Borrowed(text);
+    }
+    say_at(strings, text, DEPTH)
+}
+
+/// Every text of `list` (a screen drawn in plain fallback form: the single player setup, the level picker) in the language of `strings`.
+pub fn say_list(strings: &StringTable, list: &mut crate::draw::DrawList) {
+    if strings.is_empty() {
+        return;
+    }
+    for run in list.texts.iter_mut().chain(list.titles.iter_mut()) {
+        let said = match say(strings, &run.text) {
+            Cow::Owned(said) => Some(said),
+            Cow::Borrowed(_) => None,
+        };
+        if let Some(said) = said {
+            run.text = Cow::Owned(said);
+        }
+    }
+}
+
+/// Whether a template of [`MESSAGES`] fits `text` (a line or the run of lines of a message): the test that a producer's sentence is in the catalog.
+#[must_use]
+pub fn is_known(text: &str) -> bool {
+    MESSAGES
+        .iter()
+        .any(|(_, english)| fit(english, text).is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn german() -> StringTable {
+        crate::l10n::own_table("deu")
+    }
+
+    #[test]
+    fn a_sentence_with_holes_is_said_with_what_it_held() {
+        let table = german();
+        let said = say(&table, "Cannot load: there is no saved game");
+        assert!(said.starts_with("Laden nicht möglich"), "{said}");
+        assert!(said.contains("kein Spielstand"), "{said}");
+        // Nothing in the table, or no template: as written.
+        assert_eq!(say(&StringTable::new(), "Cannot load: x"), "Cannot load: x");
+        assert_eq!(say(&table, "A line nobody wrote"), "A line nobody wrote");
+    }
+
+    #[test]
+    fn a_list_of_addresses_has_its_joining_word_said_too() {
+        let table = german();
+        let said = say(
+            &table,
+            "Friends on your network join with 10.0.0.2:25600 or 10.0.0.3:25600 or 10.0.0.4:25600",
+        );
+        assert!(
+            said.contains("10.0.0.2:25600 oder 10.0.0.3:25600 oder 10.0.0.4:25600"),
+            "{said}"
+        );
+        assert!(!said.contains(" or "), "{said}");
+    }
+
+    #[test]
+    fn the_lines_of_a_banner_are_said_one_by_one_or_as_the_run_a_template_spans() {
+        let table = german();
+        let text = "Hosting on UDP port 25600\nThe router's outside address 100.64.0.1 is not a public one (your provider shares it), so a port cannot be forwarded.\nRun: ngrok tcp 25600  (docs/COOP.md)";
+        let said = say(&table, text);
+        let lines: Vec<&str> = said.lines().collect();
+        assert_eq!(lines.len(), 3, "{said}");
+        assert!(
+            lines[0].contains("25600") && !lines[0].contains("Hosting"),
+            "{said}"
+        );
+        assert!(
+            lines[1].contains("100.64.0.1") && !lines[1].contains("provider"),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn everything_the_address_module_writes_is_in_the_catalog() {
+        use crate::coop_addr::*;
+        use std::net::Ipv4Addr;
+        let near = [Ipv4Addr::new(10, 0, 0, 2), Ipv4Addr::new(10, 0, 0, 3)];
+        let public = Some((Ipv4Addr::new(203, 0, 113, 9), 25600));
+        let mut texts = vec![
+            join_line(&near, 25600),
+            join_line(&[], 25600),
+            banner_line(&near, 25600),
+            banner_line(&[], 25600),
+            invite_line(&near, 25600, public),
+            invite_line(&[], 25600, None),
+            internet_note(25600),
+            router_searching_line(25600),
+            router_public_line(Ipv4Addr::new(203, 0, 113, 9), 25600),
+            router_failed_line("No router answered", 25600),
+            router_shared_line(Ipv4Addr::new(100, 64, 1, 2), 25600),
+        ];
+        for e in [
+            AddressError::Empty,
+            AddressError::BadPort,
+            AddressError::BadCharacter,
+            AddressError::Malformed,
+        ] {
+            texts.push(e.text().to_owned());
+        }
+        for raw in [
+            "cannot resolve the name",
+            "Refused: the server is newer (protocol 0.3, this build speaks 0.2)",
+            "Refused: no reason",
+            "cannot open a UDP socket",
+        ] {
+            texts.push(explain_end(raw));
+        }
+        for reason in [
+            "no answer from the host",
+            "someone is already using that name",
+            "that name cannot be used",
+            "the server is full",
+            "the server is newer (protocol 0.3, this build speaks 0.2): update this game",
+            "the server is older (protocol 0.1, this build speaks 0.2): the host needs to update",
+            "the server is newer: update this game",
+            "the builds report the same protocol version but disagree about the message formats",
+            "you are banned",
+            "something else",
+        ] {
+            texts.push(refused_text(reason, "10.0.0.5:25600"));
+        }
+        for reason in [
+            "the host stopped",
+            "the host stopped answering",
+            "banned",
+            "left",
+            "kicked: afk",
+            "weird",
+        ] {
+            texts.push(lost_text(reason));
+        }
+        for text in texts {
+            assert!(is_known(&text), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_addresses_of_a_join_line_are_kept_when_it_is_said_in_german() {
+        let table = german();
+        let line = crate::coop_addr::join_line(&[std::net::Ipv4Addr::new(10, 0, 0, 2)], 25600);
+        let said = say(&table, &line);
+        assert_eq!(
+            said,
+            "Freunde in deinem Netzwerk treten bei mit 10.0.0.2:25600"
+        );
+        let said = say(
+            &table,
+            "Different version: the host is newer (protocol 0.3, this build speaks 0.2). Update this game",
+        );
+        assert_eq!(
+            said,
+            "Andere Version: Der Gastgeber ist neuer (protocol 0.3, this build speaks 0.2). Aktualisiere dieses Spiel"
+        );
+    }
+
+    #[test]
+    fn the_catalog_is_well_formed() {
+        for (i, (key, english)) in MESSAGES.iter().enumerate() {
+            assert!(key.starts_with("SS2RSMsg."), "{key}");
+            assert!(
+                MESSAGES[i + 1..]
+                    .iter()
+                    .all(|(k, e)| k != key && e != english),
+                "{key} appears twice"
+            );
+            let (head, holes) = parts(english);
+            // A text that is one hole would fit anything, and two holes side by side cannot be told apart.
+            assert!(
+                !(head.is_empty() && holes.len() == 1 && holes[0].1.is_empty()),
+                "{key}"
+            );
+            for (name, tail) in holes.iter().take(holes.len().saturating_sub(1)) {
+                assert!(!tail.is_empty(), "{key}: {{{name}}} is followed by a hole");
+            }
+        }
+    }
+
+    #[test]
+    fn every_message_has_its_german_line_with_the_same_holes() {
+        let german = include_str!("own_deu.txt");
+        let holes = |text: &str| {
+            let mut names: Vec<String> = parts(text)
+                .1
+                .into_iter()
+                .map(|(n, _)| n.to_owned())
+                .collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        for (key, english) in MESSAGES.iter().chain([&OR]) {
+            let line = german
+                .lines()
+                .find_map(|l| l.strip_prefix(&format!("{key}=")))
+                .unwrap_or_else(|| panic!("{key} has no German line"));
+            let line = line.replace("\\n", "\n");
+            assert_eq!(holes(&line), holes(english), "{key}");
+            assert_ne!(&line, english, "{key} is not translated");
+        }
+    }
+}

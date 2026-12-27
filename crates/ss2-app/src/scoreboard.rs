@@ -91,6 +91,8 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         color: Color([0.0, 0.0, 0.0, 0.6]),
     });
     let columns = [0.0, 0.45, 0.6, 0.74, 0.88].map(|f| left + width * f);
+    // The mark of the own row (T10-151).
+    let you = strings.translate("SS2RSScores.You=(you)").into_owned();
     // T08-120: a name that is wider than its column (all capitals, wide letters, 24 of them and "(you)") is cut, not run into the
     // kills.
     let room = width * 0.45 - 12.0;
@@ -124,11 +126,11 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         let mut texts = cells(row);
         texts[0] = if row.local {
             format!(
-                "{} (you)",
+                "{} {you}",
                 crate::text_fit::fit(
                     &row.name,
                     30.0,
-                    room - crate::text_fit::width(" (you)", 30.0)
+                    room - crate::text_fit::width(&format!(" {you}"), 30.0)
                 )
             )
         } else {

@@ -806,7 +806,7 @@ impl HudView {
                 );
             }
             if self.the_end {
-                overlays::the_end(m, &res, &mut self.frame, THE_END);
+                overlays::the_end(m, &res, &mut self.frame, &self.strings.translate(THE_END));
             }
         }
         // T10-010b: before the glare and the fade, which cover the view and are no boxes.
@@ -927,7 +927,7 @@ fn game_over_hint(strings: &StringTable, hand: InHand) -> String {
 }
 
 /// T09-020g: what shows while the campaign's end sequence runs.
-pub(crate) const THE_END: &str = "THE END";
+pub(crate) const THE_END: &str = "SS2RSHUD.TheEnd=THE END";
 
 /// The prompt over a ride the player can get into (`ETRSObjectActionMessage.UseButtonToEnter`, `docs/re/puppet-carry-rides.md` 1.2), the use command
 /// being whatever key the player bound.
