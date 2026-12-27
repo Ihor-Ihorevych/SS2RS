@@ -9,7 +9,7 @@ Each screen of `ss2_ui` keeps its own focus and takes the same `UiInput`s from e
 - **A question** takes every input while it is open, so the focus cannot leave it, and Back does not close it.
 - **Where the focus starts:** the first item (Normal on the difficulty screen). The original takes the last gadget of its list, but how that list is ordered against what is on screen is not known, so this stays ours.
 
-The list screens (saves, profiles, levels, lobby) and the options pages step through their rows in order and scroll with the focus.
+The list screens (saves, profiles, levels) and the options pages step through their rows in order and scroll with the focus.
 
 ## With one device alone (T10-166)
 

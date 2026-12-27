@@ -128,6 +128,7 @@ mod viewmodel;
 mod vis_things;
 mod weapon_keys;
 mod weapon_loops;
+mod weapon_slots;
 mod wizard_scene;
 mod world_sound;
 mod write_trouble;

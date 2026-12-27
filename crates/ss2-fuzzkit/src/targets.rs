@@ -539,19 +539,12 @@ pub fn locate_text(data: &[u8]) {
     }
 }
 
-/// `ss2-ui`: the address a player types to join a game and the invite code. A normalized invite normalizes to itself.
-pub fn lobby_text(data: &[u8]) {
-    use ss2_ui::lobby::{normalize_invite, parse_address};
+/// `ss2-ui`: the address a player types to join a game. What is read has a host and a port from 1 up, whatever default port is given.
+pub fn address_text(data: &[u8]) {
+    use ss2_ui::coop_addr::parse_address;
     let t = text(data);
-    if let Ok(a) = parse_address(&t) {
-        assert!(a.port >= 1);
-    }
-    if let Ok(code) = normalize_invite(&t) {
-        assert_eq!(
-            normalize_invite(&code),
-            Ok(code.clone()),
-            "normalizing an invite twice changes it"
-        );
+    if let Ok((host, port)) = parse_address(&t, 25600) {
+        assert!(!host.is_empty() && port >= 1);
     }
 }
 
