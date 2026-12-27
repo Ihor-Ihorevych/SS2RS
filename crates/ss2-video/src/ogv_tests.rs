@@ -453,3 +453,31 @@ fn a_decoder_that_panics_ends_the_movie_and_the_game_goes_on() {
     assert!(again.next_frame().is_none() && again.failed());
     assert!(again.next_frame().is_none());
 }
+
+/// Found by the nightly fuzz run (T12-032): a picture that starts on an odd column of its frame got colour planes one sample
+/// wider than [`YuvFrame::chroma_size`] says, so its colours were read askew.
+#[test]
+fn a_picture_that_starts_on_an_odd_column_has_colour_planes_of_the_size_they_say() {
+    let mut bytes = MOVIE.to_vec();
+    // The first page holds the first header packet alone; the column the picture starts at is one byte of it.
+    let start = bytes.windows(7).position(|w| w == b"\x80theora").unwrap();
+    bytes[start + 20] = 1;
+    let end = start + usize::from(bytes[26 + usize::from(bytes[26])]);
+    bytes[22..26].fill(0);
+    let sum = bytes[..end].iter().fold(0u32, |sum, &b| {
+        (0..8).fold(sum ^ (u32::from(b) << 24), |s, _| {
+            (s << 1) ^ if s >> 31 == 1 { 0x04c1_1db7 } else { 0 }
+        })
+    });
+    bytes[22..26].copy_from_slice(&sum.to_le_bytes());
+    let mut m = Movie::open(bytes).unwrap();
+    let frames = all_frames(&mut m);
+    assert_eq!(frames.len(), 12);
+    for (n, f) in frames.iter().enumerate() {
+        let want = &EXPECTED_YUV[n * FRAME_BYTES..(n + 1) * FRAME_BYTES];
+        assert_eq!((f.width, f.height, f.y.len()), (70, 46, W * H));
+        assert!(f.y[..W - 1] == want[1..W], "one column further, frame {n}");
+        assert!(f.cb[..] == want[W * H..W * H + 35 * 23], "cb {n}");
+        assert!(f.cr[..] == want[W * H + 35 * 23..], "cr {n}");
+    }
+}
