@@ -114,9 +114,6 @@ pub(super) fn bind_animation(
                 .collect();
         }
     }
-    if tracks.is_empty() {
-        return None;
-    }
     for t in &animation.scalars {
         if let Some(channel) = skeleton.channel_of_name(&t.target) {
             entry(&mut tracks, channel).translations = t
@@ -128,6 +125,9 @@ pub(super) fn bind_animation(
                 })
                 .collect();
         }
+    }
+    if tracks.is_empty() {
+        return None;
     }
     Some(SkeletalAnimation {
         name: animation.name.clone(),
@@ -171,12 +171,18 @@ pub(super) fn bind_animations<'a>(
     sets: impl IntoIterator<Item = &'a AnimSet>,
     skeleton: &SkeletonData,
 ) -> (Vec<SkeletalAnimation>, u32) {
-    let animations: Vec<SkeletalAnimation> = sets
+    let bones = skeleton.bones().len();
+    // A clip of shapes alone (a villager's eyelids, T09-900) stands behind the others, so that no name a clip is
+    // looked for by finds it first: nobody stands or walks in it.
+    let (mut animations, shapes): (Vec<_>, Vec<_>) = sets
         .into_iter()
         .flat_map(|s| &s.animations)
         .filter_map(|a| bind_animation(a, skeleton))
-        .collect();
+        .partition(|a| a.tracks.iter().any(|t| (t.bone as usize) < bones));
     let default = default_animation(animations.iter().map(|a| a.name.as_str()));
+    if !animations.is_empty() {
+        animations.extend(shapes);
+    }
     (animations, u32::try_from(default).unwrap_or(0))
 }
 
@@ -740,6 +746,38 @@ mod tests {
             on(0, None, None, None)
         });
         assert!(parts[0].mesh.shapes.is_empty());
+    }
+
+    /// T09-900: the villagers' blinking clips have no bone, and their names contain "idle".
+    #[test]
+    fn a_clip_of_shapes_alone_is_bound_behind_the_others() {
+        let mut face = surface(vec![2]);
+        face.morphs = vec![morph("morph.Blink", true, 1)];
+        let sets = set(vec![
+            Animation {
+                rotations: Vec::new(),
+                translations: Vec::new(),
+                ..shaping("NPC_BlinkIdle", "morph.Blink", [0.0, 1.0, 0.0])
+            },
+            animation("Walk", &["Tip"]),
+            animation("Stand_Idle", &["Tip"]),
+        ]);
+        let names = |s: &SkeletonData| {
+            let (animations, default) = bind_animations(&sets, s);
+            let names: Vec<String> = animations.into_iter().map(|a| a.name).collect();
+            (names, default)
+        };
+        let with = with_shapes(&skeleton(), [&face], &sets).unwrap().unwrap();
+        let all = ["Walk", "Stand_Idle", "NPC_BlinkIdle"].map(String::from);
+        assert_eq!(
+            names(&with),
+            (all.to_vec(), 1),
+            "it is not what one stands in"
+        );
+        // A model without the shape has no use for it, and one with nothing else is not animated.
+        assert_eq!(names(&skeleton()), (all[..2].to_vec(), 1));
+        let (alone, _) = bind_animations([&set(vec![sets[0].animations[0].clone()])[0]], &with);
+        assert!(alone.is_empty());
     }
 
     #[test]

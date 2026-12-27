@@ -261,13 +261,23 @@ fn play_mode(intent: AnimIntent) -> PlayMode {
 /// played with [`play_mode`]'s mode, or `skinned`'s own idle ([`SkinnedModelData::default_player`])
 /// when `intent`'s clip is missing from this model altogether (module docs' own "fall back to
 /// idle").
-fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> AnimationPlayer {
+///
+/// A model without a clip to stand in plays `life`, the one of being alive, if it has it: the original plays nothing
+/// else on what does not walk (T09-900).
+fn start_player(
+    skinned: &SkinnedModelData,
+    intent: AnimIntent,
+    life: Option<AnimationPlayer>,
+    time: f32,
+) -> AnimationPlayer {
     match resolve_clip(skinned, intent) {
         Some(clip) => match play_mode(intent) {
             PlayMode::Loop => AnimationPlayer::looping(clip, time),
             PlayMode::Once => AnimationPlayer::once(clip, time),
         },
-        None => skinned.default_player(),
+        None => life
+            .filter(|_| resolve_clip(skinned, AnimIntent::Idle).is_none())
+            .unwrap_or_else(|| skinned.default_player()),
     }
 }
 
@@ -318,6 +328,8 @@ struct PuppetModel {
     skinned: SkinnedModelData,
     /// How a walking character's upper body follows its look (T09-103).
     look: Option<LookParams>,
+    /// What it plays as long as it lives (T09-900).
+    life: Life,
     /// What draws one of it, still to be placed ([`model_draws`]).
     draws: Vec<SkinnedDraw>,
     /// The visible, filled attachment slots, uploaded (module docs, "Held models").
@@ -489,6 +501,7 @@ fn upload_puppet_model(
     Some(PuppetModel {
         skinned,
         look: None,
+        life: Life::default(),
         draws,
         held,
         bounds,
@@ -732,15 +745,15 @@ impl PuppetModelCache {
     ) -> Option<&PuppetModel> {
         if !self.models.contains_key(ep_path) {
             let model = match VfsPath::new(ep_path) {
-                Ok(path) => resolve_model_path(vfs, &path)
-                    .and_then(|model_path| {
-                        let shown = shown_attachments(vfs, &path);
-                        load_and_upload(renderer, vfs, &model_path, &shown)
-                    })
-                    .map(|model| PuppetModel {
+                Ok(path) => resolve_model_path(vfs, &path).and_then(|model_path| {
+                    let shown = shown_attachments(vfs, &path);
+                    let model = load_and_upload(renderer, vfs, &model_path, &shown)?;
+                    Some(PuppetModel {
+                        life: Life::read(vfs, &model_path, &model.skinned),
                         look: LookParams::read(vfs, ep_path),
                         ..model
-                    }),
+                    })
+                }),
                 Err(e) => {
                     tracing::warn!(ep_path, error = %e, "puppet params: bad path");
                     None
@@ -868,6 +881,8 @@ struct Slot {
     scripted: Option<(String, u64)>,
     /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
     moving: bool,
+    /// What it plays as long as it lives, under all else (T09-900).
+    life: Option<AnimationPlayer>,
     /// The upper-body override over the movement clip, while there is one.
     body: Option<AnimationPlayer>,
     /// The clips it played before, fading out.
@@ -901,6 +916,7 @@ impl Slot {
     /// The clip it plays of its own, with the override over it.
     fn layers(&self) -> Layers {
         Layers {
+            life: self.life,
             player: self.player,
             body: self.body,
             action: self.action,
@@ -919,6 +935,7 @@ impl Slot {
                 self.living_intent = Some(intent);
                 self.scripted = old.scripted.clone();
                 self.moving = old.moving;
+                self.life = old.life;
                 self.body = old.body;
                 self.seated = old.seated;
             }
@@ -1181,7 +1198,9 @@ pub(crate) fn rebuild(
         let transform = puppet.world_from_model();
         let (first, parts) = draws.push_model(model, transform);
         // What it does now is laid over this at the next `pose`.
-        let player = start_player(&model.skinned, AnimIntent::Idle, time);
+        let clip = model.life.pick(puppet.entity);
+        let life = clip.map(|clip| AnimationPlayer::looping(clip, time));
+        let player = start_player(&model.skinned, AnimIntent::Idle, life, time);
         slots.insert(
             puppet.entity,
             Slot {
@@ -1195,6 +1214,7 @@ pub(crate) fn rebuild(
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
@@ -1231,6 +1251,7 @@ pub(crate) fn rebuild(
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life: None,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
@@ -1388,6 +1409,7 @@ pub(crate) fn pose(
                 slot.fades.clear();
             }
             slot.seated = true;
+            slot.life = None;
             slot.body = None;
             slot.action = None;
             slot.moving = false;
@@ -1476,7 +1498,7 @@ pub(crate) fn pose(
                 };
                 if restart {
                     let under = if acting { AnimIntent::Idle } else { intent };
-                    slot.player = start_player(&model.skinned, under, time);
+                    slot.player = start_player(&model.skinned, under, slot.life, time);
                 }
                 // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
                 // cross-faded from it over the puppet's lerp time; a seat's clip is not.
@@ -1490,6 +1512,9 @@ pub(crate) fn pose(
             slot.action = action;
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
+            if intent == AnimIntent::KnockedOut {
+                slot.life = None;
+            }
             slot.scripted = key;
             slot.seated = false;
         }
@@ -1518,7 +1543,11 @@ pub(crate) fn pose(
                 .filter(|_| living)
                 .filter(|p| p.opening_clip.is_some() || p.opening_from.is_some());
             let pitch = world.gun_pitch(id).filter(|_| living);
-            let layered = slot.body.is_some() || slot.action.is_some();
+            let layered = slot.body.is_some()
+                || slot.action.is_some()
+                || slot
+                    .life
+                    .is_some_and(|life| life.animation != slot.player.animation);
             // The cross-fade from what was shown before, while it lasts.
             let bent = model.look.as_ref().filter(|_| bend != (0.0, 0.0));
             if fading || layered || opening.is_some() || pitch.is_some() || bent.is_some() {
@@ -1608,8 +1637,8 @@ pub(crate) struct Running<'a> {
 }
 
 /// Every clip the puppet or corpse `id` plays at `time` seconds (T09-905), where [`playing`] gives the one that is
-/// heard: what level scripts started on it, its attack or action, the upper-body override and what it stands, moves
-/// or lies with. One played once over the others is among them until it has faded out; what it lies with, as long as
+/// heard: what level scripts started on it, its attack or action, the upper-body override, what it stands, moves
+/// or lies with and what it plays as long as it lives. One played once over the others is among them until it has faded out; what it lies with, as long as
 /// it is drawn.
 pub(crate) fn running<'a>(
     draws: &'a PuppetDraws,
@@ -1660,7 +1689,12 @@ fn own_clips<'a>(
         (clip_weight(end, clip.since, last, fade) > 0.0).then_some(clip)
     });
     let body = slot.body.as_ref().and_then(|body| of(body, 1.0));
-    [action, body, of(&slot.player, 1.0)].into_iter().flatten()
+    // T09-900: under all else what it plays as long as it lives, if that is not what it stands with.
+    let life = slot.life.filter(|life| *life != slot.player);
+    let life = life.and_then(|life| of(&life, 1.0));
+    [action, body, of(&slot.player, 1.0), life]
+        .into_iter()
+        .flatten()
 }
 
 /// How many passes of an animation `length` seconds long came before the one `since` seconds after its start.
@@ -2272,6 +2306,11 @@ fn tool_place(skinned: &SkinnedModelData, look: &ToolLook) -> Option<(usize, Mat
 #[path = "puppet_ghost.rs"]
 mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
+
+/// What a puppet plays as long as it lives (T09-900).
+#[path = "puppet_life.rs"]
+mod life;
+use life::Life;
 #[path = "puppet_player.rs"]
 mod player;
 #[cfg(test)]
@@ -2497,7 +2536,7 @@ mod tests {
     fn an_attack_clip_plays_out_before_the_puppet_stands_again() {
         let model = model_with_clips(&["Idle", "Melee"]);
         let action = Action {
-            player: start_player(&model, AnimIntent::AttackMelee, 2.0),
+            player: start_player(&model, AnimIntent::AttackMelee, None, 2.0),
             speed: 1.0,
         };
         let length = model.animations[1].duration;
@@ -2534,6 +2573,7 @@ mod tests {
             Some(PuppetModel {
                 skinned: model_with_clips(&["Idle", "Death"]),
                 look: None,
+                life: Life::default(),
                 draws: Vec::new(),
                 held: Vec::new(),
                 bounds: None,
@@ -2553,6 +2593,7 @@ mod tests {
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life: None,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
@@ -2599,6 +2640,7 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
@@ -2664,6 +2706,7 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
@@ -2704,7 +2747,7 @@ mod tests {
     /// T09-905: the clips under an action go on beside it; an action is over once it has faded out.
     #[test]
     fn a_body_plays_the_clips_of_all_its_layers() {
-        let mut model = model_with_clips(&["Run", "Fire"]);
+        let mut model = model_with_clips(&["Run", "Fire", "Blink"]);
         model.animations[0].duration = 3.0;
         let mut slot = Slot {
             first: 0,
@@ -2720,6 +2763,7 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: true,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
@@ -2738,6 +2782,13 @@ mod tests {
         // Its second is over after half of one at this speed, and then it fades.
         assert_eq!(at(&slot, 5.55).len(), 2, "fading out");
         assert_eq!(at(&slot, 5.75), [run(5.75)]);
+        // What it plays as long as it lives, once also when it is all it plays.
+        let blink = AnimationPlayer::looping(2, 1.0);
+        slot.life = Some(blink);
+        assert_eq!(at(&slot, 6.0), [run(6.0), ("Blink".to_owned(), 5.0, true)]);
+        slot.player = blink;
+        assert_eq!(at(&slot, 6.0).len(), 1);
+        slot.life = None;
         // What a body lies with is held.
         slot.action = None;
         slot.player = AnimationPlayer::once(1, 0.0);
@@ -2748,10 +2799,27 @@ mod tests {
     fn start_player_falls_back_to_the_model_s_own_idle_when_the_intent_s_clip_is_missing() {
         let model = model_with_clips(&["Idle"]);
         assert_eq!(
-            start_player(&model, AnimIntent::AttackMelee, 5.0),
+            start_player(&model, AnimIntent::AttackMelee, None, 5.0),
             model.default_player(),
             "no 'melee'-ish clip exists, so this is just the model's own idle player"
         );
+    }
+
+    /// T09-900: a helicopter has no clip to stand in; its rotor turns instead of its gun being held at its first shot.
+    #[test]
+    fn what_does_not_walk_plays_the_clip_of_being_alive() {
+        let life = Some(AnimationPlayer::looping(1, 2.0));
+        let flies = model_with_clips(&["Fire_Left", "Fly"]);
+        let now = start_player(&flies, AnimIntent::Idle, life, 5.0);
+        assert_eq!(Some(now), life);
+        assert_eq!(
+            start_player(&flies, AnimIntent::Idle, None, 5.0),
+            flies.default_player()
+        );
+        // One that has a clip to stand in stands in it.
+        let walks = model_with_clips(&["Idle", "Key_Rotate"]);
+        let now = start_player(&walks, AnimIntent::Walk, life, 5.0);
+        assert_eq!(now, walks.default_player());
     }
 
     #[test]
@@ -2775,7 +2843,10 @@ mod tests {
             AnimIntent::TurnLeft,
             AnimIntent::TurnRight,
         ] {
-            assert_eq!(start_player(&model, looping, 3.0).mode, PlayMode::Loop);
+            assert_eq!(
+                start_player(&model, looping, None, 3.0).mode,
+                PlayMode::Loop
+            );
         }
         // The standing turn (T09-097) plays the model's own turn clip, else its idle.
         assert_eq!(resolve_clip(&model, AnimIntent::TurnLeft), Some(3));
@@ -2788,7 +2859,7 @@ mod tests {
             AnimIntent::KnockedOut,
             AnimIntent::Death,
         ] {
-            assert_eq!(start_player(&model, once, 3.0).mode, PlayMode::Once);
+            assert_eq!(start_player(&model, once, None, 3.0).mode, PlayMode::Once);
         }
     }
 
@@ -2916,6 +2987,7 @@ mod tests {
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life: None,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
@@ -3019,6 +3091,7 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
