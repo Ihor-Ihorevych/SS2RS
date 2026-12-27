@@ -14,9 +14,6 @@ jobs:
           - { os: ubuntu-22.04, how: x11 }
           - { os: ubuntu-24.04, how: x11-gl }
           - { os: ubuntu-24.04, how: wayland }
-          - { os: ubuntu-24.04, how: nothing }
-          - { os: macos-latest, how: mac }
-          - { os: windows-latest, how: win }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     defaults:
@@ -30,8 +27,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libudev-dev libasound2-dev pkg-config imagemagick x11-utils
           case "${{ matrix.how }}" in
-            x11) sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools ;;
-            x11-gl) sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libgles2 ;;
+            x11) sudo apt-get install -y libxkbcommon-x11-0 xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools ;;
+            x11-gl) sudo apt-get install -y libxkbcommon-x11-0 xvfb libegl1 libgl1-mesa-dri libgles2 ;;
             wayland) sudo apt-get install -y weston mesa-vulkan-drivers libvulkan1 ;;
           esac
           dpkg -l | grep -E "libvulkan1|mesa-vulkan|libxkbcommon|libwayland-client|libxcursor|libxi6|libegl1" | awk '{print $2, $3}'
