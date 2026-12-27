@@ -20,8 +20,9 @@ pub(crate) const SCOREBOARD_PING: &str = "scoreboard_ping";
 pub(crate) const OPEN_ROUTER_PORT: &str = "open_router_port";
 pub(crate) const LOOK_FOR_UPDATES: &str = "look_for_updates";
 
-/// The name a player has until he types one (the multiplayer screen's own first name).
-pub(crate) const DEFAULT_NAME: &str = "Sam";
+/// The name row's own default. It stands for no name: a player without one gets one that others do not have
+/// ([`CoopPrefs::named`]).
+pub(crate) const DEFAULT_NAME: &str = crate::coop_lan::EVERYBODYS_NAME;
 /// How many characters the name takes (the multiplayer screen's limit).
 const NAME_CHARS: usize = ss2_ui::coop_menu::MAX_NAME_CHARS;
 /// How far one step of the port row moves.

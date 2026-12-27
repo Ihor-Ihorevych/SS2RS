@@ -24,6 +24,7 @@ mod author.
 
 - A sound or movie file in a mod that is damaged on purpose can no longer close the game.
 - `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
+- Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number of his own.
 - Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
 - Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
 - Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now his game stood still for about seven seconds.

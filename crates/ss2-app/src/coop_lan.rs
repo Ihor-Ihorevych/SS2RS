@@ -67,6 +67,17 @@ pub(crate) const DEFAULT_HOST_PORT: u16 = crate::coop_runtime::DEFAULT_PORT;
 pub(crate) const PLAYER_LIMITS: (u8, u8) = (2, 8);
 /// The most players of a hosted game when none was chosen.
 pub(crate) const DEFAULT_MAX_PLAYERS: u8 = 4;
+/// What every player was called until he typed a name of his own (0.1.0). A host lets nobody in under a name that is taken, so the
+/// second of two friends who left it alone was turned away; it counts as no name now (T08-139).
+pub(crate) const EVERYBODYS_NAME: &str = "Sam";
+
+/// The name of a player who has not chosen one: Sam and three digits, others on each machine and in each call.
+pub(crate) fn first_name() -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    let number = 100 + RandomState::new().hash_one(EVERYBODYS_NAME) % 900;
+    format!("{EVERYBODYS_NAME} {number}")
+}
+
 /// The lowest port the screen offers (below it the system's own ports).
 pub(crate) const LOWEST_PORT: u16 = 1024;
 
@@ -175,6 +186,14 @@ impl CoopPrefs {
             .unwrap_or_default()
     }
 
+    /// T08-139: gives the player a name to begin with, unless he has one. It is written down with the next thing that is.
+    pub(crate) fn named(mut self) -> Self {
+        if self.name.as_deref().is_none_or(|n| n == EVERYBODYS_NAME) {
+            self.name = Some(first_name());
+        }
+        self
+    }
+
     /// Saves the file whole or not at all (a failure leaves the old one); the run goes on, and the player is told once.
     pub(crate) fn save(&self, path: &Path) {
         crate::write_trouble::report(
@@ -204,6 +223,29 @@ mod tests {
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);
         assert_eq!(CoopPrefs::parse("junk\nname = \n"), CoopPrefs::default());
+    }
+
+    /// T08-139: two who never typed a name can play with each other.
+    #[test]
+    fn who_has_no_name_gets_one_of_his_own() {
+        let names: std::collections::BTreeSet<String> = (0..40).map(|_| first_name()).collect();
+        assert!(names.len() > 20, "{names:?}");
+        assert!(names.iter().all(|n| {
+            n.strip_prefix("Sam ").is_some_and(|d| d.len() == 3)
+                && n.chars().count() <= ss2_ui::coop_menu::MAX_NAME_CHARS
+        }));
+        let of = |name: Option<&str>| {
+            let name = name.map(str::to_owned);
+            let prefs = CoopPrefs {
+                name,
+                ..CoopPrefs::default()
+            };
+            prefs.named().name.unwrap()
+        };
+        assert!(of(None).starts_with("Sam "));
+        assert!(of(Some("Sam")).starts_with("Sam "), "the name of 0.1.0");
+        assert_eq!(of(Some("Ann")), "Ann");
+        assert_eq!(of(Some("Sam 417")), "Sam 417");
     }
 
     #[test]

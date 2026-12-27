@@ -186,7 +186,13 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         }
         host = host.or(Some(DEFAULT_PORT));
     }
-    let name = name.unwrap_or_else(|| if dedicated { "SS2RS server" } else { "Sam" }.to_owned());
+    let name = name.unwrap_or_else(|| {
+        if dedicated {
+            "SS2RS server".to_owned()
+        } else {
+            crate::coop_lan::first_name()
+        }
+    });
     let role = match (host, connect) {
         (Some(_), Some(_)) => return Err("--host and --connect cannot be used together".into()),
         (Some(port), None) => CoopRole::Host { port },
