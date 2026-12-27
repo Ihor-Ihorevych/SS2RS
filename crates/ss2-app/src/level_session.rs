@@ -2500,6 +2500,8 @@ pub(crate) fn take_level_screenshot(
                 // T07-059: the placements the scene set apart for the movers follow them from here on; `--at`
                 // lets the movers play first (a diagnostic), then they are moved to where they stand.
                 gameplay.register_mover_parts(&scene);
+                // T04-160: a wall that can break is drawn whole, not with the pieces it breaks into in the same place.
+                ss2_game::play::register_destruction(&mut gameplay, game.vfs(), &scene);
                 if view.at > 0.0 {
                     gameplay.play_all_movers(view.at);
                 }
