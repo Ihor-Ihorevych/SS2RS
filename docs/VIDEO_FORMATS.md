@@ -67,6 +67,8 @@ frames and collects the Vorbis packets. Then `next_frame()` decodes one picture 
 - **Time:** frame `n` is due at `n * fps_denominator / fps_numerator` seconds. An empty packet (the encoder's "repeat
   the last picture") still takes its frame time. A frame the decoder refuses is skipped and counted
   (`damaged_frames`) and the frames after it keep their times; a container that breaks halfway ends the movie there.
+  A frame of more than 8192 pixels a side, or of more than 8192 by 4608 in all, is refused before the decoder reserves
+  memory for it (T06-071): the frame may be larger than the picture shown, and a failed allocation ends the program.
 - **Sound:** `audio_ogg()` is the movie's Vorbis packets written as an Ogg file of their own (same packets, same page
   breaks and granule positions). The audio crate plays it through its normal stream path, so the movie's sound uses the
   mixer, the resampler and the volume buses of the game and needs no second decoder.
