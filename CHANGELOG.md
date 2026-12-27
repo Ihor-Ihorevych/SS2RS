@@ -18,7 +18,7 @@ mod author.
 - Small movements that were missing: the rotors of helicopters and saucers turn, the villagers blink, the key in the wind-up rhino's back goes round, the flying commander's rotor spins and ZumZum beats its wings. A line of the co-op chat has the original's sound.
 - Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
 - Four more of the original's options, on the Game page: "Auto weapon change", "View bobbing", "Use auto jump" and "Flip fire buttons". They start as in the original, which changes two things: every new weapon you pick up now comes to your hand (it was only a stronger one; choose "only if stronger" to have that back), and with combo weapons and a mouse the left button now fires the left hand.
-- Two keys of the original: **R** reloads the Colts before they are empty, and **X** switches sprinting on and off without holding a key (when "Enable sprinting" is on). Both can be changed under Controls.
+- Two keys of the original: **R** reloads the Colts before they are empty, and **X** switches sprinting on and off without holding a key (when "Enable sprinting" is on). Both can be changed under Controls. If you already use R or X for something else, it stays that, and you choose the new keys yourself.
 - The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
 
 ### Fixed
@@ -39,6 +39,7 @@ mod author.
 - Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally. When you ride, they aim ahead of the ride by its speed.
 - Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing.
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
+- Long messages are shown whole and inside their box, such as the one that says the host plays with other mods. That one is in German too.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 - Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
 - macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.
