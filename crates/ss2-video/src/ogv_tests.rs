@@ -121,6 +121,61 @@ fn garbage_and_empty_files_are_errors_not_panics() {
     assert!(Movie::open(bad).is_err());
 }
 
+/// The fixture with another frame and picture size in its first header, and checksums that are right.
+fn with_size(frame: (u32, u32), picture: (u32, u32)) -> Vec<u8> {
+    use ogg::reading::PacketReader;
+    use ogg::writing::{PacketWriteEndInfo, PacketWriter};
+    let mut reader = PacketReader::new(std::io::Cursor::new(MOVIE));
+    let mut out = Vec::new();
+    let mut writer = PacketWriter::new(&mut out);
+    while let Some(mut packet) = reader.read_packet().unwrap() {
+        if packet.data.starts_with(b"\x80theora") {
+            // The frame in blocks of 16 (two bytes a side), the picture in pixels (three a side) and its corner; all of it
+            // with the highest byte first, after the type, the word and the version.
+            packet.data[10..12].copy_from_slice(&((frame.0 / 16) as u16).to_be_bytes());
+            packet.data[12..14].copy_from_slice(&((frame.1 / 16) as u16).to_be_bytes());
+            packet.data[14..17].copy_from_slice(&picture.0.to_be_bytes()[1..]);
+            packet.data[17..20].copy_from_slice(&picture.1.to_be_bytes()[1..]);
+            packet.data[20..22].fill(0);
+        }
+        let end = if packet.last_in_stream() {
+            PacketWriteEndInfo::EndStream
+        } else if packet.last_in_page() {
+            PacketWriteEndInfo::EndPage
+        } else {
+            PacketWriteEndInfo::NormalPacket
+        };
+        let (serial, granule) = (packet.stream_serial(), packet.absgp_page());
+        writer
+            .write_packet(packet.data.into_boxed_slice(), serial, end, granule)
+            .unwrap();
+    }
+    out
+}
+
+/// T06-071: the decoder reserves its planes for the *frame*, which may be larger than the picture shown.
+#[test]
+fn an_enormous_frame_is_refused_before_anything_is_reserved_for_it() {
+    const MOST: u32 = 0xFFFF * 16;
+    for (frame, picture) in [
+        ((MOST, MOST), (MOST, MOST)),
+        ((MOST, MOST), (320, 240)),
+        ((MOST, 240), (320, 240)),
+        ((8192, 8192), (320, 8192)),
+    ] {
+        let opened = Movie::open(with_size(frame, picture));
+        assert!(
+            matches!(opened, Err(MovieError::BadSize { width, height }) if (width, height) == frame),
+            "{frame:?} {picture:?}: {:?}",
+            opened.err()
+        );
+    }
+    // What the helper writes is a movie when the size is one.
+    let (w, h) = (W as u32, H as u32);
+    let same = with_size((w.next_multiple_of(16), h.next_multiple_of(16)), (w, h));
+    assert_eq!(Movie::open(same).unwrap().info().width, w);
+}
+
 #[test]
 fn a_file_cut_short_plays_up_to_the_cut() {
     let cut = &MOVIE[..MOVIE.len() * 8 / 10];
