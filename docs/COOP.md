@@ -54,7 +54,7 @@ ss2-app --connect 192.168.1.20:27000 --name Bo
 `--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
 who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.
 
-`--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
+`--name` defaults to `Sam` and three digits (T08-139). `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
 `--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
 
 ## 3. Network setup
@@ -132,8 +132,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Characters** (T09-009): *CHARACTER* on the multiplayer screen is who the others see you as (and you, in the third-person view). The
   list is the `.nfo` files of `Models/Player`; the choice is kept in `coop.toml`. A machine that does not have the character shows Sam.
   A stand-in: everybody still has Sam's voice.
-- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
-  none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
+- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one; `Sam` and
+  three digits, each machine its own, for who never chose one: a host lets nobody in under a name that is taken, T08-139), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
   and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at
   most). Your own row says "<name> (you)". The names of the other players float above their heads with a bar of their health (T10-014b), through walls too.
 - **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
