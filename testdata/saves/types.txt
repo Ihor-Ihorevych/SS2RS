@@ -1,4 +1,4 @@
-0.1.1
+0.1.2
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -827,6 +827,10 @@ Executed::Shoot
 Executed::Shoot.aim: ShotAim
 Executed::Shoot.blast_count: u32
 Executed::Shoot.projectile: Option<ProjectileClass>
+Executed::Touch
+Executed::Touch.blow: Blow
+Executed::Touch.by: Foe
+Executed::Touch.damage: f32
 ExternalJoint
 ExternalJoint.anchor: Vec3
 ExternalJoint.break_force: f32
@@ -2762,12 +2766,13 @@ RideAnim.reversed: bool
 RideAnim.ride: String
 RideAnim.rider: String
 RideCamera
-RideCamera.above: &'static [(f32, f32)]
-RideCamera.behind: &'static [(f32, f32)]
+RideCamera.above: Graph
+RideCamera.behind: Graph
 RideCamera.max_pitch: f32
 RideCamera.min_pitch: f32
 RideDrive
 RideDrive.aim: Option<f32>
+RideDrive.aloft: f32
 RideDrive.bank: f32
 RideDrive.bank_speed: f32
 RideDrive.body: Walker
@@ -2977,6 +2982,7 @@ Seat
 Seat.at: Vec3
 Seat.attachment: String
 Seat.enter: Option<Vec3>
+Seat.enter_yaw: f32
 Seat.entering: Vec<RideAnim>
 Seat.exiting: Vec<RideAnim>
 Seat.flags: u32
