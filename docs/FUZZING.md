@@ -173,3 +173,13 @@ out-of-memory). The stable sweep (`SS2_FUZZKIT_ITERS=60000`, a debug build) stop
 from about -2^31 to 2^31 (a panic in a debug build, a wrong number in a release build). It is fixed in `ss2-format-ans` (the
 difference is computed in 64 bits) with a unit test, and the sweep then passed 40,000 inputs for each of the 17 targets. The
 nightly run and a longer sweep are where more will be found.
+
+### T12-032 (the first run on GitHub, and the co-op targets)
+
+All 36 targets of that day ran for five minutes each on Linux with AddressSanitizer. One stopped: `audio_decode`, on a Vorbis
+header that promised a billion comments, for which the decoder crate reserved 48 GB (T06-070; `vorbis_headers_tests.rs` of
+`ss2-audio` builds such files by hand, with right checksums). Under a fuzz build the Ogg reader does not check the checksums, so a
+find there needs a file made on purpose; the test shows that such a file gets through in an ordinary build.
+
+The five `coop_*` targets went through 300,000 inputs of the stable sweep in 13 minutes (a debug build with overflow checks, the
+slowest input 45 ms) without a find. While they were written, reading the host's side brought up the forged hello of T08-130.

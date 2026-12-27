@@ -44,7 +44,7 @@ a roadmap task, nothing written; **gap** = nothing is planned. "Untested" means 
 
 | Threat | Defence | Status |
 |---|---|---|
-| A packet crashes the receiver (panic, out-of-bounds) | the rule "never panic on bad input" (`docs/architecture.md`); parsers return errors; the parsers that exist are fuzzed (`docs/FUZZING.md`) | **built** for the parsers that exist; the **packet decoders do not exist yet**, so they are not fuzzed (add them with the wire format) |
+| A packet crashes the receiver (panic, out-of-bounds) | the rule "never panic on bad input" (`docs/architecture.md`); parsers return errors; the parsers that exist are fuzzed (`docs/FUZZING.md`) | **built**: the packet decoders too, and with them the host, the client and the game behind them (the five `coop_*` targets, T12-032) |
 | A field that claims a huge size makes the receiver allocate gigabytes | every buffer in `ss2-net` has a bound: the input buffer accepts only ticks within `max_ahead_ticks` (30) so it holds at most that many frames per client; the event receiver holds at most 4,096 out-of-order events; the event log keeps 256; the snapshot buffer 64; the unacked input history 64 (`INPUTSTREAM.md`, `EVENTS.md`, `SNAPSHOTS.md`) | **built** (tested) for those structures; **the decoder must bound lengths before allocating** (planned with the wire format) |
 | A packet from another build or a different protocol | version and schema-hash check before anything else (`PROTOCOL.md`): refused with a message | **built** (the check, and the session handshake that carries it, `docs/SESSION.md`) |
 | A peer sends an older or a newer message layout | same | **built** |
@@ -123,7 +123,7 @@ Marking saves made with cheats (`docs/CHEATS.md` "Not covered") is a product dec
 
 ## 5. Gaps, in the order I would close them
 
-1. The **wire format decoders**: the session messages (T08-006) and the replay file (T08-025) bound every length before allocating and have fuzz targets (`docs/FUZZING.md`); the **snapshot, input and event packets** do not have a decoder yet, and each will need the same bounds and a **fuzz target** with it.
+1. The **wire format decoders**: the session messages (T08-006) and the replay file (T08-025) bound every length before allocating and have fuzz targets (`docs/FUZZING.md`); the **snapshot, input and event packets** of co-op (`ss2_transport::wire`, `ss2_game::coop`) have theirs since T12-032 (`coop_wire`, `coop_host`, `coop_client`, `coop_replica`, `coop_input`). A new kind of packet needs the same.
 2. **Input validity checks by the game** (T08-021b): the sanity bounds on aim, movement and buttons, called by the server on every accepted frame; count and refuse.
 3. **Per-address connection limits, bandwidth caps, a transport-level handshake timeout and the violation policy** (T08-020 and the transport; the session layer of T08-006 is built).
 4. **Certificate or key pinning** in the join flow (T08-019, RFC 0006), with a design review.

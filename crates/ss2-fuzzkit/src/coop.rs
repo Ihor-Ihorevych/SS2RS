@@ -354,7 +354,7 @@ pub fn coop_host(data: &[u8]) {
 
 /// Puts pairs of `edits` (where, what) over `bytes`: a message that is nearly right goes further than noise.
 fn damage(bytes: &mut [u8], edits: &[u8]) {
-    for edit in edits.chunks_exact(3) {
+    for edit in edits.as_chunks::<3>().0 {
         let at = usize::from(u16::from_le_bytes([edit[0], edit[1]]));
         if !bytes.is_empty() {
             let at = at % bytes.len();
