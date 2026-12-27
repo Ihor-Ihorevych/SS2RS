@@ -30,9 +30,9 @@ four agents at once).
 
 **What is open and matters for play**
 
-- Levels the generic level bot cannot finish: `1_6_inside_temple` (`T09-710`, a bot task: the engine side was read (`T09-776`) and
-  found to work) and `3_3_chaolin_chambers`. The bot left `5_6_skyislands` once (`T09-680`), with its teleports and health refills.
-  A human has to try all three. Also by a human: `T09-428`
+- Levels the generic level bot cannot finish: `1_6_inside_temple` and `3_3_chaolin_chambers`. Their last chapters are played step by step
+  up to the exit instead, with some teleports (`T09-710`). The bot left `5_6_skyislands` once (`T09-680`), with its teleports and health
+  refills. A human has to try all three. Also by a human: `T09-428`
   (`1_3`, `1_4`) and `T09-711` (the bird platform's killer in `5_6`).
 - Co-op: the dedicated server over the network (`T08-020b`, `T08-004`), play over the internet (`T08-019b`: relay, NAT
   traversal), encryption (`T08-027`), prediction near enemies (`T08-071`, in progress), the replica's weapon hooks

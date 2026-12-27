@@ -625,7 +625,7 @@ fn on_floor(c: &City, at: Vec3) -> Option<Vec3> {
 /// A spot to stand under an enemy that hovers high above every floor (T09-674: the jet packers
 /// and the helicopter of `1_6`'s chapter 7 wait 12 to 20 m over the plateau, where `on_floor`
 /// finds nothing): the highest floor of the mesh under it, nearest first, within [`AIR_DEPTH`].
-fn floor_below(c: &City, at: Vec3) -> Option<Vec3> {
+pub(super) fn floor_below(c: &City, at: Vec3) -> Option<Vec3> {
     for radius in [0.0_f32, 4.0, 8.0, 15.0] {
         let steps = if radius == 0.0 { 1 } else { 8 };
         let mut best: Option<Vec3> = None;

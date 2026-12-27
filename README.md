@@ -58,7 +58,7 @@ What works today:
 
 The engine is a behaviour port: it is made to act like the original, but some places still do not.
 
-- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. A test bot has not finished `1_6`, `3_3` and `5_6`; no engine fault is proven there, but a player still has to confirm that they can be finished.
+- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. Test bots have played the ends of `1_6`, `3_3` and `5_6`, the hardest levels for them, and no fault is known there; that a person gets through is still to be confirmed.
 - **Look.** The original's shaders are rewritten, not translated, and every kind of material the game's levels, models and weapons use is drawn by a program of its own (glass, water, mirrors and shiny metal, ground, normal-mapped weapons and enemies). What still differs is small: the order in which the two sides of a see-through object are drawn (a cactus or an ice block can show it), the numbers of a randomly flickering light, and the oldest graphics-card tiers, which are not ported.
 - **Options that do nothing yet:** maximum decals (the original leaves no marks, so there is nothing for it to limit).
 - **Mods:** data mods such as Sam 2 Renovation run (the MODS page of the main menu); a mod with program code of its own, such as InSamnity 2, is named and not started.
