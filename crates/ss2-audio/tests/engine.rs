@@ -371,24 +371,21 @@ fn underruns_lengthen_the_mix_ahead_a_step_at_a_time_up_to_a_cap() {
 /// A device that opens with the buffer it is asked for and remembers each opening; a test counts its late calls.
 #[derive(Clone, Default)]
 struct Buffered {
-    opened: Arc<Mutex<Vec<(u32, Arc<DeviceCounters>)>>>,
+    opened: Arc<Mutex<Vec<DeviceRequest>>>,
     /// The biggest buffer it gives, if it has one.
     most: Option<u32>,
 }
 
 impl Buffered {
     fn sizes(&self) -> Vec<u32> {
-        self.opened.lock().unwrap().iter().map(|o| o.0).collect()
+        let opened = self.opened.lock().unwrap();
+        opened.iter().map(|o| o.buffer_frames).collect()
     }
 
     fn call_late(&self, times: u64) {
         let opened = self.opened.lock().unwrap();
-        opened
-            .last()
-            .unwrap()
-            .1
-            .late
-            .fetch_add(times, Ordering::Relaxed);
+        let counters = &opened.last().unwrap().counters;
+        counters.late.fetch_add(times, Ordering::Relaxed);
     }
 }
 
@@ -398,10 +395,7 @@ impl OutputBackend for Buffered {
         request: &DeviceRequest,
         _reader: ss2_audio::ring::RingReader,
     ) -> Result<OpenedDevice, DeviceError> {
-        self.opened
-            .lock()
-            .unwrap()
-            .push((request.buffer_frames, Arc::clone(&request.counters)));
+        self.opened.lock().unwrap().push(request.clone());
         Ok(OpenedDevice {
             name: "buffered".to_owned(),
             sample_rate: 48_000,
