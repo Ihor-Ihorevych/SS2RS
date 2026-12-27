@@ -3961,6 +3961,10 @@ fn a_switch_in_view_is_used_and_prompted_but_not_through_a_wall() {
     let z = s.camera().position.z;
     let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
     assert!(s.usable_in_view(), "a switch two metres ahead is prompted");
+    assert_eq!(s.use_prompt(), Some(UsePrompt::Use));
+    // T09-883: its box is looked for once, however often the prompt asks.
+    assert!(s.usable_in_view());
+    assert_eq!(s.usage_boxes.borrow().keys().collect::<Vec<_>>(), [&near]);
     assert_eq!(s.use_object(), Some(near));
 
     // Another one behind the wall, within the usage distance, is neither prompted nor used.

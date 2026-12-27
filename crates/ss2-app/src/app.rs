@@ -23,7 +23,7 @@ use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
-use ss2_game::play::{Mode, PlaySession, ReadState};
+use ss2_game::play::{Mode, PlaySession, ReadState, UsePrompt};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
@@ -4279,6 +4279,11 @@ impl App {
                         self.sound.extra_life(&mut playing.sounds, false);
                     }
                 }
+                // T09-883: a server has no screen, and the rest of this frame only works out what one shows.
+                if self.dedicated.is_some() {
+                    frame_stats::step(&mut self.stats, "the team's news", &mut step);
+                    return;
+                }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
                 let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
                 self.spectating = playing
@@ -4393,33 +4398,16 @@ impl App {
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().prompt_name(controls::USE, hand, "E");
-                let ride = playing.session.ride_to_enter().map(|_| {
-                    if playing.session.ride_to_fix() {
-                        hud_view::fix_prompt(self.hud.strings(), &use_key)
-                    } else {
-                        hud_view::ride_prompt(self.hud.strings(), &use_key)
-                    }
-                });
-                let locked = || {
-                    playing
-                        .session
-                        .locked_door_in_view()
-                        .then(|| hud_view::door_locked_prompt(self.hud.strings()))
-                };
-                // T09-176: "press to take" over a prop.
-                let take = || {
-                    playing
-                        .session
-                        .prop_to_take_in_view()
-                        .then(|| hud_view::take_prompt(self.hud.strings(), &use_key))
-                };
-                // T09-167: "press to use" over anything else usable, before the locked door's message (a door
-                // that can be used says so, `GetObjectManipulationMessage`).
-                let usable = || {
-                    playing
-                        .session
-                        .usable_in_view()
-                        .then(|| hud_view::use_prompt(self.hud.strings(), &use_key))
+                // T09-176: "press to take" over a prop, T09-167: "press to use" over anything else usable.
+                let use_prompt = || {
+                    let strings = self.hud.strings();
+                    Some(match playing.session.use_prompt()? {
+                        UsePrompt::Ride { tilted: true } => hud_view::fix_prompt(strings, &use_key),
+                        UsePrompt::Ride { .. } => hud_view::ride_prompt(strings, &use_key),
+                        UsePrompt::Take => hud_view::take_prompt(strings, &use_key),
+                        UsePrompt::Use => hud_view::use_prompt(strings, &use_key),
+                        UsePrompt::Locked => hud_view::door_locked_prompt(strings),
+                    })
                 };
                 // T10-021: over a cutscene's shot only the key that skips it.
                 let camera = playing.session.gameplay().current_camera();
@@ -4436,7 +4424,7 @@ impl App {
                         hud_view::skip_prompt(self.hud.strings(), &key)
                     })
                 } else {
-                    ride.or_else(take).or_else(usable).or_else(locked)
+                    use_prompt()
                 };
                 self.hud.set_prompt(prompt);
                 playing.hud_state = state;
