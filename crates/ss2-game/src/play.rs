@@ -1139,7 +1139,7 @@ impl PlaySession {
                             s.vitals.is_alive().then(|| projectile::SeekPoint {
                                 id: TargetId(u64::MAX - u64::from(slot.0)),
                                 position: s.shoot_target(),
-                                velocity: s.player_velocity(),
+                                velocity: s.hunted_velocity(),
                             })
                         });
                         others.extend(seen.flatten());
@@ -1167,7 +1167,7 @@ impl PlaySession {
                 self.projectiles.set_player(Some(projectile::SeekPoint {
                     id: PLAYER_TARGET,
                     position: self.shoot_target(),
-                    velocity: self.player_velocity(),
+                    velocity: self.hunted_velocity(),
                 }));
                 self.projectiles.set_player_alive(self.vitals.is_alive());
                 // The level's materials, for the bounces (read with the level's items).
@@ -2069,7 +2069,8 @@ impl PlaySession {
         };
         // T09-118: the shot is a threat sound the puppets around hear.
         self.gameplay.emit_puppet_shot(attacker);
-        // T09-174: a character foe is led by how it moved over the last tick, as the player is.
+        // T09-174: a character foe is led by how it moved over the last tick, as the player is. A rider is not led at
+        // all (T09-887): sitting, he has no body of his own that moves.
         let foe_velocity = match (foe, self.mode) {
             (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
             (AttackTarget::Puppet { velocity, .. }, _) => velocity,

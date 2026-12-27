@@ -222,6 +222,64 @@ fn the_view_leans_sideways_as_the_option_says() {
     assert!(lean(Some(false)) < 1.0e-5);
 }
 
+/// T09-892: a player with a thing in his hands has no crosshair, as he has no weapon to aim.
+#[test]
+fn the_crosshair_goes_while_the_player_carries_a_thing() {
+    use ss2_core::math::Vec3;
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert!(hud_state(&a).crosshair.is_some());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    let at = playing.session.feet() + Vec3::new(0.0, 1.0, -2.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let world = playing.session.gameplay_mut();
+    let prop = world.spawn_records(&[record]).entities[0].1.unwrap();
+    assert!(world.take_prop(prop));
+    // Asked at once: the model is not there, and a frame would find that the thing broke in his hands.
+    let state = hud_state_of(playing, None, None, false, &a.crosshair);
+    assert!(state.crosshair.is_none());
+}
+
+/// T09-892: who was talking to the player, or for him, stops as he dies.
+#[test]
+fn nobody_goes_on_talking_to_a_dead_player() {
+    let mut a = app();
+    a.sound = AppAudio::new(crate::audio_out::start_headless(None));
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [ScriptStep::Frame]);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    let who = ss2_game::entities::Speaker::Netricsa;
+    a.sound.say(&mut playing.sounds, who, "Sounds/Line.ogg");
+    assert!(AppAudio::has_a_line(&playing.sounds));
+    playing.session.hurt_by_world(10_000.0);
+    assert!(!playing.session.vitals().is_alive());
+    let frame = FrameInfo {
+        index: 9,
+        delta: Duration::from_secs_f64(1.0 / 60.0),
+    };
+    a.frame(&frame);
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("not playing");
+    };
+    assert!(!AppAudio::has_a_line(&playing.sounds));
+}
+
 /// T09-006, T10-003: the HUD is fed the player's own health, armour, lives and score while playing,
 /// even headless (no window, no renderer): `App::advance` reads them, drawing is the renderer's.
 #[test]

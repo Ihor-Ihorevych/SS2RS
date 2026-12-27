@@ -31,6 +31,8 @@ pub struct CoopKeys {
     skip_left: f32,
     /// T09-012: how long the mark key stays in the input.
     ping_left: f32,
+    /// T09-892: how long the reload key stays in the input.
+    reload_left: f32,
     /// T08-070: the fire sequence of the predicted grenade of the press, until the input that carries the press took it.
     grenade_seq: u8,
 }
@@ -56,6 +58,11 @@ impl CoopKeys {
         self.skip_left = HOLD;
     }
 
+    /// T09-892: the reload key went down.
+    pub fn note_reload(&mut self) {
+        self.reload_left = HOLD;
+    }
+
     /// T09-012: the key that marks a place for the team went down.
     pub fn note_ping(&mut self) {
         self.ping_left = HOLD;
@@ -70,6 +77,10 @@ impl CoopKeys {
                 input.fire_seq = std::mem::take(&mut self.grenade_seq);
             }
             self.grenade_left -= dt;
+        }
+        if self.reload_left > 0.0 {
+            input.pressed |= pressed::RELOAD;
+            self.reload_left -= dt;
         }
         if self.skip_left > 0.0 {
             input.pressed |= pressed::SKIP_CAMERA;
@@ -130,6 +141,20 @@ mod tests {
         let mut gone = NetInput::default();
         keys.apply(&mut gone, 0.05);
         assert_eq!(gone.pressed, 0);
+    }
+
+    #[test]
+    fn a_reload_is_held_a_short_while() {
+        let mut keys = CoopKeys::default();
+        keys.note_reload();
+        let mut seen = Vec::new();
+        for _ in 0..4 {
+            let mut input = NetInput::default();
+            keys.apply(&mut input, 0.05);
+            seen.push(input.pressed);
+        }
+        let on = pressed::RELOAD;
+        assert_eq!(seen, [on, on, on, 0]);
     }
 
     #[test]

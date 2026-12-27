@@ -866,6 +866,12 @@ impl GameplayWorld {
         }
     }
 
+    /// How fast a player drives `ride` ([`Self::set_ride_motion`]); zero for a ride nobody has driven.
+    #[must_use]
+    pub(crate) fn ride_motion(&self, ride: EntityId) -> Vec3 {
+        self.rides.motion.get(&ride).copied().unwrap_or(Vec3::ZERO)
+    }
+
     /// How loud the engine of `ride`, which a player drives, is this tick: the `share` of its own speed he asks of it, 0 to 1
     /// (T06-090, [`super::PuppetRuntime::moving_sound_ratio`]).
     pub fn set_ride_sound(&mut self, ride: EntityId, share: f32) {
