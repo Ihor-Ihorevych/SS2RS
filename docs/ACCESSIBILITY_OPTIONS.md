@@ -54,7 +54,7 @@ Twenty unit tests and two doctests: greys staying grey under every simulation, r
 
 - **What consumes them:** the options screen and file, subtitles, the colour-blind correction of the whole picture, camera shake, hold or toggle, and:
   - `reduce_flashing`: the damage flashes (dimmed, at most three a second), the Serious Bomb's white-out and a cutscene's fade to white (both a quarter as strong). Fades to and from black stay: they hide cuts and are no flash.
-  - `text_scale`: the HUD's lines and prompts; the HUD's counters and the original look's menu letters by at most a quarter, since they stand at fixed places. Netricsa's page and the placeholder menus keep their size.
+  - `text_scale`: the HUD's lines and prompts; the HUD's counters and the original look's menu letters by at most a quarter, since they stand at fixed places. Netricsa's page follows it up to one and a half times (T10-010b; its boxes scroll, the statistics keep their spacing); the placeholder menus keep their size.
   - `high_contrast` (`ss2_ui::high_contrast`): letters are raised to a contrast of 7 against black and edged in black, boxes are twice as solid, bars are solid, the menus' blue picture is dimmed; the placeholder screens get black boxes and a yellow focus.
   - protanopia and deuteranopia also pick the status palette for the health and ride bars, the air bar, the health colour of the crosshair, scope, target ring and mini-boss bars. The whole-picture correction runs over it; for deuteranopia the corrected palette is 194 of the 200 wanted apart (the original's colours: 138). Tritanopia keeps the original's colours: corrected they are 250 apart, the palette only 118.
 - **Not yet:** an underwater warp (`ScreenEffects` is not wired).
