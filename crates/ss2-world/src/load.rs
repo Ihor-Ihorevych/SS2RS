@@ -566,10 +566,12 @@ pub fn load_standalone_material(
         let part = loader.materials[part.material as usize].clone();
         match &mut material {
             None => material = Some(part),
-            Some(first) => first.passes.extend(part.passes.into_iter().map(|pass| MaterialPass {
-                replaces_base: false,
-                ..pass
-            })),
+            Some(first) => first
+                .passes
+                .extend(part.passes.into_iter().map(|pass| MaterialPass {
+                    replaces_base: false,
+                    ..pass
+                })),
         }
     }
     let material = material.ok_or_else(|| bad("nothing of it is drawn".to_owned()))?;
