@@ -77,7 +77,7 @@ The puppet's tools are the `CCharacterTool` ids of the attached tools (weapons a
 
 ## 6. Playing: `PlayMoveAnim`, `PlayPoseChangedAnim`, `PlayDefaultAnimation`
 
-**Animation groups and modes** (the fifth and second arguments of the model's `PlayAnimation(id, mode, speed, strength, group)`; also in `puppet-attacks.md`): **group 1 = the "all" animation, group 2 = the body override, group 3 = attack and action animations**; mode values are flags: 0 once, 1 loop, 4 reversed (5 = loop reversed), 2 used by melee (meaning not resolved).
+**Animation groups and modes** (the fifth and second arguments of the model's `PlayAnimation(id, mode, speed, strength, group)`; also in `puppet-attacks.md`): **group 1 = the "all" animation, group 2 = the body override, group 3 = attack and action animations**; mode values are flags: 0 once, 1 loop, 4 reversed (5 = loop reversed), 2 the clip leaves when it is over, fading by its own fade time, at once when that is 0 (T09-906: melee, and what a broken tree plays).
 
 **`PlayMoveAnim(speed)`** (read), only while `en_bAutoAnimations` is set and the puppet's parameters are legged parameters:
 

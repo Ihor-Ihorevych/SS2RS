@@ -521,6 +521,7 @@ mod tests {
         room.breakables = vec![Breakable {
             placement: PlacementRef::Static(5),
             phases: vec![room.models.len() as u32 - 1],
+            moving: Vec::new(),
         }];
         let ranges = breakable_triangles(&room).unwrap();
         let mut world = build_static(&room).unwrap();
@@ -551,6 +552,7 @@ mod tests {
         room.breakables = vec![Breakable {
             placement: PlacementRef::Static(5),
             phases: vec![room.models.len() as u32 - 1],
+            moving: Vec::new(),
         }];
         let ranges = breakable_triangles(&room).unwrap();
         let mut world = build_static(&room).unwrap();

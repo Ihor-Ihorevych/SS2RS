@@ -107,6 +107,7 @@ mod said_lines;
 mod save_writer;
 mod scenery_render;
 mod scenery_sound;
+mod scenery_sway;
 mod scoreboard;
 mod screenshot;
 mod script_anim;
