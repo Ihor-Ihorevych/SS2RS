@@ -10,7 +10,8 @@
 //!
 //! **Different here:** a knock-out ends the clip and so does a seat on something ridden, as in the original; there a blow
 //! with a melee attack and a leap end it too, for good, and here it goes on. Which of several is drawn follows from the
-//! puppet's number, not from the original's random numbers.
+//! puppet's number, not from the original's random numbers. A dead body plays none; what ends the clip there in the original was
+//! not found.
 
 use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
