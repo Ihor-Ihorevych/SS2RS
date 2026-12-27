@@ -8,7 +8,7 @@
 //! the system bars showing and no safe margin.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use android_activity::input::{InputEvent, Keycode};
 use android_activity::{AndroidApp, InputStatus};
@@ -326,6 +326,47 @@ fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>
     Ok(Some(text.try_to_string(env)?))
 }
 
+/// The tag of the language the player has set, `ru-RU` (T10-175): Java's default locale, which the system sets when it starts the app.
+/// (`AndroidApp::config` has the language too, but ends the program over one with three letters.)
+fn read_language(env: &mut Env) -> JniResult<String> {
+    let locale = env
+        .call_static_method(
+            jni_str!("java/util/Locale"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/Locale;"),
+            &[],
+        )?
+        .l()?;
+    let tag = env
+        .call_method(
+            &locale,
+            jni_str!("toLanguageTag"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    env.cast_local::<JString>(tag)?.try_to_string(env)
+}
+
+/// The milliseconds to add to UTC in the player's time zone at `millis` after 1970 (T10-175).
+fn read_utc_offset(env: &mut Env, millis: i64) -> JniResult<i32> {
+    let zone = env
+        .call_static_method(
+            jni_str!("java/util/TimeZone"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/TimeZone;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &zone,
+        jni_str!("getOffset"),
+        jni_sig!("(J)I"),
+        &[JValue::Long(millis)],
+    )?
+    .i()
+}
+
 /// The gamepads among the input devices (T03-111). `known` is the answer of the last time and stays while the devices do.
 fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult<()> {
     let class = env.find_class(jni_str!("android/view/InputDevice"))?;
@@ -505,6 +546,21 @@ impl SystemUi for AndroidSystemUi {
         with_activity(&self.app, |env, _| read_redirect(env, url))
             .inspect_err(|error| tracing::info!("no answer from {url}: {error}"))
             .ok()
+    }
+
+    fn language(&self) -> Option<String> {
+        with_activity(&self.app, |env, _| read_language(env))
+            .inspect_err(|error| tracing::warn!("the phone's language was not read: {error}"))
+            .ok()
+    }
+
+    fn utc_offset_seconds(&self, at: SystemTime) -> Option<i32> {
+        let millis = at.duration_since(UNIX_EPOCH).ok()?.as_millis();
+        let millis = i64::try_from(millis).ok()?;
+        with_activity(&self.app, |env, _| read_utc_offset(env, millis))
+            .inspect_err(|error| tracing::warn!("the phone's time zone was not read: {error}"))
+            .ok()
+            .map(|offset| offset / 1000)
     }
 
     fn clipboard_text(&self) -> Option<String> {
