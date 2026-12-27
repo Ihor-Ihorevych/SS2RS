@@ -15,6 +15,10 @@ mod author.
 - `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
 - A server's owner chooses the difficulty and the co-op rules on the command line (`--set difficulty=hard --set friendly_fire=on`) or in the server's settings file.
 
+### Changed
+
+- A server with nobody on it uses about a quarter of the processor time it did, and no longer fills its log.
+
 ### Fixed
 
 - `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).

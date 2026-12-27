@@ -28,7 +28,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   host seat is empty, so 0 with nobody there) and whether it has a password. Friends on the same network see it in the list without typing
   an address. The query and the answer are the 256-byte packets of `docs/PROTOCOL.md`, on UDP 25599; if another game on the machine
   already holds that port, the server says so in its log and goes on (friends type the address).
-- Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected.
+- Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected;
+  the server then looks for a newcomer 15 times a second instead of 60, and its line about the link goes quiet until somebody comes (T08-133).
 - What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
   from its chapter after 8, and after the last level the first one of the command line starts again.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS

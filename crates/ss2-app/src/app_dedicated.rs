@@ -17,6 +17,9 @@ use super::{App, FIRST_LEVEL, Phase};
 
 /// The server's frame: one step of the game (`TICK_HZ`).
 const FRAME: Duration = Duration::from_micros(1_000_000 / ss2_game::coop::TICK_HZ as u64);
+/// The frame while nobody is connected (T08-133): the world stands and only a newcomer's first word is waited for. Four ticks, which
+/// the host's loop still catches up with.
+const RESTING_FRAME: Duration = Duration::from_micros(4 * FRAME.as_micros() as u64);
 /// The longest frame the game is told of, after a stall.
 const LONGEST_FRAME: Duration = Duration::from_millis(250);
 /// How long the players read the statistics of a level before the next one starts (chosen).
@@ -135,7 +138,7 @@ impl App {
             if self.frame(&FrameInfo { index, delta }) == AppControl::Exit {
                 break;
             }
-            due += FRAME;
+            due += self.server_frame();
             let now = Instant::now();
             match due.checked_duration_since(now) {
                 Some(left) => std::thread::sleep(left),
@@ -144,6 +147,16 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// How long the server's next frame is.
+    fn server_frame(&self) -> Duration {
+        let empty = self.coop.as_ref().is_some_and(|c| c.nobody_connected());
+        if empty && self.level_end.is_none() && matches!(self.phase, Some(Phase::Playing(_))) {
+            RESTING_FRAME
+        } else {
+            FRAME
+        }
     }
 
     fn obey(&mut self, line: &str) {
