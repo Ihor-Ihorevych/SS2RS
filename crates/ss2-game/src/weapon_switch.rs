@@ -191,9 +191,33 @@ pub enum AutoChangeWeapon {
     On,
     /// Switch only when the received weapon outranks the current one in [`STRENGTH_ORDER`], or
     /// there is no current weapon (`docs/re/weapon-pickups.md`: "or there is no weapon in the
-    /// right hand"). The default and the only one this module picks on its own.
+    /// right hand"). The default of this type; the player's own option (T09-891) starts at [`On`](Self::On).
     #[default]
     OnlyIfStronger,
+}
+
+impl AutoChangeWeapon {
+    /// The words of the option "Auto weapon change", in the order of the original's box.
+    pub const WORDS: [(&str, Self); 3] = [
+        ("on", Self::On),
+        ("off", Self::Off),
+        ("only if stronger", Self::OnlyIfStronger),
+    ];
+
+    /// The option's word for this rule.
+    #[must_use]
+    pub fn word(self) -> &'static str {
+        Self::WORDS
+            .iter()
+            .find(|w| w.1 == self)
+            .map_or("on", |w| w.0)
+    }
+
+    /// The rule of the option's word `word`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::WORDS.iter().find(|w| w.0 == word).map(|w| w.1)
+    }
 }
 
 /// Why [`PlayerWeapons::request_switch`] could not even resolve a target (it never fails merely
@@ -407,6 +431,12 @@ impl PlayerWeapons {
     #[must_use]
     pub fn combo_weapons(&self) -> bool {
         self.combo
+    }
+
+    /// What a weapon picked up does to the one in hand: the player's option (T09-891), said every frame. (A save keeps
+    /// the rule it was made with until then.)
+    pub fn set_auto_change(&mut self, rule: AutoChangeWeapon) {
+        self.auto_change = rule;
     }
 
     /// Whether the two hands fire with their own buttons (combo wielding).

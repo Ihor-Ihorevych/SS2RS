@@ -3707,6 +3707,25 @@ impl App {
                 playing
                     .session
                     .set_shake_strength(self.game.accessibility.motion_strength());
+                // T09-891: the player's own options, as the original's profile gives them to his body.
+                let own = &self.game.gameplay;
+                playing.session.set_view_bobbing(own.view_bobbing);
+                playing.session.set_auto_jump(own.auto_jump);
+                if let Some(weapons) = playing.weapons.as_mut() {
+                    weapons.set_auto_change(own.auto_weapon_change);
+                }
+                let each_hand = playing
+                    .weapons
+                    .as_ref()
+                    .is_some_and(|w| w.fires_separately() && w.left_weapon().is_some())
+                    && playing.session.vitals().is_alive()
+                    && !playing.session.weapons_put_down()
+                    && !playing.session.hands_busy();
+                self.controls.set_flip_fire(crate::play_input::flips_fire(
+                    own.flip_fire_buttons,
+                    InHand::of(self.touch_prefs.enabled, self.pad_in_use),
+                    each_hand,
+                ));
                 // T10-104: the accessibility options' hold-or-toggle modes.
                 self.controls.set_hold_modes(
                     self.game.accessibility.crouch,
