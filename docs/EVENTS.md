@@ -8,7 +8,7 @@ explosions, pickups, chat lines, sounds. It is generic over the event type, cloc
 
 | Type | Where | Job |
 |---|---|---|
-| `EventLog<E>` | server, one for all clients | appends events with sequence numbers 1, 2, 3 ...; bounded by `max_events` (256); `prune(now_tick)` drops events older than `max_age_ticks` (600) |
+| `EventLog<E>` | server, one for all clients | appends events with sequence numbers 1, 2, 3 ... (co-op starts at a random number, `EventLog::starting_at`, T08-130); bounded by `max_events` (256); `prune(now_tick)` drops events older than `max_age_ticks` (600) |
 | `EventCursor` | server, one per client | how far that client has acknowledged (never goes backwards) |
 | `EventPacket<E>` | the wire | `events` the client has not acknowledged (oldest first, at most `max_events_per_packet` = 16) and `oldest_seq`, where the log now starts |
 | `EventReceiver<E>` | client | drops duplicates, delivers each event once and **in order**, reports `ack_seq()` |
