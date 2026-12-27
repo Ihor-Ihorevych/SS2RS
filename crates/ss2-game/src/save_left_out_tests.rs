@@ -148,6 +148,16 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
         "co-op replica only",
     ),
     (
+        "ss2-game/src/entities_air.rs",
+        "heard",
+        "how loud a puppet moves for its rider or a co-op guest: said again at every step",
+    ),
+    (
+        "ss2-game/src/entities_air.rs",
+        "shown",
+        "co-op replica only: how far it was seen to go in the last 0.2 s",
+    ),
+    (
         "ss2-game/src/entities_anim.rs",
         "puppet_spines",
         "read from the characters' files, taken again from the fresh level (`adopt_level_data`)",
