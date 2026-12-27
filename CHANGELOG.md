@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- A power-up shows on the player who has it, as in the original: shiny blue while invulnerable, a few glints while invisible, glowing magma and sparks with serious damage, sparks with serious speed. You see it on the weapons in your hands, on your own body in the view from behind and on the other players in co-op.
+
 ### Fixed
 
 - Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
