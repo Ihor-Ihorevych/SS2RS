@@ -20,6 +20,8 @@ mod author.
 - Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
+- Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
+- macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.
 
 ## [0.1.1] - 2026-12-27
 

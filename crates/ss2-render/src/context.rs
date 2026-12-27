@@ -241,6 +241,10 @@ pub struct Renderer {
     ui_insets: ss2_ui::hud::Insets,
     /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
     picture_wait: std::time::Duration,
+    /// Whether the pictures of a window wait for [`Renderer::show_held_picture`] ([`Renderer::hold_pictures`]), and the one
+    /// that does, with whether the surface is to be configured after it.
+    hold_pictures: bool,
+    held: Option<(wgpu::SurfaceTexture, bool)>,
     /// Whether an offscreen renderer draws its frames too ([`Renderer::set_offscreen_frames`]).
     offscreen_frames: bool,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
@@ -513,6 +517,8 @@ impl Renderer {
             ui_scale: 1.0,
             ui_insets: ss2_ui::hud::Insets::default(),
             picture_wait: std::time::Duration::ZERO,
+            hold_pictures: false,
+            held: None,
             offscreen_frames: false,
             scaled_target: None,
             fxaa: false,
@@ -627,6 +633,7 @@ impl Renderer {
     /// nothing is lost but the frame in flight.
     fn rebuild_device(&mut self, reason: &str) -> Result<(), RenderError> {
         tracing::warn!("rebuilding the GPU device: {reason}");
+        self.held = None;
         let surface = match &self.target {
             Target::Window { surface, .. } => Some(surface),
             _ => None,
@@ -684,6 +691,7 @@ impl Renderer {
         fresh.started = self.started;
         // The world is not kept on the CPU: it is dropped, and its owner uploads it again.
         // Multisampling is kept when the new device has it for this format, else it falls back as `set_msaa` does.
+        fresh.hold_pictures = self.hold_pictures;
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
@@ -718,6 +726,7 @@ impl Renderer {
     /// goes to the background and hands out a new one on its return (T03-008); a renderer with no window surface
     /// is left as it is.
     pub fn release_surface(&mut self) {
+        self.held = None;
         self.target = match std::mem::replace(&mut self.target, Target::Detached) {
             Target::Window { config, .. } => {
                 tracing::info!("the window surface was released");
@@ -769,6 +778,7 @@ impl Renderer {
     }
 
     fn reconfigure_surface_if_sized(&mut self) {
+        self.held = None;
         if self.size.0 > 0
             && self.size.1 > 0
             && let Target::Window { surface, config } = &self.target
@@ -778,6 +788,8 @@ impl Renderer {
     }
 
     fn reconfigure_surface(&mut self) {
+        // A surface is not configured while one of its pictures is out.
+        self.held = None;
         if let Target::Window { surface, config } = &self.target {
             surface.configure(&self.device, config);
             self.stats.surface_reconfigures += 1;
@@ -817,6 +829,7 @@ impl Renderer {
         if width == 0 || height == 0 {
             return;
         }
+        self.held = None;
         match &mut self.target {
             Target::Window { surface, config } => {
                 config.width = width;
@@ -1090,6 +1103,7 @@ impl Renderer {
 
     /// Switch vsync on or off (windowed only).
     pub fn set_vsync(&mut self, vsync: bool) {
+        self.held = None;
         match &mut self.target {
             Target::Window { surface, config } => {
                 config.present_mode = present_mode(vsync);
@@ -1100,6 +1114,34 @@ impl Renderer {
             Target::Parked { config } => config.present_mode = present_mode(vsync),
             _ => {}
         }
+    }
+
+    /// Whether a finished picture of the window waits for [`Renderer::show_held_picture`] instead of being shown at once
+    /// (T03-118). For a desktop that lets the graphics driver wait, without end, for a window nobody sees (Wayland): there
+    /// the caller knows when the next picture is wanted. While one waits nothing is drawn, as with a minimised window. With
+    /// vertical sync off nothing waits and the pictures are shown at once.
+    pub fn hold_pictures(&mut self, hold: bool) {
+        self.hold_pictures = hold;
+    }
+
+    /// Whether a finished picture waits to be shown.
+    pub fn holds_a_picture(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Show the picture that waits, if there is one.
+    pub fn show_held_picture(&mut self) {
+        if let Some((picture, reconfigure)) = self.held.take() {
+            self.queue.present(picture);
+            if reconfigure {
+                self.reconfigure_surface();
+            }
+        }
+    }
+
+    /// Whether the pictures come with the screen (vertical sync).
+    fn waits_for_the_screen(&self) -> bool {
+        matches!(&self.target, Target::Window { config, .. } if config.present_mode == present_mode(true))
     }
 
     /// Draw `list` into the window. Does nothing (returns `Ok`) while the window is 0x0 or
@@ -1178,6 +1220,10 @@ impl Renderer {
         }
         self.check_device()?;
         if self.size.0 == 0 || self.size.1 == 0 {
+            return Ok(false);
+        }
+        // The picture before this one has not been wanted yet.
+        if self.held.is_some() {
             return Ok(false);
         }
         // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
@@ -1262,7 +1308,11 @@ impl Renderer {
         }
         drop(timed);
         if let Some(frame) = frame {
-            self.queue.present(frame);
+            if self.hold_pictures && self.waits_for_the_screen() {
+                self.held = Some((frame, std::mem::take(&mut suboptimal)));
+            } else {
+                self.queue.present(frame);
+            }
         }
         if suboptimal {
             // Nothing of the old picture may be held.
