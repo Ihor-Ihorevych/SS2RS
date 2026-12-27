@@ -1427,6 +1427,15 @@ impl PlaySession {
         hull.feet + Vec3::Y * up.clamp(0.0, hull.height)
     }
 
+    /// How fast what a guided shot hunts moves (T09-887): the ride while he sits in one, for it is the ride the shot
+    /// is after.
+    pub(super) fn hunted_velocity(&self) -> Vec3 {
+        self.riding().map_or_else(
+            || self.player_velocity(),
+            |ride| self.gameplay.ride_motion(ride),
+        )
+    }
+
     /// The point the puppets look at to see him (T09-885, `GetViewTarget(LRP_LOOK)`):
     /// [`PLAYER_VIEW_TARGET`] over the feet, crouched or not; his eyes in the seat of a ride.
     pub(super) fn view_target(&self) -> Vec3 {
