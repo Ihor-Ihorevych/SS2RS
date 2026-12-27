@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A sound file in a mod that is damaged on purpose can no longer close the game.
 - Linux and macOS: Ctrl+V pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
 - Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
 
