@@ -35,6 +35,9 @@ impl std::error::Error for DeviceError {}
 pub struct DeviceCounters {
     /// Callbacks in which the ring did not hold what the device asked for.
     pub underruns: AtomicU64,
+    /// Times the device had played all it held before its callback ran again: the system woke the callback too late, however full
+    /// the ring was (T06-026). Only ALSA says so.
+    pub late: AtomicU64,
     /// Data callbacks run (the null device counts its polls).
     pub callbacks: AtomicU64,
     /// Frames handed to the device.

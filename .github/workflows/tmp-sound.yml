@@ -12,7 +12,6 @@ jobs:
         include:
           - { os: ubuntu-22.04, how: pulse }
           - { os: ubuntu-24.04, how: pipewire }
-          - { os: ubuntu-24.04, how: alsa }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
@@ -60,18 +59,14 @@ jobs:
           record() { timeout 9 parecord -d out.monitor --file-format=wav "shots/$1.wav" & sleep 1; }
           load() { for _ in $(seq "$1"); do (while :; do :; done) & echo $! >> busy; done; }
           rest() { [ -e busy ] && kill $(cat busy); rm -f busy; }
-          for per in 0 1 2 4; do
-            for who in game system; do
-              for turn in 1 2; do
+          for buffer in 256 512 1024 2048; do
+            for per in 0 2 4; do
+              for turn in 1 2 3; do
                 load $((per * $(nproc)))
-                record "load$per-$who-$turn"
-                if [ $who = game ]; then
-                  target/debug/ss2-app --play-sound Sounds/tone.wav --data data > "shots/load$per-$turn.txt" 2>&1
-                  grep "underruns" "shots/load$per-$turn.txt"
-                else
-                  paplay plain/Sounds/tone.wav
-                fi
+                record "b$buffer-load$per-$turn"
+                SS2_TRIAL_BUFFER=$buffer SS2_LOG=info target/debug/ss2-app --play-sound Sounds/tone.wav --data data > "shots/b$buffer-load$per-$turn.txt" 2>&1
                 sleep 1; pkill parecord; rest; sleep 1
+                echo "R $HOW $(grep -o 'buffer.*frames\|by the driver' "shots/b$buffer-load$per-$turn.txt" | head -1 | cut -c1-20) $(grep -o '[0-9]* times late' "shots/b$buffer-load$per-$turn.txt") $(python3 .github/trial/tone.py check "shots/b$buffer-load$per-$turn.wav" | sed 's/, 44100 Hz, 2 channels//')"
               done
             done
           done

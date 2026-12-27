@@ -101,7 +101,10 @@ impl Default for EngineConfig {
             block_frames: 256,
             latency_ms: DEFAULT_LATENCY_MS,
             max_latency_ms: DEFAULT_MAX_LATENCY_MS,
-            device_buffer_frames: 256,
+            device_buffer_frames: std::env::var("SS2_TRIAL_BUFFER")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(256),
         }
     }
 }
@@ -156,6 +159,8 @@ pub struct EngineStatus {
     pub latency_ms: f32,
     /// Times the device ran out of audio.
     pub underruns: u64,
+    /// Times the system called for audio too late, after the device had played all it held ([`DeviceCounters::late`]).
+    pub late: u64,
     /// Times an open device was lost.
     pub device_losses: u64,
     /// Times a device was opened (the first one counts).
@@ -302,6 +307,7 @@ impl AudioEngine {
                 },
                 latency_ms: cfg.latency_ms,
                 underruns: 0,
+                late: 0,
                 device_losses: 0,
                 device_opens: 0,
                 rendered_frames: 0,
@@ -541,6 +547,7 @@ impl AudioEngine {
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
         status.underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+        status.late = self.shared.counters.late.load(Ordering::Relaxed);
         let delay = self.shared.counters.delay_us.load(Ordering::Relaxed);
         status.output_delay_ms = (delay > 0 && matches!(status.device, DeviceState::Open { .. }))
             .then(|| delay as f32 / 1000.0);

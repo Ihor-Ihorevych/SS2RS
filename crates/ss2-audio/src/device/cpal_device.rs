@@ -114,6 +114,7 @@ where
     T: SizedSample + FromSample<f32> + Send + 'static,
 {
     let channels = usize::from(config.channels.max(1));
+    let errors = Arc::clone(&counters);
     device.build_output_stream(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -127,6 +128,9 @@ where
         },
         move |err: cpal::Error| {
             if keeps_stream(err.kind()) {
+                if err.kind() == cpal::ErrorKind::Xrun {
+                    errors.late.fetch_add(1, Ordering::Relaxed);
+                }
                 tracing::debug!("audio device: {err}");
                 return;
             }
