@@ -53,24 +53,32 @@ jobs:
           EOS
           cat > trial.sh <<'EOS'
           source ./server.sh
-          pactl info | grep -i "server name\|default sink"
-          timeout 14 parecord -d out.monitor --file-format=wav shots/short.wav &
-          sleep 2
-          target/debug/ss2-app --play-sound Sounds/tone.wav --data data > shots/short.txt 2>&1; echo "exit $?" >> shots/short.txt
-          sleep 1; pkill parecord; sleep 1
-          echo "=== the server goes away and comes back"
-          timeout 6 parecord -d out.monitor --file-format=wav shots/before.wav &
-          SS2_LOG=info target/debug/ss2-app --play-sound Sounds/tone.wav --data long > shots/long.txt 2>&1 &
-          game=$!
-          sleep 5
-          if [ "$HOW" = pulse ]; then pulseaudio -k; else pkill pipewire-pulse; pkill wireplumber; pkill -x pipewire; fi
-          sleep 2
-          source ./server.sh
-          timeout 7 parecord -d out.monitor --file-format=wav shots/after.wav
-          wait $game; echo "exit $?" >> shots/long.txt
+          python3 - <<'PY'
+          import zipfile
+          zipfile.ZipFile("data/All_PC_01.gro").extract("Sounds/tone.wav", "plain")
+          PY
+          record() { timeout 9 parecord -d out.monitor --file-format=wav "shots/$1.wav" & sleep 1; }
+          load() { for _ in $(seq "$1"); do (while :; do :; done) & echo $! >> busy; done; }
+          rest() { [ -e busy ] && kill $(cat busy); rm -f busy; }
+          for per in 0 1 2 4; do
+            for who in game system; do
+              for turn in 1 2; do
+                load $((per * $(nproc)))
+                record "load$per-$who-$turn"
+                if [ $who = game ]; then
+                  target/debug/ss2-app --play-sound Sounds/tone.wav --data data > "shots/load$per-$turn.txt" 2>&1
+                  grep "underruns" "shots/load$per-$turn.txt"
+                else
+                  paplay plain/Sounds/tone.wav
+                fi
+                sleep 1; pkill parecord; rest; sleep 1
+              done
+            done
+          done
+          nproc
           EOS
           cat > alsa.sh <<'EOS'
-          sudo modprobe snd-aloop || { echo "no loopback device here"; exit 0; }
+          uname -r; ls /lib/modules/$(uname -r)/kernel/sound/drivers 2>&1 | head; sudo modprobe snd-aloop || { echo "no loopback device here"; exit 0; }
           sudo chmod a+rw /dev/snd/*; aplay -l
           printf 'pcm.!default { type plug; slave.pcm "hw:Loopback,0,0" }\nctl.!default { type hw; card Loopback }\n' > ~/.asoundrc
           timeout 12 arecord -D plughw:Loopback,1,0 -f S16_LE -c 2 -r 48000 shots/short.wav &
@@ -87,16 +95,3 @@ jobs:
         with:
           name: sound-${{ matrix.how }}
           path: shots
-  mac:
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          cache-key: window
-          rustflags: ""
-      - run: cargo build --locked -p ss2-app
-      - run: |
-          python3 .github/trial/tone.py make data 5
-          target/debug/ss2-app --play-sound Sounds/tone.wav --data data
