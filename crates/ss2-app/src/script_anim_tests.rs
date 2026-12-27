@@ -661,3 +661,77 @@ fn a_palette_that_has_not_changed_is_not_made_again() {
     cache.palette(&mut stay, 0, &model, &held, 6.0).unwrap();
     assert_eq!(cache.made, 1 + 5 + 1);
 }
+
+/// T09-905: a static model that starts by itself is among those whose clips play effects, and its slot goes with its pose
+/// and not with its stretch.
+#[test]
+fn a_static_models_clip_and_slot_are_there_for_its_effects() {
+    use ss2_core::math::Vec3;
+
+    const BALLOON: &str = "Content/SeriousSam2/Models/Balloon.mdl";
+    let text = |v: &str| ss2_sim::RecordValue::Text(v.into());
+    let record = ss2_sim::Record {
+        placement: Some(ss2_sim::Transform::from_translation([5.0, 0.0, 0.0])),
+        ..ss2_sim::Record::new(1, "CStaticModelEntity")
+    }
+    .member("CStaticModelProperties", "1", text(BALLOON))
+    .member("CStaticModelProperties", "8", text("Turn"));
+    let mut world = GameplayWorld::new();
+    let id = world.spawn_records(&[record]).entities[0].1.unwrap();
+    let clips = ss2_game::model_clips::ModelClips::with_clips([("Turn".to_owned(), 1.5)]);
+    world.set_static_model_clips(id, Arc::new(clips));
+    let far = Vec3::splat(1.0e6);
+    for _ in 0..61 {
+        world.think_triggers(1.0 / 60.0, far);
+    }
+    assert!(static_playing(&world, |_| false).is_empty());
+    let playing = static_playing(&world, |model| model == BALLOON);
+    assert_eq!(playing.len(), 1);
+    let now = &playing[0];
+    assert_eq!((now.id, now.clip, now.pass), (id, "Turn", 0));
+    assert!(
+        now.looped && (now.phase - 1.0).abs() < 0.05,
+        "{}",
+        now.phase
+    );
+    let running: Vec<_> = running(&world, id, STATIC_MODEL_FADE).collect();
+    assert_eq!((running.len(), running[0].since), (1, now.phase));
+
+    let mut model = ss2_world::scene::test_skinned_bar_with_attachment();
+    model.animations = bar().animations;
+    let models = [model];
+    let target = StaticTarget {
+        first: 0,
+        parts: 1,
+        model: 0,
+        base: base(),
+        transform: Mat4::from_scale_rotation_translation(
+            Vec3::splat(4.0),
+            Quat::IDENTITY,
+            Vec3::new(5.0, 0.0, 0.0),
+        ),
+    };
+    let mut draw = ScriptDraw {
+        targets: Some(StaticTargets {
+            by_entity: BTreeMap::from([(id, target)]),
+            palettes: PaletteCache::default(),
+        }),
+        ..ScriptDraw::default()
+    };
+    let slot = SlotAt {
+        attachment: Some("muzzle".into()),
+        local: Mat4::IDENTITY,
+    };
+    let at = |draw: &ScriptDraw| {
+        let matrix = draw.slot_matrix(&models, &world, id, &slot, 1.0).unwrap();
+        matrix.to_scale_rotation_translation()
+    };
+    let (scale, still, place) = at(&draw);
+    assert!((scale - Vec3::ONE).length() < 1e-4, "{scale}");
+    assert!((place.x - 5.0).abs() < 1e-3 && place.y > 1.0, "{place}");
+    let listed = world.macro_animations(id);
+    let queue = draw.anims.queues.entry(id).or_default();
+    queue.sync(&models[0], listed, 1.0, 1.0, 0.0);
+    let (_, turned, _) = at(&draw);
+    assert!(turned.angle_between(still) > 1.0, "it turns with the clip");
+}

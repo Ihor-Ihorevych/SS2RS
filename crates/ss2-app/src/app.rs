@@ -9,6 +9,7 @@
 //! follows once a folder is chosen. The main menu's "Choose Game Folder..." shows the wizard again (T10-035): a folder chosen there
 //! replaces the levels the picker offers, and "Back to Menu" keeps the old ones.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -86,7 +87,7 @@ use crate::play_input::PlayControls;
 use crate::projectile_render::{Bodies, ProjectileModels};
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::scenery_render;
-use crate::script_anim::ScriptDraw;
+use crate::script_anim::{self, STATIC_MODEL_FADE, ScriptDraw};
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
 use crate::vis_things::VisThings;
@@ -5610,15 +5611,35 @@ impl App {
                         }
                         particles.debris_trails(playing.debris.pieces(), vfs);
                         // T09-014: the flash and smoke at a shooting enemy's barrel.
-                        let playing_now =
-                            puppet_render::playing(draws, cache, playing.session.gameplay(), time);
+                        let gameplay = playing.session.gameplay();
+                        let playing_now = puppet_render::playing(draws, cache, gameplay, time);
+                        // T09-905: and what the static models' clips start.
+                        let statics = particles.static_clips(gameplay);
+                        let static_ids: BTreeSet<_> = statics.iter().map(|p| p.id).collect();
+                        let script_draw = &playing.script_draw;
+                        let models = &playing.session.scene().skinned_models;
                         let place = |id, at: &crate::puppet_effects::SlotAt| {
+                            if static_ids.contains(&id) {
+                                return script_draw.slot_matrix(models, gameplay, id, at, time);
+                            }
                             let slot = at.attachment.as_deref();
                             puppet_render::slot_matrix(draws, cache, id, slot, time)
                                 .map(|on| on * at.local)
                         };
-                        let shakes =
-                            particles.follow_puppets(playing_now, &place, camera.position, vfs);
+                        let clips = |id| {
+                            if static_ids.contains(&id) {
+                                script_anim::running(gameplay, id, STATIC_MODEL_FADE).collect()
+                            } else {
+                                puppet_render::running(draws, cache, gameplay, id, time)
+                            }
+                        };
+                        let shakes = particles.follow_puppets(
+                            playing_now.chain(statics),
+                            &place,
+                            &clips,
+                            camera.position,
+                            vfs,
+                        );
                         // T09-500: the shakes the animations start (a heavy enemy's steps).
                         for (place, params) in shakes {
                             playing.session.gameplay_mut().shake_from(place, params);

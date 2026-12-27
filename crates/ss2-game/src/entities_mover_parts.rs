@@ -455,6 +455,13 @@ impl GameplayWorld {
         let Some(&entity) = self.flow.static_serial.get(&serial) else {
             return Some(Mat4::IDENTITY);
         };
+        self.static_model_motion(entity)
+    }
+
+    /// [`Self::hung_on_static`] for the static model entity `entity`: the motion its mover has given it since it was
+    /// placed, or `None` while it is broken or made to disappear.
+    #[must_use]
+    pub fn static_model_motion(&self, entity: EntityId) -> Option<Mat4> {
         // The original hides it as the model breaks (any phase: the model's children go) or is shut down.
         if self.flow.hidden.contains(&entity) || self.static_phase(entity) != 0 {
             return None;
