@@ -10,6 +10,13 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
+- Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
+- Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
+- Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
+
 ## [0.1.1] - 2026-12-27
 
 Fixes for 0.1.0, most of them for co-op, for Linux and for people who host a server. **0.1.0 and 0.1.1 play together.** If 0.1.0 does not update itself, download this version by hand once: it cannot update in a folder with Cyrillic, Chinese or other letters that are not those of the system's language, and its Linux package starts on very new systems only. The known issues listed under 0.1.0 still apply.

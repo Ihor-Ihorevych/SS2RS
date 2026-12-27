@@ -146,7 +146,7 @@ refused the same way, with the module named, because this engine cannot run a ga
 A mod can carry a `ReplaceHistory.txt` (`Content/<Mod>/`, in its archive or on disk): pairs `"old path" "new path"`. The original
 reads it and serves the new file where the old one is asked for; Renovation uses it to point the game's databases at its own
 copies (588 pairs). `LayeredVfs::set_redirects` does the same here: the old path is served from the new path when that file
-exists, and from itself otherwise; a later mod's pair wins.
+exists, and from itself otherwise; a later mod's pair wins. A loose copy is found whatever the case of its name (T13-001c: `replacehistory.TXT` on a case-sensitive disk).
 
 Saves remember the mods they were made with (`SaveInfo.mods`, ids in load order, empty for the plain game and for older
 saves). Loading a save made with other mods than the running ones says so on the HUD and loads anyway, so the two kinds of
