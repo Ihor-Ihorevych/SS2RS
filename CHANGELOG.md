@@ -16,9 +16,9 @@ mod author.
 
 ### Fixed
 
+- A sound or movie file in a mod that is damaged on purpose can no longer close the game.
 - `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
 - Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
-- A sound file in a mod that is damaged on purpose can no longer close the game.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
 - Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
 - Linux, macOS and Android: the dates in the save list are in your own time zone.

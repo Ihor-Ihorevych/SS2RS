@@ -40,6 +40,8 @@ const WAV_IMA_MONO: &[u8] = include_bytes!("../../../testdata/audio/ima_mono.wav
 const WAV_IMA_STEREO: &[u8] = include_bytes!("../../../testdata/audio/ima_stereo.wav");
 const OGG_MONO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_mono.ogg");
 const OGG_STEREO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_stereo.ogg");
+const OGV_444: &[u8] = include_bytes!("../../../testdata/video/synthetic_24x28_444.ogg");
+const OGV_422: &[u8] = include_bytes!("../../../testdata/video/synthetic_32x30_422.ogg");
 
 // ---- the seeds of each target -----------------------------------------------------------------------------------------
 
@@ -446,6 +448,15 @@ pub fn net_chunks() -> Vec<Seed> {
     vec![
         seed("short", crate::mutate::random_bytes(&mut rng, 96)),
         seed("long", crate::mutate::random_bytes(&mut rng, 700)),
+    ]
+}
+
+/// The seeds of `movie_decode`: the two smallest hand-made movies of `testdata/video` (the third is longer than the inputs of
+/// the nightly run).
+pub fn movie_decode() -> Vec<Seed> {
+    vec![
+        seed("colour_444", OGV_444.to_vec()),
+        seed("colour_422", OGV_422.to_vec()),
     ]
 }
 

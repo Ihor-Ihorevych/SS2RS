@@ -1122,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "arbitrary",
  "flate2",
+ "glam",
  "ss2-audio",
  "ss2-audio-api",
  "ss2-core",
@@ -1143,9 +1144,11 @@ dependencies = [
  "ss2-server",
  "ss2-sim",
  "ss2-testkit",
+ "ss2-transport",
  "ss2-ui",
  "ss2-vfs",
  "ss2-video",
+ "ss2-world",
 ]
 
 [[package]]
@@ -1248,6 +1251,14 @@ dependencies = [
 [[package]]
 name = "ss2-testkit"
 version = "0.1.0"
+
+[[package]]
+name = "ss2-transport"
+version = "0.1.0"
+dependencies = [
+ "ss2-net",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "ss2-ui"
