@@ -47,7 +47,7 @@ Read-only decoding of the files named above with the decoder of `ctsemeta-object
 | Invulnerability | 60 | 30 |
 | Invisibility | 60 | 30 |
 
-The speed power-up multiplies the player's speed by 2 (`ppp_fSpeedPowerUpMultiplier`); the help file also says damage ×4, jump multiplier, score ×5 (the 5 above), strength increased: only the speed and score numbers are in the data. A `CPowerUpEffect` database (`PowerUpEffects.rsc`) pairs each power-up index (1, 3, 5, 6 have effects) with a screen material and a sound.
+The speed power-up multiplies the player's speed by 2 (`ppp_fSpeedPowerUpMultiplier`); the help file also says damage ×4, jump multiplier, score ×5 (the 5 above), strength increased: only the speed and score numbers are in the data. A `CPowerUpEffect` database (`PowerUpEffects.rsc`) pairs each power-up index (1, 3, 5, 6 have effects) with a material worn on the body and the weapons, a particle effect at the feet and whether the player keeps a shadow (T04-164; an earlier reading here said a screen material and a sound).
 
 ### Difficulty tables (`ggp_gdGameDifficulties`, PC; the Xbox table follows)
 

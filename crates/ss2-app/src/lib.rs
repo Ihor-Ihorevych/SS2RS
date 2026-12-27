@@ -95,6 +95,7 @@ mod ping_marks;
 mod play;
 mod play_input;
 mod player_sound;
+mod power_up_look;
 mod profiles;
 mod profiling;
 mod projectile_render;

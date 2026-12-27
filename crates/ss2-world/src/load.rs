@@ -533,6 +533,53 @@ pub fn load_standalone_model(
     })
 }
 
+/// A material file read on its own, for whoever lays it over models that have materials of their own (T04-164: what a
+/// power-up does to the player's look). Its passes' texture indices index `textures` here.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StandaloneMaterial {
+    /// The file's configs as passes, in their order, the first of them drawn in place of a surface of the wearer's own
+    /// ([`MaterialPass::replaces_base`]).
+    pub material: MaterialData,
+    /// The textures its passes name.
+    pub textures: Vec<TextureData>,
+    /// Problems that did not stop the load (a texture that could not be read, ...).
+    pub skipped: Vec<String>,
+}
+
+/// Read the `.mtr` at `path` on its own. Its configs are drawn on the coordinates of whatever wears it, so those that
+/// ask for others are read on the first ones.
+///
+/// # Errors
+/// When the file cannot be read or parsed, or nothing of it is drawn.
+pub fn load_standalone_material(
+    vfs: &dyn Vfs,
+    path: &VfsPath,
+    options: &LoadOptions,
+) -> Result<StandaloneMaterial> {
+    let mut loader = Loader::new(vfs);
+    let bad = |why: String| Error::invalid("standalone material", format!("{path}: {why}"));
+    let Some(preset) = loader.mtr(path.as_str(), path.as_str()) else {
+        return Err(bad(loader.skipped.join("; ")));
+    };
+    let mut material: Option<MaterialData> = None;
+    for part in loader.over(preset.configs) {
+        let part = loader.materials[part.material as usize].clone();
+        match &mut material {
+            None => material = Some(part),
+            Some(first) => first.passes.extend(part.passes.into_iter().map(|pass| MaterialPass {
+                replaces_base: false,
+                ..pass
+            })),
+        }
+    }
+    let material = material.ok_or_else(|| bad("nothing of it is drawn".to_owned()))?;
+    Ok(StandaloneMaterial {
+        textures: loader.textures(options),
+        material,
+        skipped: loader.skipped,
+    })
+}
+
 /// The animations of the model file `path`, bound to its skeleton as [`load_standalone_model`] binds them, without
 /// building its meshes or reading its materials and textures (T09-859): for who only asks which clips there are and
 /// how long they last. Empty when the model has no skeleton or nothing binds to it.

@@ -32,6 +32,8 @@ pub(crate) enum PlayStep {
     Held(u16),
     /// The body of a character other than Sam, by its model (T03-098).
     Look(String),
+    /// What the power-ups look like (T04-164).
+    PowerUps,
 }
 
 /// The models of the characters the players of `session` look like, other than Sam's own, each once (T03-098): the
@@ -86,6 +88,7 @@ pub(crate) fn steps(
             out.push(PlayStep::Held(index));
         }
     }
+    out.push(PlayStep::PowerUps);
     out
 }
 
@@ -129,6 +132,9 @@ impl PlayStep {
                 crate::puppet_render::preload_held(renderer, vfs, puppets, *weapon);
             }
             Self::Look(model) => crate::puppet_render::preload_look(renderer, vfs, puppets, model),
+            Self::PowerUps => {
+                puppets.load_power_ups(renderer, vfs);
+            }
         }
     }
 
@@ -141,6 +147,7 @@ impl PlayStep {
             Self::Body => "player",
             Self::Held(_) => "held weapon",
             Self::Look(_) => "character",
+            Self::PowerUps => "power-ups",
         }
     }
 }
@@ -198,9 +205,10 @@ mod tests {
         let named = |s: &PlayStep| matches!(s, PlayStep::Look(_));
         assert_eq!(with.iter().filter(|s| named(s)).count(), 2);
         let without = steps(&gameplay, None, false, &looks);
-        // Of the weapons only their numbers: the level has none.
-        assert!(without.iter().all(|s| matches!(s, PlayStep::Numbers(_))));
-        assert_eq!(without.len(), WEAPON_STEMS.len());
+        // Of the weapons only their numbers: the level has none. And what the power-ups look like.
+        let small = |s: &PlayStep| matches!(s, PlayStep::Numbers(_) | PlayStep::PowerUps);
+        assert!(without.iter().all(small));
+        assert_eq!(without.len(), WEAPON_STEMS.len() + 1);
     }
 
     #[test]

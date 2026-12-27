@@ -43,6 +43,8 @@ pub(super) struct Stage {
     /// Sam's body, drawn while the view is behind him (T09-222), and the weapons in his hands.
     pub(super) body: puppet_render::PlayerBody,
     pub(super) hands: (Option<u16>, Option<u16>),
+    /// The power-ups that are seen on him (T04-164).
+    pub(super) power_ups: Vec<ss2_game::items::PowerUpIndex>,
 }
 
 impl Stage {
@@ -102,6 +104,7 @@ impl Stage {
             frames: 0,
             body: puppet_render::PlayerBody::default(),
             hands: (None, None),
+            power_ups: Vec::new(),
         };
         stage.puppets();
         Some(stage)
@@ -117,6 +120,10 @@ impl Stage {
             self.uploaded.base_skinned.len(),
             self.time,
         );
+        let looks = self
+            .cache
+            .load_power_ups(&mut self.renderer, self.game.vfs());
+        self.body.has_power_ups(looks, self.power_ups.clone());
         self.body.add(
             &mut self.renderer,
             self.game.vfs(),
@@ -211,6 +218,11 @@ impl Stage {
                 bones: &bones,
             };
             self.particles.fight(fight, self.game.vfs());
+            if let Some(looks) = cache.power_ups() {
+                let me = std::iter::once((self.session.local_player(), &self.body));
+                let sparks = crate::power_up_look::sparks(looks, me);
+                self.particles.follow_power_ups(&sparks, self.game.vfs());
+            }
         }
         self.particles.update(self.session.gameplay_mut(), DT, eye);
         self.effect_seconds += started.elapsed().as_secs_f64();
