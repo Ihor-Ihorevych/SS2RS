@@ -405,6 +405,8 @@ pub(crate) enum Place {
 
 /// The original's menu sounds.
 pub(crate) const MOVE_SOUND: &str = "content/serioussam2/sounds/menu/move1.wav";
+/// A line comes into the chat: what somebody says, and who joined or left (T10-180). The original's own sound for it.
+pub(crate) const CHAT_SOUND: &str = "content/serioussam2/sounds/menu/score_instant.wav";
 pub(crate) const SELECT_SOUND: &str = "content/serioussam2/sounds/menu/select2.wav";
 pub(crate) const BACK_SOUND: &str = "content/serioussam2/sounds/menu/back2.wav";
 /// The main menu's music (`Databases/MenuLayout.rsc`).

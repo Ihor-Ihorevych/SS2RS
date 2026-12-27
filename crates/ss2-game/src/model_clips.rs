@@ -841,6 +841,22 @@ fn moving_chain(
     chain
 }
 
+/// What the term `id` stands for in the animation scheme of the model at `model_path`: names of clips with their
+/// weights, as [`ModelClips::resolve`] has them, without reading the model's animations (T09-900). `id` itself when no
+/// scheme has the term.
+#[must_use]
+pub fn scheme_names(vfs: &dyn Vfs, model_path: &str, id: &str) -> Vec<(u32, String)> {
+    let mut model = ModelClips::with_clips([]);
+    model.schemes = VfsPath::new(model_path)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| AnimationScheme::of_model(&bytes).ok())
+        .map(|root| scheme_chain(vfs, root))
+        .unwrap_or_default();
+    let found = model.resolve(id).alternatives;
+    found.into_iter().map(|a| (a.weight, a.clip)).collect()
+}
+
 /// The scheme and its bases, nearest first.
 fn scheme_chain(vfs: &dyn Vfs, root: SchemeRef<AnimationScheme>) -> Vec<AnimationScheme> {
     let mut chain = Vec::new();
