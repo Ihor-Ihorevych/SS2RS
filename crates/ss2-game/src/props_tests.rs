@@ -123,3 +123,64 @@ fn a_substitute_stored_inside_the_file_leaves_nothing() {
         assert!(chain[0].breaks, "{path}");
     }
 }
+
+/// A `.mdl` of nothing but its box and what it does as it breaks: it turns into `next` and has that play `shake` and
+/// `sway`.
+fn breaking_model(next: Option<&str>, shake: &str, sway: &str) -> Vec<u8> {
+    use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
+    let mut b = MetaBuilder::new();
+    b.type_block(TypeBlock::primitive(0, "INDEX", 4, 4));
+    b.type_block(TypeBlock::primitive(1, "FLOAT", 4, 4));
+    b.type_block(TypeBlock::primitive(2, "IDENT", 4, 4));
+    b.type_block(TypeBlock::class(3, "CResource", 1, 5, None, &[("1", 0)]));
+    let corners = [("1", 1), ("2", 1), ("3", 1), ("4", 1), ("5", 1), ("6", 1)];
+    b.type_block(TypeBlock::class(4, "Box3f", 1, 5, None, &corners));
+    b.type_block(TypeBlock::pointer(5, "CModelConfiguration*", 6));
+    let members = [("1", 4), ("14", 7)];
+    let model = TypeBlock::class(6, "CModelConfiguration", 1, 5, Some(3), &members);
+    b.type_block(model);
+    b.type_block(TypeBlock::pointer(7, "CDestructionHolder*", 8));
+    let list = [("1", 9)];
+    b.type_block(TypeBlock::class(8, "CDestructionHolder", 1, 5, None, &list));
+    let name = "CStaticArray<CDestructionConfig*>";
+    b.type_block(TypeBlock::short(9, name, 0, 6, 10));
+    b.type_block(TypeBlock::pointer(10, "CDestructionConfig*", 11));
+    let members = [("2", 5), ("5", 2), ("8", 2)];
+    let config = TypeBlock::class(11, "CDestructionConfig", 1, 5, None, &members);
+    b.type_block(config);
+    let (shake, sway) = (b.identifier(shake), b.identifier(sway));
+    let next = next.map(|path| {
+        let file = b.file_ref(path, 0);
+        b.external_object(40, file, 0, 6);
+        40
+    });
+    let corners = [-1.0, 0.0, -1.0, 1.0, 2.0, 1.0];
+    let main = ObjectBytes::new().u32(1);
+    let main = corners.into_iter().fold(main, ObjectBytes::f32);
+    b.object(20, 6, main.object_ref(Some(21)).finish());
+    let holder = ObjectBytes::new().array_header(b"STAR", 1);
+    b.object(21, 8, holder.object_ref(Some(22)).finish());
+    let config = ObjectBytes::new().object_ref(next).u32(shake).u32(sway);
+    b.object(22, 11, config.finish());
+    b.build().unwrap()
+}
+
+/// T09-906: what a phase plays is named by the model that breaks into it, not by its own.
+#[test]
+fn a_phase_plays_what_the_one_before_it_names() {
+    let tree = breaking_model(Some("Content/Stump.mdl"), "Shake", "Idle");
+    let stump = breaking_model(None, "", "");
+    let files = [
+        ("Content/Tree.mdl", &tree[..]),
+        ("Content/Stump.mdl", &stump),
+    ];
+    let vfs = ss2_vfs::MemoryVfs::from_files(files).unwrap();
+    let chain = moving_destruction_chain(&vfs, "Content/Tree.mdl");
+    let models: Vec<&str> = chain.iter().map(|(p, _)| p.model.as_str()).collect();
+    assert_eq!(models, ["Content/Tree.mdl", "Content/Stump.mdl"]);
+    assert_eq!(chain[0].1.shake.as_deref(), Some("Shake"));
+    assert_eq!(chain[0].1.sway.as_deref(), Some("Idle"));
+    assert!(chain[1].1.is_empty(), "an empty name is none");
+    let plain = destruction_chain(&vfs, "Content/Tree.mdl");
+    assert_eq!(plain, chain.into_iter().map(|c| c.0).collect::<Vec<_>>());
+}

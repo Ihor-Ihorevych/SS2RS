@@ -871,6 +871,21 @@ pub struct Breakable {
     pub placement: PlacementRef,
     /// The models of the phases after the first, in order.
     pub phases: Vec<u32>,
+    /// How each of `phases` moves (RFC 0013 amendment 71), in the same order; `None`, or nothing in its place, for one that
+    /// stands still.
+    pub moving: Vec<Option<PhaseClips>>,
+}
+
+/// How a later phase of a [`Breakable`] moves (RFC 0013 amendment 71): a broken tree shakes and then sways.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseClips {
+    /// Its animated build, a model of [`LevelScene::skinned_models`] that no placement need use. All phases with the
+    /// same model share it.
+    pub model: u32,
+    /// The animation it plays once as the break before it brings it, over the other.
+    pub shake: Option<u32>,
+    /// The animation it plays for ever from then on.
+    pub sway: Option<u32>,
 }
 
 /// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
@@ -1526,6 +1541,18 @@ impl LevelScene {
             {
                 return bad(format!(
                     "breakable {i} names a missing placement or model: {b:?}"
+                ));
+            }
+            let there = |clips: &PhaseClips| {
+                let model = self.skinned_models.get(clips.model as usize);
+                model.is_some_and(|m| {
+                    let mut named = clips.shake.iter().chain(&clips.sway);
+                    named.all(|&a| (a as usize) < m.animations.len())
+                })
+            };
+            if b.moving.len() > b.phases.len() || !b.moving.iter().flatten().all(there) {
+                return bad(format!(
+                    "breakable {i} moves by a missing phase, model or animation: {b:?}"
                 ));
             }
         }

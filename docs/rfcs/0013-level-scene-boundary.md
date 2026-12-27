@@ -1507,6 +1507,22 @@ the rules of a bone's translation. The game showed none of them.
   skipped ones; the mesh stays (`Surface::broken_morphs`).
 - The renderer keeps the vertices of a mesh with shapes in memory, the only world data it does.
 
+### Amendment 71: what a broken thing does while it stands there (T09-906)
+
+The original has the shape a tree or a cage turns into play two clips from the moment it takes its place: one once and,
+under it, one for ever. The scene knew the later shapes of a breakable placement (amendment 21) as still models only.
+
+- `Breakable::moving: Vec<Option<PhaseClips>>`, in the order of `phases`; `None`, or no entry, for a phase that stands still.
+  `PhaseClips` has the animated build of the shape (`model`, a place in `LevelScene::skinned_models`) and the
+  animations of it to play once (`shake`) and for ever (`sway`). `validate` refuses a phase, a model or an animation that is
+  not there.
+- `LevelScene::skinned_models` may now hold models that no placement uses. They have the materials and textures of the still
+  build and no collision (that of the still one counts). Who draws the placements does not upload them.
+- `LevelScene::add_moving_models` is `add_models` that keeps the animated build of the models it is asked to. The loader made
+  these all along and dropped them, so it reads and decodes nothing more. Every model has one, however many placements turn
+  into it. A model that holds other models is left out (no shipped one that breaks does).
+- The still build stays: it is what is drawn of a phase that does not move at the moment.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

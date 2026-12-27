@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
+
 ### Fixed
 
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.

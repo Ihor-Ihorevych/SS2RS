@@ -4000,7 +4000,9 @@ fn placements_of_one_substitute_share_the_model_that_was_read() {
 fn the_coarser_levels_of_a_substitute_keep_their_materials() {
     let vfs = CountingVfs::new(&all_files());
     let (mut scene, _) = load(&vfs);
-    let mut read = Apart::read(&vfs, &[VfsPath::new(BOX_MDL).unwrap()], &OPTIONS);
+    let mut read = Apart::read(&vfs, &[VfsPath::new(BOX_MDL).unwrap()], &OPTIONS, &|_| {
+        false
+    });
     let model = read.models[0].as_mut().unwrap();
     model.lods = Lods {
         limits: vec![10.0, 20.0],
@@ -4016,4 +4018,46 @@ fn the_coarser_levels_of_a_substitute_keep_their_materials() {
     let finest: Vec<u32> = model.parts.iter().map(|p| p.material).collect();
     assert_eq!(coarser, finest);
     assert!(coarser.iter().all(|&m| m as usize >= before));
+}
+
+/// T09-906: the animated build of a substitute is kept for those that ask for it, once, with the materials of the still one
+/// and without being placed anywhere.
+#[test]
+fn a_substitute_that_moves_keeps_its_animated_build() {
+    let vfs = CountingVfs::new(&all_files());
+    let (mut scene, _) = load(&vfs);
+    let path = [VfsPath::new(BOX_MDL).unwrap()];
+    let mut read = Apart::read(&vfs, &path, &OPTIONS, &|_| true);
+    assert_eq!(read.moving.len(), read.models.len());
+    let mut bar = crate::scene::test_skinned_bar();
+    bar.parts[0].material = 0;
+    bar.lods = Lods {
+        limits: vec![10.0, 20.0],
+        coarser: vec![bar.parts.clone()],
+    };
+    read.moving[0] = Some(bar);
+    let (placed, animated) = (scene.skinned_instances.len(), scene.skinned_models.len());
+    let (still, moving) = scene.append_moving(read).pop().unwrap().unwrap();
+    let moving = moving.expect("it was asked for");
+    assert_eq!(moving as usize, animated);
+    assert_eq!(scene.skinned_instances.len(), placed, "nothing is placed");
+    let own = scene.models[still as usize].parts[0].material;
+    let model = &scene.skinned_models[moving as usize];
+    assert_eq!(model.parts[0].material, own);
+    assert_eq!(model.lods.coarser[0][0].material, own);
+    assert!(model.collision.is_none());
+    // What moves by it is checked.
+    let phase = |shake| crate::scene::Breakable {
+        placement: crate::scene::PlacementRef::Static(0),
+        phases: vec![still],
+        moving: vec![Some(crate::scene::PhaseClips {
+            model: moving,
+            shake,
+            sway: None,
+        })],
+    };
+    scene.breakables = vec![phase(Some(0))];
+    scene.validate().unwrap();
+    scene.breakables = vec![phase(Some(99))];
+    assert!(scene.validate().is_err(), "no such animation");
 }

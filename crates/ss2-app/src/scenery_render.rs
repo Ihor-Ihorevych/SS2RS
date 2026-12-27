@@ -4,7 +4,7 @@
 //! A baked static placement and each later phase's model are instances of the level's own batches,
 //! tagged with their breakable and phase; the batches are sent with only the instances of the
 //! current phases. An animated placement keeps its place in the skinned pool and is shrunk to
-//! nothing once broken.
+//! nothing once broken. A phase that shakes or sways is drawn by `crate::scenery_sway` while it does.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +14,7 @@ use ss2_render::{LayeredBatch, RefractionBatch, Renderer, WaterBatch, WorldBatch
 use ss2_world::scene::{LevelScene, PlacementRef};
 
 use crate::level_session::WorldUpload;
+use crate::scenery_sway::Sway;
 
 /// Which breakable an instance belongs to and which of its phases it is; `None` for the rest of
 /// the level.
@@ -117,9 +118,26 @@ pub(crate) struct SceneryDraws {
     animated: Vec<Animated>,
     /// The animated placements of the scene that are broken.
     pub(crate) hidden: BTreeSet<usize>,
+    /// The broken ones that move (T09-906).
+    pub(crate) sway: Sway,
 }
 
+/// The phase of a breakable that has no still instance: none is tagged with it.
+pub(crate) const NOT_STILL: usize = usize::MAX;
+
 impl SceneryDraws {
+    /// The phase of every breakable that the still batches show.
+    pub(crate) fn still(&self) -> Vec<usize> {
+        let phases = self.phases.iter().enumerate();
+        phases
+            .map(
+                |(i, &phase)| {
+                    if self.sway.moves(i) { NOT_STILL } else { phase }
+                },
+            )
+            .collect()
+    }
+
     /// What of the level that breaks is shown, in words.
     #[cfg(test)]
     pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
@@ -200,6 +218,7 @@ pub(crate) fn mend(renderer: &mut Renderer, upload: &mut WorldUpload) -> Result<
     scenery.revision = 0;
     scenery.phases.fill(0);
     scenery.hidden.clear();
+    scenery.sway.begin_again();
     for a in &scenery.animated {
         for d in upload.base_skinned.iter_mut().skip(a.first).take(a.count) {
             d.transform = a.transform;
@@ -215,9 +234,8 @@ pub(crate) fn mend(renderer: &mut Renderer, upload: &mut WorldUpload) -> Result<
 /// those too that this does not change.
 fn send_layers(renderer: &mut Renderer, upload: &mut WorldUpload, all: bool) -> Result<(), String> {
     let scenery = &mut upload.scenery;
-    let layered = scenery
-        .layered
-        .show(&mut scenery.layered_batches, &scenery.phases);
+    let phases = scenery.still();
+    let layered = scenery.layered.show(&mut scenery.layered_batches, &phases);
     if !scenery.layered.0.is_empty() && (all || layered.is_some()) {
         renderer
             .set_layered(scenery.layered_batches.clone())
@@ -225,9 +243,7 @@ fn send_layers(renderer: &mut Renderer, upload: &mut WorldUpload, all: bool) -> 
         // The ground a mover carries stands where it was baked again (T04-154).
         upload.movers.resent();
     }
-    let water = scenery
-        .water
-        .show(&mut scenery.water_batches, &scenery.phases);
+    let water = scenery.water.show(&mut scenery.water_batches, &phases);
     if !scenery.water.0.is_empty() && (all || water.is_some()) {
         renderer
             .set_water(scenery.water_batches.clone())
@@ -237,7 +253,7 @@ fn send_layers(renderer: &mut Renderer, upload: &mut WorldUpload, all: bool) -> 
     }
     let glass = scenery
         .refraction
-        .show(&mut scenery.refraction_batches, &scenery.phases);
+        .show(&mut scenery.refraction_batches, &phases);
     if !scenery.refraction.0.is_empty() && (all || glass.is_some()) {
         renderer
             .set_refraction(scenery.refraction_batches.clone())
@@ -250,25 +266,52 @@ fn send_layers(renderer: &mut Renderer, upload: &mut WorldUpload, all: bool) -> 
 /// sent by [`crate::level_session::pose_attachments`], once in the frame and from the first that changed (T03-109: they
 /// were sent here, all of them, and by it again).
 ///
+/// What moves of it is chosen for a player at `eye` at `time` seconds of the animation clock (T09-906). It is in the pool
+/// of animated meshes only when that is gathered again ([`Sway::is_stale`]), so call this before.
+///
 /// # Errors
 /// The renderer refused the batches or a transform.
 pub(crate) fn show(
     renderer: &mut Renderer,
+    scene: &LevelScene,
     upload: &mut WorldUpload,
     world: &GameplayWorld,
+    eye: Vec3,
+    time: f32,
 ) -> Result<(), String> {
     let scenery = &mut upload.scenery;
-    if world.scenery_revision() == scenery.revision {
-        return Ok(());
-    }
-    scenery.revision = world.scenery_revision();
-    scenery.phases.fill(0);
-    for (breakable, phase) in world.broken_scenery() {
-        if let Some(p) = scenery.phases.get_mut(breakable) {
-            *p = phase;
+    let broken = (world.scenery_revision() != scenery.revision).then(|| {
+        scenery.revision = world.scenery_revision();
+        let mut phases = vec![0; scenery.phases.len()];
+        for (breakable, phase) in world.broken_scenery() {
+            if let Some(p) = phases.get_mut(breakable) {
+                *p = phase;
+            }
         }
+        phases
+    });
+    show_phases(renderer, scene, upload, broken, eye, time)
+}
+
+/// [`show`] with the breakables at `phases`; `None`: at those of the last call.
+pub(crate) fn show_phases(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    upload: &mut WorldUpload,
+    phases: Option<Vec<usize>>,
+    eye: Vec3,
+    time: f32,
+) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
+    let broken = phases.is_some();
+    if let Some(phases) = phases {
+        scenery.phases = phases;
     }
-    switch(renderer, upload)
+    let moves = (scenery.sway).choose(scene, &scenery.phases, broken, eye, time);
+    if broken || moves {
+        switch(renderer, upload)?;
+    }
+    Ok(())
 }
 
 /// Show every breakable at the phase that `upload.scenery.phases` has for it.
@@ -295,9 +338,8 @@ fn switch(renderer: &mut Renderer, upload: &mut WorldUpload) -> Result<(), Strin
             }
         }
     }
-    let first = scenery
-        .world
-        .show(&mut upload.static_batches, &scenery.phases);
+    let still = scenery.still();
+    let first = scenery.world.show(&mut upload.static_batches, &still);
     if let Some(first) = first {
         upload.changed_from(first);
     }
@@ -338,6 +380,7 @@ mod tests {
         room.breakables = vec![Breakable {
             placement: PlacementRef::Static(3),
             phases: Vec::new(),
+            moving: Vec::new(),
         }];
         let mut upload = crate::level_session::upload(&mut renderer, &room).unwrap();
         let camera = crate::level_session::start_camera(&room);
@@ -386,6 +429,7 @@ mod tests {
         room.breakables = vec![Breakable {
             placement: PlacementRef::Static(3),
             phases: Vec::new(),
+            moving: Vec::new(),
         }];
         let mut upload = crate::level_session::upload(&mut renderer, &room).unwrap();
         let camera = crate::level_session::start_camera(&room);
