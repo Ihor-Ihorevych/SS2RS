@@ -923,3 +923,25 @@ fn a_loaded_game_s_wait_for_the_first_action_runs_out() {
     loaded.hurt_by_world(10.0);
     assert!(loaded.health() < health);
 }
+
+/// T06-032: a level with no chapter chain has nothing to go back to: a death puts the player at the level's start and the
+/// world goes on, its scripts and its music with it (only a reset to a chapter starts the music over, `boot_music`).
+#[test]
+fn a_death_in_a_level_without_chapters_does_not_start_its_music_over() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.update(&PlayInput::default(), DT);
+    assert!(!s.checkpoint_wants_carry(), "there is no chapter");
+    // The music has begun; what counts the starts of each slot must not move (a start over would count one).
+    let starts = |s: &PlaySession| {
+        let view = s.gameplay.music_view();
+        (view.current, view.slots.map(|slot| slot.generation))
+    };
+    let before = starts(&s);
+    assert!(before.0.is_some(), "the level's music has begun");
+    kill_player(&mut s);
+    assert_eq!(s.deaths(), 1);
+    assert!(!s.take_restored(), "no world was put back");
+    assert_eq!(starts(&s), before);
+}

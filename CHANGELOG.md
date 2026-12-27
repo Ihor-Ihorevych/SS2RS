@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
+
 ### Fixed
 
 - Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
