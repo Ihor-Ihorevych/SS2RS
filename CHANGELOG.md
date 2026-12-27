@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
+
 ## [0.1.1] - 2026-12-27
 
 Fixes for 0.1.0, most of them for co-op, for Linux and for people who host a server. **0.1.0 and 0.1.1 play together.** If 0.1.0 does not update itself, download this version by hand once: it cannot update in a folder with Cyrillic, Chinese or other letters that are not those of the system's language, and its Linux package starts on very new systems only. The known issues listed under 0.1.0 still apply.
