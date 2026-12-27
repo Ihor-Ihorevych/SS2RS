@@ -1,0 +1,47 @@
+name: after-release
+
+# What a player of an older version meets once a release is published (T12-031, docs/RELEASING.md): on each system the game's own
+# updater finds the newest release, downloads it, compares it with SHA256SUMS, puts it in the place of a program and starts it.
+# Runs by itself when a human publishes a release, by hand, and for a pull request that changes the updater. It publishes nothing.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/after-release.yml"
+      - "crates/ss2-app/src/update.rs"
+      - "crates/ss2-app/src/update/**"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  update:
+    name: update to the newest release (${{ matrix.os }})
+    # The nightly build is a pre-release, which the game never offers.
+    if: github.event_name != 'release' || !github.event.release.prerelease
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Linux the package promises (T12-030) is left out for a pull request: 0.1.0 does not start there, and no pull
+        # request can change a published file.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest","macos-latest"]' || '["ubuntu-22.04","ubuntu-latest","windows-latest","macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux system libraries (gamepad support needs libudev, audio output needs ALSA)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: The game's updater, against the published files
+        run: cargo test --locked -p ss2-app --lib -- --ignored --exact --nocapture update::tests::the_newest_release_arrives_and_takes_the_place_of_a_program | tee out.txt
+      - name: It really ran
+        run: grep -q "test result: ok. 1 passed" out.txt
