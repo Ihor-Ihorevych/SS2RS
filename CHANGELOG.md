@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
+- The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
 
 ### Fixed
 
