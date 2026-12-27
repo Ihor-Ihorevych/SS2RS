@@ -3,11 +3,16 @@
 //! Exit codes: 0 success · 1 `replay verify` found a replay that is cut short or damaged after its
 //! header · 2 error (unreadable file, not a replay, a value that makes no sense).
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, anyhow};
 use clap::{Args, Parser, Subcommand};
+use net_tool::proxy::{Proxy, ProxyConfig};
 use net_tool::soak::{SoakConfig, run_soak};
 use net_tool::{Overrides, PRESETS, Scenario, dump_records, inspect_replay, preset, run_scenario};
 use ss2_net::netsim::LinkConfig;
@@ -31,6 +36,36 @@ enum Command {
     /// The network simulator.
     #[command(subcommand)]
     Netsim(NetsimCommand),
+    /// A UDP proxy that puts a link on real traffic between an unmodified client and server.
+    Proxy(ProxyArgs),
+}
+
+/// Real traffic through a link: point the client at `--listen`, the proxy forwards to `--to`.
+#[derive(Args)]
+struct ProxyArgs {
+    #[command(flatten)]
+    link: LinkArgs,
+    /// Where clients send to (use 127.0.0.1 for this PC only, 0.0.0.0 for the network).
+    #[arg(long, default_value = "127.0.0.1:7778")]
+    listen: SocketAddr,
+    /// The real server.
+    #[arg(long)]
+    to: SocketAddr,
+    /// The random seed; each client gets its own streams from it.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// How many clients at once; datagrams of one more are dropped and counted.
+    #[arg(long, default_value_t = 64)]
+    max_clients: usize,
+    /// A client quiet this long is forgotten (its upstream socket closed).
+    #[arg(long, default_value_t = 60)]
+    idle_seconds: u64,
+    /// End after this many seconds (0: until Ctrl+C).
+    #[arg(long, default_value_t = 0)]
+    seconds: u64,
+    /// Print the counters every this many seconds (0: only at the end).
+    #[arg(long, default_value_t = 10)]
+    report_seconds: u64,
 }
 
 #[derive(Subcommand)]
@@ -204,6 +239,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Netsim(NetsimCommand::Soak(a)) => soak(a),
+        Command::Proxy(a) => proxy(a),
         Command::Netsim(NetsimCommand::Run(a)) => {
             let link = a.link.link()?;
             let scenario = Scenario {
@@ -218,6 +254,41 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
     }
+}
+
+fn proxy(a: ProxyArgs) -> anyhow::Result<ExitCode> {
+    let link = a.link.link()?;
+    let mut proxy = Proxy::bind(ProxyConfig {
+        listen: a.listen,
+        target: a.to,
+        up: link.clone(),
+        down: link,
+        seed: a.seed,
+        max_flows: a.max_clients,
+        idle_timeout: Duration::from_secs(a.idle_seconds.max(1)),
+    })
+    .with_context(|| format!("cannot listen on {}", a.listen))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let handler = Arc::clone(&stop);
+    ctrlc::set_handler(move || handler.store(true, Ordering::Relaxed))
+        .context("cannot catch Ctrl+C")?;
+    println!(
+        "proxy: clients send to {}, the server is {}; preset {} on each direction. Ctrl+C ends it.",
+        proxy.local_addr()?,
+        a.to,
+        a.link.preset
+    );
+    let mut sink = |r: &net_tool::proxy::ProxyReport| print!("{}", r.render());
+    let every = (a.report_seconds > 0).then(|| {
+        (
+            Duration::from_secs(a.report_seconds),
+            &mut sink as &mut dyn FnMut(&net_tool::proxy::ProxyReport),
+        )
+    });
+    let limit = (a.seconds > 0).then(|| Duration::from_secs(a.seconds));
+    let report = proxy.run(&stop, limit, every)?;
+    print!("{}", report.render());
+    Ok(ExitCode::SUCCESS)
 }
 
 fn soak(a: SoakArgs) -> anyhow::Result<ExitCode> {
