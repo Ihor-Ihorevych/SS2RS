@@ -25,6 +25,7 @@ mod author.
 - Co-op: a player who sends chat messages without end can no longer make a host that is loading a level or showing the statistics use more and more memory.
 - Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
+- The hover craft (fighter and saucer) brakes as hard as in the original: from full speed it stands after half the way it needed before. It also goes where you look while it is still turning, as in the original, and the forward and side keys together no longer add up to more than its top speed.
 - German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.

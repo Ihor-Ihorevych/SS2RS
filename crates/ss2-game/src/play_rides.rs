@@ -794,7 +794,11 @@ impl PlaySession {
                     let step = if busy {
                         0.0
                     } else {
-                        input.movement.x.clamp(-1.0, 1.0)
+                        // T09-895: the share of the keys that is to the craft's own side.
+                        match hover {
+                            Some(_) => crate::hover::asked(wanted - drive.yaw, input.movement).1,
+                            None => input.movement.x.clamp(-1.0, 1.0),
+                        }
                     };
                     let side = if side > 0.0 { step } else { 0.0 };
                     if let Some(lean) = lean {
@@ -1064,13 +1068,14 @@ impl PlaySession {
                 .map(|hit| hit.normal);
             drive.hover.ground = ground.unwrap_or(Vec3::ZERO);
             if drive.body.grounded {
+                // T09-895: the front jets brake a ridden craft as hard as they speed it up.
                 drive.body.velocity = crate::hover::jets(
                     &hover,
                     drive.body.velocity,
                     drive.yaw,
-                    (along, input.movement.x.clamp(-1.0, 1.0)),
+                    crate::hover::asked(self.camera.yaw() - drive.yaw, input.movement),
                     (mobility.forward, mobility.backward, mobility.side),
-                    (mobility.accel, mobility.decel),
+                    (mobility.accel, mobility.accel),
                     dt,
                 );
             }

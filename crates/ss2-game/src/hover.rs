@@ -21,6 +21,11 @@
 //! under the two rays (pitch along the craft's heading; the original has no ray to the sides),
 //! and the jets push along the craft's own heading, which trails the view at the turning speed.
 //!
+//! **What the rider asks for** (T09-895): the keys are turned by the way he looks and shared out on the craft's own axes
+//! ([`asked`]), so a craft still turning to his look already goes there, and forward and aside together are no more than
+//! one of them alone. The front jets brake a ridden craft as hard as they speed it up (`hpp_fFrontAcceleration`); the
+//! front deceleration is only that of a craft that steers itself and stops where it was going, which none does here.
+//!
 //! **The rays carry the craft** (T09-436): a craft with a readable joint is a small rigid body
 //! of its own above the walker. Each ray pushes it up with the spring and the damper only while
 //! it meets ground within its length (one that meets nothing pushes nothing, so that end falls
@@ -471,11 +476,24 @@ impl Suspension {
     }
 }
 
+/// What the movement keys `keys` (z forward, x to the right) ask of a hovercraft along its own front and to its own
+/// right, -1 to 1 each: the keys of a player who looks `turn` radians to the left of the craft's heading. Forward and
+/// aside together are no longer than one of them alone.
+#[must_use]
+pub fn asked(turn: f32, keys: Vec3) -> (f32, f32) {
+    let long = keys.x.hypot(keys.z).max(1.0);
+    let (ahead, aside) = (keys.z / long, keys.x / long);
+    let (sin, cos) = turn.sin_cos();
+    (ahead * cos + aside * sin, aside * cos - ahead * sin)
+}
+
 /// The ground speed of a hovercraft after `dt` seconds of its jets, from its `velocity` (the
 /// horizontal part is used), in the frame of the craft's own heading `yaw` (the jets push along
 /// the body's axes, which trail the view's: T09-435): `along`
-/// and `side` (-1 to 1; side positive to the right) are the keys, `top` the speeds at full keys
-/// (forward, backward, side), `accel` and `decel` the front jets' numbers.
+/// and `side` (-1 to 1; side positive to the right) are what is asked of it ([`asked`]), `top` the speeds at full
+/// keys (forward, backward, side), `front` how hard the front jets push where it speeds up and where it slows down or
+/// turns round (the same for a ridden craft). The side jets slow it down by their deceleration only when nothing is
+/// asked of them.
 #[must_use]
 pub fn jets(
     hover: &Hover,
@@ -499,7 +517,9 @@ pub fn jets(
     };
     let want_side = side * top.2;
     let new_forward = approach(have_forward, want_forward, front, dt);
-    let new_side = approach(have_side, want_side, hover.side, dt);
+    let (accel, decel) = hover.side;
+    let aside = if side == 0.0 { decel } else { accel };
+    let new_side = approach(have_side, want_side, (aside, aside), dt);
     forward * new_forward + right * new_side + Vec3::new(0.0, velocity.y, 0.0)
 }
 
