@@ -85,7 +85,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves, `movies` the Extras page (`SS2_SHOT_SLOTS_ASK=1` with
     // the overwrite question up), the first one's level picture from the install.
     if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
-        return slots_shot(&mode, game, &mut renderer, &mut view, out);
+        return slots_shot(&mode, game, &mut renderer, &mut view, &strings, out);
     }
     // A diagnostic: `SS2_SHOT_PROFILES=list` draws the profile list over made-up profiles; `new`, `rename`, `delete`, `short` (an
     // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it; `settings` the page of the player's settings
@@ -105,7 +105,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     // A diagnostic: `SS2_SHOT_SETUP=1` draws the single player set-up screen (T10-164), `warn` with the multipliers
     // changed and the warning shown.
     if let Ok(what) = std::env::var("SS2_SHOT_SETUP") {
-        return setup_shot(&what, &mut renderer, &mut view, out);
+        return setup_shot(&what, &mut renderer, &mut view, &strings, out);
     }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
@@ -452,9 +452,10 @@ fn coop_shot(
         ]);
     }
     if what == "problem" {
-        screen.show_join_problem(
-            "The host did not answer. Check the address and that the host is running.",
-        );
+        screen.show_join_problem(&ss2_ui::coop_addr::refused_text(
+            "no answer from the host",
+            "192.168.1.7:25600",
+        ));
     }
     let mut list = DrawList::default();
     screen.draw(&mut list);
@@ -617,6 +618,7 @@ fn setup_shot(
     what: &str,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    strings: &ss2_ui::l10n::StringTable,
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::single_setup::{SetupOptions, SetupScreen};
@@ -632,6 +634,7 @@ fn setup_shot(
     };
     let mut list = DrawList::default();
     SetupScreen::new(options, "Approaching the Village").draw(&mut list);
+    ss2_ui::own_text::say_list(strings, &mut list);
     let image = if view.build_list(&list) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
@@ -645,6 +648,7 @@ fn slots_shot(
     game: Option<GameData>,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    strings: &ss2_ui::l10n::StringTable,
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::data_wizard::WizardInput;
@@ -716,7 +720,7 @@ fn slots_shot(
         let installed = ss2_vfs::scan_installed_mods(&dir).map_err(|e| e.to_string())?;
         let mut page = SlotScreen::new(
             SlotMode::Mods,
-            crate::app::mods_flow::entries(&installed, &[], &[]),
+            crate::app::mods_flow::entries(&installed, &[], &[], strings),
         );
         if std::env::var("SS2_SHOT_SLOTS_DOWN").is_ok() {
             page.handle(UiInput::Nav(NavInput::Down));
