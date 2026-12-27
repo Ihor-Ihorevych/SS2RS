@@ -734,7 +734,9 @@ impl LevelScene {
             .into_iter()
             .map(|model| {
                 let mut model = model.map_err(|e| Error::invalid("substitute model", e))?;
-                for part in &mut model.parts {
+                // T09-907: those of the coarser levels of detail too.
+                let coarser = model.lods.coarser.iter_mut().flatten();
+                for part in model.parts.iter_mut().chain(coarser) {
                     part.material += first_material;
                 }
                 self.models.push(model);

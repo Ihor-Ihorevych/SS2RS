@@ -3993,3 +3993,27 @@ fn placements_of_one_substitute_share_the_model_that_was_read() {
     );
     assert_eq!(copied.movable.instances.len(), 3, "nothing was placed");
 }
+
+/// T09-907: every level of detail of a substitute has the materials of the substitute, not those the level happens to have
+/// at the same place.
+#[test]
+fn the_coarser_levels_of_a_substitute_keep_their_materials() {
+    let vfs = CountingVfs::new(&all_files());
+    let (mut scene, _) = load(&vfs);
+    let mut read = Apart::read(&vfs, &[VfsPath::new(BOX_MDL).unwrap()], &OPTIONS);
+    let model = read.models[0].as_mut().unwrap();
+    model.lods = Lods {
+        limits: vec![10.0, 20.0],
+        coarser: vec![model.parts.clone()],
+    };
+    let own = read.materials.clone();
+    let before = scene.materials.len();
+    assert!(before > 0, "the level has materials of its own");
+    let model = scene.append(read).pop().unwrap().unwrap();
+    let model = &scene.models[model as usize];
+    assert_eq!(scene.materials.len(), before + own.len());
+    let coarser: Vec<u32> = model.lods.coarser[0].iter().map(|p| p.material).collect();
+    let finest: Vec<u32> = model.parts.iter().map(|p| p.material).collect();
+    assert_eq!(coarser, finest);
+    assert!(coarser.iter().all(|&m| m as usize >= before));
+}
