@@ -130,3 +130,9 @@ KeyCode::is_enter(self) -> bool    // Enter or NumpadEnter
 - **Positions, as ever:** `Numpad8` is that key whether Num Lock is on or off; the digit it types arrives as `InputEvent::Text`.
 - **Not named:** Print Screen and the Windows keys, which the system keeps for itself, and media keys.
 - `bindings.toml` with one of these names, read by an older build: that action keeps its standard keys there, the others are read (T10-168).
+
+### Amendment 4: Command on a Mac (T10-176)
+
+`KeyCode::{SuperLeft, SuperRight}`: a Mac's shortcuts are made with Command, and the platform dropped the key, so Command+V typed a "v".
+A compatible addition. Only a Mac sends them; on the other systems the key stays the system's and is dropped as before. It has no name in
+the options and cannot be bound.
