@@ -358,3 +358,136 @@ fn a_client_that_only_could_not_hear_is_back_too() {
     );
     assert!(client.is_connected());
 }
+
+/// A client's end of the network that can move to another address in the middle of the game, as a phone does that goes from Wi-Fi to
+/// mobile data, or anybody whose router gives the connection another port.
+struct Roaming {
+    old: LoopbackTransport,
+    new: LoopbackTransport,
+    moved: Rc<Cell<bool>>,
+}
+
+impl Roaming {
+    fn end(&mut self) -> &mut LoopbackTransport {
+        if self.moved.get() {
+            &mut self.new
+        } else {
+            &mut self.old
+        }
+    }
+}
+
+impl Transport for Roaming {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
+        self.end().send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        self.end().recv()
+    }
+    fn forget(&mut self, peer: PeerId) {
+        self.end().forget(peer);
+    }
+}
+
+/// T08-136: whoever moves to another address in the middle of the game is back on his seat at once: his token says who he is.
+#[test]
+fn a_client_whose_address_changes_is_back_on_its_seat_at_once() {
+    let net = LoopbackNet::new();
+    let (ht, old, new) = (net.node(), net.node(), net.node());
+    let server = ht.peer_id();
+    let moved = Rc::new(Cell::new(false));
+    let end = Roaming {
+        old,
+        new,
+        moved: moved.clone(),
+    };
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    let mut client = ClientEndpoint::connect(end, server, ClientConfig::new(hs(), "Sam"), 0);
+    let (mut now, mut tick) = (0, 0);
+    let (mut host_events, mut client_events) = (Vec::new(), Vec::new());
+    let mut run = |steps: u32, host_events: &mut Vec<_>, client_events: &mut Vec<_>| {
+        for _ in 0..steps {
+            now += STEP;
+            tick += 1;
+            host_events.extend(host.poll(now));
+            client_events.extend(client.poll(now));
+            host.send_event(b"level");
+            host.send_snapshot(1, tick, 0, &[7; 500]);
+            client.send_input(tick, &[1, 2, 3]);
+            host.flush(now);
+            client.flush(now);
+        }
+        now
+    };
+    run(120, &mut host_events, &mut client_events);
+    moved.set(true);
+    host_events.clear();
+    client_events.clear();
+    let start = run(0, &mut host_events, &mut client_events);
+    let mut back = start;
+    while !host_events.contains(&HostEvent::Rejoined { slot: 1 }) && back - start < 30_000_000 {
+        back = run(1, &mut host_events, &mut client_events);
+    }
+    println!("back after {} ms", (back - start) / 1000);
+    run(60, &mut host_events, &mut client_events);
+    let told: Vec<_> = client_events
+        .iter()
+        .filter(|e| !matches!(e, ClientEvent::Snapshot { .. } | ClientEvent::Event { .. }))
+        .collect();
+    println!("client: {told:?}");
+    let told: Vec<_> = host_events
+        .iter()
+        .filter(|e| !matches!(e, HostEvent::Input { .. }))
+        .collect();
+    println!("host: {told:?}");
+    assert_eq!(told, [&HostEvent::Rejoined { slot: 1 }]);
+    assert!(back - start < 1_000_000, "{} us", back - start);
+    assert!(client_events.contains(&ClientEvent::Connected { slot: 1 }));
+    let news = client_events.iter();
+    assert!(
+        news.filter(|e| matches!(e, ClientEvent::Snapshot { .. }))
+            .count()
+            > 30
+    );
+}
+
+/// T08-136: the name alone moves nobody: a stranger who says he is Sam, with a token of his own, is told that Sam is here.
+#[test]
+fn a_stranger_with_the_name_of_a_player_does_not_get_his_seat() {
+    let net = LoopbackNet::new();
+    let (ht, a, b) = (net.node(), net.node(), net.node());
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    let config = || ClientConfig::new(hs(), "Sam");
+    let mut sam = ClientEndpoint::connect(a, server, config(), 0);
+    let mut other = None;
+    let mut b = Some(b);
+    let (mut host_events, mut other_events) = (Vec::new(), Vec::new());
+    for tick in 0..600 {
+        let now = u64::from(tick) * STEP;
+        if tick == 60 {
+            host_events.clear();
+            other = Some(ClientEndpoint::connect(
+                b.take().unwrap(),
+                server,
+                config(),
+                now,
+            ));
+        }
+        host_events.extend(host.poll(now));
+        sam.poll(now);
+        sam.send_input(tick, &[1]);
+        host.flush(now);
+        sam.flush(now);
+        if let Some(other) = &mut other {
+            other_events.extend(other.poll(now));
+            other.flush(now);
+        }
+    }
+    host_events.retain(|e| !matches!(e, HostEvent::Input { .. }));
+    assert_eq!(host_events, []);
+    assert!(sam.is_connected());
+    assert_eq!(host.client_count(), 1);
+    println!("{other_events:?}");
+    assert!(!other_events.contains(&ClientEvent::Connected { slot: 1 }));
+}
