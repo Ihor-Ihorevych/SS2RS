@@ -310,7 +310,7 @@ impl ShotAim {
 /// The foe the shot is aimed at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Foe {
-    /// The foe's view target (the player's eye).
+    /// The point to hit (`GetViewTarget(LRP_SHOOT)`).
     pub target: Vec3,
     /// The foe's velocity.
     pub velocity: Vec3,

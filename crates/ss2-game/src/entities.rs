@@ -1889,6 +1889,11 @@ impl DamageTarget for PuppetRuntime {
         self.alignment == Alignment::Evil
     }
 
+    /// A homing shot of an evil puppet picks who stands with the player (T09-880).
+    fn is_enemy_of_evil(&self) -> bool {
+        crate::senses::can_be_enemy_to_alignment(Alignment::Evil, self.alignment)
+    }
+
     fn body_kick(&mut self, impulse: Vec3) {
         self.kick_body(impulse);
     }
@@ -6671,15 +6676,12 @@ impl GameplayWorld {
                 foe_point: measured.map(|t| foe_floor(t, &player_feet)),
                 airborne: puppet.ground.is_falling(),
                 ammo: puppet.script.ammo,
-                // T09-089, **stand-in** for the hull contact: the two bodies' circles meet and
-                // overlap in height.
-                foe_touching: foe_position.is_some_and(|p| {
-                    let feet = foe_floor(p, &player_feet);
-                    let apart =
-                        Vec3::new(feet.x - puppet.position.x, 0.0, feet.z - puppet.position.z);
-                    apart.length() <= puppet.hull.radius + crate::hull::PLAYER_RADIUS + 0.1
-                        && (feet.y - puppet.position.y).abs() < crate::hull::PLAYER_HEIGHT
-                }),
+                // T09-089, T09-884, **stand-in** for the hull contact: the two bodies' circles meet
+                // and overlap in height.
+                touching: puppet
+                    .actions
+                    .leap_way()
+                    .and_then(|way| leap_touch(puppet, way, &player_feet, &bodies, &seated)),
             };
             // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
             // the hits) are raised before this tick's band lookup, so what they start (a state
@@ -8410,6 +8412,43 @@ fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
         0.0
     };
     (a + along * t - point).length()
+}
+
+/// Whom the leaping `puppet`, carried along `way`, touches: the living players, who stand on
+/// `player_feet`, and the other puppets' `bodies` but the riders' (their ride is touched).
+fn leap_touch(
+    puppet: &PuppetRuntime,
+    way: Vec3,
+    player_feet: &[Vec3],
+    bodies: &BTreeMap<EntityId, crate::enemy_bullets::PlayerBody>,
+    riders: &BTreeSet<EntityId>,
+) -> Option<crate::charge::Touch> {
+    use crate::charge::Near;
+    use crate::foe::Foe;
+    let hull = puppet.hull;
+    let players = player_feet.iter().enumerate().map(|(i, &feet)| Near {
+        who: Foe::Player(i),
+        feet,
+        height: crate::hull::PLAYER_HEIGHT,
+        reach: hull.radius + crate::hull::PLAYER_RADIUS,
+    });
+    // A pack's bodies stand a little inside each other (`CROWD_SPACING`): nearer is a touch.
+    let puppets = bodies
+        .iter()
+        .filter(|(id, _)| **id != puppet.entity && !riders.contains(id))
+        .map(|(id, body)| Near {
+            who: Foe::Puppet(*id),
+            feet: body.feet,
+            height: body.height,
+            reach: (hull.radius + body.radius) * crate::hull::CROWD_SPACING,
+        });
+    crate::charge::touched(
+        puppet.position + Vec3::Y * hull.bottom,
+        hull.top - hull.bottom,
+        way,
+        puppet.blackboard.foe,
+        players.chain(puppets),
+    )
 }
 
 /// Whether nothing blocks the straight line from `from` to `to`, not even another puppet

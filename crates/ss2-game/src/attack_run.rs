@@ -102,6 +102,15 @@ pub enum Fire {
         /// Where the blow was measured from and what the victim's body is pushed by.
         blow: Blow,
     },
+    /// A leap touched somebody ([`crate::charge::LeapRun`]).
+    Touch {
+        /// `la_slInflictedDamage`.
+        damage: f32,
+        /// Whom it touched.
+        by: crate::foe::Foe,
+        /// What it does to him.
+        blow: Blow,
+    },
     /// A shooting blast left the puppet.
     Shoot {
         /// The blast's projectile.

@@ -20,6 +20,13 @@ use ss2_core::math::Vec3;
 /// The player's stretch (`pbp_fStretch` of its parameter file, data): what the mechanism's
 /// capsules and the view heights are multiplied by.
 pub const PLAYER_STRETCH: f32 = 0.9;
+/// How high over the feet a puppet aims to hit the player, metres (`pbp_vShootTarget`, 1.5 in the
+/// data, stretched). It is the same whatever the pose: over a crouched player's hull a shot has
+/// next to nothing to hit.
+pub const PLAYER_SHOOT_TARGET: f32 = 1.5 * PLAYER_STRETCH;
+/// How high over the feet a puppet looks to see the player, metres (`pbp_vViewTarget`, 1.95 in the
+/// data, stretched). It is the same whatever the pose: ducking behind something low hides nobody.
+pub const PLAYER_VIEW_TARGET: f32 = 1.95 * PLAYER_STRETCH;
 /// The hull's radius, metres (0.5 in the mechanism, stretched).
 pub const PLAYER_HULL_RADIUS: f32 = 0.5 * PLAYER_STRETCH;
 /// The standing hull's height above the feet, metres (2.2 in the mechanism, stretched).
