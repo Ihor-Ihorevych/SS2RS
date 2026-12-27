@@ -1248,6 +1248,7 @@ fn a_pass_reads_a_map_on_the_second_coordinates() {
         indices: data.indices.clone(),
         inverse_bind: vec![Mat4::IDENTITY],
         lightmap_uvs: None,
+        shapes: Vec::new(),
     };
     let moving = r
         .create_skinned_mesh_with_second_uvs(&skinned, &across)
@@ -3131,6 +3132,7 @@ fn a_refracting_skinned_draw_follows_its_transform() {
             indices: quad.indices.clone(),
             inverse_bind: vec![Mat4::IDENTITY],
             lightmap_uvs: None,
+            shapes: Vec::new(),
         })
         .unwrap();
     r.set_skinned(vec![crate::SkinnedDraw {

@@ -666,6 +666,7 @@ fn named_surface(name: &str, material: MaterialRef, master: Option<usize>) -> Su
         name: name.into(),
         master,
         morphs: Vec::new(),
+        broken_morphs: Vec::new(),
     }
 }
 

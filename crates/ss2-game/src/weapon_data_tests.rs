@@ -329,7 +329,8 @@ fn a_reload_reads_a_cached_weapon_again() {
     assert_eq!(cache.get(vfs.as_ref(), 1).map(|d| d.ammo_cap), Some(cap));
 }
 
-/// T09-859: the clips read without the model are those of the built model.
+/// T09-859: the clips read without the model are those of the built model, but for what moves the shapes of its meshes
+/// (T04-166).
 #[test]
 fn the_clips_read_alone_are_those_of_the_built_model() {
     let Some(vfs) = mounted_install() else {
@@ -351,7 +352,13 @@ fn the_clips_read_alone_are_those_of_the_built_model() {
             ss2_world::load::load_standalone_model(&*vfs, &model, &Default::default()).unwrap();
         whole += began.elapsed();
         assert!(!clips.is_empty());
-        assert_eq!(clips, built.skinned.unwrap().animations, "weapon {index}");
+        let built = built.skinned.unwrap();
+        let bones = built.skeleton.bones().len();
+        let mut whole_clips = built.animations;
+        for clip in &mut whole_clips {
+            clip.tracks.retain(|t| (t.bone as usize) < bones);
+        }
+        assert_eq!(clips, whole_clips, "weapon {index}");
     }
     println!("all weapons: the clips alone {alone:?}, the whole models {whole:?}");
 }

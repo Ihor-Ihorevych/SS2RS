@@ -64,6 +64,7 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
         indices: mesh.indices.clone(),
         inverse_bind: vec![Mat4::IDENTITY],
         lightmap_uvs: mesh.lightmap_uvs.clone(),
+        shapes: Vec::new(),
     }
 }
 

@@ -219,6 +219,7 @@ fn skinned_wall(s: &SkeletonData) -> SkinnedMeshData {
         indices: vec![0, 1, 2, 0, 2, 3],
         inverse_bind: s.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 

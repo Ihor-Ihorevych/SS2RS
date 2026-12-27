@@ -1476,6 +1476,37 @@ wraps from the last key to the first as it does between any two keys, with the f
 - Every caller that loops (`SkinnedModelData::palette`, placements, the characters' clips, the weapons' idle loops) gets
   it from `local_pose`; none needs a change. No renderer change.
 
+### Amendment 70: the shapes of a skinned mesh (T04-166)
+
+A mesh of the game can carry shapes some of its vertices go towards: closed eyes, a mouth, a hand closed around a weapon
+(`docs/re/mdl.md`, "Morph shapes in models"). An animation says how far, with a number that is blended between clips by
+the rules of a bone's translation. The game showed none of them.
+
+- `SkeletonData::with_channels(names)`: a skeleton can have **channels** after its bones, numbers that are animated with
+  them and move none. A pose has a transform for every bone and then one for every channel, whose translation along x is
+  the number (0 at rest); a palette has its matrix at the same place (`channel_value`), and `inverse_binds` one that does
+  nothing. `bones()`, the names and the indices of the bones are as before; `pose_len()` is the length of a pose, and
+  `channel_of_name` the place of a channel in it. Bones and channels together are at most `MAX_BONES`. So everything
+  that samples, blends, keeps or hands on a pose carries the numbers without knowing of them; a skeleton without channels
+  is what it was.
+- `SkinnedMeshData::shapes: Vec<MeshShape>`: which entry of a palette says how far, the vertices, and what is added to the
+  position and the normal of each for the whole way. `validate` refuses a shape of a vertex or an entry that is not
+  there. `SkinnedMeshData::shaped(palette)` gives the vertices with the shapes added, for who skins on the processor.
+- The renderer blends them on the processor: when a draw that is seen is given a palette whose weights show a shape
+  (0.001 or more of it), it gets the vertices of its mesh once in its own piece of the pooled buffer, and the vertices its
+  shapes move are written there when a weight changes. No pipeline, no shader, no vertex layout, no binding and no limit
+  of the device is concerned: shapes in the shader need a storage buffer or three more vertex attributes per shape and a
+  second set of pipelines, for a few dozen to a thousand vertices of one or two characters on the screen.
+- A mesh without shapes is drawn exactly as before (the same vertex layout, buffers and pipelines, and nothing is
+  computed for it); so is a mesh with shapes while no weight shows one, from the mesh's own buffer, after a look at its
+  weights when it is given a new pose.
+- The shapes show in the main pass, the later configs of a material, the refraction pass and the shadows' outlines: they
+  all draw from the same vertices. The box a draw is culled and lit by is that of the mesh as it was made.
+- `ss2_world::load` gives a model a channel for each relative shape that some animation of it moves (`bind_animation`
+  puts the scalar track there), and its parts the shapes. A broken shape in a file is left out with a line among the
+  skipped ones; the mesh stays (`Surface::broken_morphs`).
+- The renderer keeps the vertices of a mesh with shapes in memory, the only world data it does.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

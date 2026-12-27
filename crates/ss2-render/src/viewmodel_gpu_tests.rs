@@ -97,6 +97,7 @@ fn quad(skeleton: &SkeletonData, half_extent: f32) -> SkinnedMeshData {
         indices: vec![0, 1, 2, 0, 2, 3],
         inverse_bind: skeleton.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 
