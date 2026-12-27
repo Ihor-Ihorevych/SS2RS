@@ -489,27 +489,10 @@ pub fn audio_event(data: &[u8]) {
 // Game state, text files, addresses, transfers
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// `ss2-game`: the byte forms of the campaign carry-over, the unlocks, the campaign note and the difficulty. What reads
-/// writes again to bytes that read again to the same bytes.
+/// `ss2-game`: the byte form of the difficulty. What reads writes again to bytes that read again to the same bytes.
 pub fn game_state_bytes(data: &[u8]) {
-    use ss2_game::campaign::{CampaignNote, CarryOver, UnlockSet};
     use ss2_game::difficulty::CampaignDifficulty;
     let data = cap(data);
-    if let Ok(v) = CarryOver::from_bytes(data) {
-        let bytes = v.to_bytes();
-        let again = CarryOver::from_bytes(&bytes).expect("what was written reads");
-        assert_eq!(bytes, again.to_bytes(), "carry-over is not stable");
-    }
-    if let Ok(v) = UnlockSet::from_bytes(data) {
-        let bytes = v.to_bytes();
-        let again = UnlockSet::from_bytes(&bytes).expect("what was written reads");
-        assert_eq!(bytes, again.to_bytes(), "unlocks are not stable");
-    }
-    if let Ok(v) = CampaignNote::from_bytes(data) {
-        let bytes = v.to_bytes();
-        let again = CampaignNote::from_bytes(&bytes).expect("what was written reads");
-        assert_eq!(bytes, again.to_bytes(), "the campaign note is not stable");
-    }
     if let Ok(v) = CampaignDifficulty::from_bytes(data) {
         assert_eq!(
             CampaignDifficulty::from_bytes(&v.to_bytes()).map(|d| d.to_bytes()),

@@ -2,16 +2,14 @@
 //! level's own next-level link straight from its `.wld` (the "Next Level Link" `CChapterInfoEntity`,
 //! `docs/re/mechanism-classes-world-info.md` section 2: `en_strNextLevel`, the record's own `"4"`
 //! member, never resolved to that name by the data's own naming pass) and check it against the
-//! campaign list order `ss2_game::campaign::list::LevelList` (and `ss2-app`'s `Levels` picker)
-//! already build from `ss2_vfs::levels::discover_levels` (`docs/CAMPAIGN.md`'s own "the order is
-//! the numbering of the ids" rule). Run with `--nocapture` to see the table.
+//! campaign order `ss2-app`'s `Levels` picker builds from `ss2_vfs::levels::discover_levels` (the
+//! order is the numbering of the ids, `docs/CAMPAIGN.md`). Run with `--nocapture` to see the table.
 
 use ss2_game::entities::{GameplayWorld, level_id_from_next_level_path};
 use ss2_vfs::Vfs;
 use ss2_vfs::levels::discover_levels;
 
-/// `1_5_city_suburbs` -> (1, 5), the same reading `campaign::data_tests::number` uses to order
-/// the real install's levels.
+/// `1_5_city_suburbs` -> (1, 5), the numbering the levels are ordered by.
 fn number(id: &str) -> (u32, u32) {
     let mut it = id.split('_').map(|s| s.parse::<u32>().unwrap());
     (it.next().unwrap(), it.next().unwrap())

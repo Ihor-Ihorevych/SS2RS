@@ -81,7 +81,7 @@
 - [AI performance budget](AI_BUDGET.md)
 - [Level progress (retired model)](LEVEL_PROGRESS.md)
 - [Difficulty levels and modifiers](DIFFICULTY.md)
-- [Campaign flow: levels, transitions, carry-over, unlocks](CAMPAIGN.md)
+- [Campaign flow: levels, level change, carry-over, unlocks and saves](CAMPAIGN.md)
 - [Player weapons: parity with the original](WEAPONS.md)
 - [Starting the GPU, and getting it back](GPU_INIT.md)
 - [Sound decoders](AUDIO_DECODERS.md)
