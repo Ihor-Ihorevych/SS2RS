@@ -105,7 +105,7 @@ enum Shot {
     MultiplayerNotice,
 }
 
-const SHOTS: [Shot; 35] = [
+const SHOTS: [Shot; 28] = [
     Shot::Loading,
     Shot::Menu(ScreenId::Main),
     Shot::Menu(ScreenId::Options),
