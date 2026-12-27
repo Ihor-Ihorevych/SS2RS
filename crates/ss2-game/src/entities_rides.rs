@@ -866,6 +866,12 @@ impl GameplayWorld {
         }
     }
 
+    /// How fast a player drives `ride` ([`Self::set_ride_motion`]); zero for a ride nobody has driven.
+    #[must_use]
+    pub(crate) fn ride_motion(&self, ride: EntityId) -> Vec3 {
+        self.rides.motion.get(&ride).copied().unwrap_or(Vec3::ZERO)
+    }
+
     /// Whether `ride` moves now: driven by a player, at a walking pace or more; on its own, its
     /// movement animation is not the standing one (T09-169: its riders' moving clip).
     #[must_use]
