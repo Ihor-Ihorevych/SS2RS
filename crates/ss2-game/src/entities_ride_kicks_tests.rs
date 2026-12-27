@@ -446,6 +446,7 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
                 flags: 0,
                 at: Vec3::ZERO,
                 enter: None,
+                enter_yaw: 0.0,
                 sitting: String::new(),
                 moving: String::new(),
                 entering: Vec::new(),

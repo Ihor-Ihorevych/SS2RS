@@ -118,10 +118,23 @@ impl PlaySession {
             (usize::from(net.seat) < seats).then_some((net, ride))
         });
         let Some((net, ride)) = told else {
+            // T09-897: who has climbed off faces as the seat's enter point does.
+            let climbed_off = self
+                .drive
+                .as_ref()
+                .is_some_and(|d| d.sequence.as_ref().is_some_and(|s| s.exiting));
+            let facing = self
+                .gameplay
+                .ride_of(me)
+                .filter(|_| climbed_off)
+                .and_then(|(ride, seat)| self.gameplay.exit_heading(ride, seat));
             self.gameplay.replica_seat(me, None);
             if self.drive.take().is_some() {
                 self.forget_predictions();
                 self.teleport(host.feet);
+                if let Some(yaw) = facing {
+                    self.look_along(yaw);
+                }
             }
             return;
         };
