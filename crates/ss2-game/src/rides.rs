@@ -100,6 +100,9 @@ pub struct Seat {
     pub at: Vec3,
     /// The enter point of the first way to the seat, in model space.
     pub enter: Option<Vec3>,
+    /// The heading of that enter point in model space, radians: the way the rider faces as he starts to climb on and
+    /// once he has climbed off (T09-897).
+    pub enter_yaw: f32,
     /// `psd_idSeatAttachment`: the ride model's attachment the rider sits on.
     pub attachment: String,
     /// `psd_idSittingAnim`: the clip the rider loops while the ride stands (empty: none).
@@ -356,7 +359,7 @@ impl RideGun {
 
 /// The fire button on a ride's gun: a new shot each pass's period while the button is held, and
 /// the blasts of the shot under way as their time comes. A shot once started plays out when the
-/// button is let go (a stand-in: whether the original cuts the clip short was not read).
+/// button is let go, as in the original (`docs/re/puppet-attacks.md` section 3, `StopAttack`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GunClock {
@@ -806,6 +809,8 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
             let way = contained(object(seat, "psd_csoWaysToSeat")).next();
             let attachment = text(seat, "psd_idSeatAttachment");
             let on_gun = gun_bone.is_some_and(|gun| rig.hangs_on(&attachment, gun));
+            let enter =
+                way.and_then(|way| rig.place_at_rest(&text(way, "wts_idEnterPointAttachment")));
             Seat {
                 name: text(seat, "psd_idSeatName"),
                 // A seat operated from another one leaves its rider his weapons as the flag does
@@ -817,7 +822,8 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
                         SEAT_OWN_WEAPON
                     },
                 at: place(&attachment).unwrap_or(Vec3::Y),
-                enter: way.and_then(|way| place(&text(way, "wts_idEnterPointAttachment"))),
+                enter: enter.map(|p| p.position),
+                enter_yaw: enter.map_or(0.0, |p| crate::turret::yaw_of(p.rotation)),
                 attachment,
                 sitting: text(seat, "psd_idSittingAnim"),
                 moving: text(seat, "psd_idRiderAnimRideMoving"),

@@ -183,9 +183,14 @@ impl Sequence {
     /// How far onto the seat the rider is: from the enter point to the seat as the sequence
     /// plays (entering), or back (exiting).
     fn on(&self) -> f32 {
+        self.on_after(0.0)
+    }
+
+    /// [`Self::on`] `ahead` seconds from now.
+    fn on_after(&self, ahead: f32) -> f32 {
         let total = self.seconds();
         let t = if total > 0.0 {
-            (self.elapsed / total).clamp(0.0, 1.0)
+            ((self.elapsed + ahead) / total).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -217,6 +222,19 @@ impl PlaySession {
     #[must_use]
     pub fn riding(&self) -> Option<EntityId> {
         self.gameplay.ride_of(self.me()).map(|(ride, _)| ride)
+    }
+
+    /// The ride the player sits in, once he has climbed on and until he starts to climb off (T09-897): only then do the
+    /// vehicle's health and shots stand in place of his own.
+    #[must_use]
+    pub fn seated_ride(&self) -> Option<EntityId> {
+        self.riding()
+            .filter(|_| self.drive.as_ref().is_some_and(|d| d.sequence.is_none()))
+    }
+
+    /// Whether the player is getting on or off his ride: the climb turns him then, not his mouse (T09-897).
+    pub(super) fn climbing(&self) -> bool {
+        self.drive.as_ref().is_some_and(|d| d.sequence.is_some())
     }
 
     /// Whether the ride the player sits in has a second gun, for the secondary fire key.
@@ -286,11 +304,31 @@ impl PlaySession {
             self.gameplay.fix_ride(ride, camera.position);
             return Some(ride);
         }
+        self.turn_ball_to_boarder(ride);
         if !self.enter_climbing(ride, seat) {
             return None;
         }
         self.start_sequence(false);
         Some(ride)
+    }
+
+    /// T09-897: the seat of a rolling ball turns to lie ahead of the player who is about to climb on, so that he climbs
+    /// from the side he stands on.
+    fn turn_ball_to_boarder(&mut self, ride: EntityId) {
+        let ball = self.gameplay.ride_profile(ride).is_some_and(
+            |p| matches!(p.kind, RideKind::Ground(mobility) if mobility.seat_follows_keys),
+        );
+        let Some(at) = self
+            .gameplay
+            .puppet(ride)
+            .filter(|_| ball)
+            .map(|p| p.position)
+        else {
+            return;
+        };
+        if let Some(yaw) = crate::turret::yaw_towards(self.feet(), at) {
+            self.gameplay.place_upright(ride, at, Some(yaw));
+        }
     }
 
     /// Start the entering (or exiting) sequence of the player's seat; one that takes no time
@@ -505,13 +543,18 @@ impl PlaySession {
             aloft: 0.0,
         });
         // Look the way the ride faces.
-        let (sin, cos) = yaw.sin_cos();
         let eye = self.seat_eye().unwrap_or(position);
         self.camera.set_position(eye);
-        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_along(yaw);
         self.walker = Walker::new(position);
         self.physics.set_dynamic(self.gameplay.colliders());
         true
+    }
+
+    /// Turn the player's view to the heading `yaw`, level.
+    pub(super) fn look_along(&mut self, yaw: f32) {
+        let (sin, cos) = yaw.sin_cos();
+        self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
     }
 
     /// The hover joint of `ride`'s model, for a hovercraft whose joint could be read.
@@ -652,8 +695,14 @@ impl PlaySession {
                 let exiting = sequence.exiting;
                 drive.sequence = None;
                 if exiting {
+                    // T09-897: he stands at the enter point, facing as it does.
+                    let facing =
+                        seated.and_then(|(ride, seat)| self.gameplay.exit_heading(ride, seat));
                     self.drive = Some(drive);
                     self.dismount();
+                    if let Some(yaw) = facing {
+                        self.look_along(yaw);
+                    }
                     return;
                 }
             }
@@ -665,7 +714,8 @@ impl PlaySession {
         self.camera.update(
             0.0,
             &crate::freefly::FreeFlyInput {
-                look: input.look,
+                // T09-897: the climb turns him, not his mouse.
+                look: if busy { Vec2::ZERO } else { input.look },
                 ..crate::freefly::FreeFlyInput::default()
             },
         );
@@ -1518,7 +1568,7 @@ impl PlaySession {
             self.gameplay
                 .exit_point(ride, seat)
                 .unwrap_or(drive.body.position),
-            drive.yaw,
+            self.gameplay.exit_heading(ride, seat).unwrap_or(drive.yaw),
         );
         if let Some(sequence) = &drive.sequence {
             let clip = sequence.clip();
@@ -1596,15 +1646,34 @@ impl PlaySession {
     }
 
     /// The camera behind and above the ride the player sits in, short of any wall between, at
-    /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]).
+    /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]). While he gets on it glides there
+    /// from his eyes at the seat's enter point, and back while he gets off (T09-897).
     pub(super) fn ride_view(&self) -> Camera {
         let mut camera = self.camera();
-        let Some((target, wanted)) = self.ride_rig() else {
+        if let Some((target, wanted)) = self.ride_rig() {
+            let stopped = self.camera_hit(target, wanted).unwrap_or(1.0);
+            camera.position = target + (wanted - target) * self.third_person.ratio.min(stopped);
+        }
+        let Some((on, at, yaw)) = self.climbing_from() else {
             return camera;
         };
-        let stopped = self.camera_hit(target, wanted).unwrap_or(1.0);
-        camera.position = target + (wanted - target) * self.third_person.ratio.min(stopped);
+        camera.position = Walker::new(at).eye(&self.walk).lerp(camera.position, on);
+        camera.rotation = ss2_core::math::Quat::from_rotation_y(yaw)
+            .slerp(camera.rotation, on)
+            .normalize();
         camera
+    }
+
+    /// While the player gets on or off his ride: how far onto the seat he is (0 to 1) as the picture is drawn, and the
+    /// place and the heading he climbs from or to.
+    fn climbing_from(&self) -> Option<(f32, Vec3, f32)> {
+        let sequence = self.drive.as_ref()?.sequence.as_ref()?;
+        let (ride, seat) = self.gameplay.ride_of(self.me())?;
+        Some((
+            sequence.on_after(self.view_ahead),
+            self.gameplay.exit_point(ride, seat)?,
+            self.gameplay.exit_heading(ride, seat)?,
+        ))
     }
 }
 
