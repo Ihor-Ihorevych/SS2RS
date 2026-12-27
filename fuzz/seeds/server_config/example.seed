@@ -1,19 +1,23 @@
-# ss2-server configuration. Every key is optional; the values below are the defaults.
+# Settings of ss2-server: take the # off a line to use it. Start with: ss2-server --config server.toml
 # A key that is not listed here is an error, so a typo is caught.
 
-name = "SS2RS Server"
-# An IP address and port, not a host name.
-bind = "0.0.0.0:27960"
-max_players = 8
-tick_hz = 60
-# off, error, warn, info, debug or trace; the RUST_LOG variable wins when it is set.
-log_level = "info"
-console = true
-motd = ""
+# The folder with your own Serious Sam 2 install. In "..." write / or \\, or use '...' as here.
+# data_dir = 'C:\Games\Serious Sam 2'
 
-# Leave the next keys out for the default of none.
-# password = "a session password"
-# level = "Levels/Egypt/Sirius"
-# data_dir = "/srv/ss2"
-# log_dir = "/var/log/ss2"
-# metrics_bind = "127.0.0.1:9100"   # off unless set; do not expose it without authentication in front
+# The name players see.
+# name = "Our server"
+
+# The UDP port to listen on: the one to open in a firewall.
+# port = 25600
+
+# How many can play at once, 1 to 7.
+# max_players = 4
+
+# What players have to type to get in. Without this line everybody may join.
+# password = "a word"
+
+# The level to start in.
+# level = "1_1_jungle"
+
+# off, error, warn, info, debug or trace.
+# log_level = "info"

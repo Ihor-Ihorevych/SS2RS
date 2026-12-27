@@ -29,6 +29,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
         role,
         name: request.name.clone(),
         dedicated: false,
+        max_players: None,
         password: request.password.clone(),
     }
 }

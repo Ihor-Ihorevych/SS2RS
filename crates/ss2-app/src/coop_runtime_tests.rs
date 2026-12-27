@@ -487,6 +487,7 @@ fn the_command_line_flags_are_read() {
             role: CoopRole::Host { port: DEFAULT_PORT },
             name: "Ann".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         })
     );
@@ -519,6 +520,28 @@ fn the_command_line_flags_are_read() {
     assert!(rest.is_empty());
     assert!(args(&["--password", "pw"]).is_err());
     assert!(args(&["--host", "--password"]).is_err());
+}
+
+#[test]
+fn how_many_can_play_is_chosen_on_the_command_line() {
+    let players = |list: &[&str]| args(list).map(|(a, _)| a.unwrap().max_players);
+    assert_eq!(players(&["--host"]), Ok(None));
+    assert_eq!(players(&["--host", "--max-players", "8"]), Ok(Some(8)));
+    assert_eq!(players(&["--dedicated", "--max-players", "7"]), Ok(Some(7)));
+    assert_eq!(players(&["--dedicated", "--max-players", "1"]), Ok(Some(1)));
+    // A host at home is one of the eight; the seat of a server stays empty.
+    for list in [
+        &["--host", "--max-players", "1"][..],
+        &["--host", "--max-players", "9"],
+        &["--dedicated", "--max-players", "8"],
+        &["--dedicated", "--max-players", "0"],
+        &["--dedicated", "--max-players", "many"],
+        &["--dedicated", "--max-players"],
+        &["--max-players", "4"],
+        &["--connect", "a", "--max-players", "4"],
+    ] {
+        assert!(players(list).unwrap_err().contains("--max-players"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------

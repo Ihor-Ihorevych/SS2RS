@@ -337,6 +337,7 @@ fn a_guest() -> crate::coop_app::CoopApp {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     crate::coop_app::CoopApp::start(&args, "").unwrap()

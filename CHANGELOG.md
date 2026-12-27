@@ -10,8 +10,14 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
+
 ### Fixed
 
+- `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
+- Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
 - A sound file in a mod that is damaged on purpose can no longer close the game.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
 - Linux and macOS: Ctrl+V pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.

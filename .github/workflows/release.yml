@@ -123,8 +123,14 @@ jobs:
           name="${{ steps.meta.outputs.name }}"
           exe=""
           if [ "${RUNNER_OS}" = "Windows" ]; then exe=".exe"; fi
-          # The server's console accepts quit after startup so smoke testing can finish.
-          printf 'quit\n' | "dist/${name}/ss2-server${exe}"
+          # The server program starts the game beside it as a server (T08-131), and that one asks for the game's files.
+          # In a copy, as it writes a log.
+          cp -r "dist/${name}" "${RUNNER_TEMP}/try"
+          if said=$("${RUNNER_TEMP}/try/ss2-server${exe}" --portable --data "${RUNNER_TEMP}" </dev/null 2>&1); then
+            echo "${said}"; echo "::error::a server without the game's files must not start"; exit 1
+          fi
+          echo "${said}"
+          echo "${said}" | grep -q "a server needs the game's files"
           # The help path checks the packaged app without opening a window.
           output=$("dist/${name}/ss2-app${exe}" --help)
           echo "${output}"

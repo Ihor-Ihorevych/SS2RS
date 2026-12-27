@@ -48,7 +48,8 @@ ss2-app --connect 192.168.1.20 --name Ann      # joins port 25600
 ss2-app --connect 192.168.1.20:27000 --name Bo
 ```
 
-`ss2-app --dedicated --level 1_1_jungle` hosts without playing and without a window (docs/DEDICATED_SERVER.md).
+`ss2-server --level 1_1_jungle` (the same as `ss2-app --dedicated --level 1_1_jungle`) hosts without playing and without a window
+(docs/DEDICATED_SERVER.md). `--max-players N` sets how many can play in a hosted game, the host included unless it is such a server.
 
 `--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
 who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.
@@ -279,7 +280,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
-- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. The older `ss2-server` program still serves no game.
+- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. `ss2-server` starts it (T08-131).
 - A few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
   they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:

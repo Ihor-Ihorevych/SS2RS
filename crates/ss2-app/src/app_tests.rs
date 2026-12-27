@@ -2086,6 +2086,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2433,6 +2434,7 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2499,6 +2501,7 @@ fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3104,6 +3107,7 @@ fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3149,6 +3153,7 @@ fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3192,6 +3197,7 @@ fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -3222,6 +3228,7 @@ fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3284,6 +3291,7 @@ fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3312,6 +3320,7 @@ fn a_second_co_op_game_begins_without_the_first_ones_chat_and_team() {
             role: crate::coop_runtime::CoopRole::Host { port: 0 },
             name: "Ann".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         });
         a.start_loading(TEST_ROOM_ID);
@@ -3352,6 +3361,7 @@ fn a_joiner_ends_the_hosts_game_over_screen() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -3383,6 +3393,7 @@ fn a_run_that_hosts_joins_plays_alone_and_hosts_again_mixes_nothing_up() {
         role,
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     let play = |a: &mut App| {
@@ -3461,6 +3472,7 @@ fn a_host_at_the_level_list_keeps_its_connection_going() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());

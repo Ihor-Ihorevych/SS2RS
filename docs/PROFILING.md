@@ -430,4 +430,3 @@ feature's dependencies, run `cargo deny --all-features check` (the CI run does n
 - Tracy is not integrated: its client library compiles C++ and the viewer must match the library version, which
   makes setups fragile. If a developer needs it, a `profile-tracy` feature can be added next to `profile` later.
 - Network profiling (`net_graph`, T08-018) and frame pacing (T03-013) have their own tasks.
-- `ss2-server` is not instrumented yet.
