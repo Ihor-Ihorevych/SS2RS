@@ -1570,6 +1570,7 @@ fn append_surface_keeps_lightmap_uvs_in_step_with_the_vertices() {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let mut mesh = MeshData::default();
     append_surface(&mut mesh, &surface(3, 2), None, Some(1));
@@ -2713,6 +2714,7 @@ fn append_uv_stream_takes_the_named_map() {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let mut uvs = Vec::new();
     append_uv_stream(&mut uvs, &surface, Some(4));
@@ -2906,6 +2908,7 @@ fn a_part_carries_its_shade_texture_s_own_coordinates() {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let (parts, left_out) =
         loader.parts(std::slice::from_ref(&surface), &[Some(material(6))], None);
@@ -2997,6 +3000,7 @@ fn a_part_carries_a_third_set_of_coordinates_for_a_third_uv_map() {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let (parts, left_out) = loader.parts(std::slice::from_ref(&surface), &[Some(material)], None);
     assert!(left_out.is_empty(), "{left_out:?}");
@@ -3080,6 +3084,7 @@ fn a_shade_pass_reads_its_texture_on_the_second_coordinates() {
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let pass_look = |loader: &Loader<'_>, material: u32| {
         let data = &loader.materials[material as usize];
@@ -3535,6 +3540,7 @@ fn a_shade_pass_whose_base_is_on_another_map_swaps_with_its_layer_on_the_own_map
         material: MaterialRef::None,
         name: String::new(),
         master: None,
+        morphs: Vec::new(),
     };
     let (parts, left_out) = loader.parts(std::slice::from_ref(&surface), &[Some(material)], None);
     assert!(left_out.is_empty(), "{left_out:?}");

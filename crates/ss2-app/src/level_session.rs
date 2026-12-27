@@ -2848,7 +2848,13 @@ pub(crate) fn take_level_screenshot(
         &ss2_game::player_view::PlayerView::new(),
     );
     // No weapon in hand while a cutscene camera is the view.
-    let vm = vm.filter(|_| overlay.is_none());
+    let mut vm = vm.filter(|_| overlay.is_none());
+    // A diagnostic (T04-164): `SS2_SHOT_POWER_UPS=3,5` shows them as a player with these power-ups sees them.
+    if let (Some(vm), Ok(numbers)) = (&mut vm, std::env::var("SS2_SHOT_POWER_UPS")) {
+        let active = ss2_game::power_up_looks::numbered(&numbers);
+        let looks = crate::power_up_look::PowerUpLooks::load(&mut renderer, game.vfs());
+        looks.dress_draws(&looks.worn(&active), &mut vm.draws);
+    }
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
     // T10-003: `--hud` draws the HUD over the shot, with the values the flags give and the level's own script
     // lines queued on it (none while a cutscene camera is the view).

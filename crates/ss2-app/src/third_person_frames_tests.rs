@@ -45,6 +45,45 @@ fn sam_is_seen_from_behind_on_a_real_level() {
     assert!(changed > 2_000, "Sam covers {changed} pixels");
 }
 
+/// T04-164: each power-up changes how Sam and the guns in his hands look.
+#[test]
+fn a_power_up_is_seen_on_sam() {
+    use ss2_game::items::PowerUpIndex::{Damage, Invisibility, Invulnerability, Speed};
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let Some(mut stage) = Stage::new("1_1_jungle") else {
+        return;
+    };
+    stage.hands = (Some(12), Some(12));
+    let eye = stage.session.camera().position;
+    stage.run(0.5, eye);
+    stage.tick(
+        &PlayInput {
+            toggle_view: true,
+            ..PlayInput::default()
+        },
+        eye,
+    );
+    stage.run(0.5, eye);
+    let camera = stage.session.rendered_camera(16.0 / 9.0);
+    let plain = stage.picture(&camera, "power_up_none", true);
+    for (name, active) in [
+        ("invulnerability", vec![Invulnerability]),
+        ("invisibility", vec![Invisibility]),
+        ("damage", vec![Damage]),
+        ("damage_invulnerability", vec![Invulnerability, Damage]),
+        ("speed", vec![Speed]),
+    ] {
+        stage.power_ups = active;
+        // The body is built with it, then its effect has a second to rise.
+        let _ = stage.picture(&camera, &format!("power_up_{name}_start"), true);
+        stage.run(1.0, eye);
+        let picture = stage.picture(&camera, &format!("power_up_{name}"), true);
+        let changed = differing_pixels(&picture, &plain);
+        assert!(changed > 300, "{name} changes {changed} pixels");
+    }
+}
+
 #[test]
 fn sam_runs_with_the_colts_up_and_they_flash() {
     let _gpu = crate::test_frames::gpu_guard();

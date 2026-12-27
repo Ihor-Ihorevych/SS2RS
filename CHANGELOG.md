@@ -12,6 +12,7 @@ mod author.
 
 ### Added
 
+- A power-up shows on the player who has it, as in the original: shiny blue while invulnerable, a few glints while invisible, glowing magma and sparks with serious damage, sparks with serious speed. You see it on the weapons in your hands, on your own body in the view from behind and on the other players in co-op.
 - Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
 - The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
 
@@ -25,6 +26,7 @@ mod author.
 - Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
 - Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally.
 - Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing.
+- Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 - Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
 - macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.
