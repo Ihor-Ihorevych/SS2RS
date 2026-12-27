@@ -1,8 +1,8 @@
 //! Data-gated (skips without `SS2_DATA_DIR`): roadmap T09-030, the balance table. For every player
 //! weapon and for the enemies of `1_1_jungle`, `1_2_ApproachingVillage`, `1_3_village`,
 //! `1_4_approachingcity`, `5_2_seasidetownapproaching`, `2_1_swamp`, `2_2_deserted_base`,
-//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis`, `2_4_woodstock`,
-//! `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
+//! `2_3_branchester`, `1_5_city_suburbs`, `1_6_inside_temple`, `1_7_city_metropolis`, `1_8_bossarena`,
+//! `2_4_woodstock`, `2_5_land_of_giants`, `2_6_bossarena`, `4_1_wasteland`, `4_2_canyon`, `4_3_bone_yard` and
 //! `4_4_bossarena`, the five levels of chapter 3 (`3_1_chifang_suburbs` to `3_5_bossarena`),
 //! `5_1_village`, `5_3_town_city`, `5_4_town_sewers`, `5_5_town_garden`, `5_6_skyislands` and
 //! `5_7_bossarena`, the five of chapter 6 (`6_1_compound` to `6_5_bossarena`) and the seven of
@@ -637,6 +637,18 @@ const ENEMIES: &[EnemyOracle] = &[
         bullets: &[],
     },
     EnemyOracle {
+        stem: "Neanderthal_Gigant_KwongoArena",
+        behavior: "Neanderthal_Gigant",
+        health: 630.0,
+        speed: (7.0, 7.0),
+        bands: &[(8.0, STILL), (700.0, 1.0)],
+        melee: &[("Kick", 40.0, 6.0)],
+        shoot: &[],
+        leaps: &[],
+        run_overs: &[],
+        bullets: &[],
+    },
+    EnemyOracle {
         stem: "ZombieAgent",
         behavior: "ZombieAgent",
         health: 55.0,
@@ -887,7 +899,7 @@ const SNIPER_MULTIPLIER: &[(&str, f32)] = &[
 ];
 
 /// The levels whose cast this is.
-const LEVELS: [&str; 41] = [
+const LEVELS: [&str; 42] = [
     "1_1_jungle",
     "1_2_approachingvillage",
     "1_3_village",
@@ -899,6 +911,7 @@ const LEVELS: [&str; 41] = [
     "1_5_city_suburbs",
     "1_6_inside_temple",
     "1_7_city_metropolis",
+    "1_8_bossarena",
     "2_4_woodstock",
     "2_5_land_of_giants",
     "2_6_bossarena",
@@ -2800,6 +2813,154 @@ fn the_cast_of_chapter_five_matches_the_originals_numbers() {
     match brain.attacks.run_over_named("FlyOverGrab") {
         Some(r) => diffs.check("dragon run-over speed factor", r.speed, 2.0),
         None => diffs.0.push("the dragon has no FlyOverGrab".to_string()),
+    }
+    diffs.finish();
+}
+
+/// The two turrets of `1_8_bossarena`, which the player fires at Kwongo.
+const KWONGOS_ARENA: &[CityOracle] = &[
+    CityOracle {
+        group: "BossTurrets",
+        stem: "Kwongo_MachineGun",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 500.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        // The file has two attacks: that of the player's key, whose bullets do 50, and one for a
+        // character at the gun, whose bullets do 10.
+        ride: Some(RideOracle {
+            blasts: 2,
+            bullets: Some((1, 50.0)),
+            projectile: None,
+        }),
+    },
+    CityOracle {
+        group: "BossTurrets",
+        stem: "KwongoCatapult",
+        class: "STurretCharacterEntity",
+        behavior: ("", ""),
+        alignment: 0,
+        health: 10_000.0,
+        speed: 0.0,
+        bands: None,
+        shoot: &[],
+        bullets: &[],
+        kick: None,
+        // No seat: its crew of Simba fires it.
+        ride: None,
+    },
+];
+
+/// Kwongo and what is fired at him in `1_8_bossarena`: the turrets through the machine table, then
+/// what the table has no column for, and the boss by the numbers of his files.
+#[test]
+fn kwongos_arena_matches_the_originals_numbers() {
+    check_machines(
+        &["1_8_bossarena"],
+        &KWONGOS_ARENA.iter().collect::<Vec<_>>(),
+    );
+
+    let dir = ss2_testkit::require_game_data!();
+    let vfs = ss2_vfs::mount_install(&dir).unwrap();
+    let mut world = GameplayWorld::new();
+    let mut diffs = Diffs::default();
+    let turret = |stem: &str| format!("{DB}/Puppets/BossTurrets/{stem}.ep");
+    let machine_gun = ss2_game::rides::read_ride(&vfs, &turret("Kwongo_MachineGun"))
+        .and_then(|ride| ride.gun)
+        .expect("the machine gun is a ride with a gun");
+    diffs.check("machine gun period", machine_gun.passes[0].period, 0.2);
+    for (n, blast) in machine_gun.blasts.iter().enumerate() {
+        let bullets = blast.bullets.as_ref().expect("bullets");
+        diffs.check(format!("machine gun {n} reach"), bullets.reach, 800.0);
+    }
+    let fire_ball = ss2_game::enemy_attacks::resolve_tables(&vfs, &turret("KwongoCatapult"))
+        .expect("the catapult's attacks")
+        .shoot_named("Shoot")
+        .and_then(|s| s.projectile)
+        .expect("a shot");
+    diffs.check("fire ball speed", fire_ball.flying_speed, 30.0);
+    diffs.check(
+        "fire ball direct damage",
+        fire_ball.direct_damage.at_zero,
+        6000.0,
+    );
+    diffs.check(
+        "fire ball range damage",
+        fire_ball.area_damage.at_zero,
+        10.0,
+    );
+    diffs.check("fire ball hot spot", fire_ball.damage_hotspot.at_zero, 2.0);
+    diffs.check("fire ball fall-off", fire_ball.damage_falloff.at_zero, 4.0);
+    let catapult = machine_puppet(&mut world, &vfs, &KWONGOS_ARENA[1], 0);
+    let healing = catapult.body.and_then(|b| b.healing).expect("it mends");
+    diffs.check("catapult healing start", healing.start, 5000.0);
+    diffs.check("catapult healing end", healing.end, 10_000.0);
+    diffs.check("catapult healing per second", healing.per_second, 1000.0);
+
+    let boss = puppet_in(
+        &mut world, &vfs, "Bosses", "Bosses", "Kwongo", "Kwongo", 1, 1,
+    );
+    diffs.check("Kwongo's health", boss.health, 100_000.0);
+    let rnd = 0.25;
+    let nominal = boss.nominal_speed(rnd, f32::NAN);
+    diffs.check("Kwongo's speed", nominal, 15.0);
+    let body = boss.body.expect("a body");
+    if body.healing.is_some_and(|h| h.per_second > 0.0) {
+        diffs.0.push("Kwongo mends himself".into());
+    }
+    match body.kick {
+        Some(k) => {
+            diffs.check("Kwongo's least kick", k.min_damage, 1.0);
+            diffs.check("Kwongo's most kick", k.damage, 1.0);
+            diffs.check("Kwongo's kick period", k.period, 60.0);
+            diffs.check("Kwongo's kick impulse", k.impulse, 3000.0);
+        }
+        None => diffs.0.push("Kwongo does not kick".into()),
+    }
+    let brain = boss.brain.as_ref().expect("the boss has a brain");
+    diffs.check("Kwongo's active range", brain.def.active_range, 2500.0);
+    diffs.check("Kwongo's sense range", brain.def.sense_range, 5000.0);
+    diffs.check("Kwongo's threat range", brain.def.threat_range, 5000.0);
+    match brain.attacks.shoot_named("Shoot") {
+        Some(s) => {
+            diffs.check("house wait after", s.wait_after, 0.5);
+            let house = s.projectile.expect("he throws a house");
+            diffs.check("house speed", house.flying_speed, 500.0);
+            diffs.check("house direct damage", house.direct_damage.at_zero, 0.0);
+            diffs.check("house range damage", house.area_damage.at_zero, 300.0);
+            diffs.check("house hot spot", house.damage_hotspot.at_zero, 8.0);
+            diffs.check("house fall-off", house.damage_falloff.at_zero, 8.0);
+            if !house.falls_under_gravity {
+                diffs.0.push("the house does not fall".into());
+            }
+        }
+        None => diffs.0.push("Kwongo throws nothing".into()),
+    }
+    // Both states keep him where he is at every distance (the script walks him from marker to
+    // marker); `Default` throws a house once in four choices, `UpClose` leaves all to the script.
+    for (name, wanted) in [("Default", &[0.75, 0.25][..]), ("UpClose", &[])] {
+        let state = brain.def.state_index(name).expect("the state") as u16;
+        for at in [5.0, 400.0, 99_999.0] {
+            let plan = brain::plan(brain, state, Some(at), nominal, 1.0, rnd, Medium::Land);
+            if plan.matched.is_none() || plan.mover != ss2_game::movers::MoverKind::DontMove {
+                diffs.0.push(format!("{name} at {at} m: {:?}", plan.mover));
+            }
+            let handlers = brain::handlers(brain, state, &plan);
+            let entries = handlers.band.map_or_else(Vec::new, |band| {
+                band.lists.iter().flat_map(|l| l.actions.iter()).collect()
+            });
+            let weights: Vec<f32> = entries.iter().map(|e| e.weight).collect();
+            if weights != wanted {
+                diffs
+                    .0
+                    .push(format!("{name}: choices {weights:?}, original {wanted:?}"));
+            }
+        }
     }
     diffs.finish();
 }
