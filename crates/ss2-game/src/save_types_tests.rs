@@ -11,7 +11,16 @@ use std::path::{Path, PathBuf};
 use super::left_out::sources;
 
 /// `(line of types.txt, why the saves that have it still load)`: what was changed on purpose.
-const CHANGED: &[(&str, &str)] = &[];
+const CHANGED: &[(&str, &str)] = &[
+    (
+        "RideCamera.above: &'static [(f32, f32)]",
+        "T13-003d: the same list of pairs, now one that is also read from the game's file",
+    ),
+    (
+        "RideCamera.behind: &'static [(f32, f32)]",
+        "T13-003d: the same list of pairs, now one that is also read from the game's file",
+    ),
+];
 
 const WHAT_TO_DO: &str = "Saves of a released game hold these, and this build does not read them any more. Read \"When you \
 change a saved type\" in docs/SAVES.md: a renamed field or variant needs `#[serde(alias = \"old name\")]`; a changed type \

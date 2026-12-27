@@ -176,19 +176,18 @@ install's own files, and the engine's code for who asks for what. What the engin
 entities, tools, behaviours and materials, fonts, `GlobalGameParameters.rsc`, `HudParams.rsc`, `PlayerCrosshairs.rsc`) is served from
 the mod through the redirects and through the paths the mod's own files name, so it is read: 117 `.ep`, 30 `.ctl`, 5 `.cb` (BoneSnake,
 BoneSnake_Big, Clown, Kamikaze, SciFi_JetPack) and 12 `.mat` files differ from the base game's, and the 5 changed fonts (the
-Zurich and Verdana families) reach whatever loads them. What the engine **never asks for**, because it has the value in code:
+Zurich and Verdana families) reach whatever loads them. What the engine **did not ask for** when this was measured, because it had the value in code, and what became of it:
 
 | Mod file | What it changes for a player | Engine |
 |---|---|---|
 | `Menus/*.rsc` (136 redirects, 74 differ from the base) and `Databases/MenuLayout.rsc` | the look of the menu screens and three more screens (`CMSRenovationOptions`, `CMSAchievements`, `CMSModSelection`) | the menus are laid out in code from the original's numbers (`ss2-ui` `menu_skin`), so the layout, the added screens and the menu cursor picture are not used; the fonts do come through |
-| `Databases/Cameras.rsc` | pitch limits and distances of several ride cameras and third-person cameras differ (for example a pitch range of -90 to 70 degrees becomes -45 to 45) | the table is in code (`RideCamera::named`) |
+| `Databases/Cameras.rsc` | the camera behind the player comes nearer and higher as they look up, and the look goes to 90 degrees up, not 70; the range of `3rdPersonCamera` (-45 to 45) and the camera of the hover bike | read since T13-003d (`ss2_game::ride_cameras`), for rides and for the player; not looked at with Renovation on |
 | `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | read since T04-164 (`ss2_game::power_up_looks`), for the base game too: a player with a power-up wears its material and has its sparks; not looked at with Renovation on |
 | `Databases/SimpleHudBarParams*.rsc` | only its font | no code reads the file |
 | `GlobalGameParameters.rsc`: the default crosshair picture entry | `Crosshair01` instead of the console crosshair | the crosshair comes from `PlayerCrosshairs.rsc`, which is read |
 | `Sam2Renovation.ini`, the 26 `.module` redirects | the mod's own engine settings and program code | never part of a data mod |
 
-Nothing small was found to do: the cameras need the camera tables to be read from the file (they are `'static` tables that saves refer to), the power-up
-effects need a feature the base game lacks, and the menus would need the menu code to follow the files. They are written down as T13-003c.
+What is left is the menus: the menu code would have to follow the files. It is written down as T13-003c.
 
 ## Not done
 
