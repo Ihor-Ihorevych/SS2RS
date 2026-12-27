@@ -842,6 +842,7 @@ impl GameplayWorld {
     pub fn replica_advance(&mut self, dt: f32) {
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
+            p.hear_copy(dt);
         }
         self.step_shakes(dt);
         self.replica_advance_anims(dt);
