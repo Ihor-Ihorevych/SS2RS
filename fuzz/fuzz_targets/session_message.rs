@@ -15,14 +15,8 @@ fuzz_target!(|data: &[u8]| {
     assert_eq!(again, message);
 
     // A server may be sent anything from anyone.
-    let handshake = Handshake {
-        version: ProtocolVersion::new(1, 0),
-        schema_hash: 0,
-    };
-    let mut server = SessionServer::new(ServerConfig {
-        max_players: 2,
-        ..ServerConfig::new(handshake)
-    });
+    let handshake = Handshake { version: ProtocolVersion::new(1, 0), schema_hash: 0 };
+    let mut server = SessionServer::new(ServerConfig { max_players: 2, ..ServerConfig::new(handshake) });
     for (peer, now) in [(1_u64, 0_u64), (2, 1), (1, 2), (3, 3)] {
         let _ = server.handle(PeerId(peer), message.clone(), now);
         let _ = server.tick(now + 100, now);
