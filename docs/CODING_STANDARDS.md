@@ -32,7 +32,7 @@ Hot paths (anything a frame or a tick runs many times) get a micro-benchmark in 
 - **No `HashMap` / `HashSet`** (iteration order varies between runs). Use `BTreeMap`/`BTreeSet` or a `Vec` with a stable order. Enforced by `disallowed-types` in each crate's `clippy.toml`.
 - **No wall-clock time** (`Instant`, `SystemTime`). Time is the simulation tick counter. Enforced the same way.
 - No dependence on thread scheduling order: parallel work must produce the same result regardless of which thread finishes first.
-- No platform-dependent math in the prediction path: avoid `f32` intrinsics whose results differ across CPUs/compilers; prefer the same operation order everywhere and test x86_64 against aarch64 (roadmap T07-026).
+- No platform-dependent math in the prediction path: avoid `f32` intrinsics whose results differ across CPUs/compilers; prefer the same operation order everywhere and test x86_64 against aarch64 (`crates/ss2-physics/tests/same_everywhere.rs`, T07-026).
 - No randomness except from a seeded generator that is part of the replicated state.
 
 If you must break a rule, add a local `#[allow(clippy::disallowed_types)]` with a comment explaining why it cannot affect simulation results, and say so in the PR.
