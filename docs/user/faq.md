@@ -31,13 +31,12 @@ No. The [modding policy](../MODDING_POLICY.md) forbids mods that contain game fi
 ## What works today
 
 **Can I play Serious Sam 2 with SS2RS now?**
-Yes, in part. With your own install, the single-player campaign starts at the first level and runs
+Yes. With your own copy of the game, the single-player campaign starts at the first level and runs
 on: levels, enemies, bosses, weapons, pickups, secrets, scoring, lives, saving and loading, story
-movies, music and sound, the HUD and the options screens. It is a work in progress: a few scripted
-moments are missing or not exact, a few levels have not been finished by a tester yet, and the
-original's shaders are not translated, so water, glass and some surfaces look different. The
+movies, music and sound, the HUD and the options screens. It is a beta: a few scripted moments may
+be missing or not exact, and nobody has played the whole campaign to its end in one go yet. The
 [README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md) lists what works and the known
-rough spots. The first release, 0.1.0, is a beta; see [Install](install.md#where-to-get-a-build).
+rough spots. How to get it: [Install](install.md#in-short).
 
 **What is done and what is next?**
 The [roadmap](../roadmap/README.md) lists every task with its state (`[x]` done, `[~]` claimed,
@@ -64,11 +63,10 @@ finding games over the internet (no relay or NAT traversal; use a forwarded port
 server) and encryption.
 
 **Will it be cross-platform?**
-PC (Windows, then Linux and macOS) is the main target; the nightly build has packages for all three.
-Android was started on 2026-12-19: the nightly build holds a debug-signed APK that imports or reads
-your game data and has touch controls; it has been tried on one phone only
-([`docs/ANDROID.md`](../ANDROID.md)). Cross-play between PC and Android is a planned test matrix
-(T12-020).
+It is. Every release has packages for Windows, Linux and macOS, and an experimental APK for Android
+with touch controls and gamepad support, which has been tried on one phone only
+([how to install it](install.md#in-short)). A phone and PCs can play co-op together, when all have the
+same version.
 
 ## Mods
 
@@ -103,6 +101,9 @@ a forwarded UDP port); there is no relay or internet server list yet.
 
 ## Bugs and support
 
+**Where can I ask something?**
+In the Telegram group [t.me/fd_rep](https://t.me/fd_rep); the game's main menu leads there too.
+
 **How do I report a bug?**
 Open an issue on
 [GitHub](https://github.com/Ihor-Ihorevych/SS2RS/issues) with the template that matches the problem:
@@ -123,5 +124,6 @@ Work is taken from the roadmap by claiming a task first. Testing and bug reports
 [testing strategy](../TESTING.md) for what the automated tests cover.
 
 **Can I write a mod?**
-Not yet. Mods wait for the mod loader (T13-001), and the modder documentation is planned (T13-010).
-The [developer tools list](../DEV_TOOLS.md) names what a contributor needs today.
+Yes, a data mod in the original's own format: SS2RS loads those (see [Mods](#mods)), and
+[Mod validation](../MOD_VALIDATION.md) describes a checker for them. Tools of our own and documentation for
+modders are planned (T13-010).

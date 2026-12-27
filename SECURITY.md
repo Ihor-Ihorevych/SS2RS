@@ -16,4 +16,4 @@ Reports about the original game's own bugs are out of scope.
 
 ## Supported versions
 
-The project is pre-alpha; only the latest `main` is supported.
+The newest [release](https://github.com/Ihor-Ihorevych/SS2RS/releases/latest) and the latest `main`. A fix comes with the next release; an older release is not mended.
