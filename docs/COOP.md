@@ -49,7 +49,7 @@ ss2-app --connect 192.168.1.20:27000 --name Bo
 ```
 
 `ss2-server --level 1_1_jungle` (the same as `ss2-app --dedicated --level 1_1_jungle`) hosts without playing and without a window
-(docs/DEDICATED_SERVER.md). `--max-players N` sets how many can play in a hosted game, the host included unless it is such a server.
+(docs/DEDICATED_SERVER.md); `--set friendly_fire=on` and the like choose the rules there and with `--host`. `--max-players N` sets how many can play in a hosted game, the host included unless it is such a server.
 
 `--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
 who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.

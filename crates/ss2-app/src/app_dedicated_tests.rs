@@ -50,6 +50,20 @@ fn nobody_plays_on_a_server_and_its_world_waits_for_the_first_player() {
     assert!(session(&mut a).stats().time > before + 0.3, "and goes on");
 }
 
+/// T08-132: what `--set` put into the settings is what the game on the server is played by.
+#[test]
+fn a_server_plays_by_the_rules_it_was_given() {
+    let mut a = app();
+    let rules = ["friendly_fire=on".to_owned(), "max_lives=9".to_owned()];
+    a.game = crate::app::with_rules(std::mem::take(&mut a.game), &rules).unwrap();
+    assert_eq!(a.game.changed_rules(), ["max_lives=9", "friendly_fire=on"]);
+    a.serve_from(TEST_ROOM_ID.to_owned());
+    until_playing(&mut a);
+    let toggles = *session(&mut a).game_mode_mut().rules_mut().toggles();
+    assert!(toggles.friendly_fire);
+    assert_eq!(toggles.max_lives, 9);
+}
+
 #[test]
 fn a_server_leaves_the_statistics_by_itself_and_starts_over_after_the_last_level() {
     let mut a = server();

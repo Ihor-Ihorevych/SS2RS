@@ -503,7 +503,8 @@ pub fn server_config() -> Vec<Seed> {
         ),
         text(
             "full",
-            "name = \"a\"\nport = 1\nmax_players = 7\npassword = \"--secret\"\nlevel = \"L\"\ndata_dir = \"d\"\nlog_level = \"OFF\"\n",
+            "name = \"a\"\nport = 1\nmax_players = 7\npassword = \"--secret\"\nlevel = \"L\"\ndata_dir = \"d\"\nlog_level = \"OFF\"\n\
+             difficulty = \"hard\"\n[rules]\nfriendly_fire = true\nmax_lives = 9\nweapons_stay = \"off\"\n",
         ),
         text("typo", "max_player = 4\n"),
         text(

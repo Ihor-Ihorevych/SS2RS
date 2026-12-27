@@ -27,6 +27,7 @@ the same folder, and it needs the files of your own Serious Sam 2 install. Playe
   --password WORD        what players have to type to get in
   --max-players N        how many can play at once, 1 to 7 (4)
   --level NAME           the level to start in (1_1_jungle)
+  --set KEY=VALUE        the difficulty or a rule of the game (repeatable), e.g. --set difficulty=hard --set friendly_fire=on
   --log-level LEVEL      off, error, warn, info (default), debug, trace
   --config FILE          read these from a file; an option on the command line wins
   --print-config         print an example of that file and exit

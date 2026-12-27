@@ -60,7 +60,7 @@ pub fn usage(program: &str) -> String {
          --level NAME           start directly in this level\n  \
          --data DIR             folder with your own Serious Sam 2 install\n  \
          --portable             keep all files next to the executable\n  \
-         --set KEY=VALUE        override a setting (repeatable), e.g. --set vsync=off\n  \
+         --set KEY=VALUE        override a setting or a rule of the game (repeatable), e.g. --set difficulty=hard\n  \
          -h, --help             show this text\n  \
          -V, --version          show the version\n"
     )

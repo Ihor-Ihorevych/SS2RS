@@ -1172,10 +1172,43 @@ pub(crate) fn effective_settings(
     let mut settings = path
         .map(Settings::load_from)
         .unwrap_or_else(|| Settings::for_platform(ss2_core::settings::PlatformClass::current()));
-    settings
-        .apply_overrides(overrides)
-        .map_err(|e| e.to_string())?;
+    settings.apply_overrides(overrides).map_err(|e| {
+        let is_setting = |text: &String| {
+            let key = text.split_once('=').map_or(text.as_str(), |(key, _)| key);
+            ss2_core::settings::OVERRIDE_KEYS.contains(&key.trim())
+        };
+        if overrides.iter().all(is_setting) {
+            return e.to_string();
+        }
+        let rules = ss2_game::settings::RULE_ROWS.join(", ");
+        format!("{e}; rules of the game: {rules}")
+    })?;
     Ok(settings)
+}
+
+/// The rule and the value of a `--set RULE=VALUE` (T08-132, `ss2_game::settings::RULE_ROWS`).
+fn rule_of(text: &str) -> Option<(&str, &str)> {
+    let (id, value) = text.split_once('=')?;
+    let rule = (id.trim(), value.trim());
+    ss2_game::settings::RULE_ROWS
+        .contains(&rule.0)
+        .then_some(rule)
+}
+
+/// `game` with the rules of a game that `--set` names.
+///
+/// # Errors
+/// The message of the first one that does not take its value.
+pub(crate) fn with_rules(
+    mut game: ss2_game::settings::GameSettings,
+    overrides: &[String],
+) -> Result<ss2_game::settings::GameSettings, String> {
+    for (id, value) in overrides.iter().filter_map(|text| rule_of(text)) {
+        game = game
+            .with_rule(id, value)
+            .map_err(|e| format!("--set {id}={value}: {e}"))?;
+    }
+    Ok(game)
 }
 
 /// What a run of the window starts with besides the settings.
@@ -1242,7 +1275,13 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .as_ref()
         .map(|p| p.settings.clone())
         .or_else(Settings::default_path);
-    let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
+    // T08-132: the rules of a game have no place in the settings file, so `--set` puts them in below.
+    let (rules, overrides): (Vec<String>, Vec<String>) = options
+        .overrides
+        .iter()
+        .cloned()
+        .partition(|text| rule_of(text).is_some());
+    let settings = effective_settings(settings_path.as_deref(), &overrides)?;
     let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
         icon: crate::app_icon::window_icon(),
@@ -1257,6 +1296,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    app.game = with_rules(std::mem::take(&mut app.game), &rules)?;
     // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
     config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);

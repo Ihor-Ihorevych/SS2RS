@@ -113,6 +113,16 @@ impl App {
             })
             .map_err(|e| format!("cannot read the console: {e}"))?;
         tracing::info!("dedicated server: type status, kick NUMBER or quit (Ctrl+C)");
+        let rules = self.game.changed_rules();
+        tracing::info!(
+            "the rules of the game: {} difficulty, {}",
+            self.game.gameplay.difficulty.name(),
+            if rules.is_empty() {
+                "the rest as usual".to_owned()
+            } else {
+                rules.join(", ")
+            }
+        );
         let mut last = Instant::now();
         let mut due = last;
         for index in 0.. {

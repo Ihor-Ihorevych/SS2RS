@@ -733,8 +733,9 @@ pub fn server_config(data: &[u8]) {
             // The game takes any word for a password; elsewhere it would read this as the next option.
             assert!(option == "--password" || !value.starts_with("--"));
         }
+        let left = settings.arguments(&arguments);
         assert!(
-            settings.arguments(&arguments).is_empty(),
+            left.iter().step_by(2).all(|o| o == "--set"),
             "given options win"
         );
     }
