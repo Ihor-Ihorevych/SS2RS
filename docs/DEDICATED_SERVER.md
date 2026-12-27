@@ -35,7 +35,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
   and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
 - It writes no saves: a restart begins at `--level` again.
-- On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
+- On standard input: `status`, `kick NUMBER`, `map LEVEL`, `quit`. `map` takes everybody to another level, or starts the same one again,
+  without the weapons they had (T08-138); alone it lists the levels. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
   the players wait for the time-out.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
@@ -82,6 +83,10 @@ The clients were the test below: they stand still and load no level. **Not measu
 one laptop. The server's frame took 2.4 to 2.7 ms on average and 7.8 ms at most, of the 16.7 it has: about a sixth of one core. It sent 70 to 95 KB a
 second for all of them, 10 to 14 for each. Nobody waited longer than 54 ms for a snapshot.
 The same in two heavy levels, 45 seconds each: 2.3 ms in `2_3_branchester` and 3.2 to 3.7 ms in `7_7_mental`, 95 to 300 KB a second for all, 50 ms at most.
+
+**The level changes under a full server** (T08-138, 2026-12-27, twice with `map`): each player is back in the game 0.6 seconds after his own
+machine has loaded the level; one whose line was dead for 15 seconds meanwhile is three seconds (his loading) after it came back, and one who
+joined in the middle of the change got in at once.
 
 - **Game files:** the `All_PC_*` and `Patch_*` archives are enough (1.8 GB); the `Movies_PC_*` ones (1.2 GB) are not needed. They are your own copy: keep the
   folder readable for the server's account only.
