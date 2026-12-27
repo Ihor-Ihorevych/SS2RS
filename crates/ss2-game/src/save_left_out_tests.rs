@@ -226,6 +226,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ("ss2-game/src/projectile.rs", "coasted", "co-op client only"),
     (
         "ss2-game/src/projectile.rs",
+        "player_down",
+        "whether the player is dead, set by the session at every step",
+    ),
+    (
+        "ss2-game/src/projectile.rs",
         "others",
         "the other players of a team, set by the session at every step",
     ),
