@@ -3278,6 +3278,7 @@ version = "0.1.0"
 dependencies = [
  "arbitrary",
  "flate2",
+ "glam",
  "ss2-audio",
  "ss2-audio-api",
  "ss2-core",
@@ -3299,9 +3300,11 @@ dependencies = [
  "ss2-server",
  "ss2-sim",
  "ss2-testkit",
+ "ss2-transport",
  "ss2-ui",
  "ss2-vfs",
  "ss2-video",
+ "ss2-world",
 ]
 
 [[package]]

@@ -29,10 +29,23 @@ fn scripted(script: &[u8], edits: &[u8]) -> Vec<u8> {
         let payload = script[i + 3..end].to_vec();
         i = end.max(i + 3);
         let record = match kind {
-            0 => Record::Input { tick, player: 0, data: payload },
-            1 => Record::Snapshot { tick, data: payload },
-            2 => Record::Event { tick, data: payload },
-            _ => Record::StateHash { tick, hash: payload.iter().map(|b| u64::from(*b)).sum() },
+            0 => Record::Input {
+                tick,
+                player: 0,
+                data: payload,
+            },
+            1 => Record::Snapshot {
+                tick,
+                data: payload,
+            },
+            2 => Record::Event {
+                tick,
+                data: payload,
+            },
+            _ => Record::StateHash {
+                tick,
+                hash: payload.iter().map(|b| u64::from(*b)).sum(),
+            },
         };
         let _ = writer.push(record);
     }
@@ -76,9 +89,12 @@ fuzz_target!(|data: &[u8]| {
     let _ = replay.keyframes();
 
     // Whatever was read can be written again and read back to the same records.
-    let mut writer = ReplayWriter::new(replay.header().clone()).expect("a header that was read is valid");
+    let mut writer =
+        ReplayWriter::new(replay.header().clone()).expect("a header that was read is valid");
     for record in replay.records() {
-        writer.push(record.clone()).expect("a record that was read can be written");
+        writer
+            .push(record.clone())
+            .expect("a record that was read can be written");
     }
     let again = Replay::parse(&writer.finish(), &limits).expect("what was written reads");
     assert_eq!(again.records(), replay.records());

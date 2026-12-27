@@ -35,11 +35,16 @@ fn registry() -> ClassRegistry {
 /// Build a world from a script: each triple of bytes is an operation.
 fn scripted_world(script: &[u8]) -> SimpleWorld {
     let mut world = SimpleWorld::with_limit(registry(), 64);
-    let classes = [world.registry().class_id("Thing").unwrap(), world.registry().class_id("Mob").unwrap()];
+    let classes = [
+        world.registry().class_id("Thing").unwrap(),
+        world.registry().class_id("Mob").unwrap(),
+    ];
     let mut live = Vec::new();
     for op in script.chunks(3) {
         let [kind, a, b] = [op[0], *op.get(1).unwrap_or(&0), *op.get(2).unwrap_or(&0)];
-        let pick = |n: u8, live: &Vec<ss2_sim::EntityId>| live.get(usize::from(n) % live.len().max(1)).copied();
+        let pick = |n: u8, live: &Vec<ss2_sim::EntityId>| {
+            live.get(usize::from(n) % live.len().max(1)).copied()
+        };
         match kind % 6 {
             0 => {
                 let parent = if b & 1 == 1 { pick(a, &live) } else { None };
@@ -61,14 +66,26 @@ fn scripted_world(script: &[u8]) -> SimpleWorld {
             }
             3 => {
                 if let Some(e) = pick(a, &live) {
-                    let _ = world.set(e, "tag", PropertyValue::Text("x".repeat(usize::from(b % 20))));
-                    let _ = world.set(e, "origin", PropertyValue::Vec3([f32::from(a), f32::from(b), f32::NAN]));
+                    let _ = world.set(
+                        e,
+                        "tag",
+                        PropertyValue::Text("x".repeat(usize::from(b % 20))),
+                    );
+                    let _ = world.set(
+                        e,
+                        "origin",
+                        PropertyValue::Vec3([f32::from(a), f32::from(b), f32::NAN]),
+                    );
                 }
             }
             4 => {
                 if let (Some(e), Some(t)) = (pick(a, &live), pick(b, &live)) {
                     let _ = world.set(e, "target", PropertyValue::Entity(t));
-                    let _ = world.set(e, "kills", PropertyValue::U32(u32::from(a) << 24 | u32::from(b)));
+                    let _ = world.set(
+                        e,
+                        "kills",
+                        PropertyValue::U32(u32::from(a) << 24 | u32::from(b)),
+                    );
                 }
             }
             _ => {
@@ -117,7 +134,11 @@ fuzz_target!(|data: &[u8]| {
         let (script, edits) = rest.split_at(rest.len() / 2);
         scripted(script, edits)
     };
-    let limits = Limits { max_entities: 4096, max_text_bytes: 4096, max_file_bytes: 1 << 20 };
+    let limits = Limits {
+        max_entities: 4096,
+        max_text_bytes: 4096,
+        max_file_bytes: 1 << 20,
+    };
     let reg = registry();
     let Ok(file) = parse(&bytes, &reg, &limits) else {
         return;
