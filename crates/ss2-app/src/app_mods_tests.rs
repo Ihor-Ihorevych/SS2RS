@@ -80,7 +80,7 @@ fn wrapping_breaks_at_spaces_and_cuts_a_long_word() {
 fn the_page_lists_the_mods_with_on_off_and_what_cannot_run() {
     let dir = install();
     let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
-    let rows = entries(&installed, &names(&["alpha"]), &[]);
+    let rows = entries(&installed, &names(&["alpha"]), &[], &StringTable::new());
     let by = |id: &str| rows.iter().find(|r| r.file == id).unwrap();
     assert_eq!(rows.len(), 3, "the base game is not a row");
     assert_eq!(rows[0].name, "Alpha Mod", "on first");
@@ -97,13 +97,18 @@ fn the_page_lists_the_mods_with_on_off_and_what_cannot_run() {
     assert_eq!(by("gamma").age, "NOT RUN");
     assert!(by("gamma").details.join(" ").contains("missing"));
     // Off and running: it stops with the next start.
-    let rows = entries(&installed, &[], &names(&["alpha"]));
+    let rows = entries(&installed, &[], &names(&["alpha"]), &StringTable::new());
     let alpha = rows.iter().find(|r| r.file == "alpha").unwrap();
     assert_eq!(
         (alpha.age.as_str(), alpha.level.as_str()),
         ("OFF", "Off: stops when you leave")
     );
-    let rows = entries(&installed, &names(&["alpha"]), &names(&["alpha"]));
+    let rows = entries(
+        &installed,
+        &names(&["alpha"]),
+        &names(&["alpha"]),
+        &StringTable::new(),
+    );
     assert_eq!(rows[0].level, "On: running now");
 }
 
@@ -111,7 +116,12 @@ fn the_page_lists_the_mods_with_on_off_and_what_cannot_run() {
 fn every_detail_line_fits_the_column() {
     let dir = install();
     let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
-    for row in entries(&installed, &names(&["alpha", "gamma"]), &[]) {
+    for row in entries(
+        &installed,
+        &names(&["alpha", "gamma"]),
+        &[],
+        &StringTable::new(),
+    ) {
         for line in &row.details {
             assert!(line.chars().count() <= DETAIL_COLUMNS, "{line}");
         }
@@ -158,7 +168,7 @@ fn a_mod_is_moved_in_the_load_order_unless_a_requirement_holds_it() {
     let on = names(&["delta", "echo"]);
     // Alpha is pulled in before Delta, and the rows follow the order.
     assert_eq!(load_order(&installed, &on), ["alpha", "delta", "echo"]);
-    let rows = entries(&installed, &on, &[]);
+    let rows = entries(&installed, &on, &[], &StringTable::new());
     let ids: Vec<&str> = rows.iter().map(|r| r.file.as_str()).collect();
     assert_eq!(ids, ["alpha", "delta", "echo", "beta", "gamma"]);
     assert_eq!(rows[0].age, "ON");
@@ -230,9 +240,20 @@ fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
     let mut app = app_on(dir.path(), config.path());
     let says = |app: &App, id: &str| {
         let open = app.mods_page.open.as_ref().unwrap();
-        let mut rows = entries(&open.installed, &open.enabled, &open.running);
+        let mut rows = entries(
+            &open.installed,
+            &open.enabled,
+            &open.running,
+            &StringTable::new(),
+        );
         let order = load_order(&open.installed, &open.enabled);
-        add_conflicts(&mut rows, dir.path(), &open.installed, &order);
+        add_conflicts(
+            &mut rows,
+            dir.path(),
+            &open.installed,
+            &order,
+            &StringTable::new(),
+        );
         let row = rows.into_iter().find(|r| r.file == id).unwrap();
         row.details.join(" ")
     };

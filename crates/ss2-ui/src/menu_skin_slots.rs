@@ -53,7 +53,7 @@ impl MenuSkin {
             Self::line(
                 out,
                 zurich,
-                &row.label,
+                &self.say(page, &row.label),
                 at,
                 text_height,
                 HAlign::Left,
@@ -64,7 +64,8 @@ impl MenuSkin {
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
                 let end = HAlign::Right;
-                Self::text(out, verdana, small, &row.right, x, y, end, PALE_BLUE);
+                let right = self.say(page, &row.right);
+                Self::text(out, verdana, small, &right, x, y, end, PALE_BLUE);
             }
         }
         if view.rows.is_empty() {
@@ -134,7 +135,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 small,
-                message,
+                &self.say(page, message),
                 320.0,
                 372.0,
                 middle,
@@ -181,7 +182,8 @@ impl MenuSkin {
             };
             let height = verdana.line_height() as f32 * small * SY;
             let room = 320.0 * SX;
-            Self::line(out, verdana, &ask.name, at, height, middle, PALE_BLUE, room);
+            let name = self.say("Slots", &ask.name);
+            Self::line(out, verdana, &name, at, height, middle, PALE_BLUE, room);
             for (rect, label, focused) in [
                 (ask.yes, self.say("Popup", "YES"), ask.yes_focused),
                 (ask.no, self.say("Popup", "NO"), !ask.yes_focused),

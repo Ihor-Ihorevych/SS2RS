@@ -107,33 +107,56 @@ pub const MOD_HASH: u64 = 0;
 /// The hash of the mods this run plays with (0: none), set once at start-up by [`set_mods`].
 static MODS_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MOD_HASH);
 
-/// The `mod_hash` of the handshake and of the LAN answer (T13-001b): [`MOD_HASH`] for the plain game, else a hash of the ids of
-/// the mods in load order, so that a host and a client with other mods refuse each other ("your mods do not match the server's")
-/// instead of playing a game that differs. It names the mods, not their versions: two builds of one mod are not told apart.
+/// The `mod_hash` of the handshake and of the LAN answer (T13-001b, T13-006): [`MOD_HASH`] (0) for the plain game, else a hash of the
+/// mods in load order, each by its id **and a digest of its files** (`ss2_vfs::ActiveMod::content`: the names of its archives and
+/// the archive directories' sizes and checksums, never the contents), so that two players with the same mod id but another version,
+/// another file or another order refuse each other ("your mods do not match the server's") instead of playing different games.
 pub fn mod_hash() -> u64 {
     MODS_HASH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The hash of a load order of mods: FNV-1a over the ids and a separator; no mod is [`MOD_HASH`], so a plain game talks to a
-/// plain game as it always did.
-pub fn hash_of_mods(ids: &[String]) -> u64 {
-    if ids.is_empty() {
+/// The hash of a load order of mods, each `(id, digest of its files)`: FNV-1a over both and a separator; no mod is [`MOD_HASH`], so a
+/// plain game talks to a plain game as it always did.
+pub fn hash_of_mods(mods: &[(&str, u64)]) -> u64 {
+    if mods.is_empty() {
         return MOD_HASH;
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for id in ids {
-        for byte in id.bytes().chain(std::iter::once(b'\n')) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+    let mut mix = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for (id, content) in mods {
+        id.bytes().for_each(&mut mix);
+        mix(b'\n');
+        content.to_le_bytes().into_iter().for_each(&mut mix);
+        mix(b'\n');
     }
     // Never the plain game's value.
     hash.max(1)
 }
 
-/// Tell the co-op code which mods this run plays with (once, at start-up).
-pub fn set_mods(ids: &[String]) {
-    MODS_HASH.store(hash_of_mods(ids), std::sync::atomic::Ordering::Relaxed);
+/// The names of the mods this run plays with, for the sentence a refused guest reads.
+static MOD_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Tell the co-op code which mods this run plays with (at start-up, and when the player switches mods in the menu).
+pub fn set_mods(active: &[ss2_vfs::ActiveMod]) {
+    let mods: Vec<(&str, u64)> = active.iter().map(|m| (m.id.as_str(), m.content)).collect();
+    MODS_HASH.store(hash_of_mods(&mods), std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut names) = MOD_NAMES.lock() {
+        *names = active.iter().map(|m| m.name.clone()).collect();
+    }
+}
+
+/// The display names of the mods this run plays with, in load order (empty: the plain game).
+pub fn mod_names() -> Vec<String> {
+    MOD_NAMES.lock().map(|n| n.clone()).unwrap_or_default()
+}
+
+/// Whether a host whose handshake or LAN answer says `theirs` plays with other mods than we do (T13-006): the player is told
+/// before the join, not after the host's refusal.
+pub fn mods_differ(theirs: u64) -> bool {
+    theirs != mod_hash()
 }
 
 /// A monotonic microsecond clock.

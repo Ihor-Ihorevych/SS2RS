@@ -132,7 +132,7 @@ The original `.mod` and `.nfo` formats carry **no version field** (`docs/re/mods
 
 The set is a project choice (`CRITICAL_EXTENSIONS`, `CRITICAL_PATHS` in `modcheck.rs`): levels (`.wld`), entity
 parameters (`.ep`, the balance of weapons, enemies, projectiles) and resource databases/menus (`.rsc`) change how the game plays,
-and in a game with several players every player needs the same ones (T13-006 will compare mod hashes); the game's own
+and in a game with several players every player needs the same ones (co-op compares a hash of the mods' files, T13-006); the game's own
 descriptor `Content/SeriousSam2.mod`/`.nfo` and the mod-selection files `Content/DefaultMod.txt`/`CurrentMod.txt` choose the game itself.
 Replacing a model or a texture is not critical. A warning is not a ban: Renovation replaces 31 levels on purpose.
 

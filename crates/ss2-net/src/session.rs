@@ -573,6 +573,19 @@ impl SessionServer {
         self.failures.len()
     }
 
+    /// The length of every table of the server, by name (T08-029b): what a server that runs for days must see stay within a
+    /// bound whatever number of players came and went.
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("session peers", self.peers.len()),
+            ("session banned", self.banned.len()),
+            ("session failures", self.failures.len()),
+            ("session preferred", self.preferred.len()),
+            ("session reserved", self.reserved.len()),
+            ("session events", self.events.len()),
+        ]
+    }
+
     /// Take what happened since the last call.
     pub fn take_events(&mut self) -> Vec<ServerEvent> {
         std::mem::take(&mut self.events)

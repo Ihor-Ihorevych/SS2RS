@@ -610,6 +610,8 @@ struct RemoteInputs {
 /// T10-014b: a player may say one thing a second in the long run and five at once (chosen); the host drops the rest.
 const SAY_COST_US: u64 = 1_000_000;
 const MAX_SAY_DEBT_US: u64 = 5 * SAY_COST_US;
+/// How many things one player said wait for the next frame of a host that is busy with something else; the debt lets as many through.
+const MAX_DEFERRED_SAYS: usize = 5;
 
 /// T08-021b: a client with this many refused inputs is thrown out (chosen: an honest one has none, the transport's
 /// checksums drop damaged packets before they come here).
@@ -692,6 +694,18 @@ impl<L: HostLink> HostRuntime<L> {
         self.deferred.len()
     }
 
+    /// The length of every list of the loop, by name (T08-029b): seats, inputs waiting, events that wait for the next frame.
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("remote seats", self.remotes.len()),
+            (
+                "inputs waiting",
+                self.remotes.values().map(|r| r.queue.len()).sum(),
+            ),
+            ("deferred link events", self.deferred.len()),
+        ]
+    }
+
     /// The level announced to the clients.
     pub fn level(&self) -> Option<&LevelAnnounce> {
         self.level.as_ref()
@@ -757,6 +771,18 @@ impl<L: HostLink> HostRuntime<L> {
                     self.deferred.retain(
                         |e| !matches!(e, HostLinkEvent::Ready { slot: s, .. } if *s == slot),
                     );
+                }
+                // T08-029b: nor does a player who says things without end fill the host while it loads or shows the statistics
+                // (a hosted game may stay there for minutes): the frame lets through five at once and drops the rest anyway.
+                if let HostLinkEvent::Said { slot, .. } = &event {
+                    let waiting = self
+                        .deferred
+                        .iter()
+                        .filter(|e| matches!(e, HostLinkEvent::Said { slot: s, .. } if s == slot))
+                        .count();
+                    if waiting >= MAX_DEFERRED_SAYS {
+                        continue;
+                    }
                 }
                 self.deferred.push(event);
             }
@@ -1334,3 +1360,7 @@ impl<L: ClientLink> ClientRuntime<L> {
 #[cfg(test)]
 #[path = "coop_runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_churn_tests.rs"]
+mod churn_tests;
