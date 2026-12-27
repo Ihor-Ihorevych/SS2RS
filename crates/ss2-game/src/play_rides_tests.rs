@@ -2884,3 +2884,6 @@ fn a_hovercraft_goes_where_the_player_looks_while_it_turns() {
 
 #[path = "play_ride_sound_tests.rs"]
 mod sound;
+
+#[path = "play_ride_boarding_tests.rs"]
+mod boarding;

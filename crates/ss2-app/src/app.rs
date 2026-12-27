@@ -653,8 +653,8 @@ fn hud_state_of(
         Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
     // T09-230: in a ride the vehicle element shows the ride's health with its picture, in place
-    // of the player's health and armour (`CVehicleSimpleHudElement`).
-    let vehicle = playing.session.riding().and_then(|ride| {
+    // of the player's health and armour (`CVehicleSimpleHudElement`): once he sits, not while he climbs (T09-897).
+    let vehicle = playing.session.seated_ride().and_then(|ride| {
         let gameplay = playing.session.gameplay();
         let puppet = gameplay.puppet(ride)?;
         let icon = gameplay
@@ -668,7 +668,7 @@ fn hud_state_of(
     });
     // T09-246: and the shots it has left (`CVehicleAmmoSimpleHudElement`): its primary count, shown
     // while the count is not -1 (a script's `macSetPrimaryAmmo`), with the ride's ammunition picture.
-    let vehicle_ammo = playing.session.riding().and_then(|ride| {
+    let vehicle_ammo = playing.session.seated_ride().and_then(|ride| {
         let gameplay = playing.session.gameplay();
         let count = gameplay.ride_ammo(ride, 0)?;
         let icon = gameplay

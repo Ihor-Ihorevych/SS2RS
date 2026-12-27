@@ -28,6 +28,7 @@ mod author.
 - The hover craft, the helicopter and the rolling ball sound as they move while you drive them. The helicopter and the ball were silent, and the hover craft only hummed as they do standing still.
 - Co-op: a guest hears enemies move, as the host does: the scream of a Kamikaze that runs at him, the hoofs of a Kleer, the engines of tanks and planes. The host needs no new version for it.
 - An enemy no longer cries out twice at the same time when its animation has a cry of its own (centaurs, rhinos and bosses when they die), and the shots of a fast craft are heard where the craft is, not where it was.
+- Getting on and off a ride looks as in the original: the view glides to the ride's camera and back instead of jumping, and off again you look the way you climbed down. The vehicle's health and shots show only while you sit in it.
 - German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.

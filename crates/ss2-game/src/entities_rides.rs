@@ -808,6 +808,18 @@ impl GameplayWorld {
         ))
     }
 
+    /// The way a rider of `ride`'s seat `seat` faces where he gets on and off ([`Self::exit_point`]): the heading of the
+    /// seat's enter point (T09-897), the ride's own without one.
+    #[must_use]
+    pub fn exit_heading(&self, ride: EntityId, seat: usize) -> Option<f32> {
+        let turned = self.ride_profile(ride)?.seats.get(seat)?.enter_yaw;
+        let puppet = self.puppets.get(&ride)?;
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        Some(crate::turret::yaw_of(
+            rotation * Quat::from_rotation_y(turned),
+        ))
+    }
+
     /// Put the puppet `id` at `position`, upright, turned to `yaw` when given.
     pub(crate) fn place_upright(&mut self, id: EntityId, position: Vec3, yaw: Option<f32>) {
         let Some(puppet) = self.puppets.get_mut(&id) else {
