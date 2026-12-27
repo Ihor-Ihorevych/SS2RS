@@ -162,6 +162,27 @@ See the pull request for the commands run. Unit and property tests (`modload.rs`
 with the archive counts of the spec, every mod mounts, and the overlay counts equal the spec's measurements (Renovation 3,194 files,
 1,963 replacing base files; InSamnity! 2 399 replacing; 168 files provided by both, all different).
 
+## What Renovation has that the engine does not read (T13-003b)
+
+Measured by reading the mod's archive and its `ReplaceHistory.txt` (743 pairs, 26 of them for native `Bin/*.module` files) against the
+install's own files, and the engine's code for who asks for what. What the engine asks for by path (the databases of
+entities, tools, behaviours and materials, fonts, `GlobalGameParameters.rsc`, `HudParams.rsc`, `PlayerCrosshairs.rsc`) is served from
+the mod through the redirects and through the paths the mod's own files name, so it is read: 117 `.ep`, 30 `.ctl`, 5 `.cb` (BoneSnake,
+BoneSnake_Big, Clown, Kamikaze, SciFi_JetPack) and 12 `.mat` files differ from the base game's, and the 5 changed fonts (the
+Zurich and Verdana families) reach whatever loads them. What the engine **never asks for**, because it has the value in code:
+
+| Mod file | What it changes for a player | Engine |
+|---|---|---|
+| `Menus/*.rsc` (136 redirects, 74 differ from the base) and `Databases/MenuLayout.rsc` | the look of the menu screens and three more screens (`CMSRenovationOptions`, `CMSAchievements`, `CMSModSelection`) | the menus are laid out in code from the original's numbers (`ss2-ui` `menu_skin`), so the layout, the added screens and the menu cursor picture are not used; the fonts do come through |
+| `Databases/Cameras.rsc` | pitch limits and distances of several ride cameras and third-person cameras differ (for example a pitch range of -90 to 70 degrees becomes -45 to 45) | the table is in code (`RideCamera::named`) |
+| `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | nothing reads the file: the engine has no such effect for the base game either |
+| `Databases/SimpleHudBarParams*.rsc` | only its font | no code reads the file |
+| `GlobalGameParameters.rsc`: the default crosshair picture entry | `Crosshair01` instead of the console crosshair | the crosshair comes from `PlayerCrosshairs.rsc`, which is read |
+| `Sam2Renovation.ini`, the 26 `.module` redirects | the mod's own engine settings and program code | never part of a data mod |
+
+Nothing small was found to do: the cameras need the camera tables to be read from the file (they are `'static` tables that saves refer to), the power-up
+effects need a feature the base game lacks, and the menus would need the menu code to follow the files. They are written down as T13-003c.
+
 ## Not done
 
 - A separate save folder per set of mods.
