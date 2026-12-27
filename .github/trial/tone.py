@@ -41,12 +41,15 @@ def check(path):
     tones = [round(pitch(mid[c::ch], rate), 1) for c in range(min(ch, 2))]
     # A jump between two samples that no tone of this loudness makes: a click.
     most = [int(2 * math.pi * f / rate * 12000 * 1.6) + 60 for f in (440, 880)]
-    clicks = 0
+    clicks, when = 0, {}
     for c in range(min(ch, 2)):
         x = raw[(a + 5) * step * ch + c:(z - 5) * step * ch:ch]
-        clicks += sum(1 for i in range(1, len(x)) if abs(x[i] - x[i - 1]) > most[c])
+        for i in range(1, len(x)):
+            if abs(x[i] - x[i - 1]) > most[c]:
+                clicks += 1
+                when[i // rate] = when.get(i // rate, 0) + 1
     print(f"{path}: sound from {a / 100:.2f} to {z / 100:.2f} s of {n / rate:.1f}, {rate} Hz, {ch} channels, pitches {tones}, "
-          f"loudest {max(abs(v) for v in raw)}, clicks {clicks}, gaps (at, 10 ms steps) {gaps[:12]}")
+          f"loudest {max(abs(v) for v in raw)}, clicks {clicks} in second {when}, gaps (at, 10 ms steps) {gaps[:12]}")
 
 if sys.argv[1] == "make": make(sys.argv[2], float(sys.argv[3]))
 else:
