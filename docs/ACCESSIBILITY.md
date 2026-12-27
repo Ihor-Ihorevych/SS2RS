@@ -127,7 +127,7 @@ Every row starts as **Open**.
 | GA-1 | Five difficulty levels as in the original table, for single player and co-op | spec: player-rules.md, game-modes.md | T09-031, T09-002 | must | Open |
 | GA-2 | Tourist health recharge implemented with its rate and delay stated in the docs | spec: player-rules.md (rate and delay open) | T09-031 | must | Open |
 | GA-3 | Auto-aim strength per difficulty as data; an on or off switch for auto-aim | spec: player-rules.md; on or off switch: new requirement | T09-031 (switch: no task yet) | should | Open |
-| GA-4 | Auto-jump setting: on by default in single player, off in multiplayer, changeable | spec: player-rules.md (`gpp_bAutoJumpSP`); new requirement | no task yet | should | Open |
+| GA-4 | Auto-jump setting: on by default in single player, off in multiplayer, changeable | spec: player-rules.md (`gpp_bAutoJumpSP`); new requirement | T09-891 (Options, Game, "Use auto jump"; a co-op guest always has it) | should | Done |
 | GA-5 | Settings for assists and difficulty shown on the settings screen with a plain description | new requirement | T10-012 | should | Open |
 
 ### 4.7 Platform

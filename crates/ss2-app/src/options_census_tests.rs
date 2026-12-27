@@ -127,6 +127,11 @@ fn reader_of(id: &str) -> Option<&'static str> {
         "combo_weapons" => "settings_in_force, WeaponInput::set_combo_weapons",
         "sprinting" => "GameRules::set_sprint_enabled",
         "auto_aim" => "PlayControls::set_auto_aiming",
+        "auto_weapon_change" => "PlayerWeapons::set_auto_change each frame",
+        "view_bobbing" | "auto_jump" => {
+            "PlaySession::set_view_bobbing and set_auto_jump each frame"
+        }
+        "flip_fire_buttons" => "PlayControls::set_flip_fire each frame",
         "prefers_third_person" => {
             "PlaySession::set_third_person when a level starts and after a death"
         }

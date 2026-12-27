@@ -46,6 +46,10 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "npc_subtitles" => "GameOptions.opslNpcSubtitles.Name",
         "combo_weapons" => "GameOptions.opslUseComboWeapons.Name",
         "sprinting" => "GameOptions.opslEnableSprinting.Name",
+        "auto_weapon_change" => "AdvancedOptions.opslAutoWeaponChange.Name",
+        "view_bobbing" => "AdvancedOptions.opslViewBobbing.Name",
+        "auto_jump" => "AdvancedOptions.opslUseAutoJump.Name",
+        "flip_fire_buttons" => "AdvancedOptions.opslFlipFireButtons.Name",
         "puppet_radar" => "GameOptions.opslShowPuppetRadar.Name",
         "puppet_radar_offset" => "AdvancedOptions.isRadarOffsetY.Name",
         // Ours: the original has no language row.
@@ -79,9 +83,13 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
     let at = |words: &[&str]| words.iter().position(|w| *w == word);
     let original = match id {
         "netricsa_voice" | "netricsa_subtitles" | "sam_voice" | "sam_subtitles" | "npc_voice"
-        | "npc_subtitles" | "combo_weapons" | "sprinting" | "menu_music" | "vsync" => {
-            row_key(id).zip(yes_no())
-        }
+        | "npc_subtitles" | "combo_weapons" | "sprinting" | "view_bobbing" | "auto_jump"
+        | "flip_fire_buttons" | "menu_music" | "vsync" => row_key(id).zip(yes_no()),
+        "auto_weapon_change" => row_key(id).zip(
+            crate::weapon_switch::AutoChangeWeapon::WORDS
+                .iter()
+                .position(|w| w.0 == word),
+        ),
         "window_mode" => row_key(id).zip(at(&["exclusive", "windowed", "borderless"])),
         "max_fps" => row_key(id).zip(at(&["no limit"])),
         "msaa" => row_key(id).zip(at(&["off"])),
