@@ -333,6 +333,10 @@ colour maps, the flat normal for normal maps, transparent grey and black for the
 specular or reflection class is no exception: it is drawn by its own program like a later one, depth written when
 unblended (T04-082).
 
+**The two sides of a see-through surface (T04-167).** A config that has two sides and writes no depth is drawn twice, first the
+side turned away from the eye, then the one turned to it, so the near side always lies over the far one whatever the
+order of the triangles. One that writes its depth is drawn once with both sides; so is the refracting material.
+
 ### Specular (T04-071, from the specular shader's code and the shipped `SpecularShader_*` programs in `Bin/GPU-Programs.asm`)
 
 Members of `CSpecularShaderArgs` as the shader reads them: `.20` the colour (default `0xFF000000`), `.21` the diffuse

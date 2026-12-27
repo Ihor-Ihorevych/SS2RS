@@ -1047,6 +1047,7 @@ impl WorldGpu {
                         Program::Blended {
                             skinned: false,
                             blend,
+                            cull: None,
                         },
                     ),
                     pipelines.make(
@@ -1055,6 +1056,7 @@ impl WorldGpu {
                         Program::Blended {
                             skinned: true,
                             blend,
+                            cull: None,
                         },
                     ),
                 ))
@@ -3147,7 +3149,7 @@ impl WorldGpu {
                         pass.draw_indexed(0..mesh.index_count, run.clone());
                     }
                     if !b.look.passes.is_empty() {
-                        self.draw_batch_passes(pass, b, run);
+                        self.draw_batch_passes(pass, b, run, None);
                         set = None;
                     }
                 }
@@ -3230,7 +3232,7 @@ impl WorldGpu {
                     pass.draw_indexed(0..mesh.index_count, 0..1);
                 }
                 if !d.passes.is_empty() {
-                    self.draw_skinned_passes(pass, d);
+                    self.draw_skinned_passes(pass, d, None);
                     set = None;
                 }
             }
@@ -3581,14 +3583,13 @@ impl WorldGpu {
                 })
                 .collect::<Vec<_>>(),
         );
-        for d in opaque.chain(blended).chain(sorted) {
-            let pipeline = match d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) {
-                Some((_, skinned)) => skinned,
-                None => self.skinned_pipeline_of(d),
-            };
-            pass.set_pipeline(pipeline);
+        for d in opaque {
+            pass.set_pipeline(self.skinned_pipeline_of(d));
             self.draw_skinned(&mut pass, d);
-            self.draw_skinned_passes(&mut pass, d);
+            self.draw_skinned_passes(&mut pass, d, None);
+        }
+        for d in blended.chain(sorted) {
+            self.draw_blended_skinned(&mut pass, d);
         }
         // After the weapon, depth-tested against it without writing depth (T04-050).
         self.viewmodel_particles.encode(&mut pass);
@@ -3599,6 +3600,15 @@ impl WorldGpu {
     /// One skinned draw with the pipeline and camera already set; only bound when its first pass replaces it (RFC 0013
     /// amendment 27).
     fn draw_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
+        self.bind_skinned(pass, d);
+        if !d.replaced {
+            let mesh = &self.skinned_meshes[d.mesh as usize];
+            pass.draw_indexed(0..mesh.index_count, 0..1);
+        }
+    }
+
+    /// Bind what a skinned draw is drawn from.
+    fn bind_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         pass.set_bind_group(1, &d.material, &[]);
         pass.set_bind_group(2, &d.palette_group, &[]);
@@ -3607,9 +3617,6 @@ impl WorldGpu {
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..));
-        if !d.replaced {
-            pass.draw_indexed(0..mesh.index_count, 0..1);
-        }
     }
 
     /// A blended skinned draw's squared distance from `eye` and its fade distance in the world
@@ -3725,7 +3732,6 @@ impl WorldGpu {
             return;
         };
         let mesh = &self.meshes[b.mesh as usize];
-        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(1, instance_buffer.slice(..));
         pass.set_bind_group(1, &b.look.material, &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
@@ -3733,9 +3739,28 @@ impl WorldGpu {
         pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
         pass.set_index_buffer(mesh.indices.slice(..));
         if !b.look.replaced {
-            pass.draw_indexed(0..mesh.index_count, instances.clone());
+            let sides = self.surface_sides(b.look.blend, b.look.shade(), b.side, false);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, instances.clone());
+            });
         }
-        self.draw_batch_passes(pass, b, instances);
+        self.draw_batch_passes(pass, b, instances, b.side);
+    }
+
+    /// What the two sides of a draw's own surface are drawn with, the far one first; `None` when it has one side, or its
+    /// blend mode (`blend`, an index into [`ParticleBlend::ALL`]) needs no order.
+    fn surface_sides(
+        &self,
+        blend: Option<usize>,
+        shade: Option<&ShadeLook>,
+        side: Option<Side>,
+        skinned: bool,
+    ) -> Option<[&wgpu::RenderPipeline; 2]> {
+        let alpha = blend.is_some_and(|i| ParticleBlend::ALL[i] == ParticleBlend::Alpha);
+        let two_sided = !shade.is_some_and(|s| s.one_sided);
+        (alpha && two_sided)
+            .then(|| self.pipelines.one_side.far_side_first(side, skinned))
+            .flatten()
     }
 
     /// A blended skinned draw and its later configs, with its blend mode's pipeline; nothing for an unblended one.
@@ -3743,14 +3768,28 @@ impl WorldGpu {
         let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
             return;
         };
-        pass.set_pipeline(pipeline);
-        self.draw_skinned(pass, d);
-        self.draw_skinned_passes(pass, d);
+        self.bind_skinned(pass, d);
+        let side = Side::of(&d.transform);
+        if !d.replaced {
+            let sides = self.surface_sides(d.blend, d.look.shade.as_ref(), side, true);
+            let indices = self.skinned_meshes[d.mesh as usize].index_count;
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..indices, 0..1);
+            });
+        }
+        self.draw_skinned_passes(pass, d, side);
     }
 
     /// A static batch's later configs (RFC 0013 amendment 26), with its mesh and instances already bound; leaves the
-    /// last pass's pipeline set.
-    fn draw_batch_passes(&self, pass: &mut Drawing<'_>, b: &GpuBatch, instances: Range<u32>) {
+    /// last pass's pipeline set. `side`: the front of a blended batch's placements, whose far side is drawn first; a
+    /// batch that wrote its depth gives `None`, for its near side hides the far one.
+    fn draw_batch_passes(
+        &self,
+        pass: &mut Drawing<'_>,
+        b: &GpuBatch,
+        instances: Range<u32>,
+        side: Option<Side>,
+    ) {
         let mesh = &self.meshes[b.mesh as usize];
         let tangents = mesh.tangents.as_ref().unwrap_or(&self.blank_uvs);
         let mut second = None;
@@ -3767,23 +3806,27 @@ impl WorldGpu {
                 };
                 pass.set_vertex_buffer(passes::TANGENT_SLOT, set.slice(..));
             }
-            pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &p.material, &[]);
-            pass.draw_indexed(0..mesh.index_count, instances.clone());
+            let sides = self.passes.far_side_first(p, side, false);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, instances.clone());
+            });
         }
     }
 
     /// A skinned draw's later configs (RFC 0013 amendment 26), with the draw already bound; leaves the last pass's
-    /// pipeline set.
-    fn draw_skinned_passes(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
+    /// pipeline set. `side` as for [`WorldGpu::draw_batch_passes`].
+    fn draw_skinned_passes(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw, side: Option<Side>) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         for p in &d.passes {
             let Some((_, pipeline)) = self.passes.built(p) else {
                 continue;
             };
-            pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &p.material, &[]);
-            pass.draw_indexed(0..mesh.index_count, 0..1);
+            let sides = self.passes.far_side_first(p, side, true);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, 0..1);
+            });
         }
     }
 }

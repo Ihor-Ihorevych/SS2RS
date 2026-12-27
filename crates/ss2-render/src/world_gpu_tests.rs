@@ -796,11 +796,11 @@ fn the_pipelines_are_made_ready_one_at_a_time() {
             break;
         }
         times.push(began.elapsed().as_millis());
-        assert!(times.len() <= 36);
+        assert!(times.len() <= 44);
     }
     eprintln!("milliseconds: {times:?}");
-    // The 12 of the plain materials (T04-155) and the 24 of the passes.
-    assert_eq!(times.len(), 36);
+    // The 12 of the plain materials (T04-155), the 24 of the passes, and the 2 and 6 that draw one side alone (T04-167).
+    assert_eq!(times.len(), 44);
     assert!(!r.prepare_pipelines());
 }
 
