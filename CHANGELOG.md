@@ -14,6 +14,7 @@ mod author.
 
 - Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
+- Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 
 ## [0.1.1] - 2026-12-27
 
