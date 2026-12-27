@@ -13,6 +13,7 @@ mod author.
 ### Fixed
 
 - Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
+- Co-op: a player who sends chat messages without end can no longer make a host that is loading a level or showing the statistics use more and more memory.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
 
 ## [0.1.1] - 2026-12-27

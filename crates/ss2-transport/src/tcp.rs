@@ -229,6 +229,10 @@ impl Transport for TcpHost {
     fn advance(&mut self, now_us: u64) {
         self.now_us = now_us;
     }
+
+    fn tracked_peers(&self) -> usize {
+        self.peers.len()
+    }
 }
 
 /// Where a client's connection stands.
@@ -416,6 +420,14 @@ impl Transport for Socket {
                 tcp.advance(now_us);
             }
             Self::Tunnel(tcp) => tcp.advance(now_us),
+        }
+    }
+
+    fn tracked_peers(&self) -> usize {
+        match self {
+            Self::Udp(udp) => udp.tracked_peers(),
+            Self::Host(udp, tcp) => udp.tracked_peers() + tcp.tracked_peers(),
+            Self::Tunnel(tcp) => tcp.tracked_peers(),
         }
     }
 }
