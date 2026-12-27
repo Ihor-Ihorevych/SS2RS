@@ -2089,6 +2089,11 @@ impl App {
             coop.level_started(&mut session, &level_id);
         } else {
             self.plain_title();
+            // T09-783: in single player too, the character chosen on the page of characters is worn (the body seen from
+            // behind, the voice).
+            if let Some(look) = self.coop_ux.prefs.character.as_deref() {
+                session.set_player_look(session.local_player(), look);
+            }
         }
         // T10-164: here, after the co-op game of a hosted level has been made.
         self.keep_last_level(&level_id);

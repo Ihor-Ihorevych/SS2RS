@@ -278,6 +278,43 @@ fn the_characters_of_both_players_are_known_on_both_machines() {
     }));
 }
 
+/// T09-783: the characters are changed while the game runs (what `App::wear_chosen_character` does on each side): the host
+/// puts his into his own seat, the guest keeps his for the ask, and both machines end up knowing both changes, with no
+/// message but those that already told them at joining.
+#[test]
+fn a_character_chosen_in_the_running_game_reaches_the_other_machine() {
+    let mut app = host_app("room");
+    app.set_look(Some("billiebob"));
+    let mut game = session();
+    app.level_started(&mut game, "room");
+    let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
+    client.app.as_mut().unwrap().set_look(Some("yollanda"));
+    let mut host = Some((app, game));
+    let looks = |s: &PlaySession, h: &str, c: &str| {
+        s.player_look(PlayerSlot::HOST) == h && s.player_look(PlayerSlot(1)) == c
+    };
+    let both = |h: &Option<(CoopApp, PlaySession)>, c: &ClientSide, hl: &str, cl: &str| {
+        h.as_ref().is_some_and(|(_, s)| looks(s, hl, cl))
+            && c.session.as_ref().is_some_and(|s| looks(s, hl, cl))
+    };
+    assert!(run_until(&mut host, &mut client, 20, |h, c| both(
+        h,
+        c,
+        "billiebob",
+        "yollanda"
+    )));
+    // The page of characters is left with other choices: the host's own seat changes at once, the guest's choice is asked.
+    {
+        let (app, game) = host.as_mut().unwrap();
+        app.set_look(Some("zed"));
+        game.set_player_look(PlayerSlot::HOST, "zed");
+    }
+    client.app.as_mut().unwrap().set_look(Some("amy"));
+    assert!(run_until(&mut host, &mut client, 20, |h, c| both(
+        h, c, "zed", "amy"
+    )));
+}
+
 /// What `App` does around a client's `CoopApp`: waits without a level, loads the level it is told (taking `load` of
 /// real time), builds the session, and plays.
 struct ClientSide {
