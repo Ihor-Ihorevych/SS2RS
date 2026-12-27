@@ -160,7 +160,16 @@ impl<E: Clone> EventLog<E> {
             .retain(|_, e| e.tick.saturating_add(age) >= now_tick);
     }
 
-    /// The sequence number of the latest event, 0 if there was none.
+    /// An empty log whose first event gets the number `first` (at least 1). A receiver takes any up to 2^32: it is
+    /// told where the log starts. A number nobody can guess makes an acknowledgement a proof of receipt.
+    pub fn starting_at(config: EventConfig, first: u64) -> Self {
+        Self {
+            next_seq: first.max(1),
+            ..Self::new(config)
+        }
+    }
+
+    /// The sequence number of the latest event, the one before the first if there was none.
     pub fn latest_seq(&self) -> u64 {
         self.next_seq - 1
     }
