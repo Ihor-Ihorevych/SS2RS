@@ -456,6 +456,19 @@ impl Locomotion {
         self.class.unwrap_or(speed::IDLE)
     }
 
+    /// The speed the last step moved at, metres a second, as near as a step keeps it ([`SPEED_HYSTERESIS`]); `None` for a
+    /// model without a moving scheme, whose steps choose nothing (T06-090).
+    #[must_use]
+    pub fn speed(&self) -> Option<f32> {
+        self.class.map(|class| {
+            if class == speed::IDLE || self.change.is_some() {
+                0.0
+            } else {
+                self.speed
+            }
+        })
+    }
+
     /// How many times another clip was started: tells draws of the same clip apart and picks the
     /// alternative of a term.
     #[must_use]

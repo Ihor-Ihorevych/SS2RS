@@ -1601,7 +1601,11 @@ impl AppAudio {
         };
         let ears = sounds.ears;
         let ground = |at| session.ground_material(at);
-        sounds.anims.hear(audio, vfs, ears, &ground, foot, playing)
+        let splashes = sounds.anims.hear(audio, vfs, ears, &ground, foot, playing);
+        for (puppet, voice) in sounds.anims.take_spoken() {
+            sounds.enemies.spoke(audio, puppet, voice);
+        }
+        splashes
     }
 
     /// A level script says `sound` as `speaker`.
