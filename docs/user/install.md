@@ -15,6 +15,17 @@ You need your own copy of *Serious Sam 2* for the PC.
 2. Start `ss2-app`. It looks for your Serious Sam 2 folder and asks for it when it finds none: type or paste the path, or
    drop the folder on the window.
 
+**Getting the files on Linux or a Mac.** On Linux, install Serious Sam 2 in Steam as usual: SS2RS finds it. Steam for the Mac
+does not offer the game. Copy the folder with the `.gro` files from a Windows PC to `Games/Serious Sam 2` in your home folder,
+where SS2RS looks, or let Valve's [SteamCMD](https://developer.valvesoftware.com/wiki/SteamCMD) download your own copy there (put in
+your Steam name; nobody has told us yet whether this works for this game):
+
+```
+steamcmd +@sSteamCmdForcePlatformType windows +force_install_dir "$HOME/Games/Serious Sam 2" +login YOUR_STEAM_NAME +app_update 204340 validate +quit
+```
+
+A copy inside a CrossOver bottle is found too.
+
 **On an Android phone** (Android 8 or newer, experimental)
 
 1. Download the `.apk` file from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) on the phone and open it.

@@ -21,8 +21,11 @@ The three layers need no window and no device, and each lives in the crate it be
 3. the **current folder**;
 4. the **program's folder**;
 5. every **Steam library**: the Steam folder from the Windows registry (`HKCU\Software\Valve\Steam` `SteamPath`, `HKLM\...\Valve\Steam` `InstallPath`, read by running `reg query` without a window) and from the default places of each OS, plus every `path` of that Steam folder's `steamapps/libraryfolders.vdf` (both the current layout and the old one, parsed by `parse_library_folders`), looking for a `steamapps/common/Serious Sam 2` (or `SeriousSam2`) in each, any case;
-6. the usual **GOG** places;
+6. the usual **GOG** places (on Linux and macOS also the Heroic launcher's `~/Games/Heroic`);
 7. the usual **disc install** places.
+
+On Linux and macOS places 5 to 7 are looked for in Wine's `~/.wine` and in every "bottle" of CrossOver as well (T10-177), and on Linux Steam's folder is also
+looked for where the Flatpak and the snap put it.
 
 Rules, each with a test:
 

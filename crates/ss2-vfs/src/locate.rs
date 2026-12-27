@@ -505,6 +505,32 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
+/// The most "bottles" of CrossOver that are looked into.
+const MAX_BOTTLES: usize = 64;
+
+/// The `C:` drives of the Windows programs on a Linux machine or a Mac: Wine's own, and one for each "bottle" of CrossOver. On a
+/// Mac this is where the game is when Steam installed it: Steam for the Mac does not offer it (T10-177).
+fn wine_drives(env: &dyn Environment) -> Vec<PathBuf> {
+    let Some(home) = env.home_dir() else {
+        return Vec::new();
+    };
+    let bottles = match env.os() {
+        Os::Linux => home.join(".cxoffice"),
+        Os::MacOs => home.join("Library/Application Support/CrossOver/Bottles"),
+        Os::Windows | Os::Android => return Vec::new(),
+    };
+    let mut drives = vec![home.join(".wine").join("drive_c")];
+    let mut names = env.list_dir(&bottles).unwrap_or_default();
+    names.sort();
+    drives.extend(
+        names
+            .iter()
+            .take(MAX_BOTTLES)
+            .map(|name| bottles.join(name).join("drive_c")),
+    );
+    drives
+}
+
 fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     match env.os() {
@@ -530,7 +556,8 @@ fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
                 roots.push(home.join(".steam").join("steam"));
                 roots.push(home.join(".local").join("share").join("Steam"));
                 roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
-                roots.push(home.join(".wine/drive_c/Program Files (x86)/Steam"));
+                // The Steam of Ubuntu's own store.
+                roots.push(home.join("snap/steam/common/.local/share/Steam"));
             }
         }
         Os::MacOs => {
@@ -539,6 +566,9 @@ fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
             }
         }
         Os::Android => {}
+    }
+    for drive in wine_drives(env) {
+        roots.push(drive.join("Program Files (x86)/Steam"));
     }
     roots
 }
@@ -662,18 +692,30 @@ fn store_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathB
                     CandidateSource::Gog,
                     home.join("GOG Games").join("Serious Sam 2"),
                 ));
+                // The Heroic launcher's folder.
                 out.push((
                     CandidateSource::Gog,
-                    home.join(".wine/drive_c/Program Files (x86)/GOG Galaxy/Games/Serious Sam 2"),
+                    home.join("Games/Heroic/Serious Sam 2"),
                 ));
+                let drives = wine_drives(env);
+                for drive in &drives {
+                    for sub in [
+                        "Program Files (x86)/GOG Galaxy/Games/Serious Sam 2",
+                        "GOG Games/Serious Sam 2",
+                    ] {
+                        out.push((CandidateSource::Gog, drive.join(sub)));
+                    }
+                }
                 out.push((
                     CandidateSource::Retail,
                     home.join("Games").join("Serious Sam 2"),
                 ));
-                out.push((
-                    CandidateSource::Retail,
-                    home.join(".wine/drive_c/Program Files (x86)/Serious Sam 2"),
-                ));
+                for drive in &drives {
+                    out.push((
+                        CandidateSource::Retail,
+                        drive.join("Program Files (x86)/Serious Sam 2"),
+                    ));
+                }
             }
         }
     }
