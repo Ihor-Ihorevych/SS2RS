@@ -1825,6 +1825,28 @@ fn a_flown_kicker_kicks_what_it_flies_into() {
     }
 }
 
+/// T09-885: an enemy's shot at a rider goes for the ride, at the height its own file names.
+#[test]
+fn a_rider_is_shot_at_where_his_ride_is_aimed_at() {
+    let mut s = flies_into_an_enemy(None, 5000.0);
+    let ride = s.riding().unwrap();
+    let mut aimed = |up: f32| {
+        let puppet = s.gameplay.puppet_mut(ride).unwrap();
+        puppet.body.as_mut().unwrap().shoot_target = Vec3::Y * up;
+        let at = puppet.position;
+        s.shoot_target() - at
+    };
+    assert!(
+        (aimed(0.7) - Vec3::Y * 0.7).length() < 0.01,
+        "{}",
+        aimed(0.7)
+    );
+    // Never off what a shot at him meets.
+    let low = aimed(-50.0);
+    let hull = s.hit_hull();
+    assert!((low.y - (hull.feet.y - s.gameplay.puppet(ride).unwrap().position.y)).abs() < 0.01);
+}
+
 /// T09-855: what a ride kills is its rider's on the team's board.
 #[test]
 fn a_kill_by_a_ride_is_the_riders() {

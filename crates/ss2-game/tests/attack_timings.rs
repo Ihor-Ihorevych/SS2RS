@@ -234,7 +234,7 @@ fn the_swings_and_shots_of_every_retail_enemy_resolve_to_real_times() {
                     }
                     let aim = match fire {
                         Fire::Shoot { aim, .. } | Fire::Bullets { aim, .. } => aim,
-                        Fire::Melee { .. } => continue,
+                        Fire::Melee { .. } | Fire::Touch { .. } => continue,
                     };
                     if let Some(place) = aim.origin {
                         farthest_origin = farthest_origin.max(place.position.length());

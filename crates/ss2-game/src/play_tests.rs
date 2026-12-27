@@ -2302,7 +2302,7 @@ fn a_shot_leaves_from_its_attachment_taken_through_the_puppets_model() {
 }
 
 #[test]
-fn a_projectile_is_aimed_at_the_players_eye_and_leads_him_by_the_blasts_prediction() {
+fn a_projectile_is_aimed_at_the_player_and_leads_him_by_the_blasts_prediction() {
     let aim_for = |prediction: f32| {
         let mut s = session();
         let who = shooter_facing_the_player(&mut s, 102);
@@ -2322,12 +2322,12 @@ fn a_projectile_is_aimed_at_the_players_eye_and_leads_him_by_the_blasts_predicti
         );
         let v = s.projectiles().velocity(ProjectileId(0)).unwrap();
         let at = s.projectiles().positions().next().unwrap();
-        (v, s.camera().position - at)
+        (v, s.shoot_target() - at)
     };
-    let (v0, to_eye0) = aim_for(0.0);
+    let (v0, to_him) = aim_for(0.0);
     assert!((v0.length() - 40.0).abs() < 1e-3, "{}", v0.length());
     assert!(
-        v0.normalize().dot(to_eye0.normalize()) > 0.9999,
+        v0.normalize().dot(to_him.normalize()) > 0.9999,
         "straight at him"
     );
     let (v1, _) = aim_for(1.0);
@@ -2432,6 +2432,85 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     assert!((s.walker.velocity - before).y > 2.0);
 }
 
+/// T09-880: a guided shot is not told whom it was fired at. It looks for him itself, a search period after
+/// its launch, and finds him only once he is within its seeking distance.
+#[test]
+fn an_enemy_s_guided_shot_looks_for_the_player_itself() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 107);
+    let mut class = flat_class(20.0);
+    class.homing = true;
+    class.seeking_angular_velocity_deg = 90.0;
+    class.min_power_seeking_ratio = 1.0;
+    class.seek.frequency = 0.1;
+    class.seek.cone_deg = 30.0;
+    class.seek.max_distance = 6.0;
+    s.fire_enemy_shot(who, EnemyShot::Projectile(class, 1), ShotAim::STAND_IN);
+    let id = s.projectiles().views().next().expect("it left").id;
+    assert_eq!(s.projectiles().homing_target(id), None, "none is given");
+    let mut found_at = None;
+    for _ in 0..60 {
+        let Some(at) = s.projectiles().position(id) else {
+            break;
+        };
+        if s.projectiles().homing_target(id).is_some() {
+            found_at = Some(at.distance(s.camera().position));
+            break;
+        }
+        s.update(&PlayInput::default(), DT);
+    }
+    let found_at = found_at.expect("it finds him on its way");
+    assert!((2.0..=6.0).contains(&found_at), "found at {found_at} m");
+}
+
+/// T09-884: a leap's touch lands on the one it touched, whoever that is, once, and on nobody else.
+#[test]
+fn a_leap_hurts_whom_it_touched_and_not_the_foe_it_was_meant_for() {
+    use crate::enemy_attacks::Blow;
+    use crate::foe::Foe;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let beside = s.gameplay.puppet(who).unwrap().position + Vec3::X * 1.2;
+    let other = spawn_test_puppet(&mut s, 106, beside);
+    s.gameplay.puppet_mut(who).unwrap().blackboard.foe = Some(Foe::Player(0));
+    s.gameplay.puppet_mut(other).unwrap().max_health = 1000.0;
+    s.gameplay.puppet_mut(other).unwrap().health = 1000.0;
+    let two = PlayerSlot(1);
+    assert!(s.seat_player(two, "Two"));
+    s.step_seats(&[(two, crate::coop::NetInput::default())], 1.0 / 60.0);
+    for _ in 0..200 {
+        s.step_seats(&[], 1.0 / 60.0);
+    }
+    s.foe_slots = vec![PlayerSlot(0), two];
+    let healths = |s: &mut PlaySession| {
+        let mut of = |slot| s.as_player(slot, |s| s.health()).unwrap();
+        let players = [of(PlayerSlot(0)), of(two)];
+        (players, s.gameplay.puppet(other).unwrap().health)
+    };
+    let touch = |s: &mut PlaySession, by| {
+        let geometry = AttackGeometry::Touch {
+            by,
+            blow: Blow::STAND_IN,
+        };
+        s.take_enemy_attack(&crate::ai::AttackEvent {
+            attacker: who,
+            kind: AttackKind::Melee { damage: 10.0 },
+            geometry,
+        });
+    };
+    let ([first, second], enemy) = healths(&mut s);
+    touch(&mut s, Foe::Player(1));
+    assert_eq!(healths(&mut s), ([first, second - 10.0], enemy));
+    touch(&mut s, Foe::Puppet(other));
+    // Six times as much between two evil characters, of which two players leave two thirds.
+    assert_eq!(healths(&mut s), ([first, second - 10.0], enemy - 40.0));
+    touch(&mut s, Foe::Player(0));
+    assert_eq!(
+        healths(&mut s),
+        ([first - 10.0, second - 10.0], enemy - 40.0)
+    );
+}
+
 /// T09-822: an enemy's own swing lands on whoever its sphere meets, not on its foe alone.
 #[test]
 fn an_enemys_blow_hits_the_other_enemy_beside_it_as_well_as_the_player() {
@@ -2487,6 +2566,53 @@ fn an_enemys_blow_hits_every_player_in_its_reach() {
     assert_eq!(after, [before[0] - 10.0, before[1] - 10.0]);
 }
 
+/// A session whose player stands, or crouches down.
+fn session_posed(crouch: bool) -> PlaySession {
+    let mut s = session();
+    let input = PlayInput {
+        crouch,
+        ..PlayInput::default()
+    };
+    run(&mut s, &input, 0.5);
+    let low = s.player_hull().height < crate::player_hull::PLAYER_HULL_HEIGHT;
+    assert_eq!(low, crouch);
+    s
+}
+
+/// T09-885: an enemy aims as high over the feet of a crouched player as of a standing one, so that crouching gets him
+/// out of the way of most of a shot.
+#[test]
+fn an_enemy_s_shot_goes_as_high_over_a_crouched_player_as_over_a_standing_one() {
+    use crate::player_hull::{PLAYER_HULL_CROUCH_HEIGHT, PLAYER_SHOOT_TARGET};
+    for crouch in [false, true] {
+        let mut s = session_posed(crouch);
+        let who = shooter_facing_the_player(&mut s, 100);
+        s.fire_enemy_shot(
+            who,
+            EnemyShot::Projectile(flat_class(40.0), 1),
+            ShotAim::STAND_IN,
+        );
+        let shot = s.projectiles().views().next().expect("a shot");
+        let to = s.feet() - shot.position;
+        let time = to.x.hypot(to.z) / shot.velocity.x.hypot(shot.velocity.z);
+        let height = (shot.position + shot.velocity * time).y - s.feet().y;
+        assert!((height - PLAYER_SHOOT_TARGET).abs() < 0.01, "{height}");
+        // No lower than the top of a crouched player.
+        assert!(height > PLAYER_HULL_CROUCH_HEIGHT - 0.01, "{height}");
+    }
+}
+
+/// T09-885: what the enemies look at to see a player stays up when he ducks: nothing low hides him.
+#[test]
+fn a_crouched_player_is_looked_for_where_a_standing_one_would_be() {
+    for crouch in [false, true] {
+        let mut s = session_posed(crouch);
+        let hunted = s.huntable_players();
+        let height = hunted[0].1.y - s.feet().y;
+        assert!((height - 1.755).abs() < 0.01, "{height}");
+    }
+}
+
 /// T09-868: a character that shoots while its body is turned away (a tank driving round the player) hits him: the
 /// shot may bend from where the barrel points on the turned upper body, not from where the body faces.
 #[test]
@@ -2496,7 +2622,7 @@ fn a_shot_bends_from_where_its_barrel_points() {
     let off = |aside: f32, back: f32| {
         let mut s = session();
         let who = shooter_facing_the_player(&mut s, 100);
-        let target = s.camera().position;
+        let target = s.shoot_target();
         let puppet = s.gameplay.puppet_mut(who).unwrap();
         puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(aside.to_radians());
         let aim = ShotAim {

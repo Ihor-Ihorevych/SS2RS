@@ -60,8 +60,11 @@
 //!   projectile (T09-311, `entities_spawners`), and [`ProjectileWorld::set_delivery`] makes the world
 //!   report where that projectile ended ([`ProjectileWorld::take_deliveries`]).
 //! - **Target acquisition** (T09-015: `CBaseProjectileEntity::AcquireSeekTarget`/`OnStep`): a homing
-//!   projectile with no target given at spawn searches every `seek.frequency` seconds among the
-//!   hostile [`DamageTarget`]s (a puppet's shot: the player, [`ProjectileWorld::set_player`]) for
+//!   projectile starts with no target, an enemy's as much as a player's (T09-880: no launcher tells
+//!   it whom it was aimed at), and searches every `seek.frequency` seconds, the first time that
+//!   long after its launch, among the living characters its shooter's side can be hostile to (an
+//!   evil puppet's: every player, [`ProjectileWorld::set_player`] and
+//!   [`ProjectileWorld::set_other_players`], and who stands with them) for
 //!   the best one inside its seeking cone and range and outside its own turning circles, aims ahead
 //!   of it by `seek.prediction_ratio`, and gives the target up once it is gone, closer than
 //!   `stop_seeking_distance` or behind it. The plasma rifle, the Klodovik gun and the zap gun
@@ -564,8 +567,9 @@ pub struct ProjectileSpawn {
     /// power-up, `docs/re/projectile-classes.md` section 6.2 — already resolved by the caller, not
     /// recomputed here), applied to both damage pairs once at spawn.
     pub damage_multiplier: f32,
-    /// A homing projectile's target, fixed for the whole flight (module docs: no acquisition here).
-    /// Ignored when [`ProjectileClass::homing`] is `false`.
+    /// The target a homing projectile starts with. A shot of the game has none (T09-880): it looks for
+    /// one itself, the first time `bp_fSeekFrequency` after its launch. Ignored when
+    /// [`ProjectileClass::homing`] is `false`.
     pub homing_target: Option<TargetId>,
     /// Touches left before the projectile explodes outright even though
     /// [`ProjectileClass::explodes_on_first_touch`] is `false`: [`u32::MAX`] for a launcher's shot
@@ -707,6 +711,11 @@ pub trait DamageTarget {
     /// default.
     fn is_enemy_of_player(&self) -> bool {
         true
+    }
+    /// Whether a projectile launched by an evil puppet may home in on this target: the same rule
+    /// from the other side (T09-880). `false` by default.
+    fn is_enemy_of_evil(&self) -> bool {
+        false
     }
     /// Whether the beam gun's beam ends at this target instead of going through it
     /// (`GetPiercingProjectileResilience` below 0, [`crate::beam_gun`]). Puppets are gone
@@ -1109,6 +1118,9 @@ pub struct ProjectileWorld {
     live: Vec<Projectile>,
     /// The player, as a homing candidate/target ([`Self::set_player`]).
     player: Option<SeekPoint>,
+    /// Whether that player is dead ([`Self::set_player_alive`]).
+    #[serde(skip)]
+    player_down: bool,
     /// The other players of a team ([`Self::set_other_players`]).
     #[serde(skip)]
     others: Vec<SeekPoint>,
@@ -1274,6 +1286,7 @@ impl ProjectileWorld {
             next_id: 0,
             live: Vec::new(),
             player: None,
+            player_down: false,
             others: Vec::new(),
             bodies: Vec::new(),
             bursts: std::collections::VecDeque::new(),
@@ -1449,6 +1462,12 @@ impl ProjectileWorld {
         self.player = player;
     }
 
+    /// Say whether [`Self::set_player`]'s player lives: a dead one is nobody's homing target
+    /// (T09-880). He lives until told otherwise.
+    pub fn set_player_alive(&mut self, alive: bool) {
+        self.player_down = !alive;
+    }
+
     /// The flying projectiles as bytes, for a co-op replica (T08-036).
     #[must_use]
     pub(crate) fn replicate(&self) -> Vec<u8> {
@@ -1556,9 +1575,8 @@ impl ProjectileWorld {
         true
     }
 
-    /// The other players of a team as homing targets of puppets' shots (T08-041), each with an id of
-    /// its own; a shot keeps the one it found and otherwise takes the nearest of them and
-    /// [`Self::set_player`]'s.
+    /// The other living players of a team as homing targets of puppets' shots (T08-041), each with
+    /// an id of its own; a shot's search weighs them beside [`Self::set_player`]'s (T09-880).
     pub fn set_other_players(&mut self, others: Vec<SeekPoint>) {
         self.others = others;
     }
@@ -1568,21 +1586,24 @@ impl ProjectileWorld {
         self.bodies = bodies;
     }
 
-    /// The player a shot at `at` that already follows `current` homes on.
-    fn seek_player(&self, at: Vec3, current: Option<TargetId>) -> Option<SeekPoint> {
-        let all = || self.player.iter().chain(self.others.iter());
-        if let Some(id) = current
-            && let Some(pl) = all().find(|pl| pl.id == id)
-        {
-            return Some(*pl);
-        }
-        all()
-            .min_by(|a, b| {
-                (a.position - at)
-                    .length_squared()
-                    .total_cmp(&(b.position - at).length_squared())
-            })
+    /// The living players, as homing targets.
+    fn seek_players(&self) -> Vec<SeekPoint> {
+        self.player
+            .iter()
+            .filter(|_| !self.player_down)
+            .chain(&self.others)
             .copied()
+            .collect()
+    }
+
+    /// Whether `owner`'s shots are on the players' side: a player's own, or those of a puppet that is
+    /// not evil. The original keeps the side with the shot; here a shooter that is gone counts
+    /// as evil (**stand-in**).
+    fn on_players_side(&self, owner: TargetId, targets: &[&dyn DamageTarget]) -> bool {
+        self.player.is_some_and(|pl| pl.id == owner)
+            || targets
+                .iter()
+                .any(|t| t.target_id() == owner && !t.is_enemy_of_player())
     }
 
     /// How many projectiles are currently flying.
@@ -1836,28 +1857,31 @@ impl ProjectileWorld {
 
     /// `CBaseProjectileEntity::OnStep`, the homing half: keep, find or lose a target and turn the
     /// velocity (speed unchanged) towards it by at most `dt * turn rate * ((1 - ratio) * fire
-    /// power + ratio)`. Does nothing for a class that does not home.
+    /// power + ratio)`. Does nothing for a class that does not home. `hunted` is the living players
+    /// for a shot of their enemies, `None` for one of their own side.
     fn resolve_homing(
         p: &mut Projectile,
         dt: f32,
         targets: &[&dyn DamageTarget],
-        player: Option<SeekPoint>,
+        hunted: Option<&[SeekPoint]>,
     ) {
         if !p.class.homing {
             return;
         }
+        let point = |t: &&dyn DamageTarget| SeekPoint {
+            id: t.target_id(),
+            position: t.aim_point(),
+            velocity: t.velocity(),
+        };
+        let players = hunted.unwrap_or_default();
         let lookup = |id: TargetId| -> Option<SeekPoint> {
             targets
                 .iter()
                 .find(|t| t.target_id() == id)
-                .map(|t| SeekPoint {
-                    id,
-                    position: t.aim_point(),
-                    velocity: t.velocity(),
-                })
-                .or_else(|| player.filter(|pl| pl.id == id))
+                .map(point)
+                .or_else(|| players.iter().find(|pl| pl.id == id).copied())
         };
-        // A target that is gone (a puppet that died is no longer in `targets`) is a missed one.
+        // A target that is gone (the dead are neither in `targets` nor in `players`) is a missed one.
         let mut target = p.homing_target.and_then(lookup);
         if p.homing_target.is_some() && target.is_none() {
             p.target_missed = true;
@@ -1870,21 +1894,22 @@ impl ProjectileWorld {
                 return;
             }
             p.last_seek_age = p.age;
-            // The player's own shots look for hostile puppets; a puppet's shot looks for the
-            // player.
-            let candidates: Vec<SeekPoint> = match player {
-                Some(pl) if pl.id == p.owner => targets
-                    .iter()
-                    .filter(|t| t.target_id() != p.owner && t.is_enemy_of_player())
-                    .map(|t| SeekPoint {
-                        id: t.target_id(),
-                        position: t.aim_point(),
-                        velocity: t.velocity(),
-                    })
-                    .collect(),
-                Some(pl) => vec![pl],
-                None => Vec::new(),
+            // T09-880: a shot looks for every living character its shooter's side can be hostile to:
+            // one of the players' side for evil puppets, an evil puppet's for the players and
+            // whoever stands with them.
+            let hostile = |t: &&&dyn DamageTarget| {
+                t.target_id() != p.owner
+                    && if hunted.is_some() {
+                        t.is_enemy_of_evil()
+                    } else {
+                        t.is_enemy_of_player()
+                    }
             };
+            let candidates: Vec<SeekPoint> = players
+                .iter()
+                .copied()
+                .chain(targets.iter().filter(hostile).map(point))
+                .collect();
             let Some(found) = Self::acquire(p, &candidates) else {
                 return;
             };
@@ -2026,7 +2051,7 @@ impl ProjectileWorld {
         world: &dyn SpatialQuery,
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
-        player: Option<SeekPoint>,
+        hunted: Option<&[SeekPoint]>,
         surfaces: &SurfaceTable,
     ) -> StepOutcome {
         p.age += dt;
@@ -2039,7 +2064,7 @@ impl ProjectileWorld {
         if p.spin != Vec3::ZERO {
             p.turned = (Quat::from_scaled_axis(p.spin * dt) * p.turned).normalize();
         }
-        Self::resolve_homing(p, dt, targets, player);
+        Self::resolve_homing(p, dt, targets, hunted);
         if p.class.falls_under_gravity {
             p.velocity += gravity * dt;
         }
@@ -2181,6 +2206,7 @@ impl ProjectileWorld {
     ) -> Vec<Explosion> {
         let mut explosions = Vec::new();
         let mut views: Vec<(u8, Option<crate::projectile_lag::LagView<'_>>)> = Vec::new();
+        let players = self.seek_players();
         let mut i = 0;
         while i < self.live.len() {
             let lag = self.live[i].lag_ticks;
@@ -2203,11 +2229,9 @@ impl ProjectileWorld {
                     Some((_, Some(view))) => view,
                     _ => world,
                 };
-            // A player's own shot looks for puppets (it needs the player's id, as its owner).
-            let seek = match self.player {
-                Some(pl) if pl.id == self.live[i].owner => self.player,
-                _ => self.seek_player(self.live[i].position, self.live[i].homing_target),
-            };
+            let hunted = (self.live[i].class.homing
+                && !self.on_players_side(self.live[i].owner, targets))
+            .then_some(players.as_slice());
             let from = self.live[i].position;
             let outcome = Self::step_one(
                 &mut self.live[i],
@@ -2215,7 +2239,7 @@ impl ProjectileWorld {
                 flight_world,
                 gravity,
                 targets,
-                seek,
+                hunted,
                 &self.surfaces,
             );
             // T09-855: a shot that passed a player's body on this way ends at him, not behind.
