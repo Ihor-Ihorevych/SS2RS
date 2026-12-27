@@ -14,6 +14,10 @@ mod author.
 
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
 
+### Fixed
+
+- The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
+
 ## [0.1.2] - 2026-12-28
 
 The game comes closer to the original: how enemies aim, leap and guide their shots, options and keys that were missing, faces and hands that move, and many sounds, in co-op above all. **It plays together with 0.1.0 and 0.1.1**; only with mods on does everybody need this version. Two habits change, as in the original: every weapon you pick up comes to your hand, and with combo weapons and a mouse the left button fires the left hand. Both can be switched back under Options, Game ("Auto weapon change", "Flip fire buttons"). On a host that still has 0.1.0 or 0.1.1, let the Colts reload by themselves: such a host does not know the new reload key, and some of your shots after it may do no damage until you change the weapon. The known issues listed under 0.1.0 still apply.

@@ -295,6 +295,48 @@ fn a_saved_game_adds_load_game_on_the_single_player_screen() {
     );
 }
 
+/// T10-186: a game with mods has four lines under its picture, and the fourth names them. All are drawn, one under the other,
+/// and end over the button bar.
+#[test]
+fn a_save_with_mods_shows_all_its_lines() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    // Where the lines under the date begin, and the lowest end of a letter.
+    let rows = |details: &[&str]| {
+        let mut entry = SlotEntry::new("a.ss2save", "SAVE 0001", "1_1_jungle", "Jungle");
+        entry.details = details.iter().map(|l| (*l).to_owned()).collect();
+        let screen = SlotScreen::new(SlotMode::Load, vec![entry]);
+        let mut frame = HudFrame::default();
+        skin().draw_slots(&screen.view(), 0.25, &mut frame);
+        let mut tops: Vec<f32> = Vec::new();
+        let mut end = 0.0_f32;
+        for cmd in &frame.cmds {
+            if let HudCmd::Image { image, rect, .. } = cmd
+                && *image == HudImage::Menu(MenuImage::VerdanaFont)
+                && rect.x > 380.0 * SX
+                && (320.0 * SY..380.0 * SY).contains(&rect.y)
+            {
+                tops.push(rect.y);
+                end = end.max(rect.y + rect.h);
+            }
+        }
+        // Each letter has its shadow a little lower.
+        tops.sort_by(f32::total_cmp);
+        tops.dedup_by(|b, a| *b - *a < 6.0 * SY);
+        (tops, end)
+    };
+    let lines = [
+        "NORMAL   played 0:12:34",
+        "score 9",
+        "kills 3/40",
+        "mods: X",
+    ];
+    let (three, _) = rows(&lines[..3]);
+    let (four, end) = rows(&lines);
+    assert_eq!((three.len(), four.len()), (3, 4));
+    // The button bar begins there.
+    assert!(end < 400.0 * SY, "{end}");
+}
+
 #[test]
 fn the_save_and_load_screens_draw_the_list_the_picture_and_the_question() {
     use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
