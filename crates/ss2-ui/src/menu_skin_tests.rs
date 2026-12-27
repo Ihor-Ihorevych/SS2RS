@@ -378,6 +378,59 @@ fn the_profile_list_draws_its_rows_and_each_popup_adds_to_the_frame() {
     assert!(asked.cmds.len() > plain.cmds.len(), "the question");
 }
 
+/// T10-185: the popup that tells a player his mods differ from the host's is far longer than any message of the original's;
+/// it stays inside its box and over the OK button, also with bigger letters.
+#[test]
+fn a_long_message_stays_between_the_top_of_its_box_and_the_button() {
+    const SY: f32 = crate::geometry::CANVAS_H / 480.0;
+    let mods: Vec<String> = ["Renovation", "Classic Weapons", "Large Crowds", "One more"]
+        .map(str::to_owned)
+        .to_vec();
+    // Letters as wide and as high as those of the install's font, near enough.
+    let glyph = GlyphRect {
+        x: 0,
+        y: 0,
+        w: 60,
+        h: 90,
+        x_offset: 0,
+        advance: 65,
+    };
+    let zurich = MenuImage::ZurichFont;
+    let wide = BitmapFont::new(
+        HudImage::Menu(zurich),
+        (256, 256),
+        vec![glyph],
+        vec![0; 256],
+        100,
+    )
+    .expect("a font");
+    let skin = MenuSkin::new(wide, font(MenuImage::VerdanaFont));
+    let extent = |text: &str, text_scale: f32| {
+        let mut frame = HudFrame {
+            text_scale,
+            ..HudFrame::default()
+        };
+        skin.draw_popup_message(text, &mut frame);
+        let rects = frame.cmds.iter().filter_map(|c| match c {
+            HudCmd::Image { image, rect, .. } if *image == HudImage::Menu(zurich) => Some(*rect),
+            _ => None,
+        });
+        rects.fold((f32::MAX, f32::MIN, 0.0_f32), |(top, bottom, h), r| {
+            (top.min(r.y), bottom.max(r.y + r.h), h.max(r.h))
+        })
+    };
+    let many: Vec<String> = mods.iter().cycle().take(9).cloned().collect();
+    for (mods, text_scale) in [(&mods, 0.0), (&mods, 1.25), (&many, 0.0), (&many, 1.25)] {
+        let text = crate::coop_addr::mods_differ_text(mods);
+        let (top, bottom, _) = extent(&text, text_scale);
+        assert!(top >= 112.0 * SY, "{top} at {text_scale}");
+        assert!(bottom <= 322.0 * SY, "{bottom} at {text_scale}");
+    }
+    let (_, _, long) = extent(&crate::coop_addr::mods_differ_text(&many), 0.0);
+    let (_, _, short) = extent("Too short.", 0.0);
+    assert!(long < short, "only a long message is drawn smaller");
+}
+
 /// The extent of the picture of `wanted` in `frame`.
 fn image_span(frame: &HudFrame, wanted: MenuImage) -> Option<(f32, f32)> {
     frame.cmds.iter().find_map(|c| match c {

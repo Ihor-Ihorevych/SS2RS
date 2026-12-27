@@ -12,39 +12,48 @@ mod author.
 
 ### Added
 
+- Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
+
+## [0.1.2] - 2026-12-28
+
+The game comes closer to the original: how enemies aim, leap and guide their shots, options and keys that were missing, faces and hands that move, and many sounds, in co-op above all. **It plays together with 0.1.0 and 0.1.1**; only with mods on does everybody need this version. Two habits change, as in the original: every weapon you pick up comes to your hand, and with combo weapons and a mouse the left button fires the left hand. Both can be switched back under Options, Game ("Auto weapon change", "Flip fire buttons"). On a host that still has 0.1.0 or 0.1.1, let the Colts reload by themselves: such a host does not know the new reload key, and some of your shots after it may do no damage until you change the weapon. The known issues listed under 0.1.0 still apply.
+
+### Added
+
+- Four more of the original's options, on the Game page: "Auto weapon change", "View bobbing", "Use auto jump" and "Flip fire buttons". They start as in the original, which changes two things: every new weapon you pick up now comes to your hand (it was only a stronger one; choose "only if stronger" to have that back), and with combo weapons and a mouse the left button now fires the left hand.
+- Two keys of the original: **R** reloads the Colts before they are empty, and **X** switches sprinting on and off without holding a key (when "Enable sprinting" is on). Both can be changed under Controls. If you already use R or X for something else, it stays that, and you choose the new keys yourself.
 - A power-up shows on the player who has it, as in the original: shiny blue while invulnerable, a few glints while invisible, glowing magma and sparks with serious damage, sparks with serious speed. You see it on the weapons in your hands, on your own body in the view from behind and on the other players in co-op.
 - The screens on the rocket and the grenade launcher work: they show the rocket or the grenade and count it down after a shot. A grenade waits in the launcher's tube, and the Serious Bomb's lighter has a flame and its fuse a spark.
 - Faces and hands move as in the original: Prince Chan sings with his mouth, a co-op partner's hands close around the weapon, the fuse of the Serious Bomb burns down as you light it, and Klodovik blinks.
 - Small movements that were missing: the rotors of helicopters and saucers turn, the villagers blink, the key in the wind-up rhino's back goes round, the flying commander's rotor spins and ZumZum beats its wings. A line of the co-op chat has the original's sound.
-- Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
-- Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
-- Four more of the original's options, on the Game page: "Auto weapon change", "View bobbing", "Use auto jump" and "Flip fire buttons". They start as in the original, which changes two things: every new weapon you pick up now comes to your hand (it was only a stronger one; choose "only if stronger" to have that back), and with combo weapons and a mouse the left button now fires the left hand.
-- Two keys of the original: **R** reloads the Colts before they are empty, and **X** switches sprinting on and off without holding a key (when "Enable sprinting" is on). Both can be changed under Controls.
 - The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
+- Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
 
 ### Fixed
 
-- Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
-- See-through objects with two sides, such as the glass walls of the last city, are drawn far side first, as in the original. Before, the far side could be painted over the near one.
-- Co-op: a player who sends chat messages without end can no longer make a host that is loading a level or showing the statistics use more and more memory.
-- Netricsa and Sam stop talking when you die, there is no crosshair while you carry something, and Sam does not look bored right after he threw a hand grenade.
-- Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
-- Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
-- The hover craft (fighter and saucer) brakes as hard as in the original: from full speed it stands after half the way it needed before. It also goes where you look while it is still turning, as in the original, and the forward and side keys together no longer add up to more than its top speed.
-- The hover craft, the helicopter and the rolling ball sound as they move while you drive them. The helicopter and the ball were silent, and the hover craft only hummed as they do standing still.
-- Co-op: a guest hears enemies move, as the host does: the scream of a Kamikaze that runs at him, the hoofs of a Kleer, the engines of tanks and planes. The host needs no new version for it.
-- An enemy no longer cries out twice at the same time when its animation has a cry of its own (centaurs, rhinos and bosses when they die), and the shots of a fast craft are heard where the craft is, not where it was.
-- German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
-- With the camera behind Sam you can look up 70 degrees at most, as in the original, and a mod's own cameras are used, for Sam and for what they ride (Serious Sam 2 Renovation has one that comes nearer as you look up).
 - Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
 - Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally. When you ride, they aim ahead of the ride by its speed.
-- The balloons that collect power over ChiFang crackle with electricity, as in the original game. The rocket launchers that shoot by themselves no longer leave one more plume of smoke at their exhaust with every shot, and the smoke of some bosses ends with the move it belongs to.
 - Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing. The giant bosses do not count: everybody in their arena stands inside their body.
 - Trees, bushes and houses that are shot to pieces keep their own colours when you look at them from further away: broken palms no longer turn white.
+- Getting on and off a ride looks as in the original: the view glides to the ride's camera and back instead of jumping, and off again you look the way you climbed down. The vehicle's health and shots show only while you sit in it.
+- The hover craft (fighter and saucer) brakes as hard as in the original: from full speed it stands after half the way it needed before. It also goes where you look while it is still turning, as in the original, and the forward and side keys together no longer add up to more than its top speed.
+- The hover craft, the helicopter and the rolling ball sound as they move while you drive them. The helicopter and the ball were silent, and the hover craft only hummed as they do standing still.
+- Co-op: a guest hears enemies move, as the host does: the scream of a Kamikaze that runs at them, the hoofs of a Kleer, the engines of tanks and planes. The host needs no new version for it.
+- An enemy no longer cries out twice at the same time when its animation has a cry of its own (centaurs, rhinos and bosses when they die), and the shots of a fast craft are heard where the craft is, not where it was.
+- The balloons that collect power over ChiFang crackle with electricity, as in the original game. The rocket launchers that shoot by themselves no longer leave one more plume of smoke at their exhaust with every shot, and the smoke of some bosses ends with the move it belongs to.
+- See-through objects with two sides, such as the glass walls of the last city, are drawn far side first, as in the original. Before, the far side could be painted over the near one.
+- Netricsa and Sam stop talking when you die, there is no crosshair while you carry something, and Sam does not look bored right after he threw a hand grenade.
+- With the camera behind Sam you can look up 70 degrees at most, as in the original, and a mod's own cameras are used, for Sam and for what they ride (Serious Sam 2 Renovation has one that comes nearer as you look up).
+- Long messages are shown whole and inside their box, such as the one that says the host plays with other mods. That one is in German too.
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
+- German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
+- Co-op: a player who sends chat messages without end can no longer make a host that is loading a level or showing the statistics use more and more memory.
+- Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
+- Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
 - Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
 - macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.
+- Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
 
 ## [0.1.1] - 2026-12-27
 

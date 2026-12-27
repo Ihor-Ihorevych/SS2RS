@@ -291,8 +291,12 @@ impl PlaySession {
     }
 
     /// Turn the local view by a frame's mouse `look` (the zoom slows it as in [`Self::update`]) and say where it
-    /// points now, `(yaw, pitch)` in radians. A co-op frame sends that absolute view with its input (T08-040).
+    /// points now, `(yaw, pitch)` in radians. A co-op frame sends that absolute view with its input (T08-040). Who gets on
+    /// or off a ride is turned by the climb alone (T09-897).
     pub fn turn_view(&mut self, look: ss2_core::math::Vec2) -> (f32, f32) {
+        if self.climbing() {
+            return (self.camera.yaw(), self.camera.pitch());
+        }
         let turn = crate::freefly::FreeFlyInput {
             look: look * self.zoom_fov_multiplier,
             ..crate::freefly::FreeFlyInput::default()
