@@ -129,7 +129,7 @@ fn bring(files: &str, folder: &str, version: Version, program: &Path) -> Result<
     if got != wanted {
         return Err(format!("{archive} arrived damaged ({got}, not {wanted})"));
     }
-    fetch::unpack(&file, work.path())?;
+    fetch::unpack(&file)?;
     let new = work.path().join(folder);
     install::starts_as(&new.join(install::app_name()), version)?;
     install::swap(&new, program)
