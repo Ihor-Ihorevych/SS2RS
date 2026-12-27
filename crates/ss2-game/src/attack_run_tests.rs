@@ -785,7 +785,7 @@ fn a_blast_that_is_not_in_the_process_fires_nothing_and_two_blasts_fire_in_event
         .iter()
         .map(|(_, f)| match f {
             Fire::Shoot { projectile, .. } => projectile.flying_speed,
-            Fire::Melee { .. } | Fire::Bullets { .. } => unreachable!(),
+            Fire::Melee { .. } | Fire::Bullets { .. } | Fire::Touch { .. } => unreachable!(),
         })
         .collect();
     assert_eq!(speeds, [22.0, 11.0], "Left then Right, the typo nothing");

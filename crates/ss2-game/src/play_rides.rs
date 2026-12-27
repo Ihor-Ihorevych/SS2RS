@@ -48,6 +48,7 @@ use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
 use crate::entities::{BarrierMover, ball_in_the_air, ball_moving_ratio, moving_ratio};
 use crate::hitscan::ScatterRng;
+use crate::player_hull::{PLAYER_SHOOT_TARGET, PLAYER_VIEW_TARGET};
 use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
@@ -1109,7 +1110,7 @@ impl PlaySession {
         let puppet = self.gameplay.puppet(drive.ride);
         let radius = puppet.map_or(1.0, |p| p.hull.radius).clamp(0.5, 2.0);
         let legged = puppet.is_some_and(|p| p.legged);
-        let config = ground_config(&self.walk, mobility, radius, legged);
+        let config = ground_config(&self.walk_now(), mobility, radius, legged);
         let top = mobility.forward.max(1e-3);
         let along = input.movement.z;
         // A walker that turns to its way goes where the key points at its full speed.
@@ -1462,6 +1463,27 @@ impl PlaySession {
             }
             None => self.player_hull(),
         }
+    }
+
+    /// The point a puppet's shot is aimed at and a guided one steers at (T09-885,
+    /// `GetViewTarget(LRP_SHOOT)`): [`PLAYER_SHOOT_TARGET`] over the feet, crouched or not; that of
+    /// the ride while he sits in one, within the hull a shot meets him by ([`Self::hit_hull`]).
+    pub(super) fn shoot_target(&self) -> Vec3 {
+        let hull = self.hit_hull();
+        let Some(ride) = self.riding().and_then(|ride| self.gameplay.puppet(ride)) else {
+            return hull.feet + Vec3::Y * PLAYER_SHOOT_TARGET;
+        };
+        let up = ride.shoot_target().y - ride.position.y - ride.hit_extent().0;
+        hull.feet + Vec3::Y * up.clamp(0.0, hull.height)
+    }
+
+    /// The point the puppets look at to see him (T09-885, `GetViewTarget(LRP_LOOK)`):
+    /// [`PLAYER_VIEW_TARGET`] over the feet, crouched or not; his eyes in the seat of a ride.
+    pub(super) fn view_target(&self) -> Vec3 {
+        if self.riding().is_some() {
+            return self.camera.position();
+        }
+        self.player_hull().feet + Vec3::Y * PLAYER_VIEW_TARGET
     }
 
     /// What reaches a player in a seat it cannot be hurt in reaches the ride. `true` when `damage`

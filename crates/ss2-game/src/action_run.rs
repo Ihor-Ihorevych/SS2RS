@@ -584,6 +584,19 @@ impl ActionRunner {
         self.latent.as_ref().and_then(find)
     }
 
+    /// The way the running leap carries the puppet ([`LeapRun::way`]).
+    #[must_use]
+    pub(crate) fn leap_way(&self) -> Option<Vec3> {
+        fn find(l: &Latent) -> Option<Vec3> {
+            match l {
+                Latent::Leap(l) => l.way(),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        self.latent.as_ref().and_then(find)
+    }
+
     /// How far the running shot series raises the puppet's aim, radians up (T09-823,
     /// [`ShootRun::added_pitch`]).
     #[must_use]
@@ -1043,6 +1056,7 @@ impl ActionRunner {
         for fire in fires {
             self.started.push(match fire {
                 Fire::Melee { damage, blow } => Executed::Melee { damage, blow },
+                Fire::Touch { damage, by, blow } => Executed::Touch { damage, by, blow },
                 Fire::Shoot {
                     projectile,
                     blast_count,
@@ -1448,6 +1462,11 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
                 attacker,
                 kind: AttackKind::Melee { damage },
                 geometry: AttackGeometry::Blow(blow),
+            }),
+            Executed::Touch { damage, by, blow } => Some(AttackEvent {
+                attacker,
+                kind: AttackKind::Melee { damage },
+                geometry: AttackGeometry::Touch { by, blow },
             }),
             Executed::Shoot {
                 projectile: Some(projectile),

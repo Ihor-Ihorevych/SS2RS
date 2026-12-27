@@ -289,6 +289,9 @@ pub struct PlaySession {
     zoom_fov_multiplier: f32,
     /// How strongly shakers move this player's view, 0 to 1 ([`Self::set_shake_strength`]).
     shake_strength: f32,
+    /// The player's options "View bobbing" and "Use auto jump" ([`Self::set_view_bobbing`], [`Self::set_auto_jump`]).
+    view_bobbing: bool,
+    auto_jump: bool,
     /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
     view_ahead: f32,
     /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
@@ -604,6 +607,8 @@ impl PlaySession {
             body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
+            view_bobbing: true,
+            auto_jump: true,
             view_ahead: 0.0,
             ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,
@@ -1133,7 +1138,7 @@ impl PlaySession {
                         let seen = self.as_player(slot, |s| {
                             s.vitals.is_alive().then(|| projectile::SeekPoint {
                                 id: TargetId(u64::MAX - u64::from(slot.0)),
-                                position: s.camera.position(),
+                                position: s.shoot_target(),
                                 velocity: s.player_velocity(),
                             })
                         });
@@ -1161,9 +1166,10 @@ impl PlaySession {
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
                     id: PLAYER_TARGET,
-                    position: self.camera.position(),
+                    position: self.shoot_target(),
                     velocity: self.player_velocity(),
                 }));
+                self.projectiles.set_player_alive(self.vitals.is_alive());
                 // The level's materials, for the bounces (read with the level's items).
                 if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
                     self.projectiles
@@ -1356,7 +1362,7 @@ impl PlaySession {
             // module docs). Runs before this tick's own camera/walker update below, so a puppet
             // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
             // "foe's last seen position" model, not a same-tick lookahead). The player's own
-            // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
+            // position is the point they look at to see him (T09-885), not the walker's feet.
             if self.gameplay.puppet_count() > 0 {
                 // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
                 // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
@@ -1392,8 +1398,7 @@ impl PlaySession {
                 // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
                 // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
                 for attack in &attacks {
-                    let slot = self.attack_slot(attack.attacker);
-                    self.as_player(slot, |s| s.handle_enemy_attack(attack));
+                    self.take_enemy_attack(attack);
                 }
                 // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
                 // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
@@ -1516,6 +1521,7 @@ impl PlaySession {
                     air_level: self.gameplay.air_control_override(),
                 };
                 let gravity = self.scene.gravity;
+                let walk_config = self.walk_now();
                 // T09-081: the enabled barrier fields that stop a player are part of the world
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
@@ -1540,7 +1546,7 @@ impl PlaySession {
                     &mut self.gameplay,
                     &self.physics,
                     &world,
-                    &self.walk,
+                    &walk_config,
                     gravity,
                     &walk,
                     dt,
@@ -1728,12 +1734,24 @@ impl PlaySession {
         }
     }
 
-    /// Which seat an attack of `attacker` is meant for: the player its brain hunts.
-    fn attack_slot(&self, attacker: ss2_sim::EntityId) -> crate::coop::PlayerSlot {
-        self.gameplay
-            .attack_foe_player(attacker)
+    /// Which seat `attack` is meant for: the player its attacker's brain hunts, or the one a leap touched.
+    fn attack_slot(&self, attack: &crate::ai::AttackEvent) -> crate::coop::PlayerSlot {
+        let player = match attack.geometry {
+            AttackGeometry::Touch {
+                by: crate::foe::Foe::Player(i),
+                ..
+            } => Some(i),
+            _ => self.gameplay.attack_foe_player(attack.attacker),
+        };
+        player
             .and_then(|i| self.foe_slots.get(i).copied())
             .unwrap_or(self.active)
+    }
+
+    /// One attack of a puppet, taken as the seat it is meant for.
+    fn take_enemy_attack(&mut self, attack: &crate::ai::AttackEvent) {
+        let slot = self.attack_slot(attack);
+        self.as_player(slot, |s| s.handle_enemy_attack(attack));
     }
 
     /// One attack of a puppet at the active player (T09-041/T09-048/T09-113).
@@ -1784,9 +1802,9 @@ impl PlaySession {
                 }
                 let owner = attacker.target_id();
                 let origin = attacker.position;
-                let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
-                    AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-                    AttackTarget::Puppet { target, aim, .. } => (aim, target),
+                let aim_at = match self.gameplay.attack_target(attack.attacker) {
+                    AttackTarget::Player => self.shoot_target(),
+                    AttackTarget::Puppet { aim, .. } => aim,
                     AttackTarget::Nobody => return,
                 };
                 let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
@@ -1800,7 +1818,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: projectile.homing.then_some(hunted),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                 }
@@ -1954,7 +1972,13 @@ impl PlaySession {
         damage: f32,
         geometry: AttackGeometry,
     ) {
-        let foe = self.gameplay.attack_target(attacker);
+        // T09-884: a leap lands on the one it touched, not on the foe it was meant for.
+        let (foe, geometry) = match geometry {
+            AttackGeometry::Touch { by, blow } => {
+                (self.gameplay.target_of(by), AttackGeometry::Blow(blow))
+            }
+            other => (self.gameplay.attack_target(attacker), other),
+        };
         // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
         // meets, other enemies, props and every player in it (T09-822).
         if let AttackGeometry::Blow(blow) = geometry
@@ -2029,7 +2053,7 @@ impl PlaySession {
     }
 
     /// A puppet's blast leaves it (T09-112, T09-113): from the blast's attachment (the puppet's
-    /// eye without one), aimed by [`crate::aim`] at the player's eye (led by the player's own
+    /// eye without one), aimed by [`crate::aim`] at the player's shoot target (led by the player's own
     /// velocity as the blast's prediction asks, missed by its up/down graph, barrel-clamped),
     /// scattered over the blast's ring with the puppet's own seeded generator. Bullet rays hit at
     /// once (the first thing each meets takes the damage: level geometry, another puppet, or the
@@ -2038,9 +2062,9 @@ impl PlaySession {
     /// catch, a lob out of reach) fires nothing, as in the original.
     fn fire_enemy_shot(&mut self, attacker: ss2_sim::EntityId, shot: EnemyShot, aim: ShotAim) {
         let foe = self.gameplay.attack_target(attacker);
-        let (foe_point, foe_target) = match foe {
-            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-            AttackTarget::Puppet { target, aim, .. } => (aim, target),
+        let foe_point = match foe {
+            AttackTarget::Player => self.shoot_target(),
+            AttackTarget::Puppet { aim, .. } => aim,
             AttackTarget::Nobody => return,
         };
         // T09-118: the shot is a threat sound the puppets around hear.
@@ -2179,7 +2203,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: class.homing.then_some(foe_target),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                     if let Some(mount) = mount {
@@ -3511,6 +3535,29 @@ impl PlaySession {
         self.shake_strength = strength.clamp(0.0, 1.0);
     }
 
+    /// Whether the view leans as the player goes sideways: his option "View bobbing" (T09-891), given every frame. As in
+    /// the original it holds nothing else: the weapon in view and a landing move the picture either way.
+    pub fn set_view_bobbing(&mut self, on: bool) {
+        self.view_bobbing = on;
+    }
+
+    /// Whether the player jumps onto what is in his way by himself: his option "Use auto jump" (T09-891), given every
+    /// frame. It holds for the player at this machine in his own game; a co-op guest always has it.
+    pub fn set_auto_jump(&mut self, on: bool) {
+        self.auto_jump = on;
+    }
+
+    /// The numbers the player walks by now. A co-op guest's legs are the host's work, and nothing a guest sends says
+    /// what he chose (a stand-in: the original tells its server), so a guest always has the auto jump, on both machines.
+    /// Saves keep [`Self::walk`] as it was, which 0.1.1 would otherwise read without the auto jump for good.
+    pub(crate) fn walk_now(&self) -> WalkConfig {
+        let own = self.replica.is_none() && self.active == self.local;
+        WalkConfig {
+            auto_jump: self.walk.auto_jump && (self.auto_jump || !own),
+            ..self.walk
+        }
+    }
+
     /// [`Self::rendered_camera`] before the level's shakers move it.
     fn unshaken_camera(&self, aspect: f32) -> Camera {
         // T10-020b: the view of the player lying dead.
@@ -3548,7 +3595,9 @@ impl PlaySession {
         // T09-015g: the circular saw shakes the eye while it cuts.
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
-        camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        if self.view_bobbing {
+            camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        }
         // T07-018: the swim wobble.
         let [heading, pitch, bank] = self.view.swim_wobble(f64::from(self.play_time));
         if heading != 0.0 || pitch != 0.0 || bank != 0.0 {

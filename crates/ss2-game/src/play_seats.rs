@@ -867,7 +867,8 @@ impl PlaySession {
         self.fire_taken = self.fire_before;
     }
 
-    /// The seated players that can be hunted now: living and not invisible, with their eyes.
+    /// The seated players that can be hunted now: living and not invisible, with the point the
+    /// puppets look at ([`PlaySession::view_target`]).
     pub(super) fn huntable_players(&mut self) -> Vec<(PlayerSlot, Vec3)> {
         let mut out = Vec::new();
         for slot in self.seated() {
@@ -877,10 +878,10 @@ impl PlaySession {
                 ((s.vitals.is_alive() || !team)
                     && !s.cheat_notarget
                     && !s.is_power_up_active(crate::items::PowerUpIndex::Invisibility))
-                .then(|| s.camera.position())
+                .then(|| s.view_target())
             });
-            if let Some(Some(eye)) = seen {
-                out.push((slot, eye));
+            if let Some(Some(at)) = seen {
+                out.push((slot, at));
             }
         }
         out

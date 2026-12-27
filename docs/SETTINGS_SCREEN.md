@@ -30,7 +30,7 @@ In the app the tabs are not shown as a strip. **Options** opens the original's p
 
 | Page (caption) | Tab | Rows, in the original's order where it has the row |
 |---|---|---|
-| Game options | Gameplay | difficulty, the six speech boxes (Netricsa, Sam and NPC voice and subtitles), combo weapons, enable sprinting (`sgp_bEnableSprinting`, off unless chosen; the sprint key does nothing without it), vertical weapons list, crosshair picture, colour, size; buttons **Controls**, **Accessibility**, Default settings |
+| Game options | Gameplay | difficulty, the six speech boxes (Netricsa, Sam and NPC voice and subtitles), combo weapons, enable sprinting (`sgp_bEnableSprinting`, off unless chosen; the sprint key does nothing without it), auto aim, auto weapon change (on: a weapon picked up comes to hand; off; only if stronger), view bobbing (the lean of the view), use auto jump, flip fire buttons, third person view, vertical weapons list, crosshair picture, colour, size; buttons **Controls**, **Accessibility**, Default settings |
 | Video options | Video | display mode, resolution, anti-aliasing, texture detail, quality, vertical sync, maximum FPS, field of view, gamma; buttons **Advanced video options**, Default settings, Apply |
 | Advanced video options | Graphics | the quality rows |
 | Audio options | Audio | master, effects, music, movie volume, menu music, voice affects volume (low or high), voice volume, interface volume |
