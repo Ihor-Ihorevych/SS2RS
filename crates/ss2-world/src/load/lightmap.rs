@@ -199,6 +199,7 @@ mod tests {
             name: String::new(),
             master: None,
             morphs: Vec::new(),
+            broken_morphs: Vec::new(),
         }
     }
 

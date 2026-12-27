@@ -128,6 +128,7 @@ fn skinned_surface(surface: &Surface, skeleton: &SkeletonData) -> Option<Skinned
         indices: surface.indices.iter().map(|i| u32::from(*i)).collect(),
         inverse_bind: skeleton.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     };
     mesh.validate().ok()?;
     Some(mesh)
