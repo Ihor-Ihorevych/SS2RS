@@ -7,14 +7,14 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 > *hypotheses from file names and tiny header peeks* until a spec in `docs/re/` confirms them.
 > Task lists will grow as the RE track (T01) produces specs. Sizes are rough.
 
-## Current focus (updated 2026-12-22)
+## Current focus (updated 2026-12-27)
 
 **Goal (owner, 2026-12-20): a playable game with co-op as soon as possible.** The game is playable now: the main
 [README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md) says what works. The owner is the play tester: faults reported from live play come first,
 single player must keep working at every merge, and agents do not run long in-game tests (`AGENTS.md` section 0, at most
 four agents at once).
 
-**Where it stands (from the code and the roadmap on 2026-12-22; "played" means by the owner or a bot, not by every tester):**
+**Where it stands (from the code and the roadmap on 2026-12-27; "played" means by the owner or a bot, not by every tester):**
 
 - **Single player:** the campaign runs from the first level on, with enemies, bosses, weapons, pickups, secrets, scoring,
   lives, saves, story movies, music, the HUD, Netricsa and the options screens. The audits of the scripts' vocabulary,
@@ -22,30 +22,29 @@ four agents at once).
 - **Co-op:** playable over plain UDP, hosted and joined from the menu or the command line, with prediction, deltas,
   reconnect to the same seat and a join into a running level (lanes `T08-034` to `T08-046` and their follow-ups, up to
   `T08-078`; the guide is [`docs/COOP.md`](../COOP.md)).
-- **Android:** started on the owner's decision of 2026-12-19 (the core lines of `T03-platform.md`); the nightly build
-  holds an APK that is debug-signed and little tried on a device ([`docs/ANDROID.md`](../ANDROID.md)). PC stays the
-  main target.
-- **Builds:** the `nightly` pre-release of GitHub holds Windows, Linux, macOS and Android builds of `main`; they can be
-  broken.
+- **Android:** started on the owner's decision of 2026-12-19 (the core lines of `T03-platform.md`); releases and nightly
+  builds hold an APK signed with the project's key (`T03-103`), tried on one phone only
+  ([`docs/ANDROID.md`](../ANDROID.md)). PC stays the main target.
+- **Builds:** [0.1.0](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/v0.1.0), the first release (a beta), is out since
+  2026-12-27. Fixes go into 0.1.1 ([`docs/RELEASING.md`](../RELEASING.md)). The `nightly` pre-release holds builds of
+  `main`; they can be broken.
 
 **What is open and matters for play**
 
-- Levels the generic level bot cannot finish: `1_6_inside_temple` (`T09-710`, a bot task: the engine side was read (`T09-776`) and
-  found to work) and `3_3_chaolin_chambers`. The bot left `5_6_skyislands` once (`T09-680`), with its teleports and health refills.
-  A human has to try all three. Also by a human: `T09-428`
-  (`1_3`, `1_4`) and `T09-711` (the bird platform's killer in `5_6`).
-- Co-op: the dedicated server over the network (`T08-020b`, `T08-004`), play over the internet (`T08-019b`: relay, NAT
-  traversal), encryption (`T08-027`), prediction near enemies (`T08-071`, in progress), the replica's weapon hooks
-  (`T09-038`).
-- Options that do nothing yet (`T04-053`), mods (`T13`), and everything marked `PHASE 2` (iOS, other platforms, mobile
-  performance).
+- Levels the generic level bot cannot finish: `1_6_inside_temple` and `3_3_chaolin_chambers`. Their last chapters are played step by step
+  up to the exit instead, with some teleports (`T09-710`). The bot left `5_6_skyislands` once (`T09-680`), with its teleports and health
+  refills. A human has to try all three, and to look at `1_3` and `1_4` (`T09-792`).
+- Co-op: play over the internet without a forwarded port (`T08-019b`: relay, NAT traversal), encryption (`T08-027`), and
+  remote administration of the dedicated server (`T08-020b`, the owner decides).
+- Updating from one release to the next inside the game (`T12-029`): it can be tried for real only once 0.1.1 is out.
+- Mods with program code (`T13`), and everything marked `PHASE 2` (iOS, other platforms, mobile performance).
 - The original's shaders are not translated: the renderer's shaders are written by hand, and a few surfaces look
   different (`T05-006` records the choice; `T05-001` to `T05-004` are `P3`).
 
 **The roadmap's `P0` lines:** a `P0` line that is still open means a thing the game needs and lacks. On 2026-12-22 every
 open `P0` line was checked against the code (`T09-777`): the umbrella and spec lines the code had already overtaken were
-ticked or narrowed to what is left, and what a playable game does not need was lowered. The only `P0` line still open is
-`T08-071` (others are on it).
+ticked or narrowed to what is left, and what a playable game does not need was lowered. No `P0` line is open now
+(2026-12-27).
 
 ## 1. Tracks (one file each → fewer merge conflicts)
 

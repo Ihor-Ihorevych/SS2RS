@@ -23,7 +23,7 @@ use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
-use ss2_game::play::{Mode, PlaySession, ReadState};
+use ss2_game::play::{Mode, PlaySession, ReadState, UsePrompt};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
@@ -99,6 +99,10 @@ use ss2_ui::statistics_screen::StatisticsSound;
 
 #[path = "app_again.rs"]
 pub(crate) mod again;
+#[path = "app_links.rs"]
+mod app_links;
+#[path = "app_updates.rs"]
+mod app_updates;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -945,8 +949,11 @@ struct App {
     touch_prefs: TouchPrefs,
     /// Pixels to the inch of the display when the player says (`SS2_PPI`), for a look at a phone's menus on a PC (T03-106).
     ppi: Option<f32>,
-    /// A notice that a file could not be written (`crate::write_trouble`) and until when it stays up.
-    write_notice: Option<(&'static str, Instant)>,
+    /// A notice over whatever is on the screen (a file that could not be written, `crate::write_trouble`; a link that could
+    /// not be opened, `app_links`) and until when it stays up.
+    notice: Option<(std::borrow::Cow<'static, str>, Instant)>,
+    /// The look for a new version of the game, and its download (T12-029).
+    updates: app_updates::Updates,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -1165,10 +1172,43 @@ pub(crate) fn effective_settings(
     let mut settings = path
         .map(Settings::load_from)
         .unwrap_or_else(|| Settings::for_platform(ss2_core::settings::PlatformClass::current()));
-    settings
-        .apply_overrides(overrides)
-        .map_err(|e| e.to_string())?;
+    settings.apply_overrides(overrides).map_err(|e| {
+        let is_setting = |text: &String| {
+            let key = text.split_once('=').map_or(text.as_str(), |(key, _)| key);
+            ss2_core::settings::OVERRIDE_KEYS.contains(&key.trim())
+        };
+        if overrides.iter().all(is_setting) {
+            return e.to_string();
+        }
+        let rules = ss2_game::settings::RULE_ROWS.join(", ");
+        format!("{e}; rules of the game: {rules}")
+    })?;
     Ok(settings)
+}
+
+/// The rule and the value of a `--set RULE=VALUE` (T08-132, `ss2_game::settings::RULE_ROWS`).
+fn rule_of(text: &str) -> Option<(&str, &str)> {
+    let (id, value) = text.split_once('=')?;
+    let rule = (id.trim(), value.trim());
+    ss2_game::settings::RULE_ROWS
+        .contains(&rule.0)
+        .then_some(rule)
+}
+
+/// `game` with the rules of a game that `--set` names.
+///
+/// # Errors
+/// The message of the first one that does not take its value.
+pub(crate) fn with_rules(
+    mut game: ss2_game::settings::GameSettings,
+    overrides: &[String],
+) -> Result<ss2_game::settings::GameSettings, String> {
+    for (id, value) in overrides.iter().filter_map(|text| rule_of(text)) {
+        game = game
+            .with_rule(id, value)
+            .map_err(|e| format!("--set {id}={value}: {e}"))?;
+    }
+    Ok(game)
 }
 
 /// What a run of the window starts with besides the settings.
@@ -1235,7 +1275,13 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .as_ref()
         .map(|p| p.settings.clone())
         .or_else(Settings::default_path);
-    let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
+    // T08-132: the rules of a game have no place in the settings file, so `--set` puts them in below.
+    let (rules, overrides): (Vec<String>, Vec<String>) = options
+        .overrides
+        .iter()
+        .cloned()
+        .partition(|text| rule_of(text).is_some());
+    let settings = effective_settings(settings_path.as_deref(), &overrides)?;
     let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
         icon: crate::app_icon::window_icon(),
@@ -1250,6 +1296,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    app.game = with_rules(std::mem::take(&mut app.game), &rules)?;
     // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
     config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);
@@ -1296,6 +1343,10 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
         })
     });
+    // T12-029: a run with a frame limit is no player's, and a server is updated by whoever runs it.
+    if options.smoke_frames.is_none() && !options.dedicated {
+        app.look_for_updates();
+    }
     // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if options.dedicated {
@@ -1396,7 +1447,8 @@ impl App {
             page_scroll: touch::PageScroll::default(),
             team_roll: Default::default(),
             keyboard: Default::default(),
-            write_notice: None,
+            notice: None,
+            updates: app_updates::Updates::default(),
             ppi: std::env::var("SS2_PPI")
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
@@ -2573,6 +2625,9 @@ impl App {
                 MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
+                MenuCommand::OpenGroup => self.open_group(),
+                MenuCommand::UpdateGame => self.update_game(),
+                MenuCommand::RestartProgram => self.restart_program(),
                 MenuCommand::OpenPlayers => self.open_players(),
                 MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
@@ -4238,6 +4293,11 @@ impl App {
                         self.sound.extra_life(&mut playing.sounds, false);
                     }
                 }
+                // T09-883: a server has no screen, and the rest of this frame only works out what one shows.
+                if self.dedicated.is_some() {
+                    frame_stats::step(&mut self.stats, "the team's news", &mut step);
+                    return;
+                }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
                 let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
                 self.spectating = playing
@@ -4352,33 +4412,16 @@ impl App {
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
                 let use_key = self.controls.keys().prompt_name(controls::USE, hand, "E");
-                let ride = playing.session.ride_to_enter().map(|_| {
-                    if playing.session.ride_to_fix() {
-                        hud_view::fix_prompt(self.hud.strings(), &use_key)
-                    } else {
-                        hud_view::ride_prompt(self.hud.strings(), &use_key)
-                    }
-                });
-                let locked = || {
-                    playing
-                        .session
-                        .locked_door_in_view()
-                        .then(|| hud_view::door_locked_prompt(self.hud.strings()))
-                };
-                // T09-176: "press to take" over a prop.
-                let take = || {
-                    playing
-                        .session
-                        .prop_to_take_in_view()
-                        .then(|| hud_view::take_prompt(self.hud.strings(), &use_key))
-                };
-                // T09-167: "press to use" over anything else usable, before the locked door's message (a door
-                // that can be used says so, `GetObjectManipulationMessage`).
-                let usable = || {
-                    playing
-                        .session
-                        .usable_in_view()
-                        .then(|| hud_view::use_prompt(self.hud.strings(), &use_key))
+                // T09-176: "press to take" over a prop, T09-167: "press to use" over anything else usable.
+                let use_prompt = || {
+                    let strings = self.hud.strings();
+                    Some(match playing.session.use_prompt()? {
+                        UsePrompt::Ride { tilted: true } => hud_view::fix_prompt(strings, &use_key),
+                        UsePrompt::Ride { .. } => hud_view::ride_prompt(strings, &use_key),
+                        UsePrompt::Take => hud_view::take_prompt(strings, &use_key),
+                        UsePrompt::Use => hud_view::use_prompt(strings, &use_key),
+                        UsePrompt::Locked => hud_view::door_locked_prompt(strings),
+                    })
                 };
                 // T10-021: over a cutscene's shot only the key that skips it.
                 let camera = playing.session.gameplay().current_camera();
@@ -4395,7 +4438,7 @@ impl App {
                         hud_view::skip_prompt(self.hud.strings(), &key)
                     })
                 } else {
-                    ride.or_else(take).or_else(usable).or_else(locked)
+                    use_prompt()
                 };
                 self.hud.set_prompt(prompt);
                 playing.hud_state = state;
@@ -4787,6 +4830,11 @@ impl App {
                     tracing::warn!(error = %e, "animated placements not posed");
                 }
                 // T07-059: the placements a mover carries follow it (`mover_render` module docs).
+                // T09-882: on a co-op host they are drawn on from the tick, as the player's view is.
+                let host_ahead = self.coop.as_ref().and_then(|c| c.host_ahead());
+                if let Some(world) = playing.world.as_mut() {
+                    world.movers.ahead_of_tick(host_ahead);
+                }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = playing.world.as_mut()
                     && let Err(e) = mover_render::pose(
@@ -5076,6 +5124,10 @@ impl App {
                         &playing.door_draws,
                         &playing.door_cache,
                         playing.session.gameplay(),
+                        self.coop
+                            .as_ref()
+                            .and_then(|c| c.host_ahead())
+                            .map_or(0.0, |(_, ahead)| ahead),
                     )
                 {
                     tracing::warn!(error = %e, "door models not posed");
@@ -5676,15 +5728,16 @@ impl App {
         let arranging = self.draw_touch_editor(window_px, insets);
         // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
         if let Some(text) = crate::write_trouble::take_notice() {
-            self.write_notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
+            self.tell(text);
         }
-        if let Some((text, until)) = self.write_notice {
-            if Instant::now() < until {
+        if let Some((text, until)) = &self.notice {
+            if Instant::now() < *until {
                 crate::write_trouble::draw_notice(&mut self.draw_list, text);
             } else {
-                self.write_notice = None;
+                self.notice = None;
             }
         }
+        self.draw_update_line();
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
         if let Some((text, cover)) = self
             .coop
@@ -6284,6 +6337,7 @@ impl AppHandler for App {
             profiling::profile_scope!("logic");
             self.dedicated_tick(dt);
             self.advance(dt);
+            self.step_updates();
         }
         frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
         let drawing = Instant::now();

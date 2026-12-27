@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use ss2_net::events::{EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver};
+use ss2_net::events::{
+    EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver, Repeat,
+};
 use ss2_net::inputstream::{
     InputBuffer, InputConfig, InputFrame, InputPacket, InputSender, InputTake,
 };
@@ -33,8 +35,18 @@ use crate::wire::{
 };
 use crate::{MAX_DATAGRAM, Transport};
 
+/// The pause before a newcomer who has not answered is sent the first event again; each next one is twice as long.
+const FIRST_PAUSE_US: u64 = 50_000;
 /// How far behind the host's tick an input may arrive and still be handed out in order.
 const MAX_CATCH_UP_TICKS: u32 = 120;
+/// A client that plays sends something in every frame: one from whom nothing came for this long stands still.
+const QUIET_US: u64 = 100_000;
+/// A line that loses this many of a thousand packets is one that loses packets.
+const LOSSY_PERMILLE: u32 = 10;
+/// What a confirmation may take beyond one and a half round trips before it is overdue: the frames of the two machines.
+const REPEAT_SLACK_US: u64 = 30_000;
+/// How many snapshots in a row may be made against one that is not confirmed yet.
+const MAX_ON_UNCONFIRMED: u8 = 2;
 /// The most datagrams of events one client gets in one flush.
 const MAX_EVENT_PACKETS: usize = 6;
 /// Snapshots being reassembled at once; older partial ones are dropped.
@@ -82,6 +94,11 @@ const DRIP_FRAGMENTS_PER_SEC: u64 = 1000;
 const DRIP_MAX_PER_FLUSH: usize = 64;
 /// After those resends a fresh whole snapshot waits this long.
 const FULL_CYCLE_US: u64 = 1_000_000;
+/// A client that plays sends its input in every tick. Of one that was not heard for this long the link is gone (T08-135): until
+/// something of it arrives it is sent one whole snapshot in `FULL_CYCLE_US` and what it owes an answer to every
+/// `UNHEARD_PAUSE_US`, not many times what it gets while it answers.
+const UNHEARD_US: u64 = 1_000_000;
+const UNHEARD_PAUSE_US: u64 = 250_000;
 /// How long one reconnect attempt waits for the host before the next backoff step.
 const RECONNECT_ATTEMPT_US: u64 = 3_000_000;
 /// The host answers a stranger's datagram with "unknown peer" at most this often per address.
@@ -120,10 +137,13 @@ pub struct HostConfig {
     /// How long the seat of a client that went silent is held for it to come back with its token
     /// (microseconds); [`HostEvent::Left`] is reported when the hold ends. 0 frees the seat at once.
     pub seat_hold_us: u64,
+    /// The number of the first event. A client that acknowledges an event shows by its number that it receives what is sent
+    /// to its address (T08-130), so nobody else should know it: [`HostConfig::new`] takes a random one below 2^31.
+    pub first_event: u64,
 }
 
 impl HostConfig {
-    /// Four players, no password, 60 Hz, a 10 s idle timeout, seats held 60 s.
+    /// Four players, no password, 60 Hz, a 10 s idle timeout, seats held 60 s, events counted from a random number.
     pub fn new(handshake: Handshake) -> Self {
         Self {
             handshake,
@@ -133,6 +153,7 @@ impl HostConfig {
             mod_hash: 0,
             idle_timeout_us: 10_000_000,
             seat_hold_us: 60_000_000,
+            first_event: 1 + (RandomState::new().build_hasher().finish() >> 33),
         }
     }
 }
@@ -212,6 +233,8 @@ pub struct HostNetStats {
 struct SnapshotHistory {
     sent: VecDeque<(u32, Vec<u8>)>,
     acked: Option<u32>,
+    /// T08-141: the last snapshot made against a confirmed one, and how many were made against it since.
+    sure: Option<(u32, u8)>,
     /// The ticks of the snapshots the client confirmed lately, oldest first.
     acked_recent: VecDeque<u32>,
     last_full_us: Option<u64>,
@@ -238,6 +261,7 @@ impl SnapshotHistory {
         Self {
             sent: VecDeque::new(),
             acked: None,
+            sure: None,
             acked_recent: VecDeque::new(),
             last_full_us: None,
             pending_full: None,
@@ -248,18 +272,127 @@ impl SnapshotHistory {
     }
 }
 
+/// Whether a client lives where it says (T08-130). Anybody can send a hello under somebody else's address: until the client
+/// confirms an event, whose number only its receiver can know, it is sent the first one alone, ever more seldom while nothing
+/// is heard of it, and no snapshot. (A game announces its level to everyone who joins, so there always is an event.)
+#[derive(Clone, Copy)]
+struct Answer {
+    /// It has confirmed an event since it (last) said hello.
+    given: bool,
+    /// It did once: the seat of a client that never answered is not held for it.
+    ever: bool,
+    /// When the first event was sent last, and how long to wait before it goes out again.
+    sent_us: Option<u64>,
+    pause_us: u64,
+}
+
+impl Answer {
+    fn awaited() -> Self {
+        Self {
+            given: false,
+            ever: false,
+            sent_us: None,
+            pause_us: FIRST_PAUSE_US,
+        }
+    }
+
+    /// Something came from its address: it may only now have learned that it is in, and be waiting for the event.
+    fn heard(&mut self) {
+        self.pause_us = FIRST_PAUSE_US;
+    }
+
+    fn give(&mut self) {
+        self.given = true;
+        self.ever = true;
+    }
+
+    /// Whether the first event is to be sent (again) now.
+    fn is_due(&mut self, now_us: u64) -> bool {
+        let due = self
+            .sent_us
+            .is_none_or(|at| now_us.saturating_sub(at) >= self.pause_us);
+        if due {
+            if self.sent_us.is_some() {
+                self.pause_us = self.pause_us.saturating_mul(2);
+            }
+            self.sent_us = Some(now_us);
+        }
+        due
+    }
+}
+
 struct HostClient {
     slot: u8,
+    answer: Answer,
     cursor: EventCursor,
     inputs: Option<InputBuffer<Vec<u8>>>,
     next_tick: u32,
     snaps: SnapshotHistory,
     /// T08-062: round trip and loss as the host sees them.
     quality: crate::link_quality::LinkQuality,
+    pace: crate::pace::Pace,
     /// T10-014b: the number of the last thing the client said.
     said: u32,
     /// T08-114: when a hello of a client that was in the game already was last taken for a return.
     back_us: u64,
+    /// T08-135: when something of it last arrived, and when the events were last repeated to it after that.
+    heard_us: u64,
+    repeated_us: u64,
+}
+
+impl HostClient {
+    /// Whether nothing came from this client for so long that its link must be gone.
+    fn is_unheard(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.heard_us) >= UNHEARD_US
+    }
+
+    /// Whether this client's line loses packets, or nobody knows yet.
+    fn is_lossy(&self) -> bool {
+        self.quality
+            .loss_permille()
+            .is_none_or(|loss| loss >= LOSSY_PERMILLE)
+    }
+
+    /// T08-141: how the events are repeated on this client's line: a third time at once when it loses packets, and after that
+    /// when the confirmation is overdue. What is lost on a full line did not fit, and repeats fill it more (T08-142): there each
+    /// goes out once until it is overdue.
+    fn repeat(&self) -> Repeat {
+        if let Some(late_us) = self.pace.late_us() {
+            return Repeat {
+                copies: 1,
+                pause_us: late_us * 3 / 2 + REPEAT_SLACK_US,
+            };
+        }
+        let unknown = Repeat::default();
+        Repeat {
+            copies: if self.is_lossy() { unknown.copies } else { 2 },
+            pause_us: self
+                .quality
+                .rtt_us()
+                .map_or(unknown.pause_us, |rtt| rtt * 3 / 2 + REPEAT_SLACK_US),
+        }
+    }
+
+    /// Whether nothing came from this client for some frames: his machine stands still, which says nothing of the line (over a
+    /// full one his inputs still come).
+    fn is_quiet(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.heard_us) >= QUIET_US
+    }
+
+    /// T08-142: whether the line takes another snapshot now. One that has confirmed nothing for long is sent whole ones, which
+    /// have times of their own.
+    fn has_room(&self, now_us: u64) -> bool {
+        let s = &self.snaps;
+        s.acked.is_none()
+            || now_us.saturating_sub(s.last_progress_us) >= STALL_US
+            || self.is_quiet(now_us)
+            || self.pace.is_open(now_us)
+    }
+
+    /// Whether an event waits for its confirmation (`latest`: the last event's number) and this client has confirmed none.
+    fn owes_answer(&self, latest: u64) -> bool {
+        !self.answer.given && self.cursor.acked() < latest
+    }
 }
 
 /// A client may be told of as back this often: a hello may also be an old one that was long on its way.
@@ -329,7 +462,7 @@ impl<T: Transport> HostEndpoint<T> {
             strangers: BTreeMap::new(),
             kicked: BTreeMap::new(),
             refused: VecDeque::new(),
-            log: EventLog::new(EventConfig::default()),
+            log: EventLog::starting_at(EventConfig::default(), cfg.first_event),
             tick: 0,
             pending: Vec::new(),
             stats: HostNetStats::default(),
@@ -471,6 +604,12 @@ impl<T: Transport> HostEndpoint<T> {
                         self.resume = None;
                         if let Some(mut c) = self.held_clients.remove(&slot) {
                             c.snaps = SnapshotHistory::new(now);
+                            c.pace = Default::default();
+                            c.heard_us = now;
+                            c.answer = Answer {
+                                ever: true,
+                                ..Answer::awaited()
+                            };
                             self.clients.insert(peer, c);
                             self.pending.push(HostEvent::Rejoined { slot });
                             self.sync_reserved();
@@ -491,13 +630,17 @@ impl<T: Transport> HostEndpoint<T> {
                         peer,
                         HostClient {
                             slot,
+                            answer: Answer::awaited(),
                             cursor: self.log.join_cursor(),
                             inputs: None,
                             next_tick: 0,
                             snaps: SnapshotHistory::new(now),
                             quality: Default::default(),
+                            pace: Default::default(),
                             said: 0,
                             back_us: now,
+                            heard_us: now,
+                            repeated_us: now,
                         },
                     );
                     self.pending.push(HostEvent::Joined { slot, name });
@@ -514,12 +657,15 @@ impl<T: Transport> HostEndpoint<T> {
                         .as_ref()
                         .and_then(|c| c.snaps.acked)
                         .map_or(0, u64::from);
-                    if self.seats.player_left(slot, reason, now, acked) == Outcome::Held {
-                        if let Some(c) = client {
-                            self.held_clients.insert(slot, c);
-                        }
+                    let held = self.seats.player_left(slot, reason, now, acked) == Outcome::Held;
+                    let latest = self.log.latest_seq();
+                    if held
+                        && let Some(c) = client.filter(|c| c.answer.ever || !c.owes_answer(latest))
+                    {
+                        self.held_clients.insert(slot, c);
                         self.sync_reserved();
                     } else {
+                        self.seats.release(slot);
                         self.pending.push(HostEvent::Left { slot });
                     }
                 }
@@ -532,8 +678,15 @@ impl<T: Transport> HostEndpoint<T> {
             && !self.clients.contains_key(&peer)
             && let Some(token) = token_of(token)
         {
-            // T08-115: his line or his game broke a moment ago: his seat is held from now on, not only after the timeout.
-            if self.server.give_up_silent(name, now_us) {
+            // T08-136: he is in the game, and his address is another one now (a phone that went from Wi-Fi to mobile data, a
+            // router that gave him another port): the token says that it is he, so there is nothing to wait for.
+            let seat = self.seats.seat_of(&token, name);
+            let old = self.clients.iter().find(|(_, c)| Some(c.slot) == seat);
+            if let Some(old) = old.map(|(peer, _)| *peer) {
+                self.server.give_up(old);
+                self.drain_server_events();
+            } else if self.server.give_up_silent(name, now_us) {
+                // T08-115: his line or his game broke a moment ago: his seat is held from now on, not only after the timeout.
                 self.drain_server_events();
             }
             self.hello_token = Some((peer, token));
@@ -655,6 +808,13 @@ impl<T: Transport> HostEndpoint<T> {
         }
         let Ok(msg) = wire::decode(bytes) else { return };
         self.server.heard_from(peer, now_us);
+        if let Some(c) = self.clients.get_mut(&peer) {
+            c.answer.heard();
+            if c.is_quiet(now_us) {
+                c.pace.forget_sent();
+            }
+            c.heard_us = now_us;
+        }
         match msg {
             Wire::Input { frames } => {
                 let Some(c) = self.clients.get_mut(&peer) else {
@@ -684,14 +844,18 @@ impl<T: Transport> HostEndpoint<T> {
             }
             Wire::EventAck { seq } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
-                    // Never past what was sent: a broken number would end the client's events for good.
-                    c.cursor.ack(seq.min(self.log.latest_seq()));
+                    // A number past the last event is broken, or a guess: it would end the client's events for good.
+                    if seq > c.cursor.acked() && seq <= self.log.latest_seq() {
+                        c.answer.give();
+                        c.cursor.ack(seq);
+                    }
                 }
             }
             Wire::SnapshotAck { tick, recent } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
                     if tick <= self.tick {
                         c.quality.note_ack(tick, recent, now_us);
+                        c.pace.note_ack(tick, now_us);
                     }
                     let s = &mut c.snaps;
                     if s.acked.is_none_or(|a| tick > a) && s.sent.iter().any(|(t, _)| *t == tick) {
@@ -806,25 +970,47 @@ impl<T: Transport> HostEndpoint<T> {
         events
     }
 
+    /// Whether [`send_snapshot`](Self::send_snapshot) would send the client in `slot` anything now. A line that carries less than
+    /// it is given gets fewer snapshots (T08-142, [`crate::pace`]): there is no need to make one that is not sent.
+    #[must_use]
+    pub fn takes_snapshot(&self, slot: u8) -> bool {
+        let now = self.transport.now_us;
+        self.clients
+            .values()
+            .find(|c| c.slot == slot)
+            .is_none_or(|c| c.has_room(now))
+    }
+
     /// Sends the snapshot of `tick` to the client in `slot`, split over datagrams. `acked_input_tick`
     /// (see [`input_ack`](Self::input_ack)) tells the client which of its inputs the host has.
     ///
     /// The blob is sent as a delta (XOR and zero-run coding, [`crate::delta`]) against the newest snapshot
     /// the client has confirmed, when that is smaller; otherwise whole. With no usable baseline (a new
     /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
-    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A blob that would need more than 1024 fragments is dropped.
+    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A client that was not heard for a
+    /// second is sent one whole snapshot a second and no repeats (T08-135). A blob that would need more than 1024 fragments is dropped.
+    /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130), nor to one whose line is full
+    /// ([`takes_snapshot`](Self::takes_snapshot)).
     pub fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
         self.tick = self.tick.max(tick.saturating_add(1));
         let now = self.transport.now_us;
         let Some((&peer, c)) = self.clients.iter_mut().find(|(_, c)| c.slot == slot) else {
             return;
         };
+        if c.owes_answer(self.log.latest_seq()) {
+            return;
+        }
+        if !c.has_room(now) {
+            return;
+        }
+        let unheard = c.is_unheard(now);
+        let lossy = c.is_lossy();
         let s = &mut c.snaps;
         if s.drip.is_some() {
             // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
             return;
         }
-        let stalled = now.saturating_sub(s.last_progress_us) >= STALL_US;
+        let stalled = unheard || now.saturating_sub(s.last_progress_us) >= STALL_US;
         let base = if stalled {
             None
         } else {
@@ -834,7 +1020,7 @@ impl<T: Transport> HostEndpoint<T> {
             && let (Some(ft), Some(last)) = (s.pending_full, s.last_full_us)
         {
             let since = now.saturating_sub(last);
-            if s.resends < MAX_FULL_RESENDS {
+            if s.resends < MAX_FULL_RESENDS && !unheard {
                 if since >= FULL_RESEND_US
                     && let Some((_, old)) = s.sent.iter().find(|(t, _)| *t == ft)
                 {
@@ -852,12 +1038,31 @@ impl<T: Transport> HostEndpoint<T> {
             }
         }
         let mut payload = None;
+        let mut sure = None;
         if let Some((bt, bb)) = base {
-            let d = encode_delta(bb, bytes);
+            let mut d = encode_delta(bb, bytes);
+            let mut on = *bt;
+            sure = Some((tick, 0));
+            // On a long line the confirmed one is several snapshots old, and when somebody appeared since then, all that comes
+            // after him in the bytes has moved. So one or two in a row are made against a newer one that itself needs only
+            // what is confirmed, if that saves a datagram. When it is lost, so are they: not on a line that loses packets.
+            if !lossy
+                && let Some((near, used)) = s.sure
+                && near > *bt
+                && used < MAX_ON_UNCONFIRMED
+                && let Some((_, nb)) = s.sent.iter().find(|(t, _)| *t == near)
+            {
+                let e = encode_delta(nb, bytes);
+                if e.len().div_ceil(FRAGMENT_PAYLOAD) < d.len().div_ceil(FRAGMENT_PAYLOAD) {
+                    (d, on) = (e, near);
+                    sure = Some((near, used + 1));
+                }
+            }
             if d.len() < bytes.len() {
-                payload = Some((d, *bt));
+                payload = Some((d, on));
             }
         }
+        s.sure = sure;
         let (payload, baseline) = payload.unwrap_or_else(|| (bytes.to_vec(), NO_BASELINE));
         if payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
@@ -888,6 +1093,8 @@ impl<T: Transport> HostEndpoint<T> {
                 now,
             );
         } else {
+            // (A whole one goes out over a while and is repeated: how long its confirmation takes says nothing of the line.)
+            c.pace.note_sent(tick, now);
             send_fragments(
                 &mut self.transport,
                 peer,
@@ -914,6 +1121,9 @@ impl<T: Transport> HostEndpoint<T> {
         let Some((&peer, c)) = self.clients.iter_mut().find(|(_, c)| c.slot == slot) else {
             return;
         };
+        if c.owes_answer(self.log.latest_seq()) {
+            return;
+        }
         if bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
         }
@@ -960,18 +1170,32 @@ impl<T: Transport> HostEndpoint<T> {
         self.transport.advance(now_us);
         self.log.prune(u64::from(self.tick));
         for (peer, c) in &mut self.clients {
+            if c.owes_answer(self.log.latest_seq()) {
+                if c.answer.is_due(now_us) {
+                    // Without an event when the log has forgotten them all: where it starts now is confirmed just the same.
+                    let mut packet = self.log.packet(&c.cursor);
+                    packet.events.truncate(1);
+                    send_events(&mut self.transport, *peer, &mut c.cursor, packet);
+                }
+                continue;
+            }
             pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
-            // The oldest the client has not confirmed, again and again, and after them what it was never sent.
-            c.cursor.next_round();
-            let mut packet = self.log.packet(&c.cursor);
+            if c.is_unheard(now_us) {
+                if now_us.saturating_sub(c.repeated_us) < UNHEARD_PAUSE_US {
+                    continue;
+                }
+                c.repeated_us = now_us;
+            }
+            // What the client was never sent, and what it should have confirmed by now. (Only a round in which something may be
+            // sent counts for the cursor.)
+            let repeat = c.repeat();
+            c.cursor.next_round(now_us, repeat);
             for _ in 0..MAX_EVENT_PACKETS {
-                let (wire, last) = events_wire(packet);
-                let Some(last) = last else {
+                let packet = self.log.due_packet(&c.cursor);
+                if packet.events.is_empty() {
                     break;
-                };
-                c.cursor.note_sent(last);
-                send_wire(&mut self.transport, *peer, &wire);
-                packet = self.log.fresh_packet(&c.cursor);
+                }
+                send_events(&mut self.transport, *peer, &mut c.cursor, packet);
             }
             if let Some(ack) = c.inputs.as_ref().and_then(|b| b.ack_tick()) {
                 let tick = u32::try_from(ack).unwrap_or(u32::MAX);
@@ -1105,8 +1329,13 @@ fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now
     }
 }
 
-/// One datagram of events and the number of the last in it, `None` for an empty one.
-fn events_wire(packet: EventPacket<Vec<u8>>) -> (Wire, Option<u64>) {
+/// Sends one datagram of events: as many of `packet` as fit.
+fn send_events<T: Transport>(
+    t: &mut T,
+    peer: PeerId,
+    cursor: &mut EventCursor,
+    packet: EventPacket<Vec<u8>>,
+) {
     let mut events: Vec<WireEvent> = Vec::new();
     let mut size = 32;
     for e in packet.events {
@@ -1114,18 +1343,18 @@ fn events_wire(packet: EventPacket<Vec<u8>>) -> (Wire, Option<u64>) {
         if size > MAX_DATAGRAM && !events.is_empty() {
             break;
         }
+        cursor.note_sent(e.seq);
         events.push(WireEvent {
             seq: e.seq,
             tick: u32::try_from(e.tick).unwrap_or(u32::MAX),
             bytes: e.event,
         });
     }
-    let last = events.last().map(|e| e.seq);
     let wire = Wire::Events {
         oldest_seq: packet.oldest_seq,
         events,
     };
-    (wire, last)
+    send_wire(t, peer, &wire);
 }
 
 /// What a client needs to know.

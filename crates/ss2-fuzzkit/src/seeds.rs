@@ -40,6 +40,8 @@ const WAV_IMA_MONO: &[u8] = include_bytes!("../../../testdata/audio/ima_mono.wav
 const WAV_IMA_STEREO: &[u8] = include_bytes!("../../../testdata/audio/ima_stereo.wav");
 const OGG_MONO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_mono.ogg");
 const OGG_STEREO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_stereo.ogg");
+const OGV_444: &[u8] = include_bytes!("../../../testdata/video/synthetic_24x28_444.ogg");
+const OGV_422: &[u8] = include_bytes!("../../../testdata/video/synthetic_32x30_422.ogg");
 
 // ---- the seeds of each target -----------------------------------------------------------------------------------------
 
@@ -449,6 +451,15 @@ pub fn net_chunks() -> Vec<Seed> {
     ]
 }
 
+/// The seeds of `movie_decode`: the two smallest hand-made movies of `testdata/video` (the third is longer than the inputs of
+/// the nightly run).
+pub fn movie_decode() -> Vec<Seed> {
+    vec![
+        seed("colour_444", OGV_444.to_vec()),
+        seed("colour_422", OGV_422.to_vec()),
+    ]
+}
+
 /// The seeds of `video_cues`: a subtitle cue with a voice-over, a credits cue with a place, and broken time lines.
 pub fn video_cues() -> Vec<Seed> {
     vec![
@@ -492,13 +503,13 @@ pub fn server_config() -> Vec<Seed> {
         ),
         text(
             "full",
-            "name = \"a\"\nbind = \"[::1]:1\"\nmax_players = 64\ntick_hz = 1000\npassword = \"secret\"\nlevel = \"L\"\n\
-             data_dir = \"d\"\nlog_dir = \"l\"\nmetrics_bind = \"127.0.0.1:9100\"\nlog_level = \"OFF\"\nconsole = false\nmotd = \"hi\"\n",
+            "name = \"a\"\nport = 1\nmax_players = 7\npassword = \"--secret\"\nlevel = \"L\"\ndata_dir = \"d\"\nlog_level = \"OFF\"\n\
+             difficulty = \"hard\"\n[rules]\nfriendly_fire = true\nmax_lives = 9\nweapons_stay = \"off\"\n",
         ),
         text("typo", "max_player = 4\n"),
         text(
             "out_of_range",
-            "max_players = 200\ntick_hz = 0\nbind = \"host:1\"\n",
+            "max_players = 200\nport = 0\nlog_level = \"loud\"\n",
         ),
     ]
 }

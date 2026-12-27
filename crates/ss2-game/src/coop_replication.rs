@@ -790,6 +790,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         })
         .collect();
     session.remote_push(tick, &decoded.players, &puppets, &decoded.world);
+    let listed: Vec<PlayerSlot> = decoded.players.iter().map(|p| p.slot).collect();
+    session.keep_only_seats(&listed);
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {

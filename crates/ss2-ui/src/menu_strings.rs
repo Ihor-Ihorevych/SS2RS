@@ -17,6 +17,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("MainMenu", "PLAY DEMOS", "MainMenu.lnkPlayDemos.Name"),
     ("MainMenu", "EXTRAS", "MainMenu.lnkExtras.Name"),
     ("MainMenu", "CHOOSE GAME FOLDER", "SS2RSMenu.ChooseFolder"),
+    ("MainMenu", "TELEGRAM GROUP", "SS2RSMenu.Group"),
     ("MainMenu", "ABOUT", "SS2RSMenu.About"),
     ("MainMenu", "QUIT", "MainMenu.btnQuit.Name"),
     ("MainMenu", "select", "MainMenu.bbrButtonBar.Right00"),
@@ -569,10 +570,35 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "YES keeps them, NO goes back to the old ones.",
         "SS2RSPanel.KeepHelpTouch",
     ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+        "SS2RSPanel.VideoTouch",
+    ),
+    (
+        "Panel",
+        "Tap its bar or drag along it to set it. It takes effect at once.",
+        "SS2RSPanel.SliderTouch",
+    ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. It takes effect at once.",
+        "SS2RSPanel.ChoiceTouch",
+    ),
     ("Panel", "Apply", "SS2RSPanel.Apply"),
     ("Panel", "Defaults", "SS2RSPanel.Defaults"),
     ("Panel", "Back", "SS2RSPanel.Back"),
     ("Popup", "Leave the game?", "SS2RSMenu.LeaveCoop"),
+    (
+        "Popup",
+        "A new version of SS2RS is out.\nDownload it now?",
+        "SS2RSMenu.UpdateGame",
+    ),
+    (
+        "Popup",
+        "The new version is ready.\nRestart the game now?",
+        "SS2RSMenu.RestartProgram",
+    ),
     (
         "Popup",
         "Leave? This ends the game for everybody.",

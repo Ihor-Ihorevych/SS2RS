@@ -80,6 +80,9 @@ DCO sign-off.
    ```
    `replace` turns `[Unreleased]` in `CHANGELOG.md` into the new version with today's date and adds a
    fresh empty `[Unreleased]`.
+   Then write down what this version saves, so that no later one refuses its saves (T08-129, [SAVES.md](SAVES.md)); a test fails
+   until this is done: `SS2_BLESS_SAVE=1 SS2_BLESS_SAVE_TYPES=1 cargo test -p ss2-game --lib -- save_types an_earlier_build_s_save`,
+   and commit what it changes in `testdata/saves/`.
 4. **Commit and tag by hand** (DCO):
    ```
    git switch -c release-v0.2.0
@@ -95,9 +98,16 @@ DCO sign-off.
    matches the workspace version, builds the binaries for each platform with the `dist` profile,
    packages them, and creates a **draft** GitHub release with the archives, a `SHA256SUMS` file and
    the changelog section as notes.
-6. **Verify, then publish.** Download an archive on each platform you can reach, run
+6. **Verify, then publish.** For a platform you cannot reach, read in the log of its `package` job that the window opened there ("it starts", T03-114) and the smoke test ran on
+   the system the package promises (Linux: the oldest one, T12-030). Download an archive on each platform you can reach, run
    `ss2-app --smoke-frames 5`, confirm it contains **no game content** (§4), then publish the draft.
-   A release is only ever published by a human.
+   A release is only ever published by a human. **Publishing reaches the players:** the game looks for the newest release at its start
+   and offers it (T12-029, [PACKAGING.md](PACKAGING.md) section 5). It finds it by the names of section 4 and by GitHub's "latest"
+   mark, so leave "Set as the latest release" on and "Set as a pre-release" off, and never replace or rename a file of a published
+   release: a fault is mended with the next patch version.
+7. **Look at the `after-release` run.** Publishing starts it by itself: on Windows, Linux (the oldest system promised and the newest)
+   and macOS the game's own updater finds the release, downloads it, checks it, puts it in place of a program and starts it (T12-031).
+   A red one means that players on that system cannot get or start the version.
 
 To rehearse the packaging without a tag, run the **release** workflow manually
 (*Actions > release > Run workflow*); it builds and uploads the archives as workflow artifacts and

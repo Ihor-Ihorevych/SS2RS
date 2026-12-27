@@ -12,7 +12,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | Target | Entry point | Property |
 |---|---|---|
 | `console_line` | `Console::execute`, `complete`, `tokenize` (with the cheat commands registered and `sv_cheats 1`) | any line gives a value or an error |
-| `launch_options` | `parse_launch_options` for the client and the server | any command line is parsed or refused with a message |
+| `launch_options` | `parse_launch_options` | any command line is parsed or refused with a message |
 | `settings_file` | `Settings::load_from` on a file of any bytes | never fails; the volumes come out inside 0 to 1 |
 | `bindings_toml` | `BindingSet::from_toml_str` | parsed or refused; what parses can be written and read back identically |
 | `vfs_path` | `VfsPath::new`, `parent`, `join` | normalizing twice changes nothing; no empty, `.` or `..` segment, no upper case or backslash |
@@ -44,13 +44,19 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `locate_text` | `ss2_vfs::parse_reg_query`, `parse_library_folders`, `load_choice` | always an answer |
 | `lobby_text` | `ss2_ui::lobby::parse_address`, `normalize_invite` | read or refused; normalizing an invite twice changes nothing |
 | `net_chunks` | `ss2_net::join::ChunkSender` and `ChunkReceiver`, driven by `arbitrary` | an honest transfer (random order, repeats, drops) always delivers the blob intact; chunks with any header never panic or grow the receiver past its limit |
+| `movie_decode` | `ss2_video::Movie`: the headers, the sound track and the first pictures of an `.ogv` file | read or refused; the size stays within the player's limit; a picture has all its pixels |
 | `video_cues` | `ss2_video::parse_cues` and `companion_path` (the `.srt`/`.crt` files of a movie) | never fails; no more cues than lines; times and places are finite |
 | `preload_list` | `ss2_vfs::parse_preload`, `preload_path` | never fails; no more entries than bytes |
 | `server_config` | `ss2_server::config::ServerSettings::from_toml`, then `validate` | read or refused; what passes `validate` holds its ranges; the password is never printed |
+| `coop_wire` | `ss2_transport::wire::decode`, `encode` | read or refused; what reads is written again to no more bytes and the same message |
+| `coop_host` | `ss2_transport::HostEndpoint` with an honest player, a hostile one and two strangers | no table grows without bound; only seats that exist are named; the honest player keeps his seat and hears the next event |
+| `coop_client` | `ss2_transport::ClientEndpoint` whose host is the input, and a stranger | what the game is handed stays within what the wire allows |
+| `coop_replica` | `ss2_game`: a client's whole game in the test room, fed snapshots (raw, and the host's own with bytes changed) and events (`NetEvent::decode`), while it goes on playing | nothing panics, now or in the ticks after; an event is written again to one that reads the same |
+| `coop_input` | `ss2_game`: a host's whole game with a player whose inputs, words, coming and going are the input | nothing panics; the events and the snapshot the host makes afterwards read |
 
 The first twelve targets (T12-007) keep their property in the file of the target; the others (those of T02-030 and T02-030b, and one per reader added since) are one line
 each, `fuzz_target!(|data: &[u8]| ss2_fuzzkit::format_tex(data))`, and their property lives in the workspace crate
-`crates/ss2-fuzzkit`. That split is deliberate: **the same properties also run on stable**, in the normal test suite
+`crates/ss2-fuzzkit` (`src/targets.rs`; the five co-op ones in `src/coop.rs`, where an input is a script of steps). That split is deliberate: **the same properties also run on stable**, in the normal test suite
 (`cargo test -p ss2-fuzzkit`, next section), so a parser that breaks one is caught on the pull request and not a night
 later. To add a target: a function in `crates/ss2-fuzzkit/src/targets.rs`, an entry in `TARGETS` (`lib.rs`) and
 seeds in `seeds.rs`, a file in `fuzz/fuzz_targets/` calling it, a `[[bin]]` in `fuzz/Cargo.toml`, the name in the matrix of
@@ -92,13 +98,17 @@ The stable checks, which need no nightly, no libFuzzer and no sanitizer:
 ```
 cargo test -p ss2-fuzzkit                              # 3,000 inputs per target, about 15 seconds
 SS2_FUZZKIT_ITERS=100000 cargo test -p ss2-fuzzkit --test smoke every_target   # a longer sweep
+SS2_FUZZKIT_ONLY=coop SS2_FUZZKIT_ITERS=60000 cargo test -p ss2-fuzzkit --test smoke every_target   # of the targets named so
 UPDATE_FIXTURES=1 cargo test -p ss2-fuzzkit --test smoke the_committed         # rewrite fuzz/seeds/ after changing a builder
 ```
 
 On **Windows** (MSVC) the binaries load the AddressSanitizer runtime, which is not on the `PATH`: you get
 `STATUS_DLL_NOT_FOUND` (`0xc0000135`) until you add the folder of `clang_rt.asan_dynamic-x86_64.dll`
 (under `VC\\Tools\\MSVC\\<version>\\bin\\Hostx64\\x64` in your Visual Studio or Build Tools install) to `PATH`. A first build takes
-a few minutes. On Linux and WSL nothing special is needed.
+a few minutes. On Linux and WSL the sound and
+device headers every Linux build needs must be there (`libasound2-dev`, `libudev-dev`), and a ready-made `cargo-fuzz` (as CI
+installs it) is a musl program that builds for musl, where there is no AddressSanitizer: give it
+`--target x86_64-unknown-linux-gnu`.
 
 The corpus a run grows (`fuzz/corpus/`) and the crash files (`fuzz/artifacts/`) are not committed. What is committed is the
 **seed corpus**, `fuzz/seeds/<target>/*.seed`: a few tiny, synthetic inputs per target (230 KiB in all), from which a run
@@ -125,9 +135,12 @@ check memory: that is what the nightly run, with AddressSanitizer and `-rss_limi
 
 `.github/workflows/nightly.yml` runs every target for 5 minutes (the `seconds` input of a manual run changes that), each starting
 from its seeds and with `-timeout=20 -rss_limit_mb=2048 -malloc_limit_mb=1024` so that a hang or a runaway allocation is a failure, and
-Miri on three pure crates. A crash fails the job and uploads the crashing input as an artifact, and GitHub notifies the owner.
-The `miri` job is marked `continue-on-error` until a maintainer has seen it pass on Linux: only `ss2-game` was run under
-Miri here, on Windows, where Miri cannot do file-system calls (`ss2-platform-api` stops at `CreateDirectoryW`).
+Miri on `ss2-core` and `ss2-platform-api`. A crash fails the job and uploads the crashing input as an artifact, and GitHub
+notifies the owner. The thousands of tests of `ss2-game` are not run under Miri: it is some hundred times slower.
+
+**Until 2026-12-27 no target had ever run there** (T12-032): every night all the jobs stopped at the build, for two reasons, the
+second hidden behind the first (the musl target and the missing sound headers, above). A red nightly run is looked at the next
+day, whatever it says.
 
 The workspace sets `unsafe_code = "deny"`, so neither AddressSanitizer nor Miri has Rust code of ours to check for memory
 errors; they guard against undefined behaviour inside the dependencies (`zip`, `flate2`, `toml`) and catch logic that only
@@ -161,3 +174,16 @@ out-of-memory). The stable sweep (`SS2_FUZZKIT_ITERS=60000`, a debug build) stop
 from about -2^31 to 2^31 (a panic in a debug build, a wrong number in a release build). It is fixed in `ss2-format-ans` (the
 difference is computed in 64 bits) with a unit test, and the sweep then passed 40,000 inputs for each of the 17 targets. The
 nightly run and a longer sweep are where more will be found.
+
+### T12-032 (the first run on GitHub, and the co-op targets)
+
+All 36 targets of that day ran for five minutes each on Linux with AddressSanitizer. One stopped: `audio_decode`, on a Vorbis
+header that promised a billion comments, for which the decoder crate reserved 48 GB (T06-070; `vorbis_headers_tests.rs` of
+`ss2-audio` builds such files by hand, with right checksums). Under a fuzz build the Ogg reader does not check the checksums, so a
+find there needs a file made on purpose; the test shows that such a file gets through in an ordinary build.
+
+The five `coop_*` targets went through 300,000 inputs of the stable sweep in 13 minutes (a debug build with overflow checks, the
+slowest input 45 ms) without a find. While they were written, reading the host's side brought up the forged hello of T08-130.
+
+`movie_decode` came with T06-071, the same flaw in the movies: a frame size that asked for 206 GB. A one-off run of 100,000 movies
+with damaged packets and right checksums (an ordinary build, 932,000 pictures) found nothing more.

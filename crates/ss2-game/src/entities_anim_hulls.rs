@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use ss2_core::math::{Mat4, Quat};
+use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId};
 use ss2_physics::spatial::Layers;
 use ss2_render_api::skinning::SkeletonData;
@@ -221,6 +221,36 @@ impl GameplayWorld {
                 .or_insert_with(|| BoneHulls::read(vfs, &part.model, rig).map(Arc::new))
                 .clone();
         }
+    }
+
+    /// For tools (T07-100): how far `clip` (`None`: the clip it shows now) moves the hull of placement `index` that goes
+    /// farthest from its place at the clip's start, with that hull's size, and how long the clip lasts, seconds.
+    #[must_use]
+    pub fn part_hull_way(&self, index: usize, clip: Option<&str>) -> Option<(Vec3, Vec3, f32)> {
+        let part = self.mover_parts.parts.get(index)?;
+        let hulls = part.hulls.as_ref()?;
+        let shown = self.mover_part_about(index)?.0;
+        let shown = shown.and_then(|e| self.part_clip(e));
+        let name = clip.or(shown.map(|(name, _, _)| name))?;
+        let clips = &hulls.rig.animations;
+        let seconds = clips
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))?
+            .duration;
+        let matrix = self.mover_part_matrix(index);
+        let at = |t: f32| hulls.placed(matrix, Some((name, t, MacroAnimMode::Stay)));
+        let first: Vec<PlacedHull> = at(0.0).collect();
+        let mut most = (Vec3::ZERO, Vec3::ZERO);
+        for step in 1..=60 {
+            for (hull, start) in at(seconds * step as f32 / 60.0).zip(&first) {
+                let way = hull.position - start.position;
+                if way.length_squared() > most.0.length_squared() {
+                    let size = hull.shape().bounds_at(Vec3::ZERO);
+                    most = (way, size.max - size.min);
+                }
+            }
+        }
+        Some((most.0, most.1, seconds))
     }
 
     /// The clip the last script command left on the static model `entity` (without one, the clip

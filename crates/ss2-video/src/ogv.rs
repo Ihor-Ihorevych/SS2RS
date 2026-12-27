@@ -70,6 +70,12 @@ impl Chroma {
             Self::C444 => (0, 0),
         }
     }
+
+    /// `(width, height)` of each colour plane of a picture of `width` by `height`.
+    fn plane_size(self, width: u32, height: u32) -> (u32, u32) {
+        let (hs, vs) = self.shifts();
+        (width.div_ceil(1 << hs), height.div_ceil(1 << vs))
+    }
 }
 
 /// What the file says about its picture and sound.
@@ -138,8 +144,7 @@ impl YuvFrame {
     /// `(width, height)` of each colour plane.
     #[must_use]
     pub fn chroma_size(&self) -> (u32, u32) {
-        let (hs, vs) = self.chroma.shifts();
-        (self.width.div_ceil(1 << hs), self.height.div_ceil(1 << vs))
+        self.chroma.plane_size(self.width, self.height)
     }
 
     /// Convert to packed RGBA, 4 bytes per pixel, row by row from the top, alpha 255. `out` is resized to
@@ -187,8 +192,10 @@ fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
     }
 }
 
-/// The biggest picture side the player accepts (a damaged header could ask for a gigabyte of planes).
+/// The biggest side the player accepts, of the picture and of the frame around it (a header could ask for a gigabyte of planes).
 const MAX_SIDE: u32 = 8192;
+/// The most pixels of a frame: 7680 by 4320 with room to spare.
+const MAX_PIXELS: u32 = MAX_SIDE * 4608;
 
 type FileReader = PacketReader<Cursor<Arc<[u8]>>>;
 
@@ -285,13 +292,24 @@ impl Movie {
         if !parser.is_ready() {
             return Err(MovieError::BadHeaders(TheoraError::BadHeader));
         }
+        // The decoder reserves its planes for the whole frame, and memory that is not there ends the program (T06-071): the sizes
+        // are looked at first.
+        let (width, height) = (parser.info.pic_width, parser.info.pic_height);
+        for (width, height) in [
+            (parser.info.frame_width, parser.info.frame_height),
+            (width, height),
+        ] {
+            if width == 0
+                || height == 0
+                || width > MAX_SIDE
+                || height > MAX_SIDE
+                || width * height > MAX_PIXELS
+            {
+                return Err(MovieError::BadSize { width, height });
+            }
+        }
         let decoder = parser.decoder().map_err(MovieError::BadHeaders)?;
         let theora = parser.info;
-
-        let (width, height) = (theora.pic_width, theora.pic_height);
-        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
-            return Err(MovieError::BadSize { width, height });
-        }
         let chroma = match theora.pixel_fmt {
             PixelFmt::Pf420 => Chroma::C420,
             PixelFmt::Pf422 => Chroma::C422,
@@ -437,12 +455,11 @@ impl Movie {
             }
             Some(out)
         };
-        // The colour planes cover the picture area rounded out to whole colour samples.
-        let cx0 = px >> hs;
-        let cy0 = py >> vs;
-        let cw = ((px + w).div_ceil(1 << hs)) - cx0;
-        let ch = ((py + h).div_ceil(1 << vs)) - cy0;
-        let frame = YuvFrame {
+        // The colour planes start at the colour sample the picture's first pixel lies in, and are as large as `chroma_size` says: a picture
+        // that starts on an odd column or row would reach half into one sample more, which nothing could tell apart from the next row.
+        let (cx0, cy0) = (px >> hs, py >> vs);
+        let (cw, ch) = self.info.chroma.plane_size(w, h);
+        Some(YuvFrame {
             index,
             time: index as f64 * self.info.frame_seconds(),
             width: w,
@@ -451,9 +468,7 @@ impl Movie {
             y: crop(&planes[0], px, py, w, h)?,
             cb: crop(&planes[1], cx0, cy0, cw, ch)?,
             cr: crop(&planes[2], cx0, cy0, cw, ch)?,
-        };
-        debug_assert_eq!(frame.chroma_size(), (cw, ch));
-        Some(frame)
+        })
     }
 }
 

@@ -33,6 +33,58 @@ fn overrides_are_applied_on_top_of_the_saved_settings() {
 fn a_bad_override_is_an_error_naming_it() {
     let message = effective_settings(None, &["brightness=1".to_owned()]).unwrap_err();
     assert!(message.contains("brightness"), "{message}");
+    assert!(
+        message.contains("friendly_fire"),
+        "and the rules: {message}"
+    );
+    let message = effective_settings(None, &["vsync=maybe".to_owned()]).unwrap_err();
+    assert!(!message.contains("friendly_fire"), "{message}");
+}
+
+/// T08-132: who runs a server sets the rules of its game on the command line.
+#[test]
+fn the_rules_of_a_game_can_be_set_on_the_command_line() {
+    let set = |list: &[&str]| {
+        let list: Vec<String> = list.iter().map(|s| (*s).to_owned()).collect();
+        with_rules(ss2_game::settings::GameSettings::default(), &list)
+    };
+    let own = ss2_game::settings::GameSettings::default();
+    let game = set(&["friendly_fire=on", "max_lives = 9", "weapons_stay=off"]).unwrap();
+    assert!(game.rules.friendly_fire && !game.rules.weapons_stay);
+    assert_eq!(game.rules.max_lives, 9);
+    assert_eq!(game.rules.use_lives, own.rules.use_lives, "the rest stays");
+    assert_eq!((&game.video, &game.gameplay), (&own.video, &own.gameplay));
+    for (bad, takes) in [("friendly_fire=maybe", "on"), ("max_lives=0", "1")] {
+        let message = set(&[bad]).unwrap_err();
+        assert!(message.contains(takes), "{message}");
+    }
+}
+
+/// The example of a server's settings file says what the game does without it.
+#[test]
+fn the_example_of_a_servers_settings_file_names_every_rule_as_it_is() {
+    let example: String = ss2_server::config::ServerSettings::example_toml()
+        .lines()
+        .skip_while(|l| !l.contains("[rules]"))
+        .filter_map(|l| l.strip_prefix("# "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let settings = ss2_server::config::ServerSettings::from_toml(&example).unwrap();
+    let words = settings.arguments(&[]);
+    let overrides: Vec<String> = words.iter().skip(1).step_by(2).cloned().collect();
+    let mut named: Vec<&str> = overrides
+        .iter()
+        .map(|t| rule_of(t).expect("a rule").0)
+        .collect();
+    let mut all = ss2_game::settings::RULE_ROWS.to_vec();
+    named.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(named, all);
+    let own = ss2_game::settings::GameSettings::default().with_options_text("");
+    assert_eq!(
+        with_rules(own.clone(), &overrides).unwrap().rules,
+        own.rules
+    );
 }
 
 pub(super) fn app() -> App {
@@ -2086,6 +2138,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2433,6 +2486,7 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2499,6 +2553,7 @@ fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3104,6 +3159,7 @@ fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3149,6 +3205,7 @@ fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3192,6 +3249,7 @@ fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -3222,6 +3280,7 @@ fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3284,6 +3343,7 @@ fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3312,6 +3372,7 @@ fn a_second_co_op_game_begins_without_the_first_ones_chat_and_team() {
             role: crate::coop_runtime::CoopRole::Host { port: 0 },
             name: "Ann".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         });
         a.start_loading(TEST_ROOM_ID);
@@ -3352,6 +3413,7 @@ fn a_joiner_ends_the_hosts_game_over_screen() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -3383,6 +3445,7 @@ fn a_run_that_hosts_joins_plays_alone_and_hosts_again_mixes_nothing_up() {
         role,
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     let play = |a: &mut App| {
@@ -3461,6 +3524,7 @@ fn a_host_at_the_level_list_keeps_its_connection_going() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());

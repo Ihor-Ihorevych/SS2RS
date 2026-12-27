@@ -98,9 +98,11 @@ impl io::Write for RotatingFile {
             .file
             .as_mut()
             .ok_or_else(|| io::Error::other("log file is closed"))?;
-        let n = file.write(buf)?;
-        self.size += n as u64;
-        Ok(n)
+        // The whole record: the system may take only a part of one write, and the rest, coming back as a write of its own,
+        // would be judged against the limit again and land in the next file (T12-032).
+        file.write_all(buf)?;
+        self.size += buf.len() as u64;
+        Ok(buf.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {

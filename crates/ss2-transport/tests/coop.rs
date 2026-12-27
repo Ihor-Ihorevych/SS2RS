@@ -68,6 +68,9 @@ fn join_inputs_snapshots_and_events() {
     let blob: Vec<u8> = (0..3500u32).map(|i| (i % 251) as u8).collect();
     r.host.send_event(b"door");
     r.host.send_event(b"boom");
+    // A newcomer gets no snapshot before it has confirmed the first event (T08-130).
+    r.step();
+    r.step();
     for tick in 10..20u32 {
         // the client runs ahead of the host, as it does in play
         r.client.send_input(tick + 2, &[(tick + 2) as u8, 1]);

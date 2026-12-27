@@ -455,6 +455,12 @@ pub fn audio_decode(data: &[u8]) {
             }
         }
     }
+    // Music opens its files on a way of its own.
+    if let Ok(music) =
+        ss2_audio::stream::OggDecoder::open(Box::new(std::io::Cursor::new(data.to_vec())))
+    {
+        assert!(music.channels() >= 1 && music.rate() >= 1);
+    }
     if let Ok(w) = ss2_audio::wav::decode(data) {
         assert!((1..=2).contains(&w.channels) && w.rate >= 1);
         assert_eq!(w.samples.len() % usize::from(w.channels), 0);
@@ -654,6 +660,28 @@ pub fn net_chunks(data: &[u8]) {
 // The text readers that came after T02-030 (T02-030b)
 // ---------------------------------------------------------------------------------------------------------------------
 
+/// `ss2-video`: a movie, its sound track and its first pictures. (Of an enormous one only a few, and none is turned into
+/// colours: that is the same loop over more pixels.)
+pub fn movie_decode(data: &[u8]) {
+    let Ok(mut movie) = ss2_video::Movie::open(cap(data).to_vec()) else {
+        return;
+    };
+    let (width, height) = (movie.info().width, movie.info().height);
+    assert!((1..=8192).contains(&width) && (1..=8192).contains(&height));
+    let _ = movie.audio_ogg();
+    let small = width * height <= 1 << 18;
+    let mut rgba = Vec::new();
+    for _ in 0..if small { 12 } else { 2 } {
+        let Some(frame) = movie.next_frame() else {
+            break;
+        };
+        if small {
+            frame.to_rgba(&mut rgba);
+            assert_eq!(rgba.len(), (width * height * 4) as usize);
+        }
+    }
+}
+
 /// `ss2-video`: the subtitle and credits cues of a movie. Every cue starts with a time line, so there are never more
 /// cues than lines; times and places are finite; the companion path of any name is well formed.
 pub fn video_cues(data: &[u8]) {
@@ -683,22 +711,32 @@ pub fn preload_list(data: &[u8]) {
     }
 }
 
-/// `ss2-server`: the TOML configuration file. Read or refused; settings that pass [`validate`] hold what it promises,
-/// and the password is never printed.
+/// `ss2-server`: the TOML settings file. Read or refused; settings without [`problems`] give the game options it takes, and
+/// the password is never printed.
 ///
-/// [`validate`]: ss2_server::config::ServerSettings::validate
+/// [`problems`]: ss2_server::config::ServerSettings::problems
 pub fn server_config(data: &[u8]) {
     use ss2_server::config::ServerSettings;
     let Ok(settings) = ServerSettings::from_toml(&text(data)) else {
         return;
     };
-    let _ = settings.log_filter();
     if settings.password.is_some() {
         assert!(format!("{settings:?}").contains("password: Some(\"<set>\")"));
     }
-    if settings.validate().is_empty() {
-        assert!(settings.bind.parse::<std::net::SocketAddr>().is_ok());
-        assert!((1..=64).contains(&settings.max_players));
-        assert!((1..=1000).contains(&settings.tick_hz));
+    if settings.problems().is_empty() {
+        let arguments = settings.arguments(&[]);
+        for pair in arguments.chunks(2) {
+            let [option, value] = pair else {
+                panic!("an option without a value: {arguments:?}");
+            };
+            assert!(option.starts_with("--") && !value.is_empty() && !value.contains('\0'));
+            // The game takes any word for a password; elsewhere it would read this as the next option.
+            assert!(option == "--password" || !value.starts_with("--"));
+        }
+        let left = settings.arguments(&arguments);
+        assert!(
+            left.iter().step_by(2).all(|o| o == "--set"),
+            "given options win"
+        );
     }
 }

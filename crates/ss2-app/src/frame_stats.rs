@@ -87,6 +87,8 @@ pub(crate) struct FrameStats {
     window: Vec<Duration>,
     /// The longest named step of the frame in progress ([`step`]).
     longest_step: (Duration, &'static str),
+    /// The time of each named step over the kept frames.
+    steps: std::collections::BTreeMap<&'static str, Duration>,
     /// What the frame in progress read from the archives (T03-098).
     reads: FrameReads,
     /// What it made on the graphics card (T03-109).
@@ -210,6 +212,9 @@ impl FrameStats {
         if time > self.longest_step.0 {
             self.longest_step = (time, name);
         }
+        if !self.hitches_only {
+            *self.steps.entry(name).or_default() += time;
+        }
     }
 
     /// Add `time` to `stage` of the frame in progress.
@@ -324,6 +329,15 @@ impl FrameStats {
             time.as_secs_f64(),
             stages.join(", ")
         );
+        let mut steps: Vec<_> = std::mem::take(&mut self.steps).into_iter().collect();
+        steps.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
+        let steps: Vec<String> = steps
+            .iter()
+            .map(|(name, all)| (name, ms(*all) / frames.len() as f64))
+            .take_while(|(_, mean)| *mean >= 0.005)
+            .map(|(name, mean)| format!("{name} {mean:.2}"))
+            .collect();
+        let report = format!("{report}; steps, ms mean: {}", steps.join(", "));
         self.samples.iter_mut().for_each(Vec::clear);
         Some(report)
     }

@@ -33,6 +33,9 @@ pub enum KeyCode {
     CapsLock, NumLock, ScrollLock, Pause,
     /// The menu key beside the right Ctrl.
     ContextMenu,
+    /// Command on a Mac, for the shortcuts of a text line. Other systems keep this key (the Windows key) for themselves
+    /// and never send it; it has no name to bind it by.
+    SuperLeft, SuperRight,
 }
 
 impl KeyCode {

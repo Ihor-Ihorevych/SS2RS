@@ -4837,6 +4837,9 @@ impl GameplayWorld {
         self.classify_delivered(&report.delivered);
         self.props_touch_detectors();
         self.drop_if_dead();
+        if booted && !self.replica_mode {
+            self.count_players_for_the_scripts();
+        }
         self.think_macros(dt);
         self.forget_born_player();
         report.newly_activated

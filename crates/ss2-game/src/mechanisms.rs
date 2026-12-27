@@ -158,6 +158,19 @@ impl DoorRuntime {
         self.openness
     }
 
+    /// How open this door will be `seconds` from now if the move it is in goes on as it goes (T09-882): the picture of a
+    /// co-op host, whose world is stepped in ticks, draws the door as far on as the frame is past the last tick. A door at rest
+    /// stays as it is; none is drawn past shut or open.
+    #[must_use]
+    pub fn openness_after(&self, seconds: f32) -> f32 {
+        let by = seconds.max(0.0) / self.anim_len.max(1e-3);
+        match self.state {
+            DoorState::Opening => (self.openness + by).min(1.0),
+            DoorState::Closing => (self.openness - by).max(0.0),
+            DoorState::Closed | DoorState::Open => self.openness,
+        }
+    }
+
     /// Whether a door whose hulls no animation moves blocks its doorway: in every state but fully
     /// open. A door with moving hulls collides where they are instead (T09-177).
     #[must_use]
@@ -617,6 +630,25 @@ mod tests {
     use super::*;
 
     // ---- doors ----------------------------------------------------------------------------------
+
+    #[test]
+    fn a_door_in_its_move_is_drawn_on_as_far_as_the_frame_is_past_the_tick() {
+        // T09-882: a move of 2 s, a quarter of the way: 0.1 s later it is 0.05 further, and never past its ends.
+        let mut d = DoorRuntime::new(false, 1.0, false);
+        d.anim_len = 2.0;
+        d.touch();
+        d.tick(0.5);
+        assert_eq!(d.state, DoorState::Opening);
+        assert!((d.openness() - 0.25).abs() < 1e-5);
+        assert!((d.openness_after(0.1) - 0.30).abs() < 1e-5);
+        assert_eq!(d.openness_after(10.0), 1.0);
+        assert_eq!(d.openness_after(-1.0), d.openness());
+        d.tick(2.0);
+        assert_eq!(d.state, DoorState::Open);
+        assert_eq!(d.openness_after(0.1), 1.0);
+        let closed = DoorRuntime::new(false, 1.0, false);
+        assert_eq!(closed.openness_after(0.1), 0.0);
+    }
 
     #[test]
     fn a_script_s_open_holds_a_door_a_touch_had_opened() {

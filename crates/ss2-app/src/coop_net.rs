@@ -57,6 +57,18 @@ pub(crate) fn max_players() -> u8 {
     HOST_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The most who can play on a dedicated server: the host's seat, one of the game's eight, stays empty there.
+pub(crate) const MAX_ON_DEDICATED: u8 = ss2_game::coop::MAX_PLAYERS as u8 - 1;
+
+/// The seats of a hosted game for `players`. A dedicated server's own seat is nobody's, so it has one more (T08-131).
+pub(crate) fn seats_for(players: u8, dedicated: bool) -> u8 {
+    if dedicated {
+        players.min(MAX_ON_DEDICATED) + 1
+    } else {
+        players
+    }
+}
+
 /// The parts of the wire format, each with the constant to raise when it changes. Every constant only ever grows.
 const WIRE_PARTS: [(&str, u16); 4] = [
     ("transport", ss2_transport::wire::LAYOUT),
@@ -209,6 +221,10 @@ impl<T: Transport> HostLink for NetHostLink<T> {
 
     fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
         self.ep.send_snapshot(slot, tick, acked_input_tick, bytes);
+    }
+
+    fn takes_snapshot(&self, slot: u8) -> bool {
+        self.ep.takes_snapshot(slot)
     }
 
     fn acked_snapshots(&self, slot: u8) -> Vec<u32> {
@@ -472,8 +488,17 @@ pub fn host_over<T: Transport>(transport: T) -> HostRuntime<NetHostLink<T>> {
 
 /// [`host_over`] that asks those who join for `password` (T08-090), unless it is empty.
 pub fn host_with<T: Transport>(transport: T, password: &str) -> HostRuntime<NetHostLink<T>> {
+    host_for(transport, password, max_players())
+}
+
+/// [`host_with`] and `seats`, the host's own included.
+pub(crate) fn host_for<T: Transport>(
+    transport: T,
+    password: &str,
+    seats: u8,
+) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
-    cfg.max_players = max_players();
+    cfg.max_players = seats;
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = mod_hash();
     cfg.password = (!password.is_empty()).then(|| password.as_bytes().to_vec());
@@ -506,13 +531,14 @@ pub fn udp_client(
     Ok(client_over(transport, server, name, now_us))
 }
 
-/// [`udp_host`] with the transport `--bad-network` asks for (T08-044), open to a TCP tunnel too (T08-086).
+/// [`udp_host`] with `seats` and the transport `--bad-network` asks for (T08-044), open to a TCP tunnel too (T08-086).
 ///
 /// # Errors
 /// The port could not be bound.
 pub fn app_host(
     port: u16,
     password: &str,
+    seats: u8,
 ) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
     let udp = UdpTransport::bind((LISTEN, port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
@@ -525,7 +551,7 @@ pub fn app_host(
         Ok(tcp) => Socket::Host(udp, tcp),
         Err(()) => Socket::Udp(udp),
     };
-    Ok(host_with(AppTransport::new(socket), password))
+    Ok(host_for(AppTransport::new(socket), password, seats))
 }
 
 /// [`udp_client`] with the transport `--bad-network` asks for (T08-044); a `tcp://HOST:PORT` address goes through a tunnel.

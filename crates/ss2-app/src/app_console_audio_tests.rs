@@ -198,7 +198,12 @@ fn sfx_info_and_its_overlay_name_the_device_voices_underruns_and_mix_ahead() {
     with_sound(&mut a, &device);
     type_line(&mut a, "sfxInfo");
     let text = shown(&a);
-    for part in ["48000 Hz", "voices 0/25", "underruns 0", "mix-ahead 40 ms"] {
+    for part in [
+        "48000 Hz",
+        "voices 0/25",
+        "underruns 0, called late 0",
+        "mix-ahead 40 ms",
+    ] {
         assert!(text.contains(part), "{part}: {text}");
     }
     type_line(&mut a, "snd_show_info 1");

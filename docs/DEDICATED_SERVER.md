@@ -1,33 +1,49 @@
 # The dedicated server
 
-## A server for a co-op game: `ss2-app --dedicated`
-
-The server that players can join is the game's own program, started without a window (T08-004):
+A server hosts a co-op game that nobody plays on its machine, without a window. It is in every package: `ss2-server`
+(`ss2-server.exe` on Windows).
 
 ```
-ss2-app --dedicated --data /srv/ss2                              # the first level, UDP 25600
-ss2-app --dedicated --host 27000 --level 2_1_swamp --name "Our server" --data /srv/ss2
+ss2-server --data /srv/ss2                              # the first level, UDP 25600
+ss2-server --host 27000 --level 2_1_swamp --name "Our server" --data /srv/ss2
+ss2-server --config server.toml                         # the same from a file
 ```
+
+**In 0.1.0 use `ss2-app --dedicated` with the same options.** The `ss2-server` of that release opens an empty world that nobody can
+join; since T08-131 it starts the server below.
+
+## What it is: `ss2-app --dedicated`
+
+The server is the game's own program, started without a window (T08-004), so that it plays by the same rules. `ss2-server` starts the
+`ss2-app` that lies beside it with `--dedicated` and what it was told itself; keep the two in one folder. On Linux and macOS it becomes
+that program, so a service manager's signals reach it; on Windows it waits for it and ends with its exit code.
 
 Use a level name of your own install. The players join with `--connect ADDRESS` or MULTIPLAYER > SPECIFY SERVER, as at any host (`docs/COOP.md`).
 
 - It opens no window, GPU or sound device. It needs the game's files (`--data`), as every player does.
 - `--log-level LEVEL` (`off`, `error`, `warn`, `info` by default, `debug`, `trace`) says how much it logs; `RUST_LOG` wins when it is set.
+- `--max-players N` says how many can play at once, 1 to 7 (4 unless the options file `coop.toml` of the account it runs under says
+  otherwise). The game has eight seats, and that of the server's own machine stays empty. (0.1.0 counted it: a server for four let three in.)
 - It answers the **LAN search** of the Join form (T08-019b): its name (`--name`), the level it is in, how many players are connected (the
   host seat is empty, so 0 with nobody there) and whether it has a password. Friends on the same network see it in the list without typing
   an address. The query and the answer are the 256-byte packets of `docs/PROTOCOL.md`, on UDP 25599; if another game on the machine
   already holds that port, the server says so in its log and goes on (friends type the address).
-- Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected.
+- Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected;
+  the server then looks for a newcomer 15 times a second instead of 60, and its line about the link goes quiet until somebody comes (T08-133).
 - What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
   from its chapter after 8, and after the last level the first one of the command line starts again.
-- The rules (difficulty, lives, friendly fire, enemy multipliers) are those of the options files of the account it runs under.
-- It writes no saves: a restart begins at `--level` again.
-- On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
+- The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
+  and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
+- It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
+  Started with **`--level last`** it goes on there after a restart, a crash or an update (T08-140): the players begin at the chapter with the
+  weapons it gives, not with what they had. With another `--level` a restart begins there again.
+- On standard input: `status`, `kick NUMBER`, `map LEVEL`, `quit`. `map` takes everybody to another level, or starts the same one again,
+  without the weapons they had (T08-138); alone it lists the levels. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
   the players wait for the time-out.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
   password too; limit who reaches the port with a firewall where that matters.
-- Tried by unit tests, among them a client joining over a local socket, and for real on Windows and on Linux (below). **Not run on macOS yet.**
+- Tried by unit tests, among them a client joining over a local socket, and for real on Windows and on Linux (below). **No level was run on macOS yet.**
 
 ### The small build for a Linux server (T08-020b)
 
@@ -63,14 +79,25 @@ Ubuntu 24.04 on a rented machine (6 virtual processors, 3 GB of memory), a relea
 | Processor, nobody connected | about 1 % of one core |
 | Two test clients over the internet, 14 ms away, 30 seconds | joined within 155 ms; 30 snapshots and 60 host ticks a second; the longest wait for a snapshot 156 ms |
 
-The clients were the test below: they stand still and load no level. **Not measured:** the processor with players connected, people playing, a fight, a level change, days of running.
+The clients were the test below: they stand still and load no level. **Not measured:** people playing, a level change, days of running.
+
+**A full server** (2026-12-27, T08-135): seven test players, the most it seats, who walk and shoot for 75 seconds in `1_1_jungle`, all on
+one laptop. The server's frame took 2.4 to 2.7 ms on average and 7.8 ms at most, of the 16.7 it has: about a sixth of one core. It sent 70 to 95 KB a
+second for all of them, 10 to 14 for each. Nobody waited longer than 54 ms for a snapshot.
+The same in two heavy levels, 45 seconds each: 2.3 ms in `2_3_branchester` and 3.2 to 3.7 ms in `7_7_mental`, 95 to 300 KB a second for all, 50 ms at most.
+
+**The level changes under a full server** (T08-138, 2026-12-27, twice with `map`): each player is back in the game 0.6 seconds after his own
+machine has loaded the level; one whose line was dead for 15 seconds meanwhile is three seconds (his loading) after it came back, and one who
+joined in the middle of the change got in at once.
 
 - **Game files:** the `All_PC_*` and `Patch_*` archives are enough (1.8 GB); the `Movies_PC_*` ones (1.2 GB) are not needed. They are your own copy: keep the
   folder readable for the server's account only.
 - **Firewall:** open UDP 25600. 25599 is only the search on a local network and can stay closed; friends type the address.
-- **The same build on both sides:** update the server together with the players' game, or they are refused.
+- **Versions:** a server and players work together as long as both speak the same network format, whatever the version says; else the
+  players are refused and told which side is older. 0.1.0 and the state of 2026-12-27 do (both ways tried with `live_server`).
 - **Is it up?** `SS2_LIVE=ADDRESS:PORT cargo test -p ss2-app --lib -- --ignored --nocapture live_server` lets two clients without a window join it for
   30 seconds (`SS2_LIVE_SECS`) and prints how that went; it leaves at once when somebody else is there.
+  `SS2_LIVE_CLIENTS=7` brings a full team, `SS2_LIVE_PLAY=1` lets them walk and shoot.
 
 **A file that runs on any Linux, made on Windows.** The `musl` target gives one static file that needs no library of the machine and no C compiler:
 
@@ -99,7 +126,7 @@ Group=ss2
 StateDirectory=ss2rs
 Environment=HOME=/var/lib/ss2rs
 WorkingDirectory=/var/lib/ss2rs
-ExecStart=/opt/ss2rs/ss2-app --dedicated --host 25600 --level 1_1_jungle --name "Our server" --data /srv/ss2
+ExecStart=/opt/ss2rs/ss2-app --dedicated --host 25600 --level last --name "Our server" --data /srv/ss2
 StandardInput=null
 Restart=on-failure
 RestartSec=10
@@ -121,91 +148,52 @@ ReadOnlyPaths=/srv/ss2 /opt/ss2rs
 WantedBy=multi-user.target
 ```
 
-The rest of this page is about `ss2-server`, an older program of its own that does not serve a game.
-
-# The `ss2-server` program
-
-`ss2-server` (T08-020) is the headless server: no window, GPU or audio. This page says what it does **today** and what it does not.
-
-> **There is no network in it.** Nobody can join it; use `ss2-app --dedicated` (above). It runs the simulation
-> loop over an **empty world**, reads its configuration, logs, answers console commands and serves metrics. That is what the task
-> delivers; whether it takes over the server above is T08-020b.
-
-## Running it
+## The settings file
 
 ```
-ss2-server --print-config > server.toml        # an annotated example with every key at its default
-ss2-server --config server.toml                # run
-ss2-server --config server.toml --bind 0.0.0.0:27961 --level Levels/Egypt/Sirius     # the command line wins over the file
+ss2-server --print-config > server.toml        # an example that names every key
+ss2-server --config server.toml
+ss2-server --config server.toml --host 27000   # an option wins over the file
 ```
 
-## The configuration file
+TOML; **every key is optional** and leaves the choice to the game when it is missing, and **an unknown key is an error** (a typo such as
+`max_player = 4` must not silently leave the limit where it was). All problems with the values are reported at once, and the program
+ends with status 2.
 
-TOML; **every key is optional**, and **an unknown key is an error** (a typo such as `max_player = 4` must not silently leave the limit at 8).
-All problems with the values are reported at once and the server exits with status 2.
-
-| Key | Default | Meaning |
+| Key | Option | Meaning |
 |---|---|---|
-| `name` | `"SS2RS Server"` | 1 to 64 characters |
-| `bind` | `"0.0.0.0:27960"` | an **IP address and port**, not a host name |
-| `max_players` | `8` | 1 to 64 |
-| `password` | none | the session password (1 to 128 bytes); never printed (`Debug` shows `<set>`) |
-| `tick_hz` | `60` | 1 to 1000. 60 is the engine's rate (T01-089); the original has no fixed tick |
-| `level`, `data_dir` | none | the level and the player's own install |
-| `log_level` | `"info"` | `off`, `error`, `warn`, `info`, `debug` or `trace` (any case); the `RUST_LOG` variable wins when it is set |
-| `log_dir` | none | write a rotating log file here (`ss2.log`, 5 MiB, 5 old files) as well as to the terminal |
-| `metrics_bind` | none | serve metrics here (`127.0.0.1:9100`); **off unless set** |
-| `console` | `true` | read commands from standard input |
-| `motd` | `""` | a message for joining players, up to 200 characters |
-
-## The console
-
-Type on standard input: `status` (tick, players and uptime), `quit`, `help`, and the console's own commands. An unknown command prints an error
-and does not stop the server. In a container without a terminal, standard input is closed and the server simply keeps running.
-**Remote administration (an "RCON") is not implemented**: a network console needs authentication and a security review first.
-
-## Metrics
-
-With `metrics_bind` set, a tiny HTTP endpoint serves `GET /metrics` (the Prometheus text format) and `GET /healthz` (`ok`), nothing else
-(`404`, `405` for other methods, `400` for garbage, `431` for a request over 8 KiB; a slow client is cut off after 0.5 s). Metrics:
-`ss2_server_uptime_seconds`, `ss2_server_tick`, `ss2_server_tick_rate_hz`, `ss2_server_players`, `ss2_server_max_players`,
-`ss2_server_tick_duration_microseconds`, `ss2_server_tick_duration_max_microseconds` and `ss2_server_ticks_dropped_total` (ticks the server
-gave up when it fell behind, see `docs/SIMLOOP.md`). The endpoint is **plain HTTP without authentication**: keep it on `127.0.0.1` or put
-something in front of it.
+| `data_dir` | `--data` | the folder with your own Serious Sam 2 install; not needed where the game was played or is installed by Steam |
+| `name` | `--name` | the name players see, 1 to 64 characters |
+| `port` | `--host` | the UDP port, 25600 |
+| `max_players` | `--max-players` | 1 to 7, 4 |
+| `password` | `--password` | 1 to 128 bytes; it is handed on as an option, so other accounts of the machine may see it in the list of processes |
+| `level` | `--level` | the level to start in, `1_1_jungle`; `last` goes on where the game was |
+| `log_level` | `--log-level` | `off`, `error`, `warn`, `info`, `debug` or `trace` |
+| `difficulty` | `--set difficulty=` | `tourist`, `easy`, `normal`, `hard` or `serious` |
+| `[rules]` | `--set RULE=` each | the rules of the game: `true` or `false`, or a number. The game checks names and values at its start |
 
 ## Docker
 
 ```
 docker build -t ss2-server .
-docker run --rm -p 27960:27960/udp -p 127.0.0.1:9100:9100 \
-  -v "$PWD/server.toml:/config/server.toml:ro" -v "$HOME/ss2:/data:ro" ss2-server --config /config/server.toml
+docker run --rm -p 25600:25600/udp -v "$HOME/ss2:/data:ro" ss2-server
+docker run --rm -p 25600:25600/udp -v "$HOME/ss2:/data:ro" -v "$PWD/server.toml:/config/server.toml:ro" ss2-server --config /config/server.toml
 ```
 
-**This `Dockerfile` has not been built yet** (see "Not covered"). The image has the server binary and nothing else (a `debian:bookworm-slim` base, a non-root user, volumes `/data` and `/logs`);
-**no game data is ever copied into it** (`.dockerignore` excludes it too). In the configuration use `bind = "0.0.0.0:27960"`,
-`metrics_bind = "0.0.0.0:9100"` (the port is published only on the host's loopback above), `log_dir = "/logs"`, `data_dir = "/data"`.
+The image has the two programs and nothing else (a `debian:bookworm-slim` base, a non-root user); **no game data is ever copied into it**
+(`.dockerignore` excludes it too). In a settings file use `data_dir = "/data"`. **This `Dockerfile` has never been built:** Docker does not run on
+the author's machine.
 
-## How it was tested
+## How `ss2-server` was tested (T08-131)
 
-Thirty unit tests: the configuration (defaults, a full file, unknown keys and wrong types named, all problems at once, addresses that must
-be IPs, the command line overriding the file, the password hidden in `Debug`, the example file parsing back to the defaults), the metrics (the
-text format, the endpoint on a real local socket for every path and method, garbage, an oversize request, a client that never finishes, the
-port released on stop), the loop on a **fake clock** (1 second is exactly the tick rate in ticks at 20, 30 and 60 Hz; it sleeps instead of
-spinning; `quit` stops it and later lines are not run; `status`; unknown commands; the console switched off; a one-minute stall counted as dropped ticks and
-then normal pace; tick times and uptime published), and the command line (`--print-config`, `--config`, missing and broken files). The real
-binary was also run once by hand on Windows with a config file, a metrics port, a log directory and a piped `status` and `quit`: it ticked at 29.7 Hz, served
-metrics, wrote `ss2.log` and exited 0 on `quit`.
-
-Twelve mutation checks each fail a test (unknown keys accepted, the password shown, the player and address checks removed, the command line
-ignored, any method served, no request size limit, the console switch ignored, dropped ticks not counted, a loop that never sleeps, lines run
-after `quit`, a wrong health path). **One survived at first** (the size limit: my test accepted any 4xx, and a served 404 is one) and the test
-now requires the 431.
+Unit tests: the file (every key becomes its option, unknown keys and wrong types named, all problems at once, the password hidden, each line of
+the example valid), the command line, and the real program without the game beside it. A fuzz target (`server_config`) reads any file. By hand
+on Windows: started with a settings file against `1_1_jungle`, two clients of 0.1.0 joined over a local socket for 20 seconds, `status` and `quit` typed,
+exit code 0; without game files, with a level that does not exist and with nine players it says so and ends with an error.
+The release workflow starts the packed program on Windows, Linux and macOS.
 
 ## Not covered
 
-- **The network** (T08-020b), so nobody can join; the `bind` address is read and validated but nothing listens on it.
-- **Remote administration (an RCON) and authentication for it** are not built: that needs the owner's decision and a security review first (T08-020b). The metrics endpoint has no authentication either.
-- **Graceful stop on a signal** (SIGTERM from `docker stop`): the process is terminated; `quit` on the console stops it cleanly. A signal handler needs a dependency or `unsafe` and is a follow-up.
-- **Log shipping.** (The level is the `log_level` key, T08-020b; a systemd unit to copy is above.)
-- **Linux and macOS**: the code is portable (`std::net`, `std::thread`) but only Windows ran it.
-- **The `Dockerfile` has never been built.** Docker Desktop's engine would not start on the author's machine (its API answered 500 for several minutes), so the image is **unverified**: the base image tags were checked to exist, nothing more. The first person with a working Docker should run `docker build -t ss2-server .` and `docker run --rm ss2-server --print-config`.
+- **Remote administration (an RCON) and authentication for it** are not built: that needs the owner's decision and a security review first (T08-020b).
+- **Metrics.** The first `ss2-server` (T08-020) served some about its empty world; they went with it.
+- **macOS:** started by the release workflow without game files, never played on.

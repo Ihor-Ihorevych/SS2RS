@@ -1,19 +1,22 @@
-//! The dedicated server's configuration file (roadmap T08-020).
+//! The server's settings file (T08-020, T08-131): what the command line can say, to keep.
 //!
-//! A TOML file with every key optional; a missing key takes its default and an **unknown key is an
-//! error** (a typo such as `max_player = 4` must not silently leave the limit at 8). Values are
-//! checked, and every problem is reported at once. The command line wins over the file
-//! ([`ServerSettings::apply_launch_options`]). The session password is never printed: `Debug`
-//! hides it.
+//! A TOML file. A key that is missing leaves the choice to the game, and an **unknown key is an error** (a typo such as
+//! `max_player = 4` must not silently leave the limit where it was). Every problem is reported at once. An option on the
+//! command line wins over its key. The password is never printed: `Debug` hides it.
 
+use std::collections::BTreeMap;
 use std::fmt;
-use std::net::SocketAddr;
-use std::path::PathBuf;
 
 use serde::Deserialize;
-use ss2_core::cli::LaunchOptions;
 
-/// A configuration file that could not be read.
+/// The most players of a server: the game has eight seats, and the one of the machine it runs on stays empty.
+pub const MOST_PLAYERS: u8 = 7;
+/// The longest password, in bytes.
+const LONGEST_PASSWORD: usize = 128;
+/// The words `log_level` takes.
+const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
+
+/// A settings file that could not be read.
 #[derive(Debug)]
 pub struct ConfigError(String);
 
@@ -25,54 +28,48 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-/// The words `log_level` takes.
-const LOG_LEVELS: [&str; 6] = ["off", "error", "warn", "info", "debug", "trace"];
-
-/// Everything an operator can set.
-#[derive(Clone, PartialEq, Eq, Deserialize)]
+/// What can be set, each with the option of the command line it stands for.
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerSettings {
-    /// The server's name, shown in browsers and logs (1 to 64 characters).
-    pub name: String,
-    /// The address and port to listen on: an IP address, not a host name.
-    pub bind: String,
-    /// How many players at most (1 to 64).
-    pub max_players: u8,
-    /// The session password; `None` for an open server.
+    /// `--name`: the name players see (1 to 64 characters).
+    pub name: Option<String>,
+    /// `--host`: the UDP port to listen on.
+    pub port: Option<u16>,
+    /// `--max-players`: how many can play at once (1 to [`MOST_PLAYERS`]).
+    pub max_players: Option<u8>,
+    /// `--password`: what players have to type; `None` for an open server.
     pub password: Option<String>,
-    /// Simulation ticks per second (1 to 1000).
-    pub tick_hz: u32,
-    /// The level to start in.
+    /// `--level`: the level to start in (`last`: where the game was when the server ended).
     pub level: Option<String>,
-    /// The folder with the Serious Sam 2 install.
-    pub data_dir: Option<PathBuf>,
-    /// Where to write the rotating log file; `None` logs to the terminal only.
-    pub log_dir: Option<PathBuf>,
-    /// Where to serve metrics (`127.0.0.1:9100`); `None` serves none.
-    pub metrics_bind: Option<String>,
-    /// How much the server logs: `off`, `error`, `warn`, `info`, `debug` or `trace`. The `RUST_LOG` variable, when set, wins.
-    pub log_level: String,
-    /// Read commands from standard input.
-    pub console: bool,
-    /// A message shown to players who join (up to 200 characters).
-    pub motd: String,
+    /// `--data`: the folder with the Serious Sam 2 install.
+    pub data_dir: Option<String>,
+    /// `--log-level`: `off`, `error`, `warn`, `info`, `debug` or `trace`.
+    pub log_level: Option<String>,
+    /// `--set difficulty=`: how hard the game is.
+    pub difficulty: Option<String>,
+    /// `--set RULE=`, each: the rules of the game, which the game knows and checks.
+    pub rules: BTreeMap<String, Rule>,
 }
 
-impl Default for ServerSettings {
-    fn default() -> Self {
-        Self {
-            name: "SS2RS Server".into(),
-            bind: "0.0.0.0:27960".into(),
-            max_players: 8,
-            password: None,
-            tick_hz: 60,
-            level: None,
-            data_dir: None,
-            log_dir: None,
-            metrics_bind: None,
-            log_level: "info".into(),
-            console: true,
-            motd: String::new(),
+/// The value of a rule.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Rule {
+    /// On or off.
+    Switch(bool),
+    /// A number.
+    Count(i64),
+    /// As the game writes it.
+    Word(String),
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Switch(on) => f.write_str(if *on { "on" } else { "off" }),
+            Self::Count(n) => write!(f, "{n}"),
+            Self::Word(word) => f.write_str(word),
         }
     }
 }
@@ -81,127 +78,152 @@ impl fmt::Debug for ServerSettings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerSettings")
             .field("name", &self.name)
-            .field("bind", &self.bind)
+            .field("port", &self.port)
             .field("max_players", &self.max_players)
             .field("password", &self.password.as_ref().map(|_| "<set>"))
-            .field("tick_hz", &self.tick_hz)
             .field("level", &self.level)
             .field("data_dir", &self.data_dir)
-            .field("log_dir", &self.log_dir)
-            .field("metrics_bind", &self.metrics_bind)
             .field("log_level", &self.log_level)
-            .field("console", &self.console)
-            .field("motd", &self.motd)
+            .field("difficulty", &self.difficulty)
+            .field("rules", &self.rules)
             .finish()
     }
 }
 
+/// Whether `text` can stand after an option: not empty, and not taken for the next option.
+fn is_value(text: &str) -> bool {
+    !text.is_empty() && !text.starts_with("--") && !text.contains('\0')
+}
+
 impl ServerSettings {
-    /// Read a configuration file's text.
+    /// Read a settings file's text.
+    ///
+    /// # Errors
+    /// It is no TOML, or has an unknown key or a value of the wrong kind.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         toml::from_str(text).map_err(|e| ConfigError(e.to_string()))
     }
 
-    /// Let the command line override the file: `--bind`, `--level` and `--data`.
-    pub fn apply_launch_options(&mut self, options: &LaunchOptions) {
-        if let Some(bind) = &options.bind {
-            self.bind = bind.clone();
-        }
-        if let Some(level) = &options.level {
-            self.level = Some(level.clone());
-        }
-        if let Some(dir) = &options.data_dir {
-            self.data_dir = Some(dir.clone());
-        }
-    }
-
-    /// The log filter to start logging with: the validated `log_level`, in lower case.
-    pub fn log_filter(&self) -> String {
-        self.log_level.to_ascii_lowercase()
-    }
-
     /// Every problem with the values, as sentences; empty when the settings are usable.
-    pub fn validate(&self) -> Vec<String> {
+    pub fn problems(&self) -> Vec<String> {
         let mut problems = Vec::new();
-        if self.name.is_empty()
-            || self.name.chars().count() > 64
-            || self.name.chars().any(char::is_control)
+        if let Some(name) = &self.name
+            && (!is_value(name) || name.chars().count() > 64 || name.chars().any(char::is_control))
         {
-            problems.push("name must be 1 to 64 characters without control characters".to_owned());
+            problems.push("name must be 1 to 64 characters, without control characters".to_owned());
         }
-        if self.bind.parse::<SocketAddr>().is_err() {
-            problems.push(format!(
-                "bind {:?} is not an IP address and port such as 0.0.0.0:27960",
-                self.bind
-            ));
+        if self.port == Some(0) {
+            problems.push("port must be from 1 to 65535".to_owned());
         }
-        if !(1..=64).contains(&self.max_players) {
-            problems.push(format!(
-                "max_players {} is not from 1 to 64",
-                self.max_players
-            ));
-        }
-        if !(1..=1000).contains(&self.tick_hz) {
-            problems.push(format!("tick_hz {} is not from 1 to 1000", self.tick_hz));
+        if let Some(n) = self.max_players
+            && !(1..=MOST_PLAYERS).contains(&n)
+        {
+            problems.push(format!("max_players {n} is not from 1 to {MOST_PLAYERS}"));
         }
         if let Some(password) = &self.password
-            && (password.is_empty() || password.len() > 128)
-        {
-            problems.push(
-                "password must be 1 to 128 bytes (leave it out for an open server)".to_owned(),
-            );
-        }
-        if let Some(addr) = &self.metrics_bind
-            && addr.parse::<SocketAddr>().is_err()
+            && (password.is_empty() || password.len() > LONGEST_PASSWORD || password.contains('\0'))
         {
             problems.push(format!(
-                "metrics_bind {addr:?} is not an IP address and port such as 127.0.0.1:9100"
+                "password must be 1 to {LONGEST_PASSWORD} bytes (leave it out for an open server)"
             ));
         }
-        if !LOG_LEVELS
-            .iter()
-            .any(|l| l.eq_ignore_ascii_case(&self.log_level))
+        for (key, value) in [
+            ("level", &self.level),
+            ("data_dir", &self.data_dir),
+            ("difficulty", &self.difficulty),
+        ] {
+            if let Some(value) = value
+                && !is_value(value)
+            {
+                problems.push(format!("{key} {value:?} cannot be used"));
+            }
+        }
+        if let Some(level) = &self.log_level
+            && !LOG_LEVELS.iter().any(|l| l.eq_ignore_ascii_case(level))
         {
             problems.push(format!(
-                "log_level {:?} is not one of {}",
-                self.log_level,
+                "log_level {level:?} is not one of {}",
                 LOG_LEVELS.join(", ")
             ));
         }
-        if self.motd.chars().count() > 200 {
-            problems.push("motd is longer than 200 characters".to_owned());
+        for (rule, value) in &self.rules {
+            if !is_value(rule) || rule.contains('=') || !is_value(&value.to_string()) {
+                problems.push(format!("rules: {rule:?} cannot be used"));
+            }
         }
         problems
     }
 
-    /// A commented example file showing every key at its default.
+    /// These settings as options of the game, without those `given` on the command line.
+    pub fn arguments(&self, given: &[String]) -> Vec<String> {
+        let port = self.port.map(|n| n.to_string());
+        let players = self.max_players.map(|n| n.to_string());
+        let mut out = Vec::new();
+        for (option, value) in [
+            ("--name", &self.name),
+            ("--host", &port),
+            ("--max-players", &players),
+            ("--password", &self.password),
+            ("--level", &self.level),
+            ("--data", &self.data_dir),
+            ("--log-level", &self.log_level),
+        ] {
+            let is_given = given.iter().any(|word| {
+                word.strip_prefix(option)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+            });
+            if let Some(value) = value
+                && !is_given
+            {
+                out.extend([option.to_owned(), value.clone()]);
+            }
+        }
+        // `--set` may stand there many times, and the last one wins: those on the command line come after these.
+        let difficulty = self.difficulty.iter().map(|d| ("difficulty", d.clone()));
+        let rules = self.rules.iter().map(|(r, v)| (r.as_str(), v.to_string()));
+        for (key, value) in difficulty.chain(rules) {
+            out.extend(["--set".to_owned(), format!("{key}={value}")]);
+        }
+        out
+    }
+
+    /// An example file that names every key.
     pub fn example_toml() -> String {
-        let d = Self::default();
         format!(
-            "# ss2-server configuration. Every key is optional; the values below are the defaults.\n\
+            "# Settings of ss2-server: take the # off a line to use it. Start with: ss2-server --config server.toml\n\
              # A key that is not listed here is an error, so a typo is caught.\n\n\
-             name = {name:?}\n\
-             # An IP address and port, not a host name.\n\
-             bind = {bind:?}\n\
-             max_players = {max}\n\
-             tick_hz = {hz}\n\
-             # off, error, warn, info, debug or trace; the RUST_LOG variable wins when it is set.\n\
-             log_level = {level:?}\n\
-             console = {console}\n\
-             motd = {motd:?}\n\n\
-             # Leave the next keys out for the default of none.\n\
-             # password = \"a session password\"\n\
-             # level = \"Levels/Egypt/Sirius\"\n\
-             # data_dir = \"/srv/ss2\"\n\
-             # log_dir = \"/var/log/ss2\"\n\
-             # metrics_bind = \"127.0.0.1:9100\"   # off unless set; do not expose it without authentication in front\n",
-            name = d.name,
-            bind = d.bind,
-            max = d.max_players,
-            hz = d.tick_hz,
-            level = d.log_level,
-            console = d.console,
-            motd = d.motd,
+             # The folder with your own Serious Sam 2 install. In \"...\" write / or \\\\, or use '...' as here.\n\
+             # data_dir = 'C:\\Games\\Serious Sam 2'\n\n\
+             # The name players see.\n\
+             # name = \"Our server\"\n\n\
+             # The UDP port to listen on: the one to open in a firewall.\n\
+             # port = 25600\n\n\
+             # How many can play at once, 1 to {MOST_PLAYERS}.\n\
+             # max_players = 4\n\n\
+             # What players have to type to get in. Without this line everybody may join.\n\
+             # password = \"a word\"\n\n\
+             # The level to start in; \"last\" goes on where the game was when the server ended.\n\
+             # level = \"1_1_jungle\"\n\n\
+             # off, error, warn, info, debug or trace.\n\
+             # log_level = \"info\"\n\n\
+             # tourist, easy, normal, hard or serious.\n\
+             # difficulty = \"normal\"\n\n\
+             # The rules of the game: those of COOPERATIVE SETTINGS in the menu. This part has to stay the last one.\n\
+             # [rules]\n\
+             # use_lives = true\n\
+             # max_lives = 3\n\
+             # respawn_in_place = true\n\
+             # friendly_fire = false\n\
+             # rocket_jumping = false\n\
+             # infinite_ammo = false\n\
+             # weapons_stay = true\n\
+             # ammo_stays = true\n\
+             # health_armor_stay = true\n\
+             # disable_serious_bombs = false\n\
+             # enemy_multiplier = 1\n\
+             # extra_enemy_strength = 0\n\
+             # enemy_multiplier_per_player = 0\n\
+             # enemy_strength_per_player = 50\n"
         )
     }
 }
@@ -209,67 +231,77 @@ impl ServerSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_core::cli::LaunchOptions;
+
+    const FULL: &str = r#"
+        name = "Sirius Co-op"
+        port = 30000
+        max_players = 7
+        password = "--hunter 2"
+        level = "2_1_swamp"
+        data_dir = 'D:\Serious Sam 2'
+        log_level = "Debug"
+        difficulty = "hard"
+        [rules]
+        friendly_fire = true
+        max_lives = 9
+        weapons_stay = "off"
+    "#;
+
+    fn words(text: &[&str]) -> Vec<String> {
+        text.iter().map(|s| (*s).to_owned()).collect()
+    }
 
     #[test]
-    fn an_empty_file_gives_the_defaults_and_they_are_valid() {
+    fn an_empty_file_leaves_everything_to_the_game() {
         let s = ServerSettings::from_toml("").unwrap();
         assert_eq!(s, ServerSettings::default());
-        assert_eq!(s.bind, "0.0.0.0:27960");
-        assert_eq!((s.max_players, s.tick_hz), (8, 60));
-        assert!(s.password.is_none() && s.metrics_bind.is_none() && s.level.is_none());
-        assert!(s.validate().is_empty());
+        assert!(s.problems().is_empty());
+        assert!(s.arguments(&[]).is_empty());
     }
 
     #[test]
-    fn a_full_file_is_read_key_by_key() {
-        let text = r#"
-            name = "Sirius Co-op"
-            bind = "127.0.0.1:30000"
-            max_players = 4
-            password = "hunter2"
-            tick_hz = 60
-            level = "Levels/Egypt/Sirius"
-            data_dir = "/srv/ss2"
-            log_dir = "/var/log/ss2"
-            metrics_bind = "127.0.0.1:9100"
-            log_level = "Debug"
-            console = false
-            motd = "Welcome"
-        "#;
-        let s = ServerSettings::from_toml(text).unwrap();
-        assert_eq!(s.name, "Sirius Co-op");
+    fn every_key_becomes_the_option_it_stands_for() {
+        let s = ServerSettings::from_toml(FULL).unwrap();
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
         assert_eq!(
-            (s.bind.as_str(), s.max_players, s.tick_hz),
-            ("127.0.0.1:30000", 4, 60)
+            s.arguments(&[]),
+            words(&[
+                "--name",
+                "Sirius Co-op",
+                "--host",
+                "30000",
+                "--max-players",
+                "7",
+                "--password",
+                "--hunter 2",
+                "--level",
+                "2_1_swamp",
+                "--data",
+                "D:\\Serious Sam 2",
+                "--log-level",
+                "Debug",
+                "--set",
+                "difficulty=hard",
+                "--set",
+                "friendly_fire=on",
+                "--set",
+                "max_lives=9",
+                "--set",
+                "weapons_stay=off",
+            ])
         );
-        assert_eq!(s.password.as_deref(), Some("hunter2"));
-        assert_eq!(s.level.as_deref(), Some("Levels/Egypt/Sirius"));
-        assert_eq!(s.metrics_bind.as_deref(), Some("127.0.0.1:9100"));
-        assert!(!s.console);
-        assert_eq!(s.motd, "Welcome");
-        assert_eq!(
-            s.log_filter(),
-            "debug",
-            "any case is read, the filter is lower case"
-        );
-        assert!(s.validate().is_empty());
     }
 
     #[test]
-    fn the_log_level_is_one_of_the_six_words_and_a_wrong_one_is_named() {
-        assert_eq!(ServerSettings::default().log_level, "info");
-        for word in ["off", "error", "warn", "info", "debug", "trace", "TRACE"] {
-            let s = ServerSettings::from_toml(&format!("log_level = {word:?}")).unwrap();
-            assert!(s.validate().is_empty(), "{word}");
-        }
-        let s = ServerSettings::from_toml("log_level = \"loud\"").unwrap();
-        let problems = s.validate();
+    fn the_command_line_wins_over_the_file() {
+        let s = ServerSettings::from_toml(FULL).unwrap();
+        let given = words(&["--host", "27000", "--level=1_1_jungle", "--names"]);
+        let args = s.arguments(&given);
+        assert!(!args.contains(&"--host".to_owned()), "{args:?}");
+        assert!(!args.contains(&"--level".to_owned()), "{args:?}");
         assert!(
-            problems
-                .iter()
-                .any(|p| p.contains("log_level") && p.contains("loud")),
-            "{problems:?}"
+            args.contains(&"--name".to_owned()) && args.contains(&"--log-level".to_owned()),
+            "only the option itself counts: {args:?}"
         );
     }
 
@@ -279,133 +311,66 @@ mod tests {
         assert!(typo.to_string().contains("max_player"), "{typo}");
         let wrong = ServerSettings::from_toml("max_players = \"four\"").unwrap_err();
         assert!(wrong.to_string().contains("max_players"), "{wrong}");
+        assert!(ServerSettings::from_toml("port = 65536").is_err());
         assert!(ServerSettings::from_toml("this is not toml").is_err());
     }
 
     #[test]
     fn every_problem_is_reported_at_once() {
         let s = ServerSettings {
-            max_players: 0,
-            tick_hz: 5000,
-            bind: "not an address".into(),
-            name: String::new(),
-            metrics_bind: Some("also bad".into()),
+            name: Some("two\nlines".into()),
+            port: Some(0),
+            max_players: Some(8),
             password: Some("x".repeat(200)),
-            ..ServerSettings::default()
+            level: Some("--dedicated".into()),
+            data_dir: Some(String::new()),
+            log_level: Some("loud".into()),
+            difficulty: Some(String::new()),
+            rules: BTreeMap::from([("a=b".into(), Rule::Switch(true))]),
         };
-        let problems = s.validate();
-        for needle in [
-            "max_players",
-            "tick_hz",
-            "bind",
+        let problems = s.problems();
+        for key in [
             "name",
-            "metrics_bind",
+            "port",
+            "max_players",
             "password",
+            "level",
+            "data_dir",
+            "log_level",
+            "difficulty",
+            "rules",
         ] {
             assert!(
-                problems.iter().any(|p| p.contains(needle)),
-                "{needle} in {problems:?}"
+                problems.iter().any(|p| p.starts_with(key)),
+                "{key} in {problems:?}"
             );
         }
-        assert_eq!(problems.len(), 6, "{problems:?}");
-        let ok = ServerSettings {
-            max_players: 64,
-            tick_hz: 1000,
-            ..ServerSettings::default()
-        };
-        assert!(ok.validate().is_empty());
-        let too_many = ServerSettings {
-            max_players: 65,
-            ..ServerSettings::default()
-        };
-        assert_eq!(too_many.validate().len(), 1);
-    }
-
-    #[test]
-    fn a_bind_address_must_be_an_ip_and_port_not_a_name_that_needs_a_lookup() {
-        for good in ["0.0.0.0:27960", "127.0.0.1:1", "[::1]:27960", "[::]:27960"] {
-            assert!(
-                ServerSettings {
-                    bind: good.into(),
-                    ..ServerSettings::default()
-                }
-                .validate()
-                .is_empty(),
-                "{good}"
-            );
-        }
-        for bad in ["localhost:27960", "0.0.0.0", ":27960", "1.2.3.4:99999", ""] {
-            assert!(
-                !ServerSettings {
-                    bind: bad.into(),
-                    ..ServerSettings::default()
-                }
-                .validate()
-                .is_empty(),
-                "{bad}"
-            );
-        }
-    }
-
-    #[test]
-    fn the_command_line_wins_over_the_file() {
-        let mut s =
-            ServerSettings::from_toml("bind = \"1.2.3.4:1000\"\nlevel = \"FromFile\"").unwrap();
-        s.apply_launch_options(&LaunchOptions {
-            bind: Some("5.6.7.8:2000".into()),
-            level: Some("FromCli".into()),
-            data_dir: Some("/data".into()),
-            ..LaunchOptions::default()
-        });
-        assert_eq!(
-            (s.bind.as_str(), s.level.as_deref()),
-            ("5.6.7.8:2000", Some("FromCli"))
-        );
-        assert_eq!(s.data_dir.as_deref(), Some(std::path::Path::new("/data")));
-        // Options that were not given leave the file's values alone.
-        let mut t = ServerSettings::from_toml("bind = \"1.2.3.4:1000\"").unwrap();
-        t.apply_launch_options(&LaunchOptions::default());
-        assert_eq!(t.bind, "1.2.3.4:1000");
+        assert_eq!(problems.len(), 9, "{problems:?}");
     }
 
     #[test]
     fn the_password_never_appears_in_debug_output() {
-        let s = ServerSettings {
-            password: Some("hunter2".into()),
-            ..ServerSettings::default()
-        };
-        let shown = format!("{s:?}");
-        assert!(!shown.contains("hunter2"), "{shown}");
+        let shown = format!("{:?}", ServerSettings::from_toml(FULL).unwrap());
+        assert!(!shown.contains("hunter"), "{shown}");
         assert!(shown.contains("<set>"), "it says that one is set: {shown}");
-        assert!(
-            format!("{:?}", ServerSettings::default()).contains("None")
-                || !format!("{:?}", ServerSettings::default()).contains("<set>")
-        );
+        assert!(!format!("{:?}", ServerSettings::default()).contains("<set>"));
     }
 
     #[test]
-    fn the_example_file_parses_and_names_every_key() {
+    fn the_example_is_a_valid_file_and_so_is_each_line_of_it() {
         let example = ServerSettings::example_toml();
-        let parsed = ServerSettings::from_toml(&example).expect("the example is a valid file");
         assert_eq!(
-            parsed,
-            ServerSettings::default(),
-            "the example shows the defaults"
+            ServerSettings::from_toml(&example).unwrap(),
+            ServerSettings::default()
         );
-        for key in [
-            "name",
-            "bind",
-            "max_players",
-            "password",
-            "tick_hz",
-            "level",
-            "data_dir",
-            "log_dir",
-            "metrics_bind",
-            "console",
-            "motd",
-        ] {
-            assert!(example.contains(key), "{key} is documented in the example");
-        }
+        let used: String = example
+            .lines()
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.contains(" = ") || *l == "[rules]")
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let s = ServerSettings::from_toml(&used).unwrap();
+        assert!(s.problems().is_empty(), "{:?}", s.problems());
+        assert_eq!(s.arguments(&[]).len(), 2 * (8 + 14), "every key: {used}");
     }
 }

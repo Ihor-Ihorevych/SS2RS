@@ -12,7 +12,77 @@ mod author.
 
 ### Added
 
+- `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
+- A server started with `--level last` goes on in the level and chapter its game had reached, after a restart or an update.
+- `map LEVEL` typed on a server's console takes everybody to another level.
+- A server's owner chooses the difficulty and the co-op rules on the command line (`--set difficulty=hard --set friendly_fire=on`) or in the server's settings file.
+
+### Changed
+
+- A server with nobody on it uses about a quarter of the processor time it did, and no longer fills its log.
+
+### Fixed
+
+- A sound or movie file in a mod that is damaged on purpose can no longer close the game.
+- `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
+- Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number of his own.
+- Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
+- Co-op: on a slow connection, or with a host whose upload is slow, a big fight no longer runs seconds behind. The host notices that a player's line is full and sends him fewer updates instead of late ones.
+- Co-op: with a far away friend on a bad line, the sounds, kills and messages of a busy fight no longer come more than a second late, and a host sends a far away player far less data.
+- Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
+- Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now his game stood still for about seven seconds.
+- Co-op through a tunnel (ngrok): when the connection hangs, the game connects again by itself after five seconds. Until now it waited until the player lost his seat.
+- Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
+- Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
+- Linux, macOS and Android: the dates in the save list are in your own time zone.
+- Windows: the screen no longer goes dark while you play with a gamepad, watch a long cutscene or wait for the other players.
+- Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language. In 0.1.0 this fails: download the new version by hand once if it does.
+- Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
+- Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
+- Linux: the sound no longer crackles while the processor is busy, and no longer breaks up all the time where PipeWire is set to longer steps.
+- Linux: when the game cannot start or stops with an error, a message window says why. Started with a double click it used to end without a word.
+- Linux: on a desktop without the library `libxkbcommon-x11` the game says which package to install. Until now it only crashed.
+- Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
+
+## [0.1.0] - 2026-12-27
+
+The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of *Serious Sam 2*; no game files are included.
+
+### Added
+
+- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives and difficulty. The game saves by itself at each chapter; you can save and load at any time.
+- **Co-op for 2 to 8 players**: one hosts, the others join from the list of games on the network or by address, also in the middle of a level. Passwords, a text chat, marks for the team, eight characters to choose from, and rules for lives, enemies and items.
+- **A dedicated server** without a window, for a PC or a Linux machine that stays on (`ss2-app --dedicated`).
+- **The original's menus**, HUD, Netricsa, loading screens and story movies, drawn from your own game files. Every menu works with the mouse, the keyboard or a gamepad alone.
+- **The original's look and sound**, with quality presets for slower and faster graphics cards, wide screens, and options for colour blindness, text size and flashing.
+- **Updates from inside the game**: when a new version is out, the game asks, downloads it and restarts. On a phone the browser opens the new APK. You can switch this off under Options, Network.
+- **Telegram group**: the main menu leads to it, for questions and reports.
+- **Mods**: the MODS page switches data mods such as Sam 2 Renovation on and off.
+- **Packages** for Windows, Linux and macOS, and an experimental Android version with touch controls and gamepad support.
+
+### Known issues
+
+- Nobody has played the whole campaign to its end in this version yet. `1_6`, `3_3` and `5_6` have been tried least. If a chapter stops going on, load the last save, and please tell us the level and what you did.
+- Co-op is young. It has mostly been tested by bots and by two players. Everybody needs the same version.
+- Co-op over the internet needs a forwarded UDP port on the host's side, or a server of your own. The connection is not encrypted, so play with people you know.
+- On a slow connection your position can jump a little when an enemy hits you.
+- The Linux and macOS versions are built and tested automatically, but we know of nobody who has played them.
+- Android has been tried on one phone only.
+- Updating from inside the game is new in this version, so nobody has gone from one release to the next with it yet. If it does not work, download the new version from the release page by hand.
+- On Windows a second window with text opens beside the game. It shows the log; closing it closes the game.
+- Mods with program code of their own, such as InSamnity 2, do not run.
+- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.
+
+## [Before 0.1.0]
+
+What changed in the nightly builds on the way to the first release, in detail.
+
+### Added
+
 - First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
+- The game looks for new versions when it starts and can update itself: it asks first, downloads in the background and offers a restart. On a phone the browser opens the new APK. Switch it off under Options, Network (T12-029).
+- The main menu has TELEGRAM GROUP: it opens the project's group, for questions and reports (T10-171).
+- Co-op over a bad connection: joining asks the host about once a second instead of only five times in ten seconds, so "no answer from the host" comes up less often (T08-128).
 - Other languages and alphabets: a Steam library in a folder with Cyrillic, Polish or Chinese letters is found, translation files and texts saved as UTF-16, with a byte-order mark or in Windows-1252 are read, a letter the menu font lacks is drawn as its plain letter instead of a gap, the console opens on German and other keyboards where the back-quote key is a dead key, and a long name of Chinese or Korean letters joins a co-op game (T10-169).
 - Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
 - Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
@@ -108,9 +178,13 @@ mod author.
 
 ### Fixed
 
+- Jumping on a moving lift or platform works as in the original: you fly along with it and come down where you jumped, instead of being left behind or falling through a lift that goes up fast, and whoever jumps or walks off one keeps its speed (T07-100).
+- Co-op over a slow connection: whom a portal, a respawn or a late moment of the connection puts on a fast lift stands on it at once, instead of hanging over it until it stops (T07-100).
+- Co-op host: at high frame rates lifts and platforms moved with every second or third frame and the view of a player riding one stood still between steps; they now move with every frame (T09-882).
 - Characters no longer stop for a moment at the end of every step: every walk, run and idle held its last pose for a thirtieth of a second and then jumped to the first (up to 66 degrees on a leg, for every enemy and friend); the loop now goes on from its end to its start. At 144 frames a second, bodies that stood and turned no longer flicker between two poses, and in co-op the host's enemies move with every frame instead of every second or third (T09-881).
 - Co-op with four to eight players, seen in pictures: the names over the heads of players who stand together no longer lie on each other (they move apart, a long one is cut), the chat ends above the lines of the level's scripts and no longer shows the end of a message without its beginning, "Watching ..." stands on a dark strip clear of the script lines, the death lines are not drawn under the score table, and a very wide name is cut to its column of the table (T08-120).
 - Co-op, the Pyramid fight: a player who came in late was put into a fighter that stood inside another player's; now it stands 5 m aside, where there is room (it stays where it is when a wall or another craft is in the way), and craft that merely stand near each other are never moved. On a dedicated server the empty host seat no longer gets a fighter of its own that nobody rides. Names over the heads of players at nearly the same distance no longer swap places from one frame to the next (T08-121).
+- Co-op: a player who comes in during the Transformer's fight, or in a chapter of the city levels (`7_1`, `7_4`) that hands out aircraft, turrets or balls by the number of players, gets one too, like the players who were there at the start (T08-126).
 - Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
 - Walking through a level, fires no longer blink between bright and dim, and a house, tower or wall that a level tints no longer changes colour in one step where it changes to its simpler model (T04-158).
 - Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
@@ -119,11 +193,11 @@ mod author.
 - A graphics driver that refuses one thing no longer blanks the picture: a shader it will not compile, a texture too large or of a format it does not take, a post effect (bloom, FXAA, the display ramp) it cannot make is left out or drawn plain, and the rest is drawn as before; what failed is named once in the log (T04-153).
 - A game left running for many hours stays right: the enemies' clock and the time played no longer drift by minutes in a level left running overnight, and the folder of crash reports keeps the newest 50 instead of every one ever written (T03-108).
 - Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
-- On Windows the screen no longer goes dark while you play with a gamepad, watch a long cutscene or wait for the other players (T03-113).
 - On a phone: the menus no longer show keys a phone does not have (Esc, Enter, INS, DEL), "back" and the other words at the bottom are buttons to press, the level list and the game settings have a "back" too, and the prompts name the button on the screen ("Press USE to use"). A cutscene is skipped by two taps anywhere. A tap while the Controls page waits for a key no longer makes a button on the screen fire as well (T03-112).
 - Portals: in single player they no longer stand about without doing anything (the original has none there), and in co-op one is seen from the moment it takes you to your team (T08-125).
 - Co-op: ammunition, health and weapons a guest takes disappear from his screen after the team has died or the chapter was restarted, too, and one who joins or comes back over a bad connection no longer sees coins and other items that were taken before (T08-125).
 - The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
+- Co-op: on a dedicated server you no longer see a second player called "Player" who is not there, and somebody who left the game is no longer kept in the other guests' list of players (T08-127).
 - Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
 - Big fights run lighter: with 100 or more enemies on screen a frame takes about a sixth less time on the same PC (kicks between characters, the floor under each enemy and the models' positions no longer cost time for every enemy each frame); nothing in the game changes (T03-100).
 - Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
@@ -505,30 +579,3 @@ mod author.
 - A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
 - The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
 - The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).
-
-## [0.1.0] - 2026-12-22
-
-The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of
-*Serious Sam 2*; no game files are included.
-
-### Added
-
-- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives, saving and loading,
-  and an automatic save at each chapter start.
-- **Co-op over the network** for 2 to 8 players: one hosts, the others join from the list of games on the network or by address, also
-  into a level that already runs. Difficulty and the number of players are chosen before the game starts.
-- **The original's menus**, HUD and Netricsa, drawn from your own game files, with options for video, audio, controls, gamepad
-  and accessibility.
-- **The original's look and sound**: lightmapped worlds, normal-mapped and shiny surfaces, water, skies, particles, shaped shadows, story movies, music, effects and voices.
-- **Packages** for Windows, Linux and macOS, and an experimental Android build with touch controls.
-
-### Known issues
-
-- Some levels have not been finished by a tester in this build, `3_3`, `5_6` and the end of `1_6` among them. A chapter may stall or an
-  event fire late; loading the last save or restarting the chapter can help.
-- Co-op is young. Your position can jump slightly when enemies hit you on a slow connection, and all players need the same build.
-- Playing co-op over the internet needs a forwarded UDP port or a tunnel on the host's side. Joining through a tunnel is untested.
-- Wide bosses can pass through scenery. Glass and some special surfaces look different from the original.
-- Mods and a dedicated server are not supported yet.
-- Android has been tried on one phone only. A new APK may have to be installed after removing the old one, which deletes its saves.
-- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.

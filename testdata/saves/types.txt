@@ -1,0 +1,3851 @@
+0.1.0
+AbilityMask
+AbilityMask.and: u32
+AbilityMask.or: u32
+Accumulator
+Accumulator.since_hit: f32
+Accumulator.sum: i32
+ActionClock
+ActionClock.key: Option<(String, u64)>
+ActionClock.seconds: f32
+ActionEntry
+ActionEntry.kind: ActionKind<A>
+ActionEntry.over_area: Option<ValueGraph>
+ActionEntry.over_distance: Option<ValueGraph>
+ActionEntry.over_health: Option<ValueGraph>
+ActionEntry.term: Option<ValidityTerm>
+ActionEntry.weight: f32
+ActionKind::Act(A)
+ActionKind::NoAction
+ActionKind::PassOn
+ActionList
+ActionList.actions: Vec<ActionEntry<A>>
+ActionList.moment: Moment
+ActionRng(u64)
+ActionRunner
+ActionRunner.ammo_use: AmmoUse
+ActionRunner.attack_ended: bool
+ActionRunner.blasts_fired: usize
+ActionRunner.clips: Option<SharedClips>
+ActionRunner.effects: Vec<WorldEffect>
+ActionRunner.foe: FoePolicy
+ActionRunner.from_script: bool
+ActionRunner.halt_now: bool
+ActionRunner.last_melee: Option<String>
+ActionRunner.latent: Option<Latent>
+ActionRunner.ordered: Option<(String, i32)>
+ActionRunner.picked_throw: Option<String>
+ActionRunner.rng: ActionRng
+ActionRunner.sounds: Vec<SoundRequest>
+ActionRunner.started: Vec<Executed>
+ActionRunner.starts: u32
+ActionRunner.status: PuppetStatus
+After::Aim
+After::LeaveWait
+After::LookBack
+After::Pose
+After::Prepare
+After::Reload
+After::ShotGap
+After::Unprepare
+After::WaitBefore
+AiPhase::Attack
+AiPhase::Chase
+AiPhase::Idle
+AiProfile
+AiProfile.attack_cooldown: f32
+AiProfile.attack_damage: f32
+AiProfile.attack_range: f32
+AiProfile.chase_speed: f32
+AiProfile.eye_height: f32
+AiProfile.min_cos: f32
+AiProfile.sight_range: f32
+AiScheduler
+AiScheduler.last: BTreeMap<u64, i64>
+AiScheduler.max_per_tick: usize
+AiState
+AiState.attack_cooldown: f32
+AiState.phase: AiPhase
+AiState.think_area: Option<(u16, u8, Option<u32>)>
+AiState.think_span: f32
+AimGraph
+AimGraph.count: u8
+AimGraph.points: [(f32, f32); 3]
+AimGraph.x_scale: f32
+AimGraph.y_scale: f32
+AimSpec
+AimSpec.decline_heading: f32
+AimSpec.decline_pitch: f32
+AimSpec.left_right_graph: Option<AimGraph>
+AimSpec.max_throw_velocity: f32
+AimSpec.min_throw_velocity: f32
+AimSpec.pitch_graph: Option<AimGraph>
+AimSpec.prediction: f32
+AimSpec.prediction_graph: Option<AimGraph>
+AimSpec.scatter: ScatterRing
+AimSpec.scatter_graph: Option<AimGraph>
+AimSpec.up_down_graph: Option<AimGraph>
+Aiming
+Aiming.bend: (f32, f32)
+Aiming.model: f32
+AirControl
+AirControl.factor: f32
+AirControl.period: f32
+AirControl.velocity_multiplier: f32
+AirFlight
+AirFlight.age: f32
+AirFlight.last_push: f32
+AirFlight.window: AirControl
+AirLean
+AirLean.bank: Spin
+AirLean.front: Axis
+AirLean.pitch: Spin
+AirLean.right: Axis
+AirLean.rule_bank: Option<LeanRule>
+AirLean.rule_pitch: Option<LeanRule>
+AirPass
+AirPass.altitude: Option<Graph>
+AirPass.factor: f32
+AirPass.fly_away: f32
+AirPass.freeze: f32
+AirPass.frozen_foe: Option<Vec3>
+AirPass.frozen_front: Option<Vec3>
+AirPass.max_altitude: Option<Graph>
+AirPass.mostly_front: bool
+Alignment::Evil
+Alignment::Good
+Alignment::Neutral
+Alignment::Other(i32)
+Alignment::SemiNeutral
+AmmoKind::Bullets
+AmmoKind::CannonBalls
+AmmoKind::Grenades
+AmmoKind::HandGrenades
+AmmoKind::Klodovik
+AmmoKind::Napalm
+AmmoKind::Plasma
+AmmoKind::Rockets
+AmmoKind::SeriousBombs
+AmmoKind::Shells
+AmmoKind::SniperBullets
+AmmoUse
+AmmoUse.dry: bool
+AmmoUse.spent: [i64; 2]
+AnimIntent::AttackMelee
+AnimIntent::AttackShoot
+AnimIntent::Death
+AnimIntent::Idle
+AnimIntent::KnockedOut
+AnimIntent::Run
+AnimIntent::Scripted
+AnimIntent::TurnLeft
+AnimIntent::TurnRight
+AnimIntent::Walk
+AnimKey
+AnimKey.time: f32
+AnimKey.value: T
+AnimationLengths
+AnimationLengths.resolved: usize
+AnimationLengths.targeted: usize
+AnimationLengths.unreadable: usize
+AnimationReport
+AnimationReport.instant_waits: usize
+AnimationReport.known: usize
+AnimationReport.missing_clip: usize
+AnimationReport.unresolved: usize
+Approach
+Approach.ride: EntityId
+Approach.seat: usize
+Approach.walked: f32
+AreaShape::Box
+AreaShape::Box.half_extents: Vec3
+AreaShape::Box.rotation: Quat
+AreaShape::Cylinder
+AreaShape::Cylinder.capsule: bool
+AreaShape::Cylinder.half_height: f32
+AreaShape::Cylinder.radius: f32
+AreaShape::Cylinder.rotation: Quat
+AreaShape::Sphere
+ArithOp::Add
+ArithOp::Div
+ArithOp::Mul
+ArithOp::Sub
+Arm
+Arm.children: Vec<Arm>
+Arm.count: i64
+Arm.heard: bool
+Arm.in_wait: bool
+Arm.phase: bool
+Arm.seen: Vec<Vec<EntityId>>
+Arm.start: u64
+AttackAction::Behavior(u32)
+AttackAction::Melee
+AttackAction::Shoot
+AttackTables
+AttackTables.leaps: Vec<(String, LeapRecord)>
+AttackTables.melee: Vec<(String, MeleeAttack)>
+AttackTables.run_overs: Vec<(String, RunOverRecord)>
+AttackTables.series: Vec<(String, ShootSeries)>
+AttackTables.shoot: Vec<(String, ShootAttack)>
+AttackTables.swings: Vec<(String, MeleeSwing)>
+Audience::All
+Audience::Local
+Audience::Player(u8)
+AutoChangeWeapon::Off
+AutoChangeWeapon::On
+AutoChangeWeapon::OnlyIfStronger
+Axis
+Axis.accel: f32
+Axis.decel: f32
+Axis.top: f32
+BallJump
+BallJump.jump: (f32, f32)
+BallJump.slope_cos: f32
+Band
+Band.distance: f32
+Band.id: Id
+BandClock
+BandClock.distance: Option<f32>
+BandClock.next: f32
+BandClock.of: Option<(Foe, u16, u8)>
+BandId::Area(u16)
+BandId::Melee
+BandId::Shoot
+BandTiming
+BandTiming.period: Option<ValueGraph>
+BandTiming.randomize: f32
+BarrierCollision::BlockedByBarrier
+BarrierCollision::BlockedByCustomBarrier
+BarrierCollision::PassThroughBarrier
+Barriers
+Barriers.fields: BTreeMap<EntityId, Field>
+Barriers.force_fields: BTreeMap<EntityId, bool>
+Barriers.modes: BTreeMap<EntityId, BarrierCollision>
+Barriers.volumes: BTreeMap<EntityId, ForceField>
+BeamRun
+BeamRun.next_damage: f64
+BeamRun.next_drain: f64
+Blackboard
+Blackboard.action_rng: Option<ActionRng>
+Blackboard.area_ratio: f32
+Blackboard.band: Option<BandId>
+Blackboard.band_clock: BandClock
+Blackboard.circle: CircleClock
+Blackboard.distance_ratio: f32
+Blackboard.foe: Option<Foe>
+Blackboard.foe_assigned_at: f32
+Blackboard.foe_last_seen: Vec3
+Blackboard.foe_seen_on_last_test: bool
+Blackboard.health_ratio: f32
+Blackboard.heard_foe: Option<Foe>
+Blackboard.held_goal: Option<HeldGoal>
+Blackboard.last_seen_at: f32
+Blackboard.mover: MoverKind
+Blackboard.mover_reason: MoverReason
+Blackboard.mover_started: f32
+Blackboard.rechoose_mover: bool
+Blackboard.screamed: bool
+Blackboard.state: u16
+Blackboard.state_started: f32
+BlastEvent
+BlastEvent.first_pass_only: bool
+BlastEvent.id: String
+BlastEvent.kind: BlastKind
+BlastEvent.period: f32
+BlastEvent.places: Vec<(String, Placement)>
+BlastEvent.seconds: f32
+BlastKind::AttachTool
+BlastKind::DeathTools
+BlastKind::DetachTool
+BlastKind::DrawTool
+BlastKind::HideAttachment
+BlastKind::Macro
+BlastKind::Melee
+BlastKind::PuppetAppear
+BlastKind::PuppetDisappear
+BlastKind::ReleaseSpawnee
+BlastKind::Shoot
+BlastKind::ShowAttachment
+BlastKind::StoreTool
+BlastKind::StoreToolBackwards
+Blow
+Blow.damage_type: DamageType
+Blow.environment_damage: Option<f32>
+Blow.kick_impulse: f32
+Blow.launch_heading: f32
+Blow.launch_pitch: f32
+Blow.origin: Option<Placement>
+Blow.radius: f32
+BodyTools
+BodyTools.falls_at: Option<u64>
+BodyTools.places: Vec<(String, Placement)>
+BodyTools.tools: Vec<HeldTool>
+BoneHulls
+BoneHulls.hulls: Vec<(Option<usize>, TemplateHull)>
+BoneHulls.rig: Arc<Rig>
+BoneTrack
+BoneTrack.bone: u32
+BoneTrack.rotations: Vec<AnimKey<[f32; 4]>>
+BoneTrack.translations: Vec<AnimKey<[f32; 3]>>
+BoolExpr::And(Box<BoolExpr>, Box<BoolExpr>)
+BoolExpr::AndThen(Box<BoolExpr>, Box<BoolExpr>)
+BoolExpr::Compare
+BoolExpr::Compare.left: ObjExpr
+BoolExpr::Compare.op: CompareOp
+BoolExpr::Compare.right: ObjExpr
+BoolExpr::Counter
+BoolExpr::Counter.count: i64
+BoolExpr::Counter.inner: Box<BoolExpr>
+BoolExpr::Event
+BoolExpr::Event.events: Vec<(ObjExpr, String)>
+BoolExpr::Event.kind: EventKind
+BoolExpr::Every(Box<BoolExpr>)
+BoolExpr::False
+BoolExpr::Not(Box<BoolExpr>)
+BoolExpr::Object(ObjExpr)
+BoolExpr::Or(Box<BoolExpr>, Box<BoolExpr>)
+BoolExpr::Time(ObjExpr)
+BoolExpr::True
+BossWorld
+BossWorld.attachments: BTreeMap<EntityId, Vec<(String, Vec3)>>
+BossWorld.blows: Vec<ScriptBlow>
+BossWorld.chapter_reset: bool
+BossWorld.chapter_teleport: bool
+BossWorld.due: Vec<(u64, Due)>
+BossWorld.handlers: BTreeMap<u32, Arc<MomentHandler>>
+BossWorld.killed: usize
+BossWorld.orders: BTreeMap<u32, Orders>
+BossWorld.player_damage: Vec<(u32, f32)>
+BossWorld.player_health: Vec<(u32, f32)>
+BossWorld.player_invulnerable: BTreeSet<u32>
+BossWorld.player_push: Vec<(u32, Vec3)>
+BossWorld.player_teleport: Vec<(u32, Vec3, Vec3)>
+BossWorld.registered: Option<(EntityId, String)>
+BossWorld.throws: Vec<ToolThrow>
+BossWorld.tool_paths: Vec<String>
+BossWorld.tools: BTreeMap<String, ThrownTool>
+Bouncer
+Bouncer.active: bool
+Bouncer.air_control: AirControl
+Bouncer.ignore_period: f32
+Bouncer.kind: i64
+Bouncer.last: Option<(EntityId, f64)>
+Bouncer.local_direction: Vec3
+Bouncer.max_exit: f32
+Bouncer.normal: f32
+Bouncer.offset: Mat4
+Bouncer.parallel: f32
+Bouncer.sizes: [f32; 3]
+Bouncer.speed: f32
+Brace
+Brace.anchor: Vec3
+Brace.towards: Vec3
+BrainPatrol
+BrainPatrol.arrived: bool
+BrainPatrol.braking: bool
+BrainPatrol.goal: Option<PatrolGoal>
+BrainPatrol.macro_started: bool
+Breath
+Breath.dived: Option<f32>
+Breath.last_ratio: f32
+BulletKind::Physical
+BulletKind::RayMovingTrail
+BulletKind::RayNoTrail
+BulletKind::RayStaticTrail
+BulletShot
+BulletShot.count: u32
+BulletShot.damage: f32
+BulletShot.damage_type: DamageType
+BulletShot.kind: BulletKind
+BulletShot.reach: f32
+BulletShot.velocity: f32
+Burn
+Burn.apply_in: f32
+Burn.entity_left: f32
+Burn.flames: Vec<f32>
+Burn.seat: u32
+Burn.spots: Vec<[f32; 3]>
+BusConfig
+BusConfig.max_queued: usize
+BusConfig.max_rounds: u32
+Camera
+Camera.animations: Arc<[Animation]>
+Camera.asked: String
+Camera.clips: Option<Vec<(String, f32)>>
+Camera.default_clip: String
+Camera.defaults: CameraDefaults
+Camera.interrupted: bool
+Camera.playing_clip: Option<usize>
+Camera.started_tick: u64
+Camera.state: CameraState
+Camera.user_break: bool
+CameraDefaults
+CameraDefaults.aspect: f32
+CameraDefaults.fov: f32
+CameraDefaults.placement: Transform
+CameraDefaults.relative: bool
+CameraDefaults.use_target: bool
+CameraState::Idle
+CameraState::Playing
+CampaignEnd
+CampaignEnd.born: bool
+CampaignEnd.born_pending: bool
+CampaignEnd.born_queue: Vec<u32>
+CampaignEnd.born_slot: u32
+CampaignEnd.end_sequences: Vec<String>
+Carried
+Carried.entity: EntityId
+Carried.rest_inverse: Mat4
+CarrierLaunch
+CarrierLaunch.ball: f32
+CarrierLaunch.class: ProjectileClass
+CarrierLaunch.direction: Vec3
+CarrierLaunch.life_after_touch: f32
+CarrierLaunch.owner: EntityId
+CarrierLaunch.position: Vec3
+CarrierLaunch.rise: f32
+CarrierLaunch.speed: f32
+CarrierLaunch.token: u64
+ChainPlace::Fake
+ChainPlace::First
+ChainPlace::Last
+ChainPlace::Link
+Change
+Change.entity: EntityId
+Change.slot: u16
+ChapterSave
+ChapterSave.chapter: EntityId
+ChapterSave.objectives: ObjectiveSave
+ChapterSave.picked_before: BTreeSet<EntityId>
+ChapterSave.secrets: Option<SecretSave>
+ChapterSave.unable_to_resurrect: BTreeSet<EntityId>
+ChapterStart
+ChapterStart.ammo: Vec<(AmmoKind, u32)>
+ChapterStart.ammo_ratio: f32
+ChapterStart.armor: u32
+ChapterStart.enemies: u32
+ChapterStart.health: u32
+ChapterStart.lose_weapons: bool
+ChapterStart.preferred_weapon: Option<u16>
+ChapterStart.weapons: u32
+Chapters
+Chapters.all: BTreeSet<EntityId>
+Chapters.current: Option<EntityId>
+Chapters.evil_limits: BTreeMap<EntityId, i32>
+Chapters.finished: BTreeSet<EntityId>
+Chapters.first: Option<EntityId>
+Chapters.first_name: String
+Chapters.level_exit: Option<String>
+Chapters.linked: BTreeMap<EntityId, EntityId>
+Chapters.next: BTreeMap<EntityId, EntityId>
+Chapters.next_level: BTreeMap<EntityId, String>
+Chapters.no_fall_down: BTreeSet<EntityId>
+Chapters.placed_weapons: BTreeMap<EntityId, u32>
+Chapters.shut_down: usize
+Chapters.start: Option<EntityId>
+Chapters.starts: BTreeMap<EntityId, ChapterStart>
+Checkpoint
+Checkpoint.carry: Option<PlayerCarry>
+Checkpoint.kills: u32
+Checkpoint.lives: Option<(u32, bool)>
+Checkpoint.pickups: PlayerPickups
+Checkpoint.save: ChapterSave
+Checkpoint.score: Option<i64>
+Checkpoint.seat_carry: Vec<(String, PlayerCarry)>
+Checkpoint.seats: Vec<SeatRecord>
+Checkpoint.seconds: Option<f32>
+Checkpoint.team_pending: bool
+CircleClock
+CircleClock.changed_at: f32
+CircleClock.draw: f32
+CircleClock.for_mover: Option<f32>
+CircleClock.wall_hit_at: Option<f32>
+ClassEntry
+ClassEntry.name: String
+ClassEntry.parent: Option<ClassId>
+ClassEntry.properties: Vec<PropertyDesc>
+ClassId(u16)
+ClassRegistry
+ClassRegistry.by_name: BTreeMap<String, ClassId>
+ClassRegistry.classes: Vec<ClassEntry>
+Clip
+Clip.blasts: Vec<BlastEvent>
+Clip.name: String
+Clip.seconds: f32
+ClipAlternative
+ClipAlternative.blasts: Vec<BlastEvent>
+ClipAlternative.clip: String
+ClipAlternative.seconds: Option<f32>
+ClipAlternative.weight: u32
+ClipPlay
+ClipPlay.looping: bool
+ClipPlay.serial: u64
+ClipPlay.snap: bool
+ClipPlay.speed: f32
+ClipTable
+ClipTable.entries: BTreeMap<String, Vec<ClipAlternative>>
+ClipTable.lerp: f32
+ClipTable.plain: BTreeMap<String, ClipAlternative>
+ClipTable.twist: Option<Twist>
+ClosestParams
+ClosestParams.check_period: f32
+ClosestParams.must_follow: bool
+ClosestParams.test_los: bool
+ClosestState
+ClosestState.best: Option<EntityId>
+ClosestState.last_check: f32
+ClosestState.last_reached: Option<EntityId>
+ClosestState.moving_forward: bool
+ClosestState.params: ClosestParams
+ColliderId(u64)
+CombineOp::And
+CombineOp::Or
+CompareOp::Eq
+CompareOp::Ge
+CompareOp::Gt
+CompareOp::Le
+CompareOp::Lt
+CompareOp::Ne
+CompiledBand
+CompiledBand.distance: f32
+CompiledBand.handler: MomentHandler<AttackAction>
+CompiledBand.id: BandId
+CompiledBand.mover: Option<Mover>
+CompiledBand.name: String
+CompiledBand.timing: BandTiming
+CompiledBand.velocity: VelocityAdjuster
+CompiledBehavior
+CompiledBehavior.actions: Vec<ActionKind>
+CompiledBehavior.active_range: f32
+CompiledBehavior.alignment: u32
+CompiledBehavior.altitude_max: Option<Graph>
+CompiledBehavior.altitude_min: Option<Graph>
+CompiledBehavior.area_names: Vec<String>
+CompiledBehavior.auto_change_foe_chance: f32
+CompiledBehavior.handler: MomentHandler<AttackAction>
+CompiledBehavior.initial_reaction_period: f32
+CompiledBehavior.instance: Option<MomentHandler<AttackAction>>
+CompiledBehavior.lists: BTreeMap<u32, Vec<ListEntry>>
+CompiledBehavior.name: String
+CompiledBehavior.named: BTreeMap<String, MomentHandler<AttackAction>>
+CompiledBehavior.sense_range: f32
+CompiledBehavior.states: Vec<CompiledState>
+CompiledBehavior.think_period: Option<Graph>
+CompiledBehavior.threat_range: f32
+CompiledState
+CompiledState.bands: [Vec<CompiledBand>; 3]
+CompiledState.handler: MomentHandler<AttackAction>
+CompiledState.lookup: [Vec<Band<BandId>>; 3]
+CompiledState.name: String
+Controls
+Controls.look_fb: u32
+Controls.look_lr: u32
+Controls.move_fb: u32
+Controls.move_lr: u32
+Controls.move_ud: u32
+CoopScaling
+CoopScaling.count_step: Milli
+CoopScaling.health_step: Milli
+Corpse
+Corpse.body: Option<CorpseBody>
+Corpse.clip: Option<String>
+Corpse.diagonal: f32
+Corpse.drift: Vec3
+Corpse.effect: bool
+Corpse.effect_size: Option<f32>
+Corpse.entity: EntityId
+Corpse.fall: Option<CorpseFall>
+Corpse.lifetime: f32
+Corpse.model_transform: Mat4
+Corpse.params_path: Option<String>
+Corpse.position: Vec3
+Corpse.remaining: f32
+Corpse.rest: Option<Box<CorpseRest>>
+Corpse.sink_delay: f32
+Corpse.sink_depth: f32
+Corpse.sink_seconds: f32
+Corpse.stretch: f32
+CorpseBody
+CorpseBody.accumulated: i32
+CorpseBody.burst: bool
+CorpseBody.collider_id: ColliderId
+CorpseBody.death: DeathExplosion
+CorpseBody.entity: EntityId
+CorpseBody.target_id: TargetId
+CorpseBody.volumes: Vec<(Vec3, Shape)>
+CorpseConfig
+CorpseConfig.delay: Option<f32>
+CorpseConfig.effect_size: Option<f32>
+CorpseConfig.own_config: bool
+CorpseConfig.period: Option<f32>
+CorpseConfig.steady: Option<f32>
+CorpseFall
+CorpseFall.age: f32
+CorpseFall.ground: Ground
+CorpseFall.hull: Hull
+CorpseFall.limp: Option<Tumbler>
+CorpseFall.started: bool
+CorpseFall.velocity: Vec3
+CorpseRest
+CorpseRest.fall: CorpseFall
+CorpseRest.on: Support
+CorpseSink
+CorpseSink.position: Vec3
+CorpseSink.size: f32
+Curve
+Curve.graph: Option<AimGraph>
+Curve.value: f32
+Custom
+Custom.body_type: u32
+Custom.health: i32
+Custom.range: Option<RangeDamage>
+DamageType::Abyss
+DamageType::Acid
+DamageType::Blunt
+DamageType::Bullet
+DamageType::Cold
+DamageType::Crushing
+DamageType::Cut
+DamageType::Cutting
+DamageType::Drowning
+DamageType::Electricity
+DamageType::Explosion
+DamageType::Falling
+DamageType::Heat
+DamageType::Impact
+DamageType::Kicking
+DamageType::KillAllCheat
+DamageType::Killer
+DamageType::Other(i32)
+DamageType::Piercing
+DamageType::Plasma
+DamageType::Punch
+DamageType::SeriousBomb
+DamageType::Shockwave
+DamageType::Slug
+DamageType::SniperBullet
+DamageType::Unset
+DeathBurst
+DeathBurst.entity: EntityId
+DeathBurst.falloff: f32
+DeathBurst.hotspot: f32
+DeathBurst.impulse: f32
+DeathBurst.params_path: String
+DeathBurst.stretch: f32
+DeathBurst.transform: Mat4
+DeathBurst.up_ratio: f32
+DeathExplosion
+DeathExplosion.damage: f32
+DeathExplosion.falloff: f32
+DeathExplosion.hotspot: f32
+DeathExplosion.ignore_bullets: bool
+DeathExplosion.impulse: f32
+DeathExplosion.threshold: i32
+DeathExplosion.up_ratio: f32
+DeathMotion
+DeathMotion.burst: Vec3
+DeathMotion.kicked: Vec3
+DeathMotion.last: Option<Vec3>
+DeathMotion.quiet: f32
+DeathMotion.shove: Vec3
+DeathMotion.velocity: Vec3
+DelayedSpawn
+DelayedSpawn.carrier: Option<String>
+DelayedSpawn.due: f64
+DelayedSpawn.launch: Launch
+DelayedSpawn.life_after_touch: f32
+DelayedSpawn.origin: Placement
+DelayedSpawn.spawner: EntityId
+DelayedSpawn.template: Arc<Record>
+DiamondChain
+DiamondChain.hands: BTreeMap<EntityId, DiamondHand>
+DiamondChain.length: f32
+DiamondChain.target: f32
+DiamondHand
+DiamondHand.beam: Option<f32>
+DiamondHand.beam_length: f32
+DiamondHand.centre: Vec3
+DiamondHand.circle_closed_sent: bool
+DiamondHand.disabled: bool
+DiamondHand.distance_to_next: f32
+DiamondHand.entity: EntityId
+DiamondHand.evil: Vec<TargetId>
+DiamondHand.health: i32
+DiamondHand.hulls: Vec<PlacedHull>
+DiamondHand.next: Option<EntityId>
+DiamondHand.oscillator: Option<f32>
+DiamondHand.oscillator_period: f32
+DiamondHand.path_length: f32
+DiamondHand.place: ChainPlace
+DiamondHand.ratio: f32
+DiamondParams
+DiamondParams.allowed: u32
+DiamondParams.dispersion: f32
+DiamondParams.focusing: f32
+DiamondParams.max_offset: f32
+DiamondParams.min_offset: f32
+DiamondParams.random_offset: f32
+DiamondParams.randomize_period: f32
+DiamondState
+DiamondState.last_randomization: f32
+DiamondState.offset_rnd: f32
+DiamondState.params: DiamondParams
+DiamondWorld
+DiamondWorld.back_beams: BTreeMap<EntityId, HandPart>
+DiamondWorld.beams: BTreeMap<EntityId, HandPart>
+DiamondWorld.chain: DiamondChain
+DiamondWorld.glows: BTreeMap<EntityId, Glow>
+DiamondWorld.parts: BTreeMap<EntityId, Vec<HandPart>>
+Difficulty::Easy
+Difficulty::Hard
+Difficulty::Normal
+Difficulty::Serious
+Difficulty::Tourist
+DoorBody
+DoorBody.at: Vec3
+DoorBody.detector: bool
+DoorBody.hulls: Vec<PlacedHull>
+DoorBody.model_box: Option<(Vec3, Vec3)>
+DoorBody.posed: Option<(BoneHulls, Arc<Rig>)>
+DoorBody.reach: DoorReach
+DoorBody.rig: Option<Arc<Rig>>
+DoorBody.stretch: Vec3
+DoorBody.template: Vec<TemplateHull>
+DoorBody.turn: Quat
+DoorPlacement
+DoorPlacement.model_path: Option<String>
+DoorPlacement.model_transform: Mat4
+DoorPlacement.open_anim: Option<String>
+DoorPlacement.position: Vec3
+DoorReach
+DoorReach.extra: f32
+DoorReach.no_back: bool
+DoorReach.no_front: bool
+DoorReach.safety: f32
+DoorRiding
+DoorRiding.at: Vec3
+DoorRiding.count: usize
+DoorRiding.door: EntityId
+DoorRiding.hull: usize
+DoorRuntime
+DoorRuntime.anim_len: f32
+DoorRuntime.auto_close: Option<f32>
+DoorRuntime.closing_delay: f32
+DoorRuntime.locked: bool
+DoorRuntime.openness: f32
+DoorRuntime.players_only: bool
+DoorRuntime.state: DoorState
+DoorState::Closed
+DoorState::Closing
+DoorState::Open
+DoorState::Opening
+DropOff
+DropOff.goal: Vec3
+DropOff.island: Vec<u32>
+Due::ArmSwing(ScriptBlow, Vec<Joint>)
+Due::ClipEvent(EntityId, String, Vec<(String, Vec3)>)
+Due::Event(EntityId, String)
+Due::Swing(ScriptBlow)
+Due::Throw(Box<ToolThrow>)
+EffectConfig::File(String)
+EffectConfig::Inline(SpawnEffect)
+EffectConfig::None
+EffectEvent
+EffectEvent.effect: String
+EffectEvent.position: Vec3
+EffectEvent.rotation: Quat
+EffectEvent.stretch: f32
+EffectState::Idle
+EffectState::Started
+EffectState::Stopped
+EffectState::Terminating
+Effective
+Effective.count_factor: Milli
+Effective.health_factor: Milli
+Effective.modifiers: Modifiers
+Effective.players: u8
+EnemyAttackProfile
+EnemyAttackProfile.chase_speed: f32
+EnemyAttackProfile.knockout: Option<KnockOutParams>
+EnemyAttackProfile.melee: Option<MeleeAttack>
+EnemyAttackProfile.shoot: Option<ShootAttack>
+EnemyHeights
+EnemyHeights.max: f32
+EnemyHeights.min: f32
+Entity
+Entity.children: BTreeSet<u32>
+Entity.class: ClassId
+Entity.parent: Option<EntityId>
+Entity.values: Vec<PropertyValue>
+EntityId
+EntityId.generation: u32
+EntityId.index: u32
+EntityModel
+EntityModel.doomed: Vec<EntityId>
+EntityModel.order: Vec<EntityId>
+EntityModel.pending_init: VecDeque<EntityId>
+EntityModel.placeholder: ClassId
+EntityModel.runtime: Vec<Option<Runtime<W>>>
+EntityModel.thinks: ThinkQueue
+EntityModel.tick: u64
+EntityModel.tick_hz: u32
+EntityModel.world: W
+Environment
+Environment.acceleration: f32
+Environment.deceleration: f32
+Environment.moving_rotation: Range
+Environment.slow_limit: f32
+Environment.speed: Range
+Environment.standing_rotation: Range
+Event
+Event.at: f32
+Event.blast: String
+Event.joints: Vec<Joint>
+Event.place: Option<Placement>
+EventBus
+EventBus.config: BusConfig
+EventBus.dropped: u64
+EventBus.next_seq: u64
+EventBus.queue: Vec<Queued<E>>
+EventBus.replicated: Vec<Replicated<E>>
+EventBus.tick: u64
+EventKind::All
+EventKind::Any
+EventKind::Single
+Examine
+Examine.point: Vec3
+Examine.until: f32
+Executed::Bullets
+Executed::Bullets.aim: ShotAim
+Executed::Bullets.shot: BulletShot
+Executed::ChangeState(u16)
+Executed::Handled
+Executed::Melee
+Executed::Melee.blow: Blow
+Executed::Melee.damage: f32
+Executed::Shoot
+Executed::Shoot.aim: ShotAim
+Executed::Shoot.blast_count: u32
+Executed::Shoot.projectile: Option<ProjectileClass>
+ExternalJoint
+ExternalJoint.anchor: Vec3
+ExternalJoint.break_force: f32
+FailureCause::LostThePath
+FailureCause::NoRoute
+FailureCause::PlanStorm
+FailureCause::RefusedAtOnce
+Feet
+Feet is transparent
+Feet.done: f32
+Field
+Field.custom: bool
+Field.enabled: bool
+Field.external: Option<String>
+Field.hi: Vec3
+Field.lo: Vec3
+Field.model: Option<u32>
+Field.stretch: Vec3
+Field.triangles: Arc<[[Vec3; 3]]>
+Flames
+Flames.burning: BTreeMap<TargetId, Burn>
+Flight
+Flight.air: Option<AirFlight>
+Flight.at: Vec3
+Flight.auto_fall: bool
+Flight.bank: Spin
+Flight.body: FreeBody
+Flight.controls: Controls
+Flight.front: Axis
+Flight.heading: Spin
+Flight.lean_bank: Option<LeanRule>
+Flight.lean_pitch: Option<LeanRule>
+Flight.pitch: Spin
+Flight.right: Axis
+Flight.turns_in_place: bool
+Flight.up: Axis
+Flight.velocity: Vec3
+FlightHull
+FlightHull.axis: Vec3
+FlightHull.centre: Vec3
+FlightHull.half_height: f32
+FlightHull.radius: f32
+FlightHull.stretch: (f32, f32)
+FlightState
+FlightState.bank: f32
+FlightState.bank_speed: f32
+FlightState.pitch: f32
+FlightState.pitch_speed: f32
+FlightState.velocity: Vec3
+FlightState.yaw: f32
+FlightState.yaw_speed: f32
+Fluid
+Fluid.damping: f32
+Fluid.density: f32
+Fluid.max: Vec3
+Fluid.min: Vec3
+FluidContact
+FluidContact.afloat: bool
+FluidContact.density: f32
+FluidContact.ratio: f32
+FlungTool
+FlungTool.life: f32
+FlungTool.model: String
+FlungTool.position: Vec3
+FlungTool.rotation: Quat
+FlungTool.spin: Vec3
+FlungTool.stretch: f32
+FlungTool.velocity: Vec3
+Foe::Player(usize)
+Foe::Puppet(EntityId)
+FoeMemory
+FoeMemory.last_look: Option<bool>
+FoeMemory.last_tested: Option<Foe>
+FoeMemory.last_was_player: Option<bool>
+FoeMemory.look_at: Option<f32>
+FoeMemory.near_at: Option<f32>
+FoeMemory.pending: Option<(Foe, Rank, f32)>
+FoeMemory.rank: Rank
+FoeMemory.retarget: bool
+FoePolicy
+FoePolicy.allow_non_player: bool
+FoePolicy.allow_player: bool
+FoePolicy.forced_until: Option<f32>
+FoePolicy.search_blocked_until: f32
+Footing
+Footing.abilities: u32
+Footing.allowed_angle: f32
+Footing.look_cone: f32
+Footing.standing_turn: f32
+Footing::Falling
+Footing::Falling.peak: f32
+Footing::Falling.speed: f32
+Footing::Floating
+Footing::Floating.speed: f32
+Footing::Standing(Source)
+Footing::Unknown
+FootstepEvent
+FootstepEvent.fluid_ratio: f32
+FootstepEvent.fluid_surface: Option<f32>
+FootstepEvent.material: PhysMaterialId
+FootstepEvent.position: Vec3
+FootstepEvent.speed: f32
+ForceField
+ForceField.direction: Vec3
+ForceField.drag: f32
+ForceField.force: f32
+ForceField.hi: Vec3
+ForceField.lo: Vec3
+ForceField.speed: f32
+Formation
+Formation.permute: bool
+Formation.random: bool
+Formation.reverse: bool
+Formation.shape: Shape
+Formation.turned: bool
+Frame
+Frame.kind: FrameKind
+Frame.pc: usize
+Frame.step: Option<Step>
+FrameKind::For
+FrameKind::Foreach
+FrameKind::Foreach.items: Vec<EntityId>
+FrameKind::Foreach.next: usize
+FrameKind::Foreach.var: String
+FrameKind::Handled
+FrameKind::Plain
+FreeBody
+FreeBody.auto_fall: bool
+FreeBody.carried: Vec3
+FreeBody.grip: f32
+FreeBody.home: Vec3
+FreeBody.motion: Motion
+FreeBody.near: Vec3
+FreeBody.own: Option<ColliderId>
+FreeBody.settles: bool
+FreeBody.touched_floor: bool
+FreeBody.velocity: Vec3
+FreeBody.wedged: f32
+FreeFlyCamera
+FreeFlyCamera.config: FreeFlyConfig
+FreeFlyCamera.pitch: f32
+FreeFlyCamera.position: Vec3
+FreeFlyCamera.projection: Projection
+FreeFlyCamera.speed: f32
+FreeFlyCamera.velocity: Vec3
+FreeFlyCamera.yaw: f32
+FreeFlyConfig
+FreeFlyConfig.accel_time: f32
+FreeFlyConfig.boost: f32
+FreeFlyConfig.max_pitch: f32
+FreeFlyConfig.sensitivity: f32
+FreeFlyConfig.slow: f32
+FreeFlyConfig.speed: f32
+Freezing
+Freezing.last: f64
+Freezing.now: f64
+Freezing.ratio: f32
+GameClasses
+GameClasses.detector: ClassId
+GameClasses.door: ClassId
+GameClasses.item: ClassId
+GameClasses.locator: ClassId
+GameClasses.mover: ClassId
+GameClasses.player_start: ClassId
+GameClasses.prop: ClassId
+GameClasses.puppet: ClassId
+GameClasses.spawner: ClassId
+GameClasses.static_model: ClassId
+GameClasses.world_info: ClassId
+GameEvent::Named
+GameEvent::Named.name: String
+GameEvent::Named.object: Option<EntityId>
+GameEvent::Trigger
+GameEvent::Trigger.source: Option<EntityId>
+GameEvent::Trigger.target: EntityId
+GameRuleToggles
+GameRuleToggles.ammo_stays: bool
+GameRuleToggles.disable_serious_bombs: bool
+GameRuleToggles.enemy_max_multiplier: i32
+GameRuleToggles.enemy_multiplier: i32
+GameRuleToggles.enemy_multiplier_per_player: i32
+GameRuleToggles.enemy_strength_per_player: i32
+GameRuleToggles.extra_enemy_strength: i32
+GameRuleToggles.friendly_fire: bool
+GameRuleToggles.health_armor_stay: bool
+GameRuleToggles.infinite_ammo: bool
+GameRuleToggles.max_lives: u32
+GameRuleToggles.respawn_in_place: bool
+GameRuleToggles.rocket_jumping_enabled: bool
+GameRuleToggles.sprint_enabled: bool
+GameRuleToggles.use_combo_weapons: bool
+GameRuleToggles.use_lives: bool
+GameRuleToggles.weapons_stay: bool
+GameRules
+GameRules.difficulty: Difficulty
+GameRules.modifiers: Modifiers
+GameRules.toggles: GameRuleToggles
+GameplayWorld
+GameplayWorld.acting_slot: u32
+GameplayWorld.ai_player_slots: Vec<u32>
+GameplayWorld.ai_time: f32
+GameplayWorld.anims: MacroAnims
+GameplayWorld.barriers: Barriers
+GameplayWorld.boss: BossWorld
+GameplayWorld.bounce_clock: f64
+GameplayWorld.bouncers: BTreeMap<EntityId, Bouncer>
+GameplayWorld.burst_shakes: Vec<(Vec3, Shaker)>
+GameplayWorld.campaign_end: CampaignEnd
+GameplayWorld.carried: Option<EntityId>
+GameplayWorld.carrier_bodies: BTreeMap<String, Hull>
+GameplayWorld.carrier_classes: BTreeMap<String, ProjectileClass>
+GameplayWorld.carrier_launches: Vec<CarrierLaunch>
+GameplayWorld.carrier_slot: u32
+GameplayWorld.carriers_flown: bool
+GameplayWorld.carriers_in_flight: BTreeMap<u64, DelayedSpawn>
+GameplayWorld.chapters: Chapters
+GameplayWorld.classes: GameClasses
+GameplayWorld.corpse_sinks: Vec<CorpseSink>
+GameplayWorld.corpses: Vec<Corpse>
+GameplayWorld.counter: Option<(i32, i32)>
+GameplayWorld.custom_data: BTreeMap<EntityId, i64>
+GameplayWorld.damage_reports: BTreeSet<EntityId>
+GameplayWorld.dead_patrol_ends: Vec<EntityId>
+GameplayWorld.death_bursts: Vec<DeathBurst>
+GameplayWorld.death_spawned: BTreeSet<EntityId>
+GameplayWorld.death_spawners: BTreeMap<EntityId, EntityId>
+GameplayWorld.death_velocities: VecDeque<(EntityId, Vec3)>
+GameplayWorld.delayed_spawns: Vec<DelayedSpawn>
+GameplayWorld.diamonds: DiamondWorld
+GameplayWorld.door_bodies: BTreeMap<EntityId, DoorBody>
+GameplayWorld.door_collider_half_extents: BTreeMap<EntityId, Vec3>
+GameplayWorld.door_collision: bool
+GameplayWorld.door_placements: BTreeMap<EntityId, DoorPlacement>
+GameplayWorld.door_resolved: BTreeMap<EntityId, bool>
+GameplayWorld.doors: BTreeMap<EntityId, DoorRuntime>
+GameplayWorld.doors_with_open_anim: usize
+GameplayWorld.dormant_item_templates: usize
+GameplayWorld.dormant_prop_templates: usize
+GameplayWorld.dormant_puppet_templates: usize
+GameplayWorld.effect_events: Vec<EffectEvent>
+GameplayWorld.entity_of_record: BTreeMap<u32, EntityId>
+GameplayWorld.event_log: Option<Vec<(String, Option<EntityId>)>>
+GameplayWorld.external_joints: BTreeMap<EntityId, ExternalJoint>
+GameplayWorld.flights: BTreeMap<EntityId, Flight>
+GameplayWorld.flow: LevelFlow
+GameplayWorld.fluids: BTreeMap<EntityId, Fluid>
+GameplayWorld.friends: Arc<BTreeSet<TargetId>>
+GameplayWorld.gone_without_procedure: BTreeMap<EntityId, u32>
+GameplayWorld.gravity: f32
+GameplayWorld.hazard_clock: f64
+GameplayWorld.held_script_events: Option<VecDeque<(String, Option<EntityId>)>>
+GameplayWorld.hinge_drives: BTreeMap<EntityId, HingeDrive>
+GameplayWorld.item_hulls: BTreeMap<String, Hull>
+GameplayWorld.items: BTreeMap<EntityId, ItemRuntime>
+GameplayWorld.items_revision: u64
+GameplayWorld.joint_hosts: BTreeMap<u32, u32>
+GameplayWorld.killers: BTreeMap<EntityId, Killer>
+GameplayWorld.last_spawned: BTreeMap<EntityId, EntityId>
+GameplayWorld.launch_velocities: BTreeMap<EntityId, Vec3>
+GameplayWorld.local_slot: u32
+GameplayWorld.locators: BTreeMap<EntityId, LocatorVolume>
+GameplayWorld.macro_idle: BTreeSet<EntityId>
+GameplayWorld.macro_load: MacroLoadReport
+GameplayWorld.macro_pending: Vec<PendingMacro>
+GameplayWorld.macros: MacroRuntime
+GameplayWorld.markers: Markers
+GameplayWorld.material_clock: f64
+GameplayWorld.material_last: BTreeMap<EntityId, f64>
+GameplayWorld.model: Model
+GameplayWorld.model_breaks: Vec<ModelBreak>
+GameplayWorld.model_surfaces: BTreeMap<String, Surface>
+GameplayWorld.motors: BTreeMap<EntityId, MotorState>
+GameplayWorld.mover_envelopes: BTreeMap<EntityId, MoverEnvelope>
+GameplayWorld.mover_parts: MoverParts
+GameplayWorld.movers: BTreeMap<EntityId, MoverRuntime>
+GameplayWorld.movers_with_animation: usize
+GameplayWorld.music: MusicState
+GameplayWorld.named_event_counts: BTreeMap<String, usize>
+GameplayWorld.names: BTreeMap<EntityId, String>
+GameplayWorld.nav: Option<NavGraph>
+GameplayWorld.next_carrier: u64
+GameplayWorld.no_auto_aim: BTreeSet<String>
+GameplayWorld.path_budget: PathBudget
+GameplayWorld.path_tick: u64
+GameplayWorld.pending_explosions: Vec<PuppetExplosion>
+GameplayWorld.picked_by: BTreeMap<EntityId, u32>
+GameplayWorld.picked_items: BTreeSet<EntityId>
+GameplayWorld.picks: Picks
+GameplayWorld.placed_enemies: u32
+GameplayWorld.plate_feet: BTreeMap<EntityId, Vec3>
+GameplayWorld.player_hulls: BTreeMap<EntityId, PlayerHull>
+GameplayWorld.player_reports: BTreeSet<EntityId>
+GameplayWorld.player_starts: Vec<PlayerStartInfo>
+GameplayWorld.players: BTreeMap<EntityId, PlayerRecord>
+GameplayWorld.prop_joints: Vec<PropJoint>
+GameplayWorld.prop_mechanisms: BTreeMap< (String, String), Result<PropMechanism, NoHull>, >
+GameplayWorld.prop_models: BTreeMap<String, Option<ModelDestruction>>
+GameplayWorld.props: BTreeMap<EntityId, PropRuntime>
+GameplayWorld.props_revision: u64
+GameplayWorld.puppets: BTreeMap<EntityId, PuppetRuntime>
+GameplayWorld.record_entities: BTreeMap<u32, EntityId>
+GameplayWorld.refused_items: BTreeMap<EntityId, f64>
+GameplayWorld.resolved_cache: BTreeMap<(String, Option<String>), ResolvedPuppet>
+GameplayWorld.rides: RideState
+GameplayWorld.roster_serial: u64
+GameplayWorld.scenery: Scenery
+GameplayWorld.script_rng: SpawnRng
+GameplayWorld.script_score: i64
+GameplayWorld.shake_clock: f64
+GameplayWorld.shakers: BTreeMap<EntityId, Shaker>
+GameplayWorld.single_player: bool
+GameplayWorld.slots: SpawnSlots
+GameplayWorld.sounds: WorldSounds
+GameplayWorld.spawn_effect_files: BTreeMap<String, SpawnEffect>
+GameplayWorld.spawn_effective: Effective
+GameplayWorld.spawn_fresh: SpawnRng
+GameplayWorld.spawn_gravity: f32
+GameplayWorld.spawn_one_count: BTreeMap<EntityId, u32>
+GameplayWorld.spawn_source_runs: BTreeMap<EntityId, SourceRun>
+GameplayWorld.spawn_sources: BTreeMap<EntityId, EntityId>
+GameplayWorld.spawn_table: SpawnTable
+GameplayWorld.spawned_by: BTreeMap<EntityId, EntityId>
+GameplayWorld.spawner_clock: f64
+GameplayWorld.spawner_objects: BTreeMap<u32, Record>
+GameplayWorld.spawner_setups: BTreeMap<EntityId, SpawnerSetup>
+GameplayWorld.spawners: Vec<SpawnerRuntime>
+GameplayWorld.spawners_unreferenced: usize
+GameplayWorld.surfaces: SurfaceTable
+GameplayWorld.tactics: BTreeMap<EntityId, TacticDef>
+GameplayWorld.tethers: BTreeMap<EntityId, Tether>
+GameplayWorld.think_gate: ThinkGate
+GameplayWorld.timer: Option<f32>
+GameplayWorld.timer_total: f32
+GameplayWorld.tools: ToolsWorld
+GameplayWorld.trigger_unsupported_targets: BTreeMap<String, usize>
+GameplayWorld.triggers: TriggerRouter
+GameplayWorld.war: WarRing
+GameplayWorld.war_sample_at: f32
+GameplayWorld.zones: Vec<Zone>
+Glow
+Glow.colors: [u32; 2]
+Glow.far: f32
+Glow.file: String
+Glow.near: f32
+Glow.position: Vec3
+Glow.radius: f32
+Grid
+Grid.cell: i32
+Grid.columns: usize
+Grid.nodes: Vec<u32>
+Grid.origin_x: i32
+Grid.origin_z: i32
+Grid.rows: usize
+Grid.start: Vec<u32>
+Grip
+Grip.held: f32
+Grip.open: BTreeMap<u64, f32>
+Ground
+Ground.at: Option<Vec3>
+Ground.block: Option<Vec3>
+Ground.carry: Option<[f32; 3]>
+Ground.cause: Option<Refusal>
+Ground.climb_wait: f32
+Ground.footing: Footing
+Ground.grip: Option<(u16, f32)>
+Ground.jumps: u32
+Ground.last_fall: Option<f32>
+Ground.no_climb: Option<NoClimb>
+Ground.refused: u32
+Ground.shut_in: Option<Vec3>
+Ground.since_jump: f32
+Ground.slid: f32
+Ground.sliding: Option<[f32; 2]>
+Ground.through: bool
+Ground.touch: Option<Vec3>
+Ground.wait: u8
+Ground.water: Option<Immersion>
+GunClock
+GunClock.cooldown: f32
+GunClock.let_go: bool
+GunClock.series: bool
+GunClock.shot: Option<(usize, f32)>
+GunClock.shots: usize
+GunMotion
+GunMotion.limits: Option<(f32, f32)>
+GunMotion.pitch: f32
+GunMotion.pitch_speed: f32
+GunMotion.yaw_speed: f32
+GunPass
+GunPass.animation: String
+GunPass.events: Vec<RideShot>
+GunPass.looping: bool
+GunPass.period: f32
+GunPass.speed: f32
+HandGrenade
+HandGrenade.added_pitch_deg: f32
+HandGrenade.class: ProjectileClass
+HandGrenade.interval: f32
+HandGrenade.max_pitch_deg: f32
+HandGrenade.max_velocity: f32
+HandGrenade.min_pitch_deg: f32
+HandGrenade.min_velocity: f32
+HandPart
+HandPart.model: String
+HandPart.opens: bool
+HandPart.rotation: Quat
+HandPart.stretch: Vec3
+HandPart.translation: Vec3
+HandlerSlot
+HandlerSlot.active: bool
+HandlerSlot.arm: Arm
+HandlerSlot.condition: BoolExpr
+HandlerSlot.ends_with_thread: bool
+HandlerSlot.function: usize
+HandlerSlot.handler: usize
+HandlerSlot.inner: Option<InnerHandler>
+HandlerSlot.instance: usize
+HandlerSlot.owner: u32
+HandlerSlot.repeat: bool
+HandlerSlot.this: EntityId
+Hanging
+Hanging.bone: String
+Hanging.swing: Swing
+Healing
+Healing.end: f32
+Healing.per_second: f32
+Healing.start: f32
+HealthBar
+HealthBar.cull: f32
+HealthBar.offset: f32
+HealthBar.width: f32
+HealthMode::Above
+HealthMode::Below
+HealthMode::DroppedBelow
+HealthMode::DroppedEvery
+HealthMode::HealedAbove
+HealthMode::HealedEvery
+HealthRecord
+HealthRecord.accumulated: i32
+HealthRecord.health: i32
+HealthRecord.hit_this_instant: bool
+HealthRecord.last_damage: i32
+HealthRecord.nominal: i32
+HeldGoal
+HeldGoal.band: Option<BandId>
+HeldGoal.busy: bool
+HeldGoal.goal: Vec3
+HeldGoal.past: bool
+HeldGoal.run: Option<RunThrough>
+HeldGoal.through: bool
+HeldGoal.until: f32
+HeldGoal.way: Vec3
+HeldTool
+HeldTool.health: i32
+HeldTool.spec: Arc<ToolSpec>
+HeldTool.state: ToolState
+HeldTools
+HeldTools.loadout: Option<Arc<Loadout>>
+HeldTools.mounted: bool
+HeldTools.tools: Vec<HeldTool>
+HingeDrive
+HingeDrive.force: f32
+HingeDrive.position: Option<f32>
+HingeDrive.touched: bool
+HingeDrive.velocity: f32
+HingeTemplate
+HingeTemplate.axis: Vec3
+HingeTemplate.max: f32
+HingeTemplate.min: f32
+HingeTemplate.part: String
+HingeTemplate.pivot: Vec3
+Hover
+Hover.damping: f32
+Hover.joint: Option<Joint>
+Hover.jump: (f32, f32)
+Hover.jump_slope_cos: f32
+Hover.min_jump_period: f32
+Hover.side: (f32, f32)
+Hover.spring: f32
+Hull
+Hull.bottom: f32
+Hull.radius: f32
+Hull.reach: f32
+Hull.top: f32
+HullKind::Box
+HullKind::Box.half: Vec3
+HullKind::Capsule
+HullKind::Capsule.half_length: f32
+HullKind::Capsule.radius: f32
+HullKind::Cylinder
+HullKind::Cylinder.half_length: f32
+HullKind::Cylinder.radius: f32
+HullKind::Sphere
+HullKind::Sphere.radius: f32
+Immersion
+Immersion.acceleration: f32
+Immersion.bed: Option<f32>
+Immersion.damping: f32
+Immersion.density: f32
+Immersion.diving: bool
+Immersion.drive: Option<f32>
+Immersion.ratio: f32
+Immersion.rise: f32
+InitialDirection::Backward
+InitialDirection::Forward
+InitialDirection::Random
+InnerHandler
+InnerHandler.depth: usize
+InnerHandler.root: Root
+InnerHandler.steps: Vec<Step>
+Instance
+Instance.auto_start: bool
+Instance.entity: EntityId
+Instance.function: String
+Instance.last_local: BTreeMap<String, MacroValue>
+Instance.program: Arc<MacroProgram>
+Instance.vars: BTreeMap<String, MacroValue>
+Inventory
+Inventory.caps: [u32; AMMO_KIND_COUNT]
+Inventory.counts: [u32; AMMO_KIND_COUNT]
+ItemEffect::Ammo
+ItemEffect::Ammo.amount: u32
+ItemEffect::Ammo.kind: AmmoKind
+ItemEffect::AmmoPack
+ItemEffect::AmmoPack.amounts: [u32; AMMO_INDICES]
+ItemEffect::Armor
+ItemEffect::Armor.amount: f32
+ItemEffect::Armor.fills_above_half: bool
+ItemEffect::ComboWeapons
+ItemEffect::ComboWeapons.amounts: [u32; 2]
+ItemEffect::ComboWeapons.kinds: [AmmoKind; 2]
+ItemEffect::ComboWeapons.weapons: [u16; 2]
+ItemEffect::Health
+ItemEffect::Health.amount: f32
+ItemEffect::Health.fills_above_half: bool
+ItemEffect::Key
+ItemEffect::Life
+ItemEffect::PowerUp(PowerUpIndex)
+ItemEffect::Repair
+ItemEffect::Repair.amount: f32
+ItemEffect::Treasure
+ItemEffect::Treasure.score: u32
+ItemEffect::Weapon
+ItemEffect::Weapon.ammo_amount: u32
+ItemEffect::Weapon.ammo_kind: Option<AmmoKind>
+ItemEffect::Weapon.index: u16
+ItemRuntime
+ItemRuntime.body: FreeBody
+ItemRuntime.effect: ItemEffect
+ItemRuntime.entity: EntityId
+ItemRuntime.hull: Hull
+ItemRuntime.made_as: Option<(String, Option<String>)>
+ItemRuntime.made_by: EntityId
+ItemRuntime.model_path: Option<String>
+ItemRuntime.model_transform: Mat4
+ItemRuntime.no_gravity: bool
+ItemRuntime.position: Vec3
+ItemRuntime.riding: Option<Riding>
+ItemRuntime.stretch: f32
+ItemRuntime.taken: u8
+ItemRuntime.thrown: bool
+Joint
+Joint.at: Placement
+Joint.at: Vec3
+Joint.axes: [Vec3; 3]
+Joint.centre: Option<Vec3>
+Joint.front: Vec3
+Joint.inertia: Option<f32>
+Joint.max_tilt: f32
+Joint.rays: [Ray; 2]
+Kick
+Kick.damage: f32
+Kick.env_multiplier: f32
+Kick.explodes: bool
+Kick.impulse: f32
+Kick.kick_all: bool
+Kick.kicked_multiplier: f32
+Kick.launch_heading: f32
+Kick.launch_pitch: f32
+Kick.max_speed_ratio: f32
+Kick.min_damage: f32
+Kick.min_speed_ratio: f32
+Kick.period: f32
+Kick.period_non_puppets: f32
+Kick.trampling: bool
+Killer
+Killer.abyss: bool
+Killer.amount: f32
+Killer.instant: bool
+Killer.kind: i64
+Killer.period: f32
+Killer.sizes: [f32; 3]
+Killer.times: BTreeMap<EntityId, f64>
+Kind
+Kind.attacks_own: bool
+Kind.id: Option<Arc<str>>
+Kind::Barrier
+Kind::Beacon
+Kind::Effect
+Kind::ForceField
+Kind::Objective
+Kind::Portal
+Kind::Secret
+Kind::StaticSound
+Kind::TextEffect
+KnockOutParams
+KnockOutParams.kick_impulse: f32
+KnockOutParams.sleep: f32
+KnockOutState::Down
+KnockOutState::Down.remaining: f32
+KnockOutState::None
+KnockedOut
+KnockedOut.age: f32
+KnockedOut.clip: String
+KnockedOut.fall: Option<CorpseFall>
+KnockedOut.rise: Option<Rise>
+KnockedOut.seconds: f32
+KnockedOut.still: bool
+KnockedOut.until: f32
+Latent::Animation
+Latent::Animation.id: String
+Latent::Animation.move_during: bool
+Latent::Animation.remaining: f32
+Latent::Animation.stopped: bool
+Latent::Leap(Box<LeapRun>)
+Latent::List
+Latent::List.child: Option<Box<Latent>>
+Latent::List.index: u32
+Latent::List.next: usize
+Latent::List.situation: Box<Situation>
+Latent::LocalMove(Box<LocalMove>)
+Latent::Melee(Box<MeleeRun>)
+Latent::RunOver(Box<RunOverRun>)
+Latent::Shoot(Box<ShootRun>)
+Latent::Wait
+Latent::Wait.move_during: bool
+Latent::Wait.remaining: f32
+Launch
+Launch.auto_fall: bool
+Launch.dropped: bool
+Launch.launched: bool
+Launch.velocity: Vec3
+Launcher::Cone
+Launcher::Cone.angle_h: f32
+Launcher::Cone.max_pitch: f32
+Launcher::Cone.max_velocity: f32
+Launcher::Cone.min_pitch: f32
+Launcher::Cone.min_velocity: f32
+Launcher::Markers
+Launcher::Markers.list: MarkerList
+Launcher::Markers.power: f32
+Lean
+Lean.accel: f32
+Lean.bank: f32
+Lean.bank_speed: f32
+Lean.last: Vec3
+Lean.max: f32
+Lean.pitch: f32
+Lean.pitch_speed: f32
+Lean.speed: f32
+LeanRule
+LeanRule.drag: f32
+LeanRule.max: f32
+LeapRecord
+LeapRecord.after_animation: String
+LeapRecord.after_probability: f32
+LeapRecord.animation: String
+LeapRecord.damage: f32
+LeapRecord.damage_type: DamageType
+LeapRecord.forward: f32
+LeapRecord.kick_impulse: f32
+LeapRecord.launch_heading: f32
+LeapRecord.launch_pitch: f32
+LeapRecord.rotate: bool
+LeapRecord.run_away: f32
+LeapRecord.up: f32
+LeapRecord.wait_after: f32
+LeapRun
+LeapRun.clip: Option<String>
+LeapRun.hit: bool
+LeapRun.record: LeapRecord
+LeapRun.stage: LeapStage
+LeapStage::Air
+LeapStage::Air.elapsed: f32
+LeapStage::Air.tempo: Vec3
+LeapStage::BeforeRotate
+LeapStage::BeforeRotate.left: f32
+LeapStage::Rotate
+LeapStage::Rotate.elapsed: f32
+LeapStage::RunAway
+LeapStage::RunAway.left: f32
+LeapStage::RunAway.way: Vec3
+LeapStage::Turn
+LeapStage::Turn.left: f32
+LeapStage::Wait
+LeapStage::Wait.left: f32
+LeftHand
+LeftHand.machine: WeaponMachine
+LeftHand.weapon: u16
+LevelFlow
+LevelFlow.beacons: BTreeMap<EntityId, bool>
+LevelFlow.clock: u64
+LevelFlow.delayed_lines: Vec<(u64, ScriptMessage)>
+LevelFlow.direction_only_beacons: BTreeSet<EntityId>
+LevelFlow.effect_auto: BTreeMap<EntityId, bool>
+LevelFlow.effect_children: BTreeMap<EntityId, Vec<EntityId>>
+LevelFlow.effect_setups: Vec<ParticleEffectSetup>
+LevelFlow.effect_sounds: BTreeMap<EntityId, bool>
+LevelFlow.effect_started_at: BTreeMap<EntityId, u64>
+LevelFlow.effect_starts: BTreeMap<EntityId, u32>
+LevelFlow.effects: BTreeMap<EntityId, EffectState>
+LevelFlow.emitting: BTreeMap<EntityId, bool>
+LevelFlow.ended: Vec<EntityId>
+LevelFlow.hidden: BTreeSet<EntityId>
+LevelFlow.icon_shown: BTreeSet<EntityId>
+LevelFlow.kinds: BTreeMap<EntityId, Kind>
+LevelFlow.messages: Vec<ScriptMessage>
+LevelFlow.mover_wait: BTreeMap<EntityId, f32>
+LevelFlow.objective_notices: BTreeMap<EntityId, ObjectiveNotice>
+LevelFlow.objective_texts: BTreeMap<EntityId, String>
+LevelFlow.objectives: BTreeMap<EntityId, Objective>
+LevelFlow.portals: Portals
+LevelFlow.scanner_objectives: BTreeSet<EntityId>
+LevelFlow.secret_notices: BTreeMap<EntityId, SecretNotice>
+LevelFlow.secrets: BTreeMap<EntityId, bool>
+LevelFlow.secrets_found: u32
+LevelFlow.sound_auto: BTreeMap<EntityId, bool>
+LevelFlow.sound_commands: Vec<StaticSoundCommand>
+LevelFlow.sound_environments: Vec<SoundEnvironmentBox>
+LevelFlow.sound_lengths: BTreeMap<EntityId, f32>
+LevelFlow.sound_setups: Vec<StaticSoundSetup>
+LevelFlow.sounds: BTreeMap<EntityId, StaticSoundMode>
+LevelFlow.static_serial: BTreeMap<u32, EntityId>
+LevelFlow.thinks: ThinkQueue
+LevelFlow.unsupported_by_class: BTreeMap<String, usize>
+LevelFlow.usage: BTreeSet<EntityId>
+LevelLimit::Fixed(i32)
+LevelLimit::Scaled(i32)
+Life::Active
+Life::Spawned
+LifecycleEvent::Destroyed(EntityId)
+LifecycleEvent::Spawned(EntityId)
+ListEntry
+ListEntry.action: u32
+ListEntry.term: Option<ValidityTerm>
+Loadout
+Loadout.mounted: Vec<Arc<ToolSpec>>
+Loadout.shields: Vec<Shield>
+Loadout.throws: Vec<(String, ThrowDescription)>
+LocalMove
+LocalMove.direction: Vec3
+LocalMove.look_ahead: bool
+LocalMove.saved_abilities: Option<AbilityMask>
+LocalMove.speed: f32
+LocalMove.wait_after: f32
+LocalMove.wait_before: f32
+LocalMove.walk: f32
+LocatorVolume
+LocatorVolume.position: Vec3
+LocatorVolume.rotation: Quat
+LocatorVolume.sphere: bool
+LocatorVolume.stretch: Vec3
+Locomotion
+Locomotion.body: Option<Overlay>
+Locomotion.change: Option<PoseChange>
+Locomotion.changes: u32
+Locomotion.class: Option<i32>
+Locomotion.playing: Option<Playing>
+Locomotion.pose: Option<i32>
+Locomotion.speed: f32
+Look
+Look.at: f32
+Look.heading: f32
+Look.model: f32
+Look.pitch: f32
+LookLimits
+LookLimits.max_heading: f32
+LookLimits.max_pitch: f32
+LookLimits.speed: f32
+LoopClip
+LoopClip.clock: f32
+LoopClip.events: Vec<Event>
+LoopClip.pass: f32
+MacroAnimMode::Loop
+MacroAnimMode::Once
+MacroAnimMode::Stay
+MacroAnimation
+MacroAnimation.clip: String
+MacroAnimation.loops: Option<f32>
+MacroAnimation.mode: MacroAnimMode
+MacroAnimation.offset: f32
+MacroAnimation.seconds: Option<f32>
+MacroAnimation.speed: f32
+MacroAnimation.started_tick: u64
+MacroAnims
+MacroAnims.cameras: BTreeMap<EntityId, Camera>
+MacroAnims.clock: u64
+MacroAnims.current_camera: Option<EntityId>
+MacroAnims.ended: Vec<EntityId>
+MacroAnims.latent_clip: BTreeMap<EntityId, String>
+MacroAnims.lengths: AnimationLengths
+MacroAnims.playing: BTreeMap<EntityId, Vec<MacroAnimation>>
+MacroAnims.puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>
+MacroAnims.report: AnimationReport
+MacroAnims.static_auto_start: BTreeMap<EntityId, String>
+MacroAnims.static_clips: BTreeMap<EntityId, Arc<ModelClips>>
+MacroAnims.static_models: BTreeMap<EntityId, Option<String>>
+MacroAnims.static_ranges: BTreeMap<EntityId, SoundRange>
+MacroAnims.thinks: ThinkQueue
+MacroAnims.touched: BTreeSet<EntityId>
+MacroBlock
+MacroBlock.id: i32
+MacroBlock.statements: Vec<MacroStatement>
+MacroFunction
+MacroFunction.body: MacroBlock
+MacroFunction.class: String
+MacroFunction.handlers: Vec<MacroHandler>
+MacroFunction.name: String
+MacroHandler
+MacroHandler.body: MacroBlock
+MacroHandler.condition: BoolExpr
+MacroHandler.id: i32
+MacroLoadReport
+MacroLoadReport.entities: usize
+MacroLoadReport.error: Option<String>
+MacroLoadReport.files_failed: usize
+MacroLoadReport.files_loaded: usize
+MacroLoadReport.files_pending: usize
+MacroLoadReport.programs_failed: usize
+MacroLoadReport.programs_parsed: usize
+MacroProgram
+MacroProgram.functions: Vec<MacroFunction>
+MacroRuntime
+MacroRuntime.booted: bool
+MacroRuntime.executed: usize
+MacroRuntime.group_calls: BTreeMap<String, usize>
+MacroRuntime.handlers: Vec<HandlerSlot>
+MacroRuntime.inline_sends: Vec<(String, EntityId)>
+MacroRuntime.instances: Vec<Instance>
+MacroRuntime.latents: BTreeMap<EntityId, Waiter>
+MacroRuntime.next_thread: u32
+MacroRuntime.players_seen: u32
+MacroRuntime.queue: ThinkQueue
+MacroRuntime.remainder: TickRemainder
+MacroRuntime.threads: BTreeMap<u32, Thread>
+MacroRuntime.tick: u64
+MacroRuntime.tick_hz: u32
+MacroRuntime.unsupported: BTreeMap<String, usize>
+MacroStatement::Action
+MacroStatement::Action.args: Vec<MacroVariant>
+MacroStatement::Action.is_async: bool
+MacroStatement::Action.name: String
+MacroStatement::Action.object: ObjExpr
+MacroStatement::Assign
+MacroStatement::Assign.value: ObjExpr
+MacroStatement::Assign.var: String
+MacroStatement::Block(MacroBlock)
+MacroStatement::Break
+MacroStatement::Error
+MacroStatement::ExitAllThreads
+MacroStatement::ExitThread
+MacroStatement::For
+MacroStatement::For.body: MacroBlock
+MacroStatement::For.condition: BoolExpr
+MacroStatement::For.init: ObjExpr
+MacroStatement::For.step: ObjExpr
+MacroStatement::Foreach
+MacroStatement::Foreach.body: MacroBlock
+MacroStatement::Foreach.collection: String
+MacroStatement::Foreach.var: String
+MacroStatement::HandledBlock
+MacroStatement::HandledBlock.body: MacroBlock
+MacroStatement::HandledBlock.handlers: Vec<MacroHandler>
+MacroStatement::If
+MacroStatement::If.clauses: Vec<(BoolExpr, MacroBlock)>
+MacroStatement::If.otherwise: Option<MacroBlock>
+MacroStatement::Print
+MacroStatement::Print.text: String
+MacroStatement::Print.value: Option<ObjExpr>
+MacroStatement::Run
+MacroStatement::Run.function: String
+MacroStatement::Run.is_async: bool
+MacroStatement::Run.object: ObjExpr
+MacroStatement::SendEvent
+MacroStatement::SendEvent.event: String
+MacroStatement::SendEvent.object: ObjExpr
+MacroStatement::VarHint
+MacroStatement::VarHint.global: bool
+MacroStatement::VarHint.name: String
+MacroStatement::VarHint.ty: String
+MacroStatement::Wait(BoolExpr)
+MacroValue::Bool(bool)
+MacroValue::Entities(Vec<EntityId>)
+MacroValue::Entity(EntityId)
+MacroValue::Float(f64)
+MacroValue::Int(i64)
+MacroValue::Null
+MacroValue::Placement
+MacroValue::Placement.position: [f32; 3]
+MacroValue::Placement.rotation: [f32; 4]
+MacroValue::Position([f32; 3])
+MacroValue::Str(String)
+MacroVariant::Bool(bool)
+MacroVariant::Float(f64)
+MacroVariant::Int(i64)
+MacroVariant::Null
+MacroVariant::Str(String)
+MacroVariant::This
+MacroVariant::Var(String)
+MarkerList
+MarkerList.closest_to_player: bool
+MarkerList.follow: Vec<Option<EntityId>>
+MarkerList.items: Vec<(Placement, u32)>
+MarkerList.own: Vec<Option<Box<Formation>>>
+MarkerList.randomise: bool
+Markers
+Markers.markers: BTreeMap<EntityId, PathMarker>
+MaterialDamage
+MaterialDamage.amount: f32
+MaterialDamage.period: f32
+MaterialDamage.players_only: bool
+MaterialSpeed
+MaterialSpeed.multiplier: f32
+MaterialSpeed.players_only: bool
+MeleeAttack
+MeleeAttack.damage: f32
+MeleeAttack.range: f32
+MeleeBlast
+MeleeBlast.attachment: String
+MeleeBlast.damage: f32
+MeleeBlast.damage_type: DamageType
+MeleeBlast.environment_damage: Option<f32>
+MeleeBlast.id: String
+MeleeBlast.kick_impulse: f32
+MeleeBlast.launch_heading: f32
+MeleeBlast.launch_pitch: f32
+MeleeBlast.radius: f32
+MeleeRun
+MeleeRun.clip: Option<String>
+MeleeRun.elapsed: f32
+MeleeRun.hits: Vec<PlannedBlow>
+MeleeRun.length: f32
+MeleeRun.next: usize
+MeleeSwing
+MeleeSwing.animation: String
+MeleeSwing.blasts: Vec<MeleeBlast>
+MellonParams
+MellonParams.allowed: u32
+MellonParams.fade_on_distance: bool
+MellonParams.fade_on_timer: bool
+MellonParams.max_angle: f32
+MellonParams.min_angle: f32
+Milli(u32)
+Mobility
+Mobility.accel: f32
+Mobility.backward: f32
+Mobility.ball_jump: Option<BallJump>
+Mobility.decel: f32
+Mobility.footing: Option<Footing>
+Mobility.forward: f32
+Mobility.hover: Option<Hover>
+Mobility.jump: f32
+Mobility.lean: Option<Lean>
+Mobility.seat_follows_keys: bool
+Mobility.side: f32
+Mobility.turn: f32
+Mobility.turn_accel: Option<f32>
+Mobility.turns_to_walk: bool
+Mode::Deblocking
+Mode::Feeling(i8)
+Mode::Fly
+Mode::Straight
+Mode::Walk
+Model(EntityModel<SimpleWorld>)
+Model::Aircraft
+Model::Legged
+ModelBreak
+ModelBreak.bare: bool
+ModelBreak.bones: Vec<(String, Mat4)>
+ModelBreak.model: String
+ModelBreak.position: Vec3
+ModelBreak.rotation: Quat
+ModelBreak.stretch: f32
+ModelBreak.velocity: Vec3
+ModelClips
+ModelClips.clips: Vec<Clip>
+ModelClips.moving: Vec<MovingAnimationScheme>
+ModelClips.opened: Vec<(String, Vec<MovedPart>)>
+ModelClips.rest: Vec<(String, Placement)>
+ModelClips.schemes: Vec<AnimationScheme>
+ModelDestruction
+ModelDestruction.breakable: bool
+ModelDestruction.custom: Option<Custom>
+ModelDestruction.max: Vec3
+ModelDestruction.min: Vec3
+ModelDestruction.substitute: Substitute
+Modifiers
+Modifiers.auto_aim: Milli
+Modifiers.enemy_health: Milli
+Modifiers.enemy_speed: Milli
+Modifiers.health_recharging: bool
+Modifiers.initial_delay: Milli
+Modifiers.player_damage: Milli
+Modifiers.think_frequency: Milli
+Moment::Action
+Moment::AllFoesDied
+Moment::BeginState
+Moment::Born
+Moment::Damage
+Moment::Empty
+Moment::EndState
+Moment::FoeAssigned
+Moment::Idle
+Moment::StartRiding
+Moment::StopRiding
+Moment::ToolPicked
+MomentHandler
+MomentHandler.lists: Vec<ActionList<A>>
+MomentLog
+MomentLog.accumulated: i32
+MomentLog.booted: bool
+MomentLog.desired_state: Option<u16>
+MomentLog.foe_died: bool
+MomentLog.had_foe: bool
+MomentLog.hits: Vec<PendingHit>
+MomentLog.holds_picked: bool
+MomentLog.idle_in: f32
+MomentLog.known_foe: Option<Foe>
+MomentLog.last_damage: i32
+MomentLog.last_hit_at: Option<f32>
+MomentLog.ride_change: Option<bool>
+MomentLog.riding: bool
+MomentLog.think_at_once: bool
+MomentLog.tool_picked: bool
+Motion
+Motion.abilities: u32
+Motion.allowed_angle: f32
+Motion.environments: [Option<Environment>; 3]
+Motion.fall_height: f32
+Motion.jump_slope: f32
+Motion.jump_speed: f32
+Motion.look_cone: f32
+Motion.model: Model
+Motion.pass_speed: f32
+Motion.patrol_thrust: Option<(f32, f32)>
+Motion.same_velocity_all_difficulties: bool
+Motion.steer_limit: Option<f32>
+Motion.steer_radius: f32
+Motion.step_down: f32
+Motion.step_up: f32
+Motion.turn_ease: f32
+Motion::Held(ColliderId)
+Motion::Loose
+Motion::Moving
+Motion::Resting
+Motion::Resting.on_moving: bool
+Motion::Still
+MotorAxis
+MotorAxis.force: f32
+MotorAxis.position: Option<f32>
+MotorAxis.velocity: f32
+MotorState
+MotorState.axes: [MotorAxis; 3]
+MotorState.rotation: Quat
+MotorState.source: EntityId
+MotorState.used: bool
+MotorState.world_held: bool
+Motors
+Motors.front: Axis
+Motors.right: Axis
+Motors.turns_in_place: bool
+Motors.up: Axis
+Mount
+Mount.behavior: Option<String>
+Mount.params: String
+Mount.seat: String
+MovedPart
+MovedPart.moved: Mat4
+MovedPart.part: u64
+MoverEnvelope
+MoverEnvelope.clips: Vec<Animation>
+MoverEnvelope.default_clip: Option<usize>
+MoverEnvelope.default_local: Transform
+MoverKind::AwayFromFoe
+MoverKind::CircleAroundFoe
+MoverKind::CircleAroundFoe.circle_right: bool
+MoverKind::DontMove
+MoverKind::PatternMoving
+MoverKind::PatternMoving.angle_max: Option<WeaveGraph>
+MoverKind::PatternMoving.angle_min: Option<WeaveGraph>
+MoverKind::PatternMoving.from: Option<Vec3>
+MoverKind::PatternMoving.multiplier: Option<WeaveGraph>
+MoverKind::PatternMoving.period_max: f32
+MoverKind::PatternMoving.period_min: f32
+MoverKind::StayInArea
+MoverKind::TowardsFoe
+MoverPart
+MoverPart.baked: Mat4
+MoverPart.boxes: Arc<[Aabb]>
+MoverPart.carried: Option<Carried>
+MoverPart.entity: Option<EntityId>
+MoverPart.hulls: Option<Arc<BoneHulls>>
+MoverPart.model: String
+MoverPart.phase: usize
+MoverPart.rig: Option<Arc<Rig>>
+MoverParts
+MoverParts.areas: Vec<EntityId>
+MoverParts.carried: BTreeMap<u32, Carried>
+MoverParts.parts: Vec<MoverPart>
+MoverParts.posed: BTreeMap<EntityId, String>
+MoverReason::Area
+MoverReason::Forced
+MoverReason::Navigation
+MoverReason::NavigationFailed
+MoverReason::None
+MoverReason::Tactic
+MoverRng
+MoverRng.drawn: u64
+MoverRng.key: u64
+MoverRuntime
+MoverRuntime.anim_len: f32
+MoverRuntime.clip: Option<usize>
+MoverRuntime.clock: f64
+MoverRuntime.looping: bool
+MoverRuntime.shown: Option<f64>
+MoverRuntime.state: MoverState
+MoverRuntime.window: Option<(Option<f64>, f64)>
+MoverSpec
+MoverSpec.kind: TacticMoverKind
+MoverSpec.look_at_foe: bool
+MoverSpec.speed_multiplier: f32
+MoverState::Idle
+MoverState::Moving
+MovingRange
+MovingRange.at_foe: Option<(Foe, Vec3)>
+MovingRange.home: Option<Vec3>
+MultiTemplates
+MultiTemplates.randomise: bool
+MultiTemplates.rnd: f32
+MultiTemplates.templates: Vec<(Arc<Record>, u32)>
+MusicCalls
+MusicCalls.force_music: u32
+MusicCalls.set_music: u32
+MusicCalls.set_music_volume: u32
+MusicCalls.unknown_type: u32
+MusicState
+MusicState.music: WorldMusic
+MusicState.world_info: Option<EntityId>
+MusicType::Continuous
+MusicType::Event
+MusicType::Fight
+MusicType::Relaxing
+MusicType::Tense
+MusicType::War
+NavGraph
+NavGraph.grid: Grid
+NavGraph.mesh: NavMesh
+NavSettings
+NavSettings.custom_fall_height: f32
+NavSettings.disabled: bool
+NavSettings.instance_step_down: f32
+NavSettings.instance_step_up: f32
+Navigator
+Navigator.careful: u32
+Navigator.failures: u32
+Navigator.false_links: Vec<(u32, u32, f32)>
+Navigator.last_failure: Option<FailureCause>
+Navigator.next_move: f32
+Navigator.pass_reach: f32
+Navigator.phase: Phase
+Navigator.plans: u32
+Navigator.recent_plans: [f32; PLAN_STORM_LIMIT]
+Navigator.run: Option<RunThrough>
+Navigator.settings: NavSettings
+NetInput
+NetInput.buttons: u16
+NetInput.fire_seq: u8
+NetInput.left_weapon: u8
+NetInput.movement: [i8; 3]
+NetInput.pitch: f32
+NetInput.pressed: u16
+NetInput.view_tick: u32
+NetInput.weapon: u8
+NetInput.yaw: f32
+NoClimb::Ceiling
+NoClimb::NoTop
+NoClimb::NotStatic
+NoClimb::Steep
+NoClimb::TooTall
+NoHull::NoPrimitive
+NoHull::NoSuchName
+NoHull::NoTemplates
+NoHull::Unreadable
+ObjExpr::Arith
+ObjExpr::Arith.left: Box<ObjExpr>
+ObjExpr::Arith.op: ArithOp
+ObjExpr::Arith.right: Box<ObjExpr>
+ObjExpr::Assign
+ObjExpr::Assign.value: Box<ObjExpr>
+ObjExpr::Assign.var: String
+ObjExpr::Call
+ObjExpr::Call.args: Vec<MacroVariant>
+ObjExpr::Call.name: String
+ObjExpr::Call.object: Option<Box<ObjExpr>>
+ObjExpr::Float(f64)
+ObjExpr::Int(i64)
+ObjExpr::Neg(Box<ObjExpr>)
+ObjExpr::Null
+ObjExpr::Str(String)
+ObjExpr::This
+ObjExpr::Var(String)
+Objective
+Objective.slot: i32
+Objective.state: ObjectiveState
+ObjectiveLine
+ObjectiveLine.jingle: Option<String>
+ObjectiveLine.jingle_period: f32
+ObjectiveLine.notify: bool
+ObjectiveLine.say: String
+ObjectiveLine.speech: Option<String>
+ObjectiveLine.stay: f32
+ObjectiveNotice
+ObjectiveNotice.accomplished: ObjectiveLine
+ObjectiveNotice.activated: ObjectiveLine
+ObjectiveNotice.failed: ObjectiveLine
+ObjectiveNotice.icon_period: f32
+ObjectiveSave
+ObjectiveSave.beacons: BTreeMap<EntityId, bool>
+ObjectiveSave.objectives: BTreeMap<EntityId, Objective>
+ObjectiveState::Accomplished
+ObjectiveState::Activated
+ObjectiveState::Failed
+ObjectiveState::None
+Older
+Older.mover: MoverKind
+Older.state: u16
+OnLastMarker::Die
+OnLastMarker::Disappear
+OnLastMarker::GoBack
+OnLastMarker::StayForever
+OnLastMarker::StopUsingTactic
+Order::Goto
+Order::Goto.pass_through: bool
+Order::Goto.point: Vec3
+Order::Stop
+OrderedParams
+OrderedParams.change_period: f32
+OrderedParams.initial: InitialDirection
+OrderedParams.on_last: OnLastMarker
+OrderedParams.wait_max: f32
+OrderedParams.wait_min: f32
+OrderedState
+OrderedState.last_direction_change: f32
+OrderedState.last_marker_reached: bool
+OrderedState.marker_reached: bool
+OrderedState.marker_reached_at: f32
+OrderedState.params: OrderedParams
+OrderedState.toward_next: bool
+OrderedState.wait: f32
+Orders
+Orders.brain: PuppetBrain
+Orders.clips: Option<SharedClips>
+OverStage::Approach
+OverStage::Over
+OverStage::Over.elapsed: f32
+OverStage::Over.way: Option<Vec3>
+OverStage::Turn
+OverStage::Turn.left: f32
+OverStage::TurnAfter
+OverStage::TurnAfter.left: f32
+OverStage::Wait
+OverStage::Wait.left: f32
+Overlay
+Overlay.clip: String
+Overlay.phase: f32
+Overlay.seconds: f32
+OwnedWeapons(u32)
+Pair
+Pair.at_one: f32
+Pair.at_zero: f32
+ParticleEffectSetup
+ParticleEffectSetup.auto_start: bool
+ParticleEffectSetup.effect: String
+ParticleEffectSetup.entity: EntityId
+ParticleEffectSetup.serial: Option<u32>
+ParticleEffectSetup.stretch: f32
+Path
+Path.destination: Vec3
+Path.goal: Vec3
+Path.index: usize
+Path.made_at: f32
+Path.waypoints: Vec<Vec3>
+PathBudget
+PathBudget.cfg: PathConfig
+PathBudget.queue: BTreeMap<u64, (PathRequest, u64)>
+PathConfig
+PathConfig.aging_ticks: u32
+PathConfig.max_cost_per_tick: u32
+PathConfig.max_per_tick: usize
+PathConfig.max_queue: usize
+PathMarker
+PathMarker.back: Option<EntityId>
+PathMarker.next: Option<EntityId>
+PathMarker.number: u32
+PathMarker.position: Vec3
+PathMarker.rotation: Quat
+PathRequest
+PathRequest.cost: u32
+PathRequest.key: u64
+PathRequest.priority: u8
+PatrolGoal
+PatrolGoal.pass_through: bool
+PatrolGoal.point: Vec3
+PatrolGoal.rotate: bool
+PatrolGoal.rotation: Quat
+PatrolState
+PatrolState.air: Option<AirPass>
+PatrolState.auto_marker_number: Option<u32>
+PatrolState.auto_patrol: bool
+PatrolState.booted: bool
+PatrolState.brain: Option<BrainPatrol>
+PatrolState.current_tactic: Option<EntityId>
+PatrolState.default_tactic: Option<EntityId>
+PatrolState.desired_tactic: Option<EntityId>
+PatrolState.disable_stop_before_patrol: bool
+PatrolState.latent_ended: bool
+PatrolState.markers: PuppetMarkers
+PatrolState.patrol_abilities: Option<u32>
+PatrolState.patrol_rotate_speed: f32
+PatrolState.patrol_speed: f32
+PatrolState.patrol_thrust_angle: Option<f32>
+PatrolState.recheck_at: Option<f32>
+PatrolState.rng: MoverRng
+PatrolState.rotate_on_last: bool
+PatrolState.run: Option<TacticRun>
+PatrolState.run_through: Option<RunThrough>
+PatrolState.saved_abilities: Option<AbilityMask>
+PendingHit
+PendingHit.amount: i32
+PendingHit.health_after: i32
+PendingMacro
+PendingMacro.entity: EntityId
+PendingMacro.function: String
+PendingMacro.program: PendingProgram
+PendingMacro.vars: BTreeMap<String, MacroValue>
+PendingProgram::Broken
+PendingProgram::File(String)
+PendingProgram::Ready(Arc<MacroProgram>)
+Pendulum
+Pendulum.anchor: Vec3
+Pendulum.arm: Vec3
+Pendulum.awake: bool
+Pendulum.rest: Vec3
+Pendulum.velocity: Vec3
+Phase::Distance
+Phase::Distance.next_poll: f32
+Phase::Done
+Phase::Failed
+Phase::Failed.drop: Option<DropOff>
+Phase::Failed.retry_at: f32
+Phase::Idle
+Phase::Navigating
+Phase::Navigating.held_goal: Option<Vec3>
+Phase::Navigating.path: Option<Path>
+Phase::Shot
+Phase::Shot.length: f32
+Phase::Shot.t: f32
+Phase::Timer
+Phase::Timer.left: f32
+Phase::Timer.then: After
+PhaseData
+PhaseData.breaks: bool
+PhaseData.custom: Option<Custom>
+PhaseData.model: String
+PhysMaterialId(u16)
+PickedThrow
+PickedThrow.description: Option<String>
+PickedThrow.from: EntityId
+PickedThrow.item: EntityId
+PickedThrow.target: EntityId
+Picks
+Picks.held: BTreeMap<EntityId, EntityId>
+Picks.reaching: BTreeMap<EntityId, Reach>
+Picks.throws: Vec<PickedThrow>
+Picks.winding: BTreeMap<EntityId, Winding>
+Piece
+Piece.body: PieceBody
+Piece.collision: u32
+Piece.explode_on_timer: bool
+Piece.id: u64
+Piece.left: f32
+Piece.model: String
+Piece.position: Vec3
+Piece.resting: bool
+Piece.rotation: Quat
+Piece.spin: Vec3
+Piece.still: f32
+Piece.stretch: f32
+Piece.toughness: u32
+Piece.trail: Option<String>
+Piece.velocity: Vec3
+PieceBody
+PieceBody.centre: Vec3
+PieceBody.density: f32
+PieceBody.half: Vec3
+PieceBody.mass: f32
+PieceBody.size: f32
+PlacedHull
+PlacedHull.body: bool
+PlacedHull.hinged: bool
+PlacedHull.kind: HullKind
+PlacedHull.position: Vec3
+PlacedHull.rotation: Quat
+Placement
+Placement.position: Vec3
+Placement.rotation: Quat
+PlannedBlow
+PlannedBlow.at: f32
+PlannedBlow.blow: Blow
+PlannedBlow.damage: f32
+PlannedBlow.joints: Vec<Joint>
+PlayerBoot::Continue
+PlayerBoot::Respawn
+PlayerBoot::Restart
+PlayerCarry
+PlayerCarry.ammo: BTreeMap<String, u32>
+PlayerCarry.armor: u32
+PlayerCarry.health: u32
+PlayerCarry.items: BTreeMap<String, u32>
+PlayerCarry.preferred_weapon: Option<String>
+PlayerCarry.weapons: BTreeMap<String, u32>
+PlayerHull
+PlayerHull.feet: Vec3
+PlayerHull.height: f32
+PlayerPickups
+PlayerPickups.keys: u32
+PlayerPickups.lives: u32
+PlayerPickups.powerups_owned: [bool; POWERUP_COUNT]
+PlayerPickups.score: u32
+PlayerRecord
+PlayerRecord.alive: bool
+PlayerRecord.health: f32
+PlayerRecord.position: Vec3
+PlayerSlot(u8)
+PlayerStartInfo
+PlayerStartInfo.next_level: Option<String>
+PlayerStartInfo.position: Vec3
+PlayerStartInfo.start_armor: f32
+PlayerStartInfo.start_health: f32
+PlayerView
+PlayerView.carry: f32
+PlayerView.damping: f32
+PlayerView.damping_vel: f32
+PlayerView.lean: f32
+PlayerView.phase: f32
+PlayerView.phase_dir: f32
+PlayerView.prev_vertical_velocity: f32
+PlayerView.since_jump: f32
+PlayerView.sprint: f32
+PlayerView.weapon_damping: f32
+PlayerView.weapon_damping_vel: f32
+PlayerView.wobble: f32
+PlayerVitals
+PlayerVitals.alive: bool
+PlayerVitals.armor: f32
+PlayerVitals.health: f32
+PlayerVoice
+PlayerVoice.age: f32
+PlayerVoice.in_air: bool
+PlayerVoice.since_jump: Option<f32>
+PlayerVoice.since_swim: Option<f32>
+PlayerVoice.wound_wait: f32
+PlayerWeapons
+PlayerWeapons.alt_trigger: bool
+PlayerWeapons.ammo: Inventory
+PlayerWeapons.auto_change: AutoChangeWeapon
+PlayerWeapons.choose_held: bool
+PlayerWeapons.choosing_left: bool
+PlayerWeapons.clock: f64
+PlayerWeapons.combo: bool
+PlayerWeapons.current: Option<u16>
+PlayerWeapons.desired: Option<u16>
+PlayerWeapons.dual_barred: bool
+PlayerWeapons.dual_switch: bool
+PlayerWeapons.last_chosen: Option<u16>
+PlayerWeapons.last_shot: [Option<f64>; 2]
+PlayerWeapons.left: Option<LeftHand>
+PlayerWeapons.left_chosen: Option<u16>
+PlayerWeapons.list_shown_at: Option<f64>
+PlayerWeapons.machine: Option<WeaponMachine>
+PlayerWeapons.owned: OwnedWeapons
+PlayerWeapons.pending_to: Option<u16>
+PlayerWeapons.pressed_slot: Option<u8>
+PlayerWeapons.riding: bool
+Playing
+Playing.body: Option<String>
+Playing.clip: String
+Playing.id: String
+Playing.nominal: f32
+Playing.phase: f32
+Playing.rate: f32
+Playing.reverse: bool
+Playing.seconds: f32
+Portal
+Portal.active: bool
+Portal.detector: Vec<TemplateHull>
+Portal.links: Vec<Option<EntityId>>
+Portal.model: String
+Portal.open: f32
+Portal.seconds: f32
+Portal.switched: bool
+Portals(BTreeMap<EntityId, Portal>)
+PoseChange
+PoseChange.left: f32
+PoseHeights
+PoseHeights.crouch: f32
+PoseHeights.dive: f32
+PoseHeights.swim: f32
+PowerUpIndex::Damage
+PowerUpIndex::Invisibility
+PowerUpIndex::Invulnerability
+PowerUpIndex::Jump
+PowerUpIndex::Score
+PowerUpIndex::Speed
+PowerUpIndex::Strength
+PowerUpTimers
+PowerUpTimers.end: [f32; POWERUP_COUNT]
+Primitive
+Primitive.axes: [Vec3; 3]
+Primitive.centre: Vec3
+Primitive.kind: i64
+Primitive.part: u64
+Primitive.size: [f32; 3]
+Projectile
+Projectile.age: f32
+Projectile.ball: f32
+Projectile.bounces_left: u32
+Projectile.class: ProjectileClass
+Projectile.damage_multiplier: f32
+Projectile.delivery: Option<u64>
+Projectile.explode_at: Option<f32>
+Projectile.facing: Vec3
+Projectile.fire_power: f32
+Projectile.health: f32
+Projectile.hit_at_once: bool
+Projectile.hit_at_once_on: Option<TargetId>
+Projectile.homing_target: Option<TargetId>
+Projectile.id: ProjectileId
+Projectile.last_seek_age: f32
+Projectile.launch_speed: f32
+Projectile.launcher_mount: Option<TargetId>
+Projectile.life_after_touch: f32
+Projectile.looking_toward: bool
+Projectile.moved_checkpoint: Option<(Vec3, f32)>
+Projectile.owner: TargetId
+Projectile.pierced: Vec<TargetId>
+Projectile.position: Vec3
+Projectile.shooter: u8
+Projectile.shot: u8
+Projectile.spin: Vec3
+Projectile.target_missed: bool
+Projectile.touched_at: Option<f32>
+Projectile.turned: Quat
+Projectile.velocity: Vec3
+ProjectileBurst
+ProjectileBurst.contact: Option<ProjectileContact>
+ProjectileBurst.direction: Vec3
+ProjectileBurst.fire_power: f32
+ProjectileBurst.id: ProjectileId
+ProjectileBurst.position: Vec3
+ProjectileBurst.source: ProjectileSource
+ProjectileClass
+ProjectileClass.add_shooter_velocity: bool
+ProjectileClass.area_damage: Pair
+ProjectileClass.body: Surface
+ProjectileClass.damage_falloff: Pair
+ProjectileClass.damage_hotspot: Pair
+ProjectileClass.damage_type: DamageType
+ProjectileClass.direct_damage: Pair
+ProjectileClass.direct_damage_owner_multiplier: f32
+ProjectileClass.dont_explode_period: f32
+ProjectileClass.explodes_on_first_touch: bool
+ProjectileClass.explodes_on_puppets: bool
+ProjectileClass.falls_under_gravity: bool
+ProjectileClass.flying_speed: f32
+ProjectileClass.homing: bool
+ProjectileClass.horizontal_launch: bool
+ProjectileClass.ignore_launcher_period: f32
+ProjectileClass.life_time: f32
+ProjectileClass.mass: f32
+ProjectileClass.min_power_seeking_ratio: f32
+ProjectileClass.piercing: Pair
+ProjectileClass.push: Option<Push>
+ProjectileClass.range_damage_owner_multiplier: f32
+ProjectileClass.seek: SeekParams
+ProjectileClass.seeking_angular_velocity_deg: f32
+ProjectileClass.shot_down: ShotDown
+ProjectileClass.source: ProjectileSource
+ProjectileClass.stop_seeking_distance: f32
+ProjectileContact
+ProjectileContact.collider: Option<ColliderId>
+ProjectileContact.material: PhysMaterialId
+ProjectileContact.normal: Vec3
+ProjectileContact.point: Vec3
+ProjectileId(u64)
+ProjectileSource(u64)
+ProjectileWorld
+ProjectileWorld.bursts: VecDeque<ProjectileBurst>
+ProjectileWorld.deliveries: Vec<(u64, Vec3)>
+ProjectileWorld.launch_slot: u8
+ProjectileWorld.live: Vec<Projectile>
+ProjectileWorld.next_id: u64
+ProjectileWorld.player: Option<SeekPoint>
+ProjectileWorld.surfaces: SurfaceTable
+PropJoint
+PropJoint.a: Option<EntityId>
+PropJoint.anchor: Vec3
+PropJoint.b: Option<EntityId>
+PropJoint.break_force: f32
+PropJoint.entity: Option<EntityId>
+PropJoint.host: Option<EntityId>
+PropJoint.motor: bool
+PropJoint.pullable: bool
+PropMechanism
+PropMechanism.hinge: Option<HingeTemplate>
+PropMechanism.hulls: Vec<TemplateHull>
+PropMechanism.mass: f32
+PropMechanism.slider: Option<SliderTemplate>
+PropRuntime
+PropRuntime.accumulator: Accumulator
+PropRuntime.active_at_start: bool
+PropRuntime.brace: Option<(EntityId, Brace)>
+PropRuntime.by_grip: bool
+PropRuntime.carried: bool
+PropRuntime.casts_shadow: bool
+PropRuntime.collider_id: ColliderId
+PropRuntime.custom: Option<Custom>
+PropRuntime.damaged: bool
+PropRuntime.destroyed: bool
+PropRuntime.effects_off: bool
+PropRuntime.entity: EntityId
+PropRuntime.grab: Vec3
+PropRuntime.grip: Option<Quat>
+PropRuntime.hand_velocity: Vec3
+PropRuntime.hanging: Option<Hanging>
+PropRuntime.hulls: Vec<PlacedHull>
+PropRuntime.in_world: Option<u32>
+PropRuntime.loose: Option<FreeBody>
+PropRuntime.mass: f32
+PropRuntime.mechanism: String
+PropRuntime.model_path: Option<String>
+PropRuntime.model_transform: Mat4
+PropRuntime.pending_break: Option<bool>
+PropRuntime.pendulum: Option<(Pendulum, Vec3, Quat)>
+PropRuntime.physics_off: bool
+PropRuntime.pose: String
+PropRuntime.position: Vec3
+PropRuntime.push: Vec3
+PropRuntime.report: bool
+PropRuntime.rest_hulls: Vec<PlacedHull>
+PropRuntime.rest_transform: Mat4
+PropRuntime.riding: Option<Riding>
+PropRuntime.rotation: Quat
+PropRuntime.says_take: bool
+PropRuntime.serial: u32
+PropRuntime.slider: Option<Slider>
+PropRuntime.spin: Vec3
+PropRuntime.stretch: f32
+PropRuntime.struck: bool
+PropRuntime.substituted: u8
+PropRuntime.take: bool
+PropRuntime.target_id: TargetId
+PropRuntime.tumbling: bool
+PropRuntime.twist: Vec3
+PropRuntime.water_idle: f32
+PropertyDesc
+PropertyDesc.default: PropertyValue
+PropertyDesc.name: String
+PropertyDesc.persistent: bool
+PropertyDesc.replication: ReplicationAttr
+PropertyDesc.ty: PropertyType
+PropertyType::Bool
+PropertyType::Entity
+PropertyType::F32
+PropertyType::I32
+PropertyType::Text
+PropertyType::U32
+PropertyType::Vec3
+PropertyValue::Bool(bool)
+PropertyValue::Entity(EntityId)
+PropertyValue::F32(f32)
+PropertyValue::I32(i32)
+PropertyValue::Text(String)
+PropertyValue::U32(u32)
+PropertyValue::Vec3([f32; 3])
+PuppetBody
+PuppetBody.bones_move_hulls: bool
+PuppetBody.forces_piercing_to_explode: bool
+PuppetBody.healing: Option<Healing>
+PuppetBody.health_bar: HealthBar
+PuppetBody.kick: Option<Kick>
+PuppetBody.look: Option<LookLimits>
+PuppetBody.max_health: Option<f32>
+PuppetBody.piercing_resilience: f32
+PuppetBody.pose_heights: Option<PoseHeights>
+PuppetBody.shoot_target: Vec3
+PuppetBody.stretch: f32
+PuppetBody.view_origin: Vec3
+PuppetBody.view_sitting: Option<Vec3>
+PuppetBrain
+PuppetBrain.attacks: AttackTables
+PuppetBrain.def: Arc<CompiledBehavior>
+PuppetExplosion
+PuppetExplosion.collider: ColliderId
+PuppetExplosion.dealer: TargetId
+PuppetExplosion.entity: EntityId
+PuppetExplosion.explosion: DeathExplosion
+PuppetExplosion.position: Vec3
+PuppetMarkers
+PuppetMarkers.current: Option<EntityId>
+PuppetMarkers.last_reached: Option<EntityId>
+PuppetRuntime
+PuppetRuntime.accumulated_damage: i32
+PuppetRuntime.action_clock: ActionClock
+PuppetRuntime.actions: ActionRunner
+PuppetRuntime.ai: AiState
+PuppetRuntime.alignment: Alignment
+PuppetRuntime.alive: bool
+PuppetRuntime.anim: AnimIntent
+PuppetRuntime.armor: f32
+PuppetRuntime.attack: Option<EnemyAttackProfile>
+PuppetRuntime.behavior_path: Option<String>
+PuppetRuntime.blackboard: Blackboard
+PuppetRuntime.body: Option<PuppetBody>
+PuppetRuntime.brain: Option<PuppetBrain>
+PuppetRuntime.breath: Breath
+PuppetRuntime.collider_id: ColliderId
+PuppetRuntime.corpse: CorpseConfig
+PuppetRuntime.damage_memory: f32
+PuppetRuntime.damaged_by: Option<TargetId>
+PuppetRuntime.damaged_pending: bool
+PuppetRuntime.death: Option<DeathExplosion>
+PuppetRuntime.death_motion: DeathMotion
+PuppetRuntime.death_noted: bool
+PuppetRuntime.death_push: Vec3
+PuppetRuntime.default_state: Option<String>
+PuppetRuntime.door_riding: Option<DoorRiding>
+PuppetRuntime.drawn_parts: Vec<MovedPart>
+PuppetRuntime.entity: EntityId
+PuppetRuntime.examine: Option<Examine>
+PuppetRuntime.fixed_mount: bool
+PuppetRuntime.fluid: FluidContact
+PuppetRuntime.foes: FoeMemory
+PuppetRuntime.friends: Arc<BTreeSet<TargetId>>
+PuppetRuntime.ground: Ground
+PuppetRuntime.gun: GunMotion
+PuppetRuntime.gun_accel: Option<(f32, f32)>
+PuppetRuntime.health: f32
+PuppetRuntime.hidden: bool
+PuppetRuntime.hull: Hull
+PuppetRuntime.invulnerable: bool
+PuppetRuntime.just_spawned: bool
+PuppetRuntime.keep_breath: Option<f32>
+PuppetRuntime.kill_score: i64
+PuppetRuntime.kin: Arc<BTreeSet<TargetId>>
+PuppetRuntime.kind: Kind
+PuppetRuntime.ko: KnockOutState
+PuppetRuntime.ko_body: Option<KnockedOut>
+PuppetRuntime.ko_restart_gate: f32
+PuppetRuntime.legged: bool
+PuppetRuntime.locomotion: Locomotion
+PuppetRuntime.look: Option<Look>
+PuppetRuntime.mass: Option<f32>
+PuppetRuntime.max_health: f32
+PuppetRuntime.model_transform: Mat4
+PuppetRuntime.moments: MomentLog
+PuppetRuntime.motion: Option<Motion>
+PuppetRuntime.moved_parts: Vec<MovedPart>
+PuppetRuntime.moving_range: MovingRange
+PuppetRuntime.nav: Navigator
+PuppetRuntime.on_arc: bool
+PuppetRuntime.opening_clip: Option<String>
+PuppetRuntime.opening_for: f32
+PuppetRuntime.opening_from: Option<String>
+PuppetRuntime.params_path: Option<String>
+PuppetRuntime.passive: bool
+PuppetRuntime.patrol: PatrolState
+PuppetRuntime.position: Vec3
+PuppetRuntime.purge: PurgeMemory
+PuppetRuntime.report_damage: bool
+PuppetRuntime.riding: Option<Riding>
+PuppetRuntime.rising_until: Option<f32>
+PuppetRuntime.script: ScriptState
+PuppetRuntime.senses: Senses
+PuppetRuntime.slot_shows: SlotShows
+PuppetRuntime.sniper_multiplier: f32
+PuppetRuntime.solids: Arc<[Primitive]>
+PuppetRuntime.steer: Steering
+PuppetRuntime.steer_switches: Switches
+PuppetRuntime.stretch: f32
+PuppetRuntime.target_id: TargetId
+PuppetRuntime.tools: HeldTools
+PuppetRuntime.touched_by: Option<TargetId>
+PuppetRuntime.turn_rate: Option<f32>
+PuppetRuntime.turning: Turning
+PuppetRuntime.vanish_at: Option<f32>
+PuppetRuntime.velocity: Vec3
+PuppetRuntime.velocity_from: Vec3
+PuppetRuntime.vigour: Vigour
+PuppetStatus
+PuppetStatus.abilities: AbilityMask
+PuppetStatus.desired_tempo: Option<[f32; 3]>
+PuppetStatus.emotion: u32
+PuppetStatus.emotion_reset_at: Option<f32>
+PuppetStatus.forced_pose: Option<u32>
+PuppetStatus.shield: u32
+PuppetStatus.shield_reset_at: Option<f32>
+PurgeMemory
+PurgeMemory.foe_at: Option<f32>
+PurgeMemory.holds_foe: bool
+PurgeMemory.spawned_at: Option<f32>
+Push
+Push.impact: f32
+Push.impact_up: f32
+Push.range: f32
+Push.range_up: f32
+Quantize::Fixed
+Quantize::Fixed.bits: u8
+Quantize::Fixed.max: f32
+Quantize::Fixed.min: f32
+Quantize::None
+Queued
+Queued.audience: Audience
+Queued.due: u64
+Queued.event: E
+Queued.seq: u64
+RandomState
+RandomState.marker_reached: bool
+RandomState.marker_reached_at: f32
+RandomState.wait: f32
+RandomState.wait_max: f32
+RandomState.wait_min: f32
+Range
+Range.high: f32
+Range.low: f32
+Range.max: f32
+Range.min: f32
+Range.rest: f32
+RangeDamage
+RangeDamage.damage: f32
+RangeDamage.falloff: f32
+RangeDamage.hot_spot: f32
+RangeDamage.impulse: f32
+RangeDamage.up_ratio: f32
+Rank::Always
+Rank::Damaged
+Rank::Forced
+Rank::Heard
+Rank::Hunting
+Rank::Light
+Rank::Near
+Rank::Seen
+Rank::Sensed
+Rank::Touched
+Ray
+Ray.length: f32
+Ray.offset: f32
+Reach
+Reach.at: u64
+Reach.from: Vec3
+Reach.period: f32
+Recharge
+Recharge.clock: f32
+Recharge.healing: bool
+Record
+Record.class: String
+Record.id: u32
+Record.members: Vec<RecordMember>
+Record.name: String
+Record.parent: Option<u32>
+Record.placement: Option<Transform>
+RecordMember
+RecordMember.name: String
+RecordMember.owner: String
+RecordMember.value: RecordValue
+RecordValue::File(String)
+RecordValue::Float(f64)
+RecordValue::Int(i64)
+RecordValue::List(Vec<RecordValue>)
+RecordValue::Ref(Option<u32>)
+RecordValue::Struct(Vec<RecordMember>)
+RecordValue::Text(String)
+Refusal::Hole
+Refusal::Ledge
+Refusal::Wall
+Replicated
+Replicated.audience: Audience
+Replicated.event: E
+Replicated.seq: u64
+Replicated.tick: u64
+ReplicationAttr
+ReplicationAttr.mode: ReplicationMode
+ReplicationAttr.priority: u8
+ReplicationAttr.quantize: Quantize
+ReplicationMode::Always
+ReplicationMode::None
+ReplicationMode::Owner
+ReplicationMode::SpawnOnly
+ResolvedPuppet
+ResolvedPuppet.attack: EnemyAttackProfile
+ResolvedPuppet.behavior_failed: bool
+ResolvedPuppet.body: Option<PuppetBody>
+ResolvedPuppet.brain: Option<PuppetBrain>
+ResolvedPuppet.clips: Option<SharedClips>
+ResolvedPuppet.corpse: CorpseConfig
+ResolvedPuppet.death: Option<DeathExplosion>
+ResolvedPuppet.enemy_size: u8
+ResolvedPuppet.gun_accel: Option<(f32, f32)>
+ResolvedPuppet.gun_limits: Option<(f32, f32)>
+ResolvedPuppet.hull: Option<Hull>
+ResolvedPuppet.keep_breath: Option<f32>
+ResolvedPuppet.kill_score: i64
+ResolvedPuppet.loadout: Option<Arc<Loadout>>
+ResolvedPuppet.mass: Option<f32>
+ResolvedPuppet.motion: Option<Motion>
+ResolvedPuppet.sniper_multiplier: f32
+ResolvedPuppet.solids: Arc<[Primitive]>
+ResolvedPuppet.speed_range: Option<(f32, f32)>
+ResolvedPuppet.turn_rate: Option<f32>
+RideAnim
+RideAnim.lerp: bool
+RideAnim.reversed: bool
+RideAnim.ride: String
+RideAnim.rider: String
+RideCamera
+RideCamera.above: &'static [(f32, f32)]
+RideCamera.behind: &'static [(f32, f32)]
+RideCamera.max_pitch: f32
+RideCamera.min_pitch: f32
+RideDrive
+RideDrive.aim: Option<f32>
+RideDrive.bank: f32
+RideDrive.bank_speed: f32
+RideDrive.body: Walker
+RideDrive.clicked: [bool; 2]
+RideDrive.flight: FlightState
+RideDrive.gun_loops: [Option<String>; 2]
+RideDrive.guns: [GunClock; 2]
+RideDrive.hover: Suspension
+RideDrive.ride: EntityId
+RideDrive.seated_for: f32
+RideDrive.sequence: Option<Sequence>
+RideDrive.spin: f32
+RideDrive.thrust: bool
+RideDrive.tilt: GunMotion
+RideDrive.turning: Turning
+RideDrive.yaw: f32
+RideGun
+RideGun.barrels: Vec<Vec3>
+RideGun.blasts: Vec<ShootBlast>
+RideGun.passes: Vec<GunPass>
+RideGun.reload: String
+RideGun.wait_after: f32
+RideKind::Air(Flight)
+RideKind::Ground(Mobility)
+RideKind::Other
+RideKind::Turret
+RideKind::Turret.accel: f32
+RideKind::Turret.decel: f32
+RideKind::Turret.turn_rate: f32
+RideProfile
+RideProfile.ammo_icon: Option<String>
+RideProfile.camera: RideCamera
+RideProfile.camera_origin: f32
+RideProfile.gun: Option<RideGun>
+RideProfile.gun_limits: Option<(f32, f32)>
+RideProfile.gun_pivot: Option<Vec3>
+RideProfile.icon: Option<String>
+RideProfile.kind: RideKind
+RideProfile.seats: Vec<Seat>
+RideProfile.secondary: Option<RideGun>
+RideProfile.shooting: bool
+RideShot
+RideShot.at: f32
+RideShot.barrel: Vec3
+RideShot.blast: usize
+RideState
+RideState.air_leans: BTreeMap<String, AirLean>
+RideState.air_motors: BTreeMap<String, Motors>
+RideState.announced: BTreeSet<EntityId>
+RideState.approaching: BTreeMap<EntityId, Approach>
+RideState.ball_accels: BTreeMap<String, f32>
+RideState.ball_pushes: BTreeMap<String, (i32, f32)>
+RideState.ball_speeds: BTreeMap<String, f32>
+RideState.ball_surfaces: BTreeMap<String, Surface>
+RideState.climbing: BTreeSet<EntityId>
+RideState.fix_targets: BTreeMap<EntityId, [f32; 4]>
+RideState.fixing: BTreeMap<EntityId, f32>
+RideState.fresh: BTreeMap<EntityId, f32>
+RideState.met_surfaces: BTreeMap<String, Surface>
+RideState.motion: BTreeMap<EntityId, Vec3>
+RideState.mounts: BTreeMap<u32, Vec<Mount>>
+RideState.placed_with: BTreeMap<EntityId, EntityId>
+RideState.player_surface: Option<Surface>
+RideState.profiles: BTreeMap<String, Arc<RideProfile>>
+RideState.rider_health: BTreeMap<String, i64>
+RideState.rider_sides: BTreeMap<String, u32>
+RideState.riders: BTreeMap<EntityId, Seated>
+RideState.rolls: BTreeMap<EntityId, Roll>
+RideState.shielded: BTreeSet<EntityId>
+RideState.told_off: BTreeSet<EntityId>
+RideState.usage_closed: BTreeSet<EntityId>
+RideState.waiting: Vec<(EntityId, u32, Box<Record>)>
+RideState.walked: BTreeMap<EntityId, bool>
+RideState.wrecked: BTreeSet<EntityId>
+Riding
+Riding.at: Mat4
+Riding.part: usize
+Rig
+Rig.animations: Vec<SkeletalAnimation>
+Rig.skeleton: SkeletonData
+Rise
+Rise.age: f32
+Rise.from: Mat4
+Rise.to: Mat4
+Roll
+Roll.fall: f32
+Roll.last: Vec3
+Roll.turn: Quat
+Root
+Root.function: usize
+Root.handler: Option<usize>
+Round
+Round.clip: String
+Round.length: f32
+Round.passed: usize
+Round.released: bool
+Round.started: f64
+RunOverRecord
+RunOverRecord.kick: MeleeSwing
+RunOverRecord.kick_distance: f32
+RunOverRecord.post_wait: f32
+RunOverRecord.run_through: f32
+RunOverRecord.speed: f32
+RunOverRecord.time_max: f32
+RunOverRecord.time_min: f32
+RunOverRun
+RunOverRun.charging: bool
+RunOverRun.kick: Option<MeleeRun>
+RunOverRun.kicked: bool
+RunOverRun.record: RunOverRecord
+RunOverRun.saved_emotion: u32
+RunOverRun.stage: OverStage
+RunOverRun.time: f32
+RunState::Closest(ClosestState)
+RunState::Diamond(DiamondState)
+RunState::Mellon(MellonParams)
+RunState::Ordered(OrderedState)
+RunState::Random(RandomState)
+RunState::Steer(SteerSpec)
+RunThrough
+RunThrough.from: Vec3
+RunThrough.goal: Vec3
+RunThrough.last: Vec3
+Runtime
+Runtime.doomed: bool
+Runtime.id: EntityId
+Runtime.life: Life
+Runtime.local: Transform
+SaveInfo
+SaveInfo.build: String
+SaveInfo.carry: Option<PlayerCarry>
+SaveInfo.debris: Vec<Piece>
+SaveInfo.difficulty: Option<Difficulty>
+SaveInfo.format: u32
+SaveInfo.level_id: String
+SaveInfo.level_name: String
+SaveInfo.mods: Vec<String>
+SaveInfo.name: String
+SaveInfo.progress: Option<SaveProgress>
+SaveInfo.spoken: Vec<ScriptMessage>
+SaveInfo.team: Vec<(String, PlayerCarry)>
+SaveInfo.totals: Option<SaveTotals>
+SaveProgress
+SaveProgress.kills: [u32; 2]
+SaveProgress.score: i64
+SaveProgress.seconds: u32
+SaveProgress.secrets: [u32; 2]
+SaveTotals
+SaveTotals.score: i64
+SaveTotals.seconds: u32
+SavedSeat
+SavedSeat.deaths: u32
+SavedSeat.kills: u32
+SavedSeat.lives: u32
+SavedSeat.name: String
+SavedSeat.score: i64
+SavedSeat.slot: u8
+SawShake
+SawShake.amplitude: f32
+SawShake.left: f32
+ScatterLcg(u64)
+ScatterRing
+ScatterRing.distance: f32
+ScatterRing.max: f32
+ScatterRing.min: f32
+Scenery
+Scenery.changes: Vec<(Range<u32>, bool)>
+Scenery.children: BTreeMap<EntityId, Vec<EntityId>>
+Scenery.death_spawners: BTreeMap<EntityId, EntityId>
+Scenery.disabled: Vec<EntityId>
+Scenery.revision: u64
+Scenery.roster: BTreeMap<EntityId, StaticBreakable>
+Scenery.unbreakable: Vec<Range<u32>>
+Scenery.unheard: Vec<EntityId>
+ScriptBlow
+ScriptBlow.attacker: EntityId
+ScriptBlow.blow: Blow
+ScriptBlow.damage: f32
+ScriptLook
+ScriptLook.foe: Option<(Foe, f32)>
+ScriptLook.target: Option<EntityId>
+ScriptMessage
+ScriptMessage.clear: bool
+ScriptMessage.jingle: Option<String>
+ScriptMessage.player: EntityId
+ScriptMessage.puppet: Option<EntityId>
+ScriptMessage.sound: Option<String>
+ScriptMessage.speaker: Speaker
+ScriptMessage.stay: f32
+ScriptMessage.text: String
+ScriptState
+ScriptState.ai_disabled: bool
+ScriptState.ammo: [Option<i64>; 2]
+ScriptState.boss: bool
+ScriptState.deaf: bool
+ScriptState.forced_moment: Option<String>
+ScriptState.health_set: bool
+ScriptState.instance: Option<Arc<MomentHandler>>
+ScriptState.last_damage: i64
+ScriptState.look: Option<ScriptLook>
+ScriptState.max_altitude: Option<f32>
+ScriptState.mini_boss: bool
+ScriptState.no_recharge: bool
+ScriptState.notify_ai_enabled: bool
+ScriptState.notify_idle: bool
+Seat
+Seat.at: Vec3
+Seat.attachment: String
+Seat.enter: Option<Vec3>
+Seat.entering: Vec<RideAnim>
+Seat.exiting: Vec<RideAnim>
+Seat.flags: u32
+Seat.moving: String
+Seat.name: String
+Seat.on_gun: bool
+Seat.sitting: String
+SeatRecord
+SeatRecord.kills: u32
+SeatRecord.name: String
+SeatRecord.score: i64
+SeatRecord.slot: u8
+Seated
+Seated.ride: EntityId
+Seated.seat: usize
+SecretNotice
+SecretNotice.jingle: Option<String>
+SecretNotice.speech: Option<String>
+SecretNotice.stay: f32
+SecretNotice.text: String
+SecretSave
+SecretSave.count: u32
+SecretSave.found: BTreeMap<EntityId, bool>
+SeekParams
+SeekParams.ang_vs_dist_ratio: f32
+SeekParams.cone_deg: f32
+SeekParams.frequency: f32
+SeekParams.max_distance: f32
+SeekParams.more_times: bool
+SeekParams.moved_period: f32
+SeekParams.moved_ratio: f32
+SeekParams.prediction_ratio: f32
+SeekPoint
+SeekPoint.id: TargetId
+SeekPoint.position: Vec3
+SeekPoint.velocity: Vec3
+Senses
+Senses.allowed_moving_range: f32
+Senses.fov_override: f32
+Senses.sense_range: f32
+Senses.sensitivity: Sensitivity
+Senses.short_sight_distance: f32
+Senses.sound_check_disabled: bool
+Sensitivity::DamageAndSense
+Sensitivity::DamageOnly
+Sensitivity::DeadHorse
+Sensitivity::HearThroughWalls
+Sensitivity::LongSighted
+Sensitivity::SeeThroughWalls
+Sensitivity::ShortSighted
+Sensitivity::Standard
+Sequence
+Sequence.elapsed: f32
+Sequence.exiting: bool
+Sequence.steps: Vec<(RideAnim, f32)>
+Settings
+Settings.combo_weapons: bool
+Settings.difficulty: String
+Settings.fullscreen: bool
+Settings.master_volume: f32
+Settings.music_volume: f32
+Settings.sfx_volume: f32
+Settings.sky_fog: bool
+Settings.vertical_weapons_list: bool
+Settings.vsync: bool
+Shaker
+Shaker.params: ShakingParams
+Shaker.started: Option<f64>
+ShakingParams
+ShakingParams.b_freq: f32
+ShakingParams.b_intensity: f32
+ShakingParams.const_period: f32
+ShakingParams.damping: f32
+ShakingParams.fall_off: f32
+ShakingParams.hot_spot: f32
+ShakingParams.y_freq: f32
+ShakingParams.y_intensity: f32
+ShakingParams.z_freq: f32
+ShakingParams.z_intensity: f32
+Shape::Box
+Shape::Box.half_extents: Vec3
+Shape::Capsule
+Shape::Capsule.half_height: f32
+Shape::Capsule.radius: f32
+Shape::Cylinder
+Shape::Cylinder.half_height: f32
+Shape::Cylinder.radius: f32
+Shape::Cylinder.rotation: Quat
+Shape::Line
+Shape::Line.length: f32
+Shape::Markers(MarkerList)
+Shape::PieSlice
+Shape::PieSlice.inner: f32
+Shape::PieSlice.outer: f32
+Shape::PieSlice.width: f32
+Shape::Rect
+Shape::Rect.depth_a: f32
+Shape::Rect.depth_b: f32
+Shape::Rect.width_a: f32
+Shape::Rect.width_b: f32
+Shape::Sphere
+Shape::Sphere.radius: f32
+Shape::TurnedBox
+Shape::TurnedBox.half_extents: Vec3
+Shape::TurnedBox.rotation: Quat
+Shape::TurnedCapsule
+Shape::TurnedCapsule.half_height: f32
+Shape::TurnedCapsule.radius: f32
+Shape::TurnedCapsule.rotation: Quat
+Shape::V
+Shape::V.angle: f32
+Shape::V.length: f32
+Shield
+Shield.part: u64
+Shield.tool: String
+ShootAnim
+ShootAnim.id: String
+ShootAnim.looping: bool
+ShootAnim.period: f32
+ShootAnim.scale_speed: bool
+ShootAnim.snap: bool
+ShootAttack
+ShootAttack.aim_time: f32
+ShootAttack.blast_count: u32
+ShootAttack.bullets: Option<BulletShot>
+ShootAttack.projectile: Option<ProjectileClass>
+ShootAttack.start_distance: f32
+ShootAttack.wait_after: f32
+ShootAttack.wait_before: f32
+ShootBlast
+ShootBlast.aim: AimSpec
+ShootBlast.attachment: String
+ShootBlast.bullets: Option<BulletShot>
+ShootBlast.id: String
+ShootBlast.projectile: Option<ProjectileClass>
+ShootRun
+ShootRun.aiming: Aiming
+ShootRun.air: Option<AirPass>
+ShootRun.blasts_fired: usize
+ShootRun.blind: bool
+ShootRun.clip: Option<String>
+ShootRun.clips: Option<SharedClips>
+ShootRun.count: i32
+ShootRun.events: Vec<Event>
+ShootRun.forced: Option<MoverKind>
+ShootRun.halt: bool
+ShootRun.index: i32
+ShootRun.looping: Option<LoopClip>
+ShootRun.next_event: usize
+ShootRun.phase: Phase
+ShootRun.play: ClipPlay
+ShootRun.series: ShootSeries
+ShootRun.shot_looping: bool
+ShootRun.since_order: f32
+ShootRun.since_shot: Option<f32>
+ShootRun.throw_pitch: f32
+ShootRun.used: AmmoUse
+ShootSeries
+ShootSeries.adjust_pitch: bool
+ShootSeries.aim_animation: String
+ShootSeries.aim_snap: bool
+ShootSeries.aim_time: f32
+ShootSeries.animations: Vec<ShootAnim>
+ShootSeries.blasts: Vec<ShootBlast>
+ShootSeries.consecutive_reload: String
+ShootSeries.forced_mover: Option<Mover>
+ShootSeries.max_wait: f32
+ShootSeries.must_stop: bool
+ShootSeries.player_fire: u8
+ShootSeries.prepare: String
+ShootSeries.reload: String
+ShootSeries.shoot_unseen: bool
+ShootSeries.skip_look_pause: bool
+ShootSeries.start_distance: f32
+ShootSeries.stop_angle: f32
+ShootSeries.unprepare_inverted: bool
+ShootSeries.wait_after: f32
+ShootSeries.wait_before: f32
+ShotAim
+ShotAim.origin: Option<Placement>
+ShotAim.pitch: f32
+ShotAim.ratio: f32
+ShotAim.spec: AimSpec
+ShotDown
+ShotDown.health: f32
+ShotDown.hull: FlightHull
+ShotDown.radius: f32
+SimpleWorld
+SimpleWorld.alive: usize
+SimpleWorld.changes: BTreeSet<Change>
+SimpleWorld.free: BTreeSet<u32>
+SimpleWorld.lifecycle: Vec<LifecycleEvent>
+SimpleWorld.max_entities: usize
+SimpleWorld.registry: ClassRegistry
+SimpleWorld.slots: Vec<Slot>
+SinglePlayerCampaign
+SinglePlayerCampaign.frozen: Option<f32>
+SinglePlayerCampaign.game_over: bool
+SinglePlayerCampaign.lives_left: u32
+SinglePlayerCampaign.rules: GameRules
+SinglePlayerCampaign.score: i64
+Situation
+Situation.area: Option<u32>
+Situation.area_ratio: f32
+Situation.closest_player_distance: Option<f32>
+Situation.distance_ratio: f32
+Situation.foe_angle: Option<(f32, f32)>
+Situation.foe_in_knock_out: bool
+Situation.foe_is_player: bool
+Situation.foe_melee_hit: bool
+Situation.has_foe: bool
+Situation.has_foe_candidates: bool
+Situation.health: HealthRecord
+Situation.health_ratio: f32
+Situation.state_duration: f32
+Situation.tools: Vec<String>
+Situation.war: WarRing
+SkeletalAnimation
+SkeletalAnimation.duration: f32
+SkeletalAnimation.name: String
+SkeletalAnimation.tracks: Vec<BoneTrack>
+Slider
+Slider.axis: Vec3
+Slider.max: f32
+Slider.min: f32
+Slider.offset: f32
+Slider.speed: f32
+SliderTemplate
+SliderTemplate.axis: Vec3
+SliderTemplate.max: f32
+SliderTemplate.min: f32
+Slot
+Slot.entity: Option<Entity>
+Slot.fade: f32
+Slot.gain: f32
+Slot.generation: u32
+Slot.looped: bool
+Slot.now: f32
+Slot.paused: bool
+Slot.played: Option<String>
+Slot.playing: bool
+Slot.sound: Option<String>
+Slot.start: f32
+Slot.target: f32
+Slot.volume: f32
+SlotShows
+SlotShows.at: f32
+SlotShows.play: Option<(String, u64)>
+SlotShows.shown: BTreeMap<String, bool>
+SoundCone
+SoundCone.forward: Vec3
+SoundCone.inner: f32
+SoundCone.outer: f32
+SoundCone.outside: f32
+SoundEnvironmentBox
+SoundEnvironmentBox.half_size: [f32; 3]
+SoundEnvironmentBox.placement: Transform
+SoundEnvironmentBox.preset: u8
+SoundRange
+SoundRange.fall_off: f32
+SoundRange.hot_spot: f32
+SoundRequest
+SoundRequest.entity: EntityId
+SoundRequest.params_path: Option<String>
+SoundRequest.position: Vec3
+SoundRequest.scheme_id: String
+Source::Collision
+Source::Door
+Source::Door.door: u64
+Source::Mesh
+Source::Platform
+Source::Platform.part: usize
+SourceRun
+SourceRun.round: Option<Round>
+SourceRun.since: f64
+SourceRun.start: Option<Start>
+SourceRun.waiting: Vec<EntityId>
+SpawnCurves
+SpawnCurves.delay_over_health: Curve
+SpawnCurves.delay_over_period: Curve
+SpawnCurves.flying: f32
+SpawnCurves.group_delay_over_health: Curve
+SpawnCurves.group_over_health: Curve
+SpawnCurves.maintain_health: i32
+SpawnCurves.multiplier_over_health: Curve
+SpawnCurves.multiplier_over_total: Curve
+SpawnEffect
+SpawnEffect.active: bool
+SpawnEffect.carrier: Option<String>
+SpawnEffect.delay: f32
+SpawnEffect.effect: Option<String>
+SpawnEffect.life_after_touch: f32
+SpawnEffect.sound: Option<String>
+SpawnEffect.source_animation: Option<String>
+SpawnEffect.source_attachment: Option<String>
+SpawnEffect.source_matches_throw: bool
+SpawnEffect.source_stop_chance: f32
+SpawnEffect.spawnee_animation: Option<String>
+SpawnExtras
+SpawnExtras.add_to_y: f32
+SpawnExtras.auto_fall: bool
+SpawnExtras.effect: EffectConfig
+SpawnExtras.formation: Option<Formation>
+SpawnExtras.group_spawner: bool
+SpawnExtras.heard: bool
+SpawnExtras.launcher: Option<Launcher>
+SpawnExtras.launcher_formation: Option<Formation>
+SpawnExtras.multi: Option<MultiTemplates>
+SpawnExtras.origin: Option<Placement>
+SpawnExtras.random_cone: Option<Launcher>
+SpawnExtras.rnd: f32
+SpawnRng(u32)
+SpawnSlots
+SpawnSlots.arena_level: bool
+SpawnSlots.curves: SpawnCurves
+SpawnSlots.lag: f32
+SpawnSlots.level_limit: Option<LevelLimit>
+SpawnSlots.max_multiplier: i32
+SpawnSlots.multiplier: i32
+SpawnSlots.waiting: [Vec<EntityId>; 3]
+SpawnTable
+SpawnTable.entries: Vec<[f32; 3]>
+SpawnerKind::Group
+SpawnerKind::MaintainGroup
+SpawnerKind::RespawnByGroup
+SpawnerKind::Simple
+SpawnerKind::SpawnOne
+SpawnerRuntime
+SpawnerRuntime.delay_death: f32
+SpawnerRuntime.delay_group: f32
+SpawnerRuntime.delay_initial: f32
+SpawnerRuntime.delay_single: f32
+SpawnerRuntime.entity: EntityId
+SpawnerRuntime.event_group: u32
+SpawnerRuntime.extras: Arc<SpawnExtras>
+SpawnerRuntime.group: u32
+SpawnerRuntime.groups_to_spawn: u32
+SpawnerRuntime.ignore_max: bool
+SpawnerRuntime.killed: u32
+SpawnerRuntime.kind: SpawnerKind
+SpawnerRuntime.lag_factor: f32
+SpawnerRuntime.limit_type: i32
+SpawnerRuntime.pace: Option<(f32, f64)>
+SpawnerRuntime.position: Vec3
+SpawnerRuntime.rbg_flag: bool
+SpawnerRuntime.rotation: [f32; 4]
+SpawnerRuntime.spawned: u32
+SpawnerRuntime.state: State
+SpawnerRuntime.template: Arc<Record>
+SpawnerRuntime.think: Option<(Think, f64)>
+SpawnerRuntime.times: u32
+SpawnerRuntime.total: u32
+SpawnerSetup
+SpawnerSetup.ct_group: i32
+SpawnerSetup.ct_total: i32
+SpawnerSetup.delay_death: f32
+SpawnerSetup.delay_group: f32
+SpawnerSetup.delay_initial: f32
+SpawnerSetup.delay_single: f32
+SpawnerSetup.entity: EntityId
+SpawnerSetup.extras: Arc<SpawnExtras>
+SpawnerSetup.limit_type: i32
+SpawnerSetup.position: Vec3
+SpawnerSetup.rotation: [f32; 4]
+SpawnerSetup.template: Arc<Record>
+SpawnerSetup.tweaks: SpawnerTweakEffects
+SpawnerTweakEffects
+SpawnerTweakEffects.add_to_y: Option<f32>
+SpawnerTweakEffects.auto_patrol: Option<bool>
+SpawnerTweakEffects.barrier_collision: Option<i64>
+SpawnerTweakEffects.cone: Option<[f32; 5]>
+SpawnerTweakEffects.delays: Option<[f32; 3]>
+SpawnerTweakEffects.ignore_cant_move: bool
+SpawnerTweakEffects.ignore_max: bool
+SpawnerTweakEffects.multiplier_factor: Option<f32>
+SpawnerTweakEffects.no_multiplier: bool
+SpawnerTweakEffects.null_launcher: bool
+SpawnerTweakEffects.null_spawn_source: bool
+SpawnerTweakEffects.null_tactics: bool
+SpawnerTweakEffects.patrol_speed: Option<f32>
+SpawnerTweakEffects.placement: Option<([f32; 4], [f32; 3])>
+SpawnerTweakEffects.sense_range: Option<f32>
+SpawnerTweakEffects.threat_sensitivity: Option<i64>
+Speaker::Netricsa
+Speaker::Player
+Speaker::Puppet
+Spin
+Spin.accel: f32
+Spin.speed: f32
+Start
+Start.at: f64
+Start.heading: Option<f32>
+Start.stops: bool
+Start.turn_rate: f32
+State::DeathDelay
+State::Idle
+State::Maintain
+State::Rbg
+State::Retry
+State::Simple
+State::Single
+State::Slot
+State::Source
+State::Spawn
+State::WaitAll
+State::WaitDeath
+StateOwned
+StateOwned.$($field: $ty,)*
+StateOwned.schema: u64
+StateOwned.seats: Vec<SavedSeat>
+StateRef
+StateRef.$($field: &'a $ty,)*
+StateRef.schema: u64
+StateRef.seats: Vec<SavedSeat>
+StaticBreakable
+StaticBreakable.accumulator: Accumulator
+StaticBreakable.damaged: bool
+StaticBreakable.disabled: bool
+StaticBreakable.entity: EntityId
+StaticBreakable.last_damage: f32
+StaticBreakable.last_damager: Option<TargetId>
+StaticBreakable.last_damager_slot: u32
+StaticBreakable.no_cascade: bool
+StaticBreakable.no_kick: bool
+StaticBreakable.only_kick: bool
+StaticBreakable.pending: Option<bool>
+StaticBreakable.phase: usize
+StaticBreakable.placement: Placement
+StaticBreakable.report: bool
+StaticBreakable.setup: StaticSetup
+StaticSetup
+StaticSetup.bounds: Vec<Aabb>
+StaticSetup.phases: Vec<PhaseData>
+StaticSetup.scene_index: Option<usize>
+StaticSetup.serial: u32
+StaticSetup.stretch: f32
+StaticSetup.triangles: Vec<Range<u32>>
+StaticSoundCommand::PlayLooping(EntityId)
+StaticSoundCommand::PlayOnce(EntityId)
+StaticSoundCommand::PlayOnceWait(EntityId, f32, f32)
+StaticSoundCommand::Stop(EntityId)
+StaticSoundCommand::StopLooping(EntityId)
+StaticSoundMode::Looping
+StaticSoundMode::Once
+StaticSoundMode::OnceWait
+StaticSoundMode::Stopped
+StaticSoundSetup
+StaticSoundSetup.autoplay: bool
+StaticSoundSetup.cone: Option<SoundCone>
+StaticSoundSetup.delay: f32
+StaticSoundSetup.entity: EntityId
+StaticSoundSetup.fall_off: f32
+StaticSoundSetup.flags: u32
+StaticSoundSetup.hot_spot: f32
+StaticSoundSetup.of_effect: bool
+StaticSoundSetup.pitch: f32
+StaticSoundSetup.pitch_random: f32
+StaticSoundSetup.position: Vec3
+StaticSoundSetup.sound: String
+StaticSoundSetup.volume: f32
+SteerRadius
+SteerRadius.at_limit: f32
+SteerRadius.measured: f32
+SteerRadius.since: f32
+SteerSpec
+SteerSpec.air: Option<(f32, f32, f32)>
+SteerSpec.circle_flip: Option<(f32, f32)>
+SteerSpec.mover: MoverKind
+SteerSpec.random_direction: bool
+SteerSpec.ranges: Option<(f32, f32)>
+Steering
+Steering.anchor: Option<(Vec3, f32)>
+Steering.angle: f32
+Steering.asked: f32
+Steering.deblocked: u32
+Steering.engaged_at: Vec3
+Steering.first_angle: f32
+Steering.mode: Mode
+Steering.random: u32
+Steering.reference: Option<Vec3>
+Steering.standing: bool
+Steering.steered: u32
+Steering.timer: f32
+Steering.touched: [f32; 2]
+Substitute::Embedded
+Substitute::Model(String)
+Substitute::None
+Support::Door(DoorRiding)
+Support::Part(Riding)
+Surface
+Surface.bounce: f32
+Surface.density: f32
+Surface.friction: f32
+SurfaceTable
+SurfaceTable.damages: Vec<MaterialDamage>
+SurfaceTable.parts: Vec<Surface>
+SurfaceTable.speeds: Vec<MaterialSpeed>
+SurfaceTable.surfaces: Vec<Surface>
+Suspension
+Suspension.ground: Vec3
+Suspension.loose: bool
+Suspension.normal: Vec3
+Suspension.offset: f32
+Suspension.origin_y: Option<f32>
+Suspension.pitch: f32
+Suspension.pitch_speed: f32
+Suspension.range: Range
+Suspension.since_jump: f32
+Suspension.speed: f32
+Swing
+Swing.angle: f32
+Swing.arm: Vec3
+Swing.axis: Vec3
+Swing.gyration: f32
+Swing.limit: f32
+Swing.pivot: Vec3
+Swing.rate: f32
+Swing.released: bool
+Switches
+Switches.deblocking: bool
+Switches.feelers: bool
+SwitchesNet
+SwitchesNet.boss: Option<(EntityId, String)>
+SwitchesNet.hidden: Vec<EntityId>
+SwitchesNet.invulnerable: Vec<EntityId>
+SwitchesNet.mini_bosses: Vec<EntityId>
+SwitchesNet.on: Vec<u8>
+SwitchesNet.shakes: Vec<u8>
+SwitchesNet.usage: Vec<EntityId>
+TacticDef
+TacticDef.auto_off_distance: f32
+TacticDef.auto_off_time: f32
+TacticDef.marker: Option<EntityId>
+TacticDef.mover: Option<MoverSpec>
+TacticDef.next: Option<EntityId>
+TacticDef.stop_when_has_foe: bool
+TacticMoverKind::ClosestToFoe(ClosestParams)
+TacticMoverKind::Diamond(DiamondParams)
+TacticMoverKind::Mellon(MellonParams)
+TacticMoverKind::Ordered(OrderedParams)
+TacticMoverKind::Random(f32, f32)
+TacticMoverKind::Steer(SteerSpec)
+TacticRun
+TacticRun.auto_off_distance: f32
+TacticRun.auto_off_time: f32
+TacticRun.braking: bool
+TacticRun.circle: CircleClock
+TacticRun.first_time: bool
+TacticRun.last_reached_point: Option<Vec3>
+TacticRun.order: Order
+TacticRun.pass_reach: f32
+TacticRun.reported: bool
+TacticRun.rnd: f32
+TacticRun.run_through: Option<RunThrough>
+TacticRun.spec: MoverSpec
+TacticRun.start_position: Vec3
+TacticRun.started: f32
+TacticRun.state: RunState
+TacticRun.stop_when_has_foe: bool
+TargetId(u64)
+TemplateHull
+TemplateHull.body: bool
+TemplateHull.hinged: bool
+TemplateHull.kind: HullKind
+TemplateHull.part: String
+TemplateHull.position: Vec3
+TemplateHull.rotation: Quat
+TermKind::Combiner
+TermKind::Combiner.a: Option<Box<ValidityTerm>>
+TermKind::Combiner.b: Option<Box<ValidityTerm>>
+TermKind::Combiner.op: CombineOp
+TermKind::CurrentArea(u32)
+TermKind::CurrentStateDuration(f32)
+TermKind::FoeAngle
+TermKind::FoeAngle.heading_max: f32
+TermKind::FoeAngle.heading_min: f32
+TermKind::FoeAngle.pitch_max: f32
+TermKind::FoeAngle.pitch_min: f32
+TermKind::FoeIsPlayer
+TermKind::HasFoe
+TermKind::HasFoeCandidate
+TermKind::HasTool(String)
+TermKind::Health
+TermKind::Health.accumulative: bool
+TermKind::Health.mode: HealthMode
+TermKind::Health.value: i32
+TermKind::KnockOut
+TermKind::MeleeSuccess
+TermKind::PlayerDistance(f32)
+TermKind::WarMeasure
+TermKind::WarMeasure.measure: i32
+TermKind::WarMeasure.past_period: f32
+Tether
+Tether.at: Mat4
+Tether.joint: EntityId
+Tether.mover: EntityId
+Think::CommonEntry
+Think::Direct
+Think::Run(State)
+Think::StartSpawning
+ThinkGate
+ThinkGate.coasting: BTreeSet<u64>
+ThinkGate.scheduler: AiScheduler
+ThinkGate.seen: BTreeMap<u64, bool>
+ThinkQueue
+ThinkQueue.by_entity: BTreeMap<EntityId, (u64, u64)>
+ThinkQueue.by_key: BTreeMap<(u64, u64), (EntityId, u32)>
+ThinkQueue.next_sequence: u64
+ThirdPerson
+ThirdPerson.aim_distance: f32
+ThirdPerson.air_time: f32
+ThirdPerson.on: bool
+ThirdPerson.ratio: f32
+Thread
+Thread.frames: Vec<Frame>
+Thread.instance: usize
+Thread.locals: BTreeMap<String, MacroValue>
+Thread.root: Root
+Thread.state: ThreadState
+Thread.this: EntityId
+ThreadState::Joined(u32)
+ThreadState::Latent(EntityId)
+ThreadState::Parked
+ThreadState::Scheduled
+ThreadState::Waiting(BoolExpr, Arm)
+ThrowDescription
+ThrowDescription.max_speed: f32
+ThrowDescription.min_speed: f32
+ThrowDescription.pitch: AimGraph
+ThrowDescription.prediction: AimGraph
+ThrowDescription.underhit: AimGraph
+Throwing
+Throwing.data: Option<HandGrenade>
+Throwing.wait: f32
+ThrownTool::Item
+ThrownTool::Item.class: String
+ThrownTool::Item.model: Option<String>
+ThrownTool::Projectile(ProjectileClass)
+TickRemainder(f32)
+ToolCreator::Debris
+ToolCreator::Debris.life: f32
+ToolCreator::Item
+ToolCreator::Item.class: String
+ToolCreator::Item.model: Option<String>
+ToolCreator::None
+ToolCreator::Projectile
+ToolSpec
+ToolSpec.attachment: String
+ToolSpec.bone: String
+ToolSpec.creator: ToolCreator
+ToolSpec.draw: String
+ToolSpec.health: i32
+ToolSpec.holder: Vec3
+ToolSpec.id: String
+ToolSpec.launch: LaunchVelocities
+ToolSpec.limb: String
+ToolSpec.model: Option<String>
+ToolSpec.path: String
+ToolSpec.stretch: f32
+ToolSpec.stretch_with_owner: bool
+ToolSpec.throw: String
+ToolSpec.thrown_when_owner_dies: bool
+ToolState::Drawing
+ToolState::Drawing.event: u64
+ToolState::Drawing.period: f32
+ToolState::Drawn
+ToolState::FallingOff
+ToolState::FallingOff.at: u64
+ToolState::FallingOff.hand: Option<Placement>
+ToolState::ReadyToDraw
+ToolState::ReadyToThrow
+ToolState::ReadyToThrow.description: Option<String>
+ToolState::ReadyToThrow.target: Option<EntityId>
+ToolState::Throwing
+ToolState::Throwing.description: Option<String>
+ToolState::Throwing.detach: u64
+ToolState::Throwing.hand: Option<Placement>
+ToolState::Throwing.target: Option<EntityId>
+ToolThrow
+ToolThrow.description: Option<String>
+ToolThrow.from: EntityId
+ToolThrow.origin: Option<Vec3>
+ToolThrow.stretch: f32
+ToolThrow.target: EntityId
+ToolThrow.tool: String
+ToolThrow.what: ThrownTool
+ToolsWorld
+ToolsWorld.bodies: BTreeMap<EntityId, BodyTools>
+ToolsWorld.flung: Vec<FlungTool>
+ToolsWorld.launches: u64
+ToolsWorld.specs: BTreeMap<String, Arc<ToolSpec>>
+Transform
+Transform.rotation: [f32; 4]
+Transform.translation: [f32; 3]
+TriggerArea
+TriggerArea.activated: bool
+TriggerArea.custom: bool
+TriggerArea.door: bool
+TriggerArea.last_activator: Option<EntityId>
+TriggerArea.players_only: bool
+TriggerArea.position: Vec3
+TriggerArea.radius: f32
+TriggerArea.registered: Vec<EntityId>
+TriggerArea.shape: AreaShape
+TriggerArea.target: Option<EntityId>
+TriggerRouter
+TriggerRouter.areas: BTreeMap<EntityId, TriggerArea>
+TriggerRouter.bus: EventBus<TriggerSink, GameEvent>
+TriggerRouter.remainder: TickRemainder
+TriggerRouter.sink: TriggerSink
+TriggerRouter.tick: u64
+TriggerSink
+TriggerSink.log: Vec<GameEvent>
+Tumbler
+Tumbler.spin: Vec3
+Tumbler.still: f32
+Tumbler.velocity: Vec3
+Turning
+Turning.latched: Option<f32>
+Turning.quadrant: i8
+Turning.relative: f32
+Twist
+Twist.above: BTreeMap<String, Vec<(String, [Vec3; 3])>>
+ValidityTerm
+ValidityTerm.kind: TermKind
+ValidityTerm.not_true: bool
+ValueGraph::Constant(f32)
+ValueGraph::Points(Vec<(f32, f32)>)
+Vigour
+Vigour.ball_rule: Option<(i32, f32)>
+Vigour.ball_top: f32
+Vigour.charge: Vec3
+Vigour.charge_nominal: f32
+Vigour.coasting: bool
+Vigour.heal_clock: f32
+Vigour.healing: bool
+Vigour.kick_wait: f32
+Vigour.kick_wait_other: f32
+Vigour.lean: Lean
+Vigour.motor_rest: f32
+Vigour.slow_left: f32
+Vigour.spin: Vec3
+Vigour.steering: SteerRadius
+Vigour.velocity: Vec3
+Vigour.walk: Vec3
+Vigour.walked_at: f32
+Vigour.wish: f32
+Waiter::Async
+Waiter::Thread(u32)
+WalkConfig
+WalkConfig.accel: f32
+WalkConfig.air_accel: f32
+WalkConfig.air_brake: f32
+WalkConfig.air_control_period: f32
+WalkConfig.auto_jump: bool
+WalkConfig.can_swim: bool
+WalkConfig.crouch_eye_height: f32
+WalkConfig.crouch_height: f32
+WalkConfig.dive_eye_height: f32
+WalkConfig.eye_height: f32
+WalkConfig.fluid_height: f32
+WalkConfig.friction: f32
+WalkConfig.height: f32
+WalkConfig.jump_slope_cos: f32
+WalkConfig.jump_speed: f32
+WalkConfig.max_slope_cos: f32
+WalkConfig.radius: f32
+WalkConfig.speed: f32
+WalkConfig.sprint_multiplier: f32
+WalkConfig.step_down: f32
+WalkConfig.step_height: f32
+WalkConfig.swim_accel: f32
+WalkConfig.swim_decel: f32
+WalkConfig.swim_eye_height: f32
+WalkConfig.swim_speed: f32
+WalkConfig.swim_step_height: f32
+Walker
+Walker.air_control: Option<AirControl>
+Walker.air_peak_y: Option<f32>
+Walker.air_push: f32
+Walker.air_time: f32
+Walker.auto_jumped: Option<f32>
+Walker.carry: f32
+Walker.crouched: bool
+Walker.eye_blend: f32
+Walker.eye_from: f32
+Walker.eye_step: f32
+Walker.eye_to: Option<f32>
+Walker.fluid_density: f32
+Walker.fluid_ratio: f32
+Walker.footstep_phase: Feet
+Walker.footsteps: Vec<FootstepEvent>
+Walker.ground_collider: Option<ColliderId>
+Walker.ground_material: PhysMaterialId
+Walker.ground_normal: Vec3
+Walker.ground_velocity: Vec3
+Walker.grounded: bool
+Walker.jump_armed: bool
+Walker.jumped_from_water: bool
+Walker.landed: bool
+Walker.landed_fall_height: Option<f32>
+Walker.pose: WaterPose
+Walker.position: Vec3
+Walker.since_jump: f32
+Walker.velocity: Vec3
+Walker.water_hold: f32
+WarRing
+WarRing.next: usize
+WarRing.samples: [u16; WAR_RING_LEN]
+WaterPose::Dive
+WaterPose::Land
+WaterPose::Swim
+WeaponMachine
+WeaponMachine.beam: Option<BeamRun>
+WeaponMachine.busy_at: f64
+WeaponMachine.charge_start: Option<f64>
+WeaponMachine.deleted: bool
+WeaponMachine.fire_one_next: bool
+WeaponMachine.last_fire_power: f32
+WeaponMachine.last_fire_time: Option<f64>
+WeaponMachine.now: f64
+WeaponMachine.scheduled_end: Option<f64>
+WeaponMachine.shots_since_reload: u32
+WeaponMachine.spin_elapsed: f32
+WeaponMachine.state: WeaponState
+WeaponMachine.trigger_was_held: bool
+WeaponState::Boring
+WeaponState::BringingUp
+WeaponState::CantFire
+WeaponState::Charging
+WeaponState::Idle
+WeaponState::PuttingDown
+WeaponState::Recoil
+WeaponState::Reload
+WeaponState::SpinFiring
+WeaponState::WaitFuseToBurn
+WeaveGraph
+WeaveGraph.count: u8
+WeaveGraph.points: [(f32, f32); WEAVE_POINTS]
+WeaveGraph.sine: bool
+WeaveGraph.x_scale: f32
+WeaveGraph.y_scale: f32
+Winding
+Winding.detach: u64
+Winding.throw: PickedThrow
+WorldEffect::Die
+WorldEffect::ForceFoe
+WorldEffect::ForceFoe.auto_off: f32
+WorldEffect::ForceFoe.hostility: u32
+WorldEffect::ForceFoe.player: usize
+WorldEffect::LoseFoe
+WorldEffect::MacroEvent(String)
+WorldEffect::ReuseTactic
+WorldEffect::StopUsingTactic
+WorldEffect::ThrowPicked(String)
+WorldMusic
+WorldMusic.calls: MusicCalls
+WorldMusic.clock: f64
+WorldMusic.continue_after_fight: f32
+WorldMusic.current: Option<MusicType>
+WorldMusic.fade_start: f64
+WorldMusic.foe_last_step: bool
+WorldMusic.last_foe: f64
+WorldMusic.min_war: f32
+WorldMusic.slots: [Slot; 6]
+WorldSounds
+WorldSounds.no_ammo_click: String
+Zone
+Zone.healing: bool
+Zone.max: Vec3
+Zone.min: Vec3
+Zone.to_local: Mat4

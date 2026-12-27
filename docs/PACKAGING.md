@@ -16,7 +16,7 @@ repo, not agreed) or **OPEN** (no decision, or blocked by an open task). Release
   | Item | Source | Status |
   |---|---|---|
   | `ss2-app` (window; `--smoke-frames`, `--screenshot`, `--size`) | `crates/ss2-app` | IMPLEMENTED (workflow) |
-  | `ss2-server` | `crates/ss2-server` | IMPLEMENTED (workflow); the binary only prints `not implemented yet` |
+  | `ss2-server` | `crates/ss2-server` | IMPLEMENTED (workflow); starts the `ss2-app` beside it as a server (T08-131, `docs/DEDICATED_SERVER.md`) |
   | `LICENSE`, `NOTICE`, `README.md` | repository root | IMPLEMENTED (workflow) |
   | `gro-tool` (lists and extracts files of a player's install) | `tools/gro-tool` | OPEN: built, not in the list. Shipping it changes `release.yml` and RELEASING section 4 |
 
@@ -61,7 +61,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 | Windows x64 | application manifest in `ss2-app.exe` (per-monitor DPI awareness, Windows 10 baseline, long paths, UTF-8 code page) | IMPLEMENTED (`crates/ss2-app/build.rs`, tested by `crates/ss2-app/tests/windows_manifest.rs`, T03-026) |
 | Windows x64 | installer (WiX/MSI or Inno Setup) | PROPOSED, after the zip: T03-035 |
 | Windows x64 | code signing | OPEN: T03-035; no certificate in the repo. Release notes say the binaries are unsigned |
-| Linux x64 | tar.gz (`ss2rs-<ver>-x86_64-unknown-linux-gnu.tar.gz`) | IMPLEMENTED (workflow) |
+| Linux x64 | tar.gz (`ss2rs-<ver>-x86_64-unknown-linux-gnu.tar.gz`) | IMPLEMENTED (workflow). Built on Ubuntu 22.04, so it needs glibc 2.35 or newer; a step of `release.yml` fails when a program needs more (T12-030). Also needs `libasound2` and `libudev1`, which a desktop has |
 | Linux x64 | AppImage | PROPOSED, T03-011 (`P2`, open). See 2.1 |
 | Linux x64 | Flatpak | PROPOSED, T03-011 (open). See 2.1 |
 | macOS arm64 | tar.gz with the two binaries in a folder (`ss2rs-<ver>-aarch64-apple-darwin.tar.gz`) | IMPLEMENTED (workflow, tags and manual runs only). Not a `.app` |
@@ -72,8 +72,8 @@ only sees git paths, so this needs either a temporary git index holding the pack
 ### 2.1 Linux containers: design points (PROPOSED, nothing built)
 
 - **AppImage:** the Linux build links `gilrs` (gamepad) and, through `cpal`, ALSA (audio output), and `release.yml` installs
-  `libudev-dev` and `libasound2-dev` to build. Whether the binary needs `libudev` and `libasound` at run time, and whether to bundle
-  them, is not checked.
+  `libudev-dev` and `libasound2-dev` to build. The program needs both at run time: `ldd` lists `libudev.so.1` and
+  `libasound.so.2` (T06-026). Whether to bundle them is not decided.
   Test on a clean system.
 - **Flatpak:** the sandbox denies arbitrary folder access. The engine must read a folder the player
   picks. Use the file-chooser portal (access only to the picked folder, fits T10-019) or an explicit
@@ -124,7 +124,12 @@ only sees git paths, so this needs either a temporary git index holding the pack
 - **Saves (OPEN):** `PlatformPaths` has a `save_dir` and, since T03-012, resolves the per-OS directories (`PlatformPaths::resolve` with `UserDirs::detect()`: `%APPDATA%\SS2RS`, `~/.config/SS2RS` and so on) and a **portable mode** (a file `ss2-portable` next to the executable, or an explicit flag: everything below `ss2-data/` next to the executable); `ss2-app` uses it for its log, crash reports and settings (`crates/ss2-app/src/diagnostics.rs`); no save is written yet. Save format versioning follows RELEASING section 1.
 - **Data location (OPEN):** `SS2_DATA_DIR` today; the remembered choice is `data_location.toml` (T10-019, written and read by tested code that the window does not call yet, T10-019b); a `--data` option is T03-020.
 - **Logs and crash reports (OPEN):** T03-019 and T03-016. The log location is not decided.
-- **Updates (OPEN):** new versions are announced on GitHub Releases only. No roadmap task adds an updater or update check, so the engine does not check for updates. An automatic update would need a new task.
+- **Updates (IMPLEMENTED, T12-029):** at its start the game asks GitHub which release is the newest (`releases/latest`, one request without anything about the player; the nightly is a pre-release and never offered) and, when it is newer than itself, asks the player over the main menu. After a "yes":
+  - **Windows, Linux and macOS** (`crates/ss2-app/src/update/`): the archive is downloaded with the system's `curl` over https, compared with the release's `SHA256SUMS`, unpacked with the system's `tar` into `ss2rs-update/` beside the program, and started once with `--version`. Only then the program, and `ss2-server`, `LICENSE`, `NOTICE` and `README.md` where they are still there, are moved aside (`*.old-update`) and replaced; if one cannot be, all go back. The next start removes what was moved aside. Nothing else in the folder is touched, `ss2-data/` of the portable mode included.
+  - **Android:** the browser opens the APK of the release, and the phone's own installer does the rest.
+  - **Where that is not possible** (a folder the player may not write to, a system without `curl`, a system the releases have no archive for) the release's page opens in the browser.
+  - The Network page's "Look for new versions" switches the look off. A build in Cargo's `target` folder, a dedicated server and runs with a frame limit never look.
+  - **What a release needs for this:** the names `release.yml` gives the files, `SHA256SUMS`, and being published as a normal release, not as a pre-release. The binaries are not signed, so what is trusted is GitHub's https and whoever may publish a release there.
 - **Uninstall:** nothing is registered with the system. For a portable archive, delete the folder. The settings file in the config directory stays until removed by hand. No saves or logs exist yet. The uninstall text belongs in the user guide (T12-014) once the installer question is settled.
 
 ## 6. Distribution channels
@@ -138,12 +143,12 @@ only sees git paths, so this needs either a temporary git index holding the pack
 ## 7. Gaps and open questions
 
 1. The guard cannot check archives or folders outside git; the archive check stays manual until section 1.1's PROPOSED step is adopted.
-2. `ss2-server` is a stub; decide whether its archive ships in 0.1.0 (RELEASING section 4).
+2. (Closed by T08-131: `ss2-server` is a server.)
 3. Whether `gro-tool` ships (section 1).
 4. The packaged `README.md` does not yet explain `SS2_DATA_DIR` to players.
 5. macOS: no `.app`, no Intel archive, no codesign or notarisation, no Apple Developer account.
 6. Windows: no installer and no code signing (T03-035). The executable declares Windows 10 or later and per-monitor DPI awareness in its manifest (T03-026); `ss2-server.exe` has no manifest.
-7. Linux: no AppImage or Flatpak (T03-011). The Flatpak folder-access design and whether `libudev` is needed at run time are unchecked.
+7. Linux: no AppImage or Flatpak (T03-011). The Flatpak folder-access design is unchecked.
 8. No clean-machine test exists for any archive (VC runtime, system libraries). The smoke run is the only check.
 9. Provenance, attestations and signing of `SHA256SUMS` are undecided.
 10. Reproducibility is verified on Windows (MSVC) only; the Linux and macOS archives are untested. `release.yml` now has a nightly schedule, but it has never run (Actions is blocked).

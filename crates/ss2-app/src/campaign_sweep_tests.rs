@@ -18,35 +18,35 @@ const WEAPONS: u16 = 17;
 const LONG_FALL: f32 = 30.0;
 
 /// A xorshift: the same stream for the same level, chapter and seed.
-struct Stream(u64);
+pub(super) struct Stream(u64);
 
 impl Stream {
-    fn new(name: &str, seed: u64) -> Self {
+    pub(super) fn new(name: &str, seed: u64) -> Self {
         let hash = name.bytes().fold(seed ^ 0xcbf2_9ce4_8422_2325, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
         Self(hash | 1)
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0 % n
     }
 
-    fn one_in(&mut self, n: u64) -> bool {
+    pub(super) fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
     }
 }
 
 /// What a level showed.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     /// Broken: a number that is not finite. The test fails on these.
-    broken: BTreeSet<String>,
+    pub(super) broken: BTreeSet<String>,
     /// To be looked at, once per thing.
-    odd: BTreeMap<String, String>,
+    pub(super) odd: BTreeMap<String, String>,
     /// The slowest ticks: milliseconds and when.
     slowest: Vec<(f32, String)>,
     slow_ticks: u32,
@@ -55,7 +55,7 @@ struct Seen {
     compared: bool,
 }
 
-fn hold(d: &mut Driver, action: &str, pressed: bool) {
+pub(super) fn hold(d: &mut Driver, action: &str, pressed: bool) {
     let binding = d.a.controls.keys().bindings(action).iter().find_map(|b| {
         use ss2_platform_api::Binding;
         match b {
@@ -127,7 +127,7 @@ fn counts(d: &Driver) -> [(&'static str, usize); 6] {
     ]
 }
 
-fn check(d: &Driver, at: &str, seen: &mut Seen) {
+pub(super) fn check(d: &Driver, at: &str, seen: &mut Seen) {
     let Some(p) = d.playing() else {
         return;
     };

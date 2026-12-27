@@ -145,12 +145,7 @@ pub(crate) fn panel(
     strings: &StringTable,
     net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
-    // The co-op rules (friendly fire, per-player scaling) show only while hosting; the others always.
-    // Rows nothing reads are not offered (T10-168).
-    let mut hidden: Vec<&str> = UNUSED_ROWS.to_vec();
-    if !net.hosting {
-        hidden.extend(COOP_ONLY_ROWS);
-    }
+    let hidden = hidden_rows(cfg!(target_os = "android"), net.hosting);
     let built = build_screen_with_all_rows(
         game,
         resolutions,
@@ -234,6 +229,22 @@ pub(crate) fn with_fov(mut camera: Camera, aspect: f32, fov_x_at_4_3_deg: f32) -
         *fov_y *= main_view_fov_y_for(fov_x_at_4_3_deg, aspect) / main_view_fov_y(aspect);
     }
     camera
+}
+
+/// The rows of the game's window: a phone has none, its screen is always filled whole (T03-112).
+const WINDOW_ROWS: [&str; 2] = ["window_mode", "resolution"];
+
+/// The rows left off the pages: those nothing reads (T10-168), the co-op rules (friendly fire, per-player scaling) unless
+/// this player is `hosting`, and on a `phone` those of the window.
+fn hidden_rows(phone: bool, hosting: bool) -> Vec<&'static str> {
+    let mut hidden = UNUSED_ROWS.to_vec();
+    if !hosting {
+        hidden.extend(COOP_ONLY_ROWS);
+    }
+    if phone {
+        hidden.extend(WINDOW_ROWS);
+    }
+    hidden
 }
 
 #[cfg(test)]

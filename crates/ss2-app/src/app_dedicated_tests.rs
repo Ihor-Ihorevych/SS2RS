@@ -17,11 +17,16 @@ fn frames(a: &mut App, seconds: f32) {
 
 /// A server in the test room, on a port the system picks.
 fn server() -> App {
+    server_on(0)
+}
+
+fn server_on(port: u16) -> App {
     let mut a = app();
     a.coop_menu_args = Some(CoopArgs {
-        role: CoopRole::Host { port: 0 },
+        role: CoopRole::Host { port },
         name: "Server".into(),
         dedicated: true,
+        max_players: None,
         password: String::new(),
     });
     a.serve_from(TEST_ROOM_ID.to_owned());
@@ -49,6 +54,45 @@ fn nobody_plays_on_a_server_and_its_world_waits_for_the_first_player() {
     assert!(session(&mut a).stats().time > before + 0.3, "and goes on");
 }
 
+/// T08-133: a server nobody is on looks for a newcomer four times less often than it steps a game, and is at full speed from the
+/// frame he is there in.
+#[test]
+fn an_empty_server_rests_until_somebody_comes() {
+    let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    assert_eq!(a.server_frame(), RESTING_FRAME);
+    let started = Instant::now();
+    let mut guest =
+        crate::coop_net::app_client(&format!("127.0.0.1:{port}"), "Ann", "", 0).unwrap();
+    while a.server_frame() == RESTING_FRAME {
+        assert!(started.elapsed() < Duration::from_secs(20), "he is let in");
+        guest.idle(started.elapsed().as_micros() as u64);
+        a.frame(&FrameInfo {
+            index: 0,
+            delta: RESTING_FRAME,
+        });
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(a.server_frame(), FRAME);
+    assert_eq!(session(&mut a).seat_count(), 1);
+}
+
+/// T08-132: what `--set` put into the settings is what the game on the server is played by.
+#[test]
+fn a_server_plays_by_the_rules_it_was_given() {
+    let mut a = app();
+    let rules = ["friendly_fire=on".to_owned(), "max_lives=9".to_owned()];
+    a.game = crate::app::with_rules(std::mem::take(&mut a.game), &rules).unwrap();
+    assert_eq!(a.game.changed_rules(), ["max_lives=9", "friendly_fire=on"]);
+    a.serve_from(TEST_ROOM_ID.to_owned());
+    until_playing(&mut a);
+    let toggles = *session(&mut a).game_mode_mut().rules_mut().toggles();
+    assert!(toggles.friendly_fire);
+    assert_eq!(toggles.max_lives, 9);
+}
+
 #[test]
 fn a_server_leaves_the_statistics_by_itself_and_starts_over_after_the_last_level() {
     let mut a = server();
@@ -65,6 +109,76 @@ fn a_server_leaves_the_statistics_by_itself_and_starts_over_after_the_last_level
     }
     assert!(a.coop.is_some(), "the players stay connected");
     assert_eq!(session(&mut a).seat_count(), 0);
+}
+
+/// T08-138: `map` takes the server to a level at any moment, also from the statistics of the one before.
+#[test]
+fn the_servers_owner_changes_the_level() {
+    let mut a = server();
+    frames(&mut a, 0.2);
+    a.obey("map no_such_level");
+    frames(&mut a, 0.1);
+    assert!(a.is_playing(), "a wrong name changes nothing");
+    for statistics in [false, true] {
+        if statistics {
+            a.level_over(Some("1_1_jungle".into()), None);
+            frames(&mut a, 1.0);
+            assert!(a.level_end.is_some());
+        }
+        a.obey(&format!("map {}", TEST_ROOM_ID.to_uppercase()));
+        frames(&mut a, FRAME.as_secs_f32());
+        assert!(!a.is_playing() && a.level_end.is_none());
+        until_playing(&mut a);
+        assert!(session(&mut a).stats().time < 0.1, "from its start");
+        assert!(a.coop.is_some(), "the players stay connected");
+        assert!(a.pending_carry.is_none());
+    }
+}
+
+/// T08-140: a server writes down where its game is; one that is started after it goes on there.
+#[test]
+fn a_server_goes_on_where_the_one_before_was() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.options_path = Some(folder.path().join("options.toml"));
+    a.coop_menu_args = Some(CoopArgs {
+        role: CoopRole::Host { port: 0 },
+        name: "Server".into(),
+        dedicated: true,
+        max_players: None,
+        password: String::new(),
+    });
+    let file = a.place_file().unwrap();
+    assert_eq!(a.last_place(&file), None);
+    a.serve_from(TEST_ROOM_ID.to_owned());
+    until_playing(&mut a);
+    frames(&mut a, 0.1);
+    let here = |chapter: Option<&str>| Place {
+        level: TEST_ROOM_ID.to_owned(),
+        chapter: chapter.map(str::to_owned),
+    };
+    assert_eq!(a.last_place(&file), Some(here(None)));
+    // The players get to a chapter, and all of it is there again.
+    let server = a.dedicated.as_mut().unwrap();
+    server.is_at(TEST_ROOM_ID, Some("Second_Chapter"));
+    assert_eq!(a.last_place(&file), Some(here(Some("Second_Chapter"))));
+    // A server that goes on there does not forget the chapter before somebody comes.
+    a.go_on_at(here(Some("Second_Chapter")));
+    assert_eq!(a.start_level.as_deref(), Some(TEST_ROOM_ID));
+    assert_eq!(a.start_chapter.as_deref(), Some("Second_Chapter"));
+    frames(&mut a, FRAME.as_secs_f32());
+    assert!(!a.is_playing());
+    until_playing(&mut a);
+    frames(&mut a, 0.1);
+    assert_eq!(a.last_place(&file), Some(here(Some("Second_Chapter"))));
+    // Another level begins without one.
+    let server = a.dedicated.as_mut().unwrap();
+    server.is_at("1_2_ApproachingVillage", None);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(Place::parse(&text).unwrap().level, "1_2_ApproachingVillage");
+    assert_eq!(Place::parse(&text).unwrap().chapter, None);
+    assert_eq!(a.last_place(&file), None, "no such level here");
+    assert_eq!(Place::parse("nonsense"), None);
 }
 
 #[test]
@@ -87,6 +201,12 @@ fn the_console_knows_its_orders() {
     assert_eq!(order(" status "), Some(Order::Status));
     assert_eq!(order("kick 2"), Some(Order::Kick(2)));
     assert_eq!(order("kick Ann"), Some(Order::Unknown));
+    assert_eq!(order("kick"), Some(Order::Unknown));
+    assert_eq!(order("map"), Some(Order::Map(None)));
+    assert_eq!(
+        order("map 1_2_ApproachingVillage"),
+        Some(Order::Map(Some("1_2_ApproachingVillage".into())))
+    );
     assert_eq!(order("quit"), Some(Order::Quit));
 }
 

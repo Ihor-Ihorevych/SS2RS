@@ -4,9 +4,11 @@
 pub mod android;
 pub mod awake;
 pub mod clipboard;
+pub mod dialog;
 pub mod display;
 pub mod gamepad;
 pub mod input;
+pub mod link;
 pub mod local_time;
 pub mod locale;
 pub mod nav;
@@ -17,3 +19,5 @@ pub mod touch_edit;
 pub mod touch_menu;
 pub mod translate;
 pub mod window;
+#[cfg(any(test, all(unix, not(target_os = "android"))))]
+mod zone_file;

@@ -15,9 +15,6 @@ pub const USAGE_DISTANCE: f32 = 4.0;
 pub struct UsageTarget {
     /// The entity.
     pub entity: EntityId,
-    /// Its serial (`CEntity.1`) when it is a static model: how its drawn placement, and so its
-    /// size, is found.
-    pub static_serial: Option<u32>,
     /// Where it is.
     pub position: Vec3,
 }
@@ -33,15 +30,17 @@ impl GameplayWorld {
             .filter_map(|&entity| {
                 Some(UsageTarget {
                     entity,
-                    static_serial: self
-                        .flow
-                        .static_serial
-                        .iter()
-                        .find_map(|(&serial, &id)| (id == entity).then_some(serial)),
                     position: self.entity_position(entity)?,
                 })
             })
             .collect()
+    }
+
+    /// The serial (`CEntity.1`) of a static model the level placed: how its drawn placement, and so its size, is found. It looks
+    /// through all of them.
+    pub(crate) fn static_serial_of(&self, id: EntityId) -> Option<u32> {
+        let mut placed = self.flow.static_serial.iter();
+        placed.find_map(|(&serial, &entity)| (entity == id).then_some(serial))
     }
 
     /// Whether `id` is a prop that is broken and gone (T09-807: the use bit put it in the list).

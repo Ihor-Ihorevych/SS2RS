@@ -7895,3 +7895,127 @@ fn a_dead_lone_player_sets_no_area_off() {
     world.sync_player(0, Vec3::ZERO, true, 100.0);
     assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
 }
+
+/// The script of the Transformer's helicopters as the level builds it: wait a little, ask for the players of the
+/// chapter, count them, start the group for that number, wait for ever. `Alone` and `Together` are what it starts.
+fn vehicle_count_script() -> std::sync::Arc<ss2_sim::wld_macro::MacroProgram> {
+    use ss2_sim::wld_macro::{
+        BoolExpr, CompareOp, MacroBlock, MacroFunction, MacroProgram, MacroStatement, MacroVariant,
+        ObjExpr,
+    };
+    let block = |statements| MacroBlock { id: 0, statements };
+    let var = |name: &str| ObjExpr::Var(name.into());
+    let start = |who: &str| MacroStatement::Action {
+        object: var(who),
+        name: "RespawnByGroup".into(),
+        args: vec![],
+        is_async: false,
+    };
+    let when = |op, k| BoolExpr::Compare {
+        op,
+        left: var("n"),
+        right: ObjExpr::Int(k),
+    };
+    std::sync::Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "SpawnVehicles".into(),
+            class: String::new(),
+            body: block(vec![
+                MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(0.1))),
+                MacroStatement::Assign {
+                    var: "AllPlayers".into(),
+                    value: ObjExpr::Call {
+                        object: Some(Box::new(var("WorldInfo"))),
+                        name: "GetAllPlayersInRange".into(),
+                        args: vec![MacroVariant::Var("Chapter".into()), MacroVariant::Int(1000)],
+                    },
+                },
+                MacroStatement::Assign {
+                    var: "n".into(),
+                    value: ObjExpr::Call {
+                        object: None,
+                        name: "macGetMembersCount".into(),
+                        args: vec![MacroVariant::Var("AllPlayers".into())],
+                    },
+                },
+                MacroStatement::If {
+                    clauses: vec![
+                        (when(CompareOp::Eq, 1), block(vec![start("Alone")])),
+                        (when(CompareOp::Gt, 1), block(vec![start("Together")])),
+                    ],
+                    otherwise: None,
+                },
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
+            handlers: Vec::new(),
+        }],
+    })
+}
+
+/// A level whose script counts the players of `counted` (a chapter of the chain) and a world that has run a second of it
+/// with the host alone; how often the script started a group by now.
+fn world_that_counted_one_player(
+    counted: usize,
+) -> (GameplayWorld, impl Fn(&GameplayWorld) -> usize) {
+    use crate::macros::MacroValue;
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let entity = |k: usize| report.entities[k].1.unwrap();
+    let vars = [
+        ("WorldInfo", entity(0)),
+        ("Chapter", entity(1 + counted)),
+        ("Alone", entity(4)),
+        ("Together", entity(4)),
+    ];
+    world.add_macro_instance(
+        entity(4),
+        vehicle_count_script(),
+        "SpawnVehicles",
+        vars.into_iter()
+            .map(|(k, v)| (k.to_string(), MacroValue::Entity(v)))
+            .collect(),
+    );
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    let started = |w: &GameplayWorld| {
+        w.macros()
+            .unsupported()
+            .get("Action RespawnByGroup")
+            .copied()
+            .unwrap_or(0)
+    };
+    assert_eq!(started(&world), 1, "the script counted the host alone");
+    (world, started)
+}
+
+/// T08-126: a player who comes into the chapter being played is counted by the script that makes its vehicles.
+#[test]
+fn a_player_who_comes_in_is_counted_by_the_chapter_s_vehicle_script() {
+    let (mut world, started) = world_that_counted_one_player(0);
+    world.sync_player(1, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 2, "the group for two players was started");
+    // He dies and is born again: nobody new, nothing more.
+    world.sync_player(1, Vec3::ZERO, false, 0.0);
+    world.set_acting_slot(1);
+    world.player_born();
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 2, "a respawn is no new player");
+}
+
+/// T08-126: a chapter that is not the one being played makes nothing for a newcomer.
+#[test]
+fn a_chapter_that_is_not_played_makes_no_vehicle_for_a_newcomer() {
+    let (mut world, started) = world_that_counted_one_player(1);
+    world.sync_player(1, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 1);
+}

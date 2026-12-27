@@ -82,19 +82,19 @@ pub(crate) struct HostBeacon {
 }
 
 impl HostBeacon {
-    /// Listens for searches for the game on UDP `port`. `None` (and a log line) when the discovery port is taken: the
+    /// Listens for searches for the game on UDP `port`, which takes `max_players`. `None` (and a log line) when the discovery port is taken: the
     /// game goes on, friends type the address.
-    pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
+    pub(crate) fn open(port: u16, locked: bool, max_players: u8) -> Option<Self> {
         Self::open_at(
             SocketAddr::from((coop_net::LISTEN, DISCOVERY_PORT)),
             port,
             locked,
+            max_players,
         )
     }
 
     /// As [`open`](Self::open) on another discovery address (a test listens on loopback, on a port the system picks).
-    fn open_at(at: SocketAddr, port: u16, locked: bool) -> Option<Self> {
-        let max_players = coop_net::max_players();
+    fn open_at(at: SocketAddr, port: u16, locked: bool, max_players: u8) -> Option<Self> {
         match LanResponder::bind(at, host_info(port, "", "", 1, max_players, locked)) {
             Ok(responder) => Some(Self {
                 responder,
@@ -203,7 +203,7 @@ mod tests {
     /// A search over loopback, as the Join form makes it, of a beacon that says `players` of its game.
     fn found_by_a_search(name: &str, level: &str, players: usize, locked: bool) -> Vec<FoundGame> {
         let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut beacon = HostBeacon::open_at(any, 25600, locked).expect("a free loopback port");
+        let mut beacon = HostBeacon::open_at(any, 25600, locked, 7).expect("a free loopback port");
         let target = beacon.responder.local_addr().unwrap();
         let mut browser = LanBrowser::open(coop_net::handshake(), &[Ipv4Addr::LOCALHOST]).unwrap();
         browser.scan(0, 7, 10_000_000, &[target]);
@@ -245,10 +245,10 @@ mod tests {
             (
                 game.name.as_str(),
                 game.level.as_str(),
-                game.players,
+                (game.players, game.max_players),
                 game.locked
             ),
-            ("Our server", "1_1_jungle", 2, false)
+            ("Our server", "1_1_jungle", (2, 7), false)
         );
         assert_eq!(game.build, Build::Same);
         let locked = found_by_a_search("Private", "2_1_swamp", players_listed(0, true), true);

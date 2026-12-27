@@ -20,6 +20,8 @@
 //! [`PlaySession::update`] hands the AI each tick. [`PlaySession::active_power_ups`] is the HUD's
 //! own read.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
@@ -206,7 +208,9 @@ const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
 /// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
 /// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
-/// on that part. T07-069: the same for a door's hull it stood on.
+/// on that part. T07-069: the same for a door's hull it stood on. T07-100: the walker is told how
+/// fast that ground goes, which it takes along when it jumps or walks off; the part it left is kept in
+/// `rider` while it is in the air, and picks it up again if it rises faster than the walker.
 fn carry_walker(
     walker: &mut Walker,
     rider: &mut Option<crate::entities::Riding>,
@@ -214,15 +218,24 @@ fn carry_walker(
     gameplay: &GameplayWorld,
     walk: &WalkConfig,
     world: &dyn SpatialQuery,
+    dt: f32,
 ) {
-    if let Some(riding) = rider.take() {
-        let stands = walker.grounded
-            && gameplay
-                .rider_on(walker.ground_collider())
-                .is_some_and(|now| now.part == riding.part);
-        if stands && let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+    let mut ground = Vec3::ZERO;
+    let speed = |moved: Vec3| if dt > 0.0 { moved / dt } else { Vec3::ZERO };
+    if let Some(riding) = rider.take()
+        && let Some((to, now)) = gameplay.carry_rider(riding, walker.position)
+    {
+        let moved = to - walker.position;
+        let same = |c| gameplay.part_of(c) == Some(riding.part);
+        if walker.grounded {
+            if walker.ground_collider().is_some_and(same) {
+                walker.ride(world, walk, moved);
+                ground = speed(moved);
+            }
+        } else if walker.picked_up(world, walk, moved.y, same) {
+            ground = speed(moved);
         }
+        *rider = Some(now);
     }
     if let Some(riding) = door_rider.take() {
         let stands = walker.grounded
@@ -230,14 +243,20 @@ fn carry_walker(
                 .door_rider_on(walker.ground_collider(), walker.position)
                 .is_some();
         if stands && let Some((to, _)) = gameplay.carry_door_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+            let moved = to - walker.position;
+            walker.ride(world, walk, moved);
+            ground = speed(moved);
         }
     }
+    walker.set_ground_velocity(ground);
 }
 
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
+    /// The boxes of the usable things the scene places (`None`: it does not place this one), kept because the prompt asks for
+    /// them in every frame, and finding one takes a walk over every point of its model (T09-883).
+    usage_boxes: RefCell<BTreeMap<ss2_sim::EntityId, Option<Aabb>>>,
     physics: QueryWorld,
     walk: WalkConfig,
     walker: Walker,
@@ -272,6 +291,9 @@ pub struct PlaySession {
     shake_strength: f32,
     /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
     view_ahead: f32,
+    /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
+    /// draws the view on by it as well ([`Self::drawn_ahead`]). Zero when nothing carried him.
+    ridden: Vec3,
     zoom_damage_scale: f32,
     /// The fire key last tick, how long a throw has been wound up, and whether the key that
     /// threw is still held (T09-158).
@@ -561,6 +583,7 @@ impl PlaySession {
         let start = scene.start().position;
         let mut session = Self {
             scene,
+            usage_boxes: RefCell::default(),
             physics,
             walk,
             walker: Walker::new(start),
@@ -582,6 +605,7 @@ impl PlaySession {
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
             view_ahead: 0.0,
+            ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,
             fire_before: false,
             throw_wound: None,
@@ -723,6 +747,7 @@ impl PlaySession {
             enemies,
         } = spawned;
         self.gameplay = gameplay;
+        self.usage_boxes.get_mut().clear();
         self.enemy_files = enemies;
         self.gameplay.set_gravity(self.scene.gravity);
         // The birth `Self::new` told the empty world it replaces.
@@ -1403,12 +1428,16 @@ impl PlaySession {
         match self.mode {
             // T08-091: on a co-op client the ride is the host's.
             Mode::Walk if self.drive.is_some() && !host => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.sit_in_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Walk if self.drive.is_some() => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.step_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Fly => {
                 let fly = FreeFlyInput {
@@ -1493,6 +1522,7 @@ impl PlaySession {
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
                 // T07-056: the moving ground under the feet carries the walker first.
+                let before_carry = self.walker.position;
                 carry_walker(
                     &mut self.walker,
                     &mut self.rider,
@@ -1500,7 +1530,9 @@ impl PlaySession {
                     &self.gameplay,
                     &self.walk,
                     &world,
+                    dt,
                 );
+                self.ridden = Self::way_of(before_carry, self.walker.position, dt);
                 // T09-205: the characters' bodies are in the way too.
                 bodies::walk_among(
                     &mut self.walker,
@@ -1513,7 +1545,10 @@ impl PlaySession {
                     &walk,
                     dt,
                 );
-                self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                // In the air the part he left is kept (T07-100).
+                if self.walker.grounded {
+                    self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                }
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
@@ -3215,16 +3250,39 @@ impl PlaySession {
         }
     }
 
-    /// Whether the view rests on a prop that says it can be taken now (the prompt "press to take",
-    /// T09-176): the original says so only of a prop whose flags ask for the message (T09-124); any
-    /// other that can be taken is taken without a word.
+    /// What the player is told the use key would do now, if anything. Asked in every frame, so what the view rests on is worked
+    /// out once (T09-883).
+    ///
+    /// * [`UsePrompt::Ride`]: the ride of [`Self::ride_to_enter`].
+    /// * [`UsePrompt::Take`]: the original says so only of a prop whose flags ask for the message (T09-124, T09-176); any other
+    ///   that can be taken is taken without a word.
+    /// * [`UsePrompt::Use`]: something usage is on for (T09-167).
+    /// * [`UsePrompt::Locked`]: a door that cannot be opened (T09-177); a door that can be used says so instead.
     #[must_use]
-    pub fn prop_to_take_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && self.gameplay.carried_prop().is_none()
-            && matches!(self.used_in_view(), Some(InView::Take(prop))
-                if self.gameplay.prop(prop).is_some_and(|p| p.says_take()))
+    pub fn use_prompt(&self) -> Option<UsePrompt> {
+        if self.riding().is_some() || !self.vitals.is_alive() {
+            return None;
+        }
+        match self.used_in_view() {
+            None => {
+                if let Some(ride) = self.ride_in_view() {
+                    let tilted = !self.gameplay.ride_is_fixed(ride);
+                    return Some(UsePrompt::Ride { tilted });
+                }
+            }
+            Some(InView::Take(prop)) => {
+                let says = self.gameplay.prop(prop).is_some_and(|p| p.says_take());
+                if says && self.gameplay.carried_prop().is_none() {
+                    return Some(UsePrompt::Take);
+                }
+            }
+            Some(InView::Use(_)) => {
+                if !self.carrying() {
+                    return Some(UsePrompt::Use);
+                }
+            }
+        }
+        self.locked_door_in_view().then_some(UsePrompt::Locked)
     }
 
     /// How far the use key reaches from the eye (`CPlayerBrainEntity::GetUsageDistance`, T09-731): the
@@ -3243,11 +3301,7 @@ impl PlaySession {
 
     /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
     /// door is locked" (T09-177, [`GameplayWorld::locked_door`]).
-    #[must_use]
-    pub fn locked_door_in_view(&self) -> bool {
-        if self.riding().is_some() || !self.vitals.is_alive() {
-            return false;
-        }
+    fn locked_door_in_view(&self) -> bool {
         let camera = self.camera();
         ss2_physics::ballistics::ray_hit(
             &self.physics,
@@ -3315,17 +3369,34 @@ impl PlaySession {
     /// whose manipulation flags say it can be used.
     #[must_use]
     pub fn usable_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && !self.carrying()
-            && matches!(self.used_in_view(), Some(InView::Use(_)))
+        self.use_prompt() == Some(UsePrompt::Use)
     }
 
     /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
     /// person's size standing at its position.
     fn usage_bounds(&self, target: &UsageTarget) -> Aabb {
+        let placed = *self
+            .usage_boxes
+            .borrow_mut()
+            .entry(target.entity)
+            .or_insert_with(|| self.placed_box(target.entity));
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
+            let half = Vec3::new(0.75, 0.0, 0.75);
+            Aabb {
+                min: target.position - half,
+                max: target.position + half + Vec3::Y * 2.0,
+            }
+        })
+    }
+
+    /// The box round the model the level's scene draws for `entity`, where the scene places it.
+    fn placed_box(&self, entity: ss2_sim::EntityId) -> Option<Aabb> {
         let scene = &self.scene;
-        let placed = target.static_serial.and_then(|serial| {
+        self.gameplay.static_serial_of(entity).and_then(|serial| {
             let is_it = |i: &&Instance| i.entity == Some(serial);
             let still = scene
                 .instances
@@ -3348,17 +3419,6 @@ impl PlaySession {
                 .find(|i| i.entity == Some(serial))?;
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
-        });
-        let prop = || {
-            let (min, max) = self.gameplay.prop_box(target.entity)?;
-            Some(Aabb { min, max })
-        };
-        placed.or_else(prop).unwrap_or_else(|| {
-            let half = Vec3::new(0.75, 0.0, 0.75);
-            Aabb {
-                min: target.position - half,
-                max: target.position + half + Vec3::Y * 2.0,
-            }
         })
     }
 
@@ -3434,8 +3494,12 @@ impl PlaySession {
     /// walker's substeps. His eyes, the view behind him and his body ([`Self::body_placement`]) are drawn on by the same, so that none
     /// shakes against the others; nothing in the game reads it.
     pub(crate) fn drawn_ahead(&self) -> Vec3 {
-        if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
-            self.walker.lead_after(self.view_ahead)
+        if self.mode == Mode::Walk && self.drive.is_some() && self.vitals.is_alive() {
+            // In a ride the view is the ride's: drawn on the way the ride was going (T09-882).
+            self.ridden * self.view_ahead
+        } else if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
+            // The ground that carried him goes on as it was going, as far as the frame is past the step (T09-882).
+            self.walker.lead_after(self.view_ahead) + self.ridden * self.view_ahead
         } else {
             Vec3::ZERO
         }
@@ -3557,6 +3621,12 @@ impl PlaySession {
                 PlayerHull::standing(self.camera.position() - Vec3::Y * self.walk.eye_height)
             }
         }
+    }
+
+    /// The mover's part the walker stood on at the end of the last tick, if any (T07-056, T07-100: for tools).
+    #[must_use]
+    pub fn stands_on_part(&self) -> Option<usize> {
+        self.rider.filter(|_| self.walker.grounded).map(|r| r.part)
     }
 
     /// Whether the walker stands on ground.
@@ -4382,7 +4452,7 @@ mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
-pub use scenery::add_destruction_substitutes;
+pub use scenery::{add_destruction_substitutes, register_destruction};
 
 /// How far inside or outside the box round a usable object's drawn model a hit may be and still be the object's own
 /// hull and not something standing in front of it ([`PlaySession::nothing_between`]).
@@ -4391,6 +4461,22 @@ const USE_SIGHT_SLACK: f32 = 0.25;
 /// The use reach's share of the distance between the camera and the eyes while the view is behind
 /// the player ([`PlaySession::usage_reach`]).
 const THIRD_PERSON_REACH_FACTOR: f32 = 1.25;
+
+/// What the player is told the use key would do ([`PlaySession::use_prompt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsePrompt {
+    /// Get into a ride; one that is `tilted` too far to get into is righted instead (T09-245).
+    Ride {
+        /// The key rights it.
+        tilted: bool,
+    },
+    /// Take a prop.
+    Take,
+    /// Use a thing.
+    Use,
+    /// Nothing: the door is locked.
+    Locked,
+}
 
 /// What the use key works on in the player's view ([`PlaySession::use_object`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

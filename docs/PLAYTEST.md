@@ -57,13 +57,12 @@ matching line. Binaries are unsigned ([RELEASING](RELEASING.md) section 6); sign
 
 **Launch options that exist** (`ss2_core::cli`, `crates/ss2-core/src/cli.rs`):
 
-| Option | `ss2-app` today | `ss2-server` today |
-|---|---|---|
-| `--data DIR`, `--level NAME`, `--portable` | accepted; logged as not used | accepted; not used |
-| `--set KEY=VALUE` (repeatable) | applied, e.g. `--set vsync=off` | accepted; not used |
-| `--connect HOST[:PORT]`, `--listen` | exits: "multiplayer is not implemented yet" | not an option |
-| `--bind ADDR` | not an option | accepted; prints "not implemented yet" |
-| `-h`/`--help`, `-V`/`--version` | usage / version | usage / version |
+| Option | What it does |
+|---|---|
+| `--data DIR`, `--level NAME`, `--portable` | the install to play from, the level to start in, all files beside the program |
+| `--set KEY=VALUE` (repeatable) | overrides a setting, e.g. `--set vsync=off` |
+| `--connect HOST[:PORT]`, `--host [PORT]`, `--dedicated` | co-op ([COOP](COOP.md)); `ss2-server` is `ss2-app --dedicated` ([DEDICATED_SERVER](DEDICATED_SERVER.md)) |
+| `-h`/`--help`, `-V`/`--version` | usage / version |
 
 `ss2-app` also has `--smoke-frames N` (open, render N frames, exit; see [install](user/install.md)) and
 `--screenshot main|single|difficulty|levels|options|pause|about|game_over OUT.png [--size WxH]`. Environment: `SS2_DATA_DIR` (install folder), `SS2_LOG`
@@ -133,9 +132,10 @@ mode; `crates/ss2-core/src/settings.rs`), read by the app and written when the O
 
 **No telemetry by default.** Checked 2026-11-22: a search of `crates/` for `reqwest`, `ureq`, `hyper`, `isahc`, `curl`,
 `sentry`, `telemetry`, `analytics`, `std::net` and `tokio` finds no network or analytics code. `Cargo.lock` has no package
-named `reqwest`, `hyper`, `ureq`, `isahc`, `curl`, `sentry`, `rustls` or `native-tls`. There is no update check
-([PACKAGING](PACKAGING.md) section 5), and multiplayer is not implemented. This is a search, not an audit. Repeat it before
-each playtest:
+named `reqwest`, `hyper`, `ureq`, `isahc`, `curl`, `sentry`, `rustls` or `native-tls`. This is a search, not an audit. Repeat it
+before each playtest. Since then two things use the network, and neither tells anybody anything about the player: co-op, and the
+look for a new version (T12-029, [PACKAGING](PACKAGING.md) section 5), which asks GitHub for one page at the start and can be
+switched off on the Network page.
 
 ```
 grep -rniE "reqwest|ureq|hyper|isahc|curl|sentry|telemetry|analytics|std::net|tokio" crates --include=*.rs
@@ -222,7 +222,7 @@ Roles, not people. One person may hold several.
 ## 9. Gaps and open questions
 
 1. No channel is built by CI (Actions blocked); the scheduled `nightly` (T12-008) has never run.
-2. Only the interactive `ss2-app` writes a log file and crash reports (section 3); `ss2-server` is a stub and the developer
+2. Only the interactive `ss2-app` writes a log file and crash reports (section 3; so does a server, which is `ss2-app` too); the developer
    modes create no files; native crashes are not reported.
 3. `--version` omits the commit; pre-release version strings are untested.
 4. No playtest label, template or board exists; TRIAGE and the templates use labels that do not exist (section 6), and

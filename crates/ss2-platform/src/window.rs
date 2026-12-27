@@ -50,6 +50,9 @@ pub enum PlatformError {
     /// The OS event loop could not be created or failed.
     #[error("event loop error: {0}")]
     EventLoop(String),
+    /// The machine lacks something the window needs: what, and what to do about it, for the player.
+    #[error("{0}")]
+    Missing(String),
     /// The window could not be created.
     #[error("cannot create the window: {0}")]
     Window(String),
@@ -326,7 +329,50 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
 /// ([`crate::android::set_app`]); everywhere else it is the plain one.
 #[cfg(not(target_os = "android"))]
 fn new_event_loop() -> Result<EventLoop<()>, PlatformError> {
-    EventLoop::new().map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))
+    // T03-114: `winit` loads the libraries of a Linux desktop as it starts, and panics over some that are not there.
+    let made = std::panic::catch_unwind(EventLoop::new).map_err(|panic| {
+        let text = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        match what_is_missing(text) {
+            Some(missing) => missing,
+            None => std::panic::resume_unwind(panic),
+        }
+    })?;
+    made.map_err(|e| {
+        let text = e.to_string();
+        what_is_missing(&text)
+            .unwrap_or_else(|| PlatformError::EventLoop(format!("cannot create it: {text}")))
+    })
+}
+
+/// What a Linux machine lacks when the event loop fails with `text`, if that is known (T03-114).
+#[cfg(not(target_os = "android"))]
+fn what_is_missing(text: &str) -> Option<PlatformError> {
+    // (The Wayland and the X11 side both use libxkbcommon; the second library is for X11 alone, and the lighter desktops
+    // do not bring it.)
+    let library = ["libxkbcommon-x11", "libxkbcommon"]
+        .into_iter()
+        .find(|library| text.contains(library));
+    if let Some(library) = library {
+        return Some(PlatformError::Missing(format!(
+            "SS2RS needs the system library {library}, which is not installed. Install it and start SS2RS again:\n  \
+             Debian, Ubuntu, Mint: sudo apt install {library}{0}\n  \
+             Fedora: sudo dnf install {library}\n  \
+             Arch: sudo pacman -S {library}\n  \
+             openSUSE: sudo zypper install {library}{0}",
+            if library == "libxkbcommon" { "0" } else { "-0" }
+        )));
+    }
+    text.contains("nor DISPLAY is set").then(|| {
+        PlatformError::Missing(
+            "There is no desktop here to open the window on. Start SS2RS from a desktop session. To host a co-op game on a \
+             machine without one, start ss2-server."
+                .into(),
+        )
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -736,6 +782,23 @@ impl ApplicationHandler for Driver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T03-114: the words are those of `winit` 0.30 and `xkbcommon-dl` 0.4 on a machine that lacks these things.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_linux_machine_that_lacks_something_says_what() {
+        let said = |text| what_is_missing(text).map(|e| e.to_string());
+        let x11 = said("Library libxkbcommon-x11.so could not be loaded.").unwrap();
+        assert!(x11.contains("apt install libxkbcommon-x11-0\n"), "{x11}");
+        assert!(x11.contains("dnf install libxkbcommon-x11\n"), "{x11}");
+        let both = said("Library libxkbcommon.so could not be loaded.").unwrap();
+        assert!(both.contains("apt install libxkbcommon0\n"), "{both}");
+        let server = said(
+            "os error at mod.rs:765: neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.",
+        );
+        assert!(server.unwrap().contains("ss2-server"));
+        assert_eq!(said("anything else"), None);
+    }
 
     #[test]
     fn a_lost_focus_is_told_before_the_releases_of_what_was_held() {

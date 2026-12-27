@@ -48,12 +48,13 @@ ss2-app --connect 192.168.1.20 --name Ann      # joins port 25600
 ss2-app --connect 192.168.1.20:27000 --name Bo
 ```
 
-`ss2-app --dedicated --level 1_1_jungle` hosts without playing and without a window (docs/DEDICATED_SERVER.md).
+`ss2-server --level 1_1_jungle` (the same as `ss2-app --dedicated --level 1_1_jungle`) hosts without playing and without a window
+(docs/DEDICATED_SERVER.md); `--set friendly_fire=on` and the like choose the rules there and with `--host`. `--max-players N` sets how many can play in a hosted game, the host included unless it is such a server.
 
 `--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
 who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.
 
-`--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
+`--name` defaults to `Sam` and three digits (T08-139). `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
 `--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
 
 ## 3. Network setup
@@ -100,8 +101,10 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   130 kB per second (about 1 Mbit/s) in the thick of a fight; a wave of 140 enemies makes 135 kB per second on average and 420 kB
   per second (3.4 Mbit/s) at most for each guest. For the host of a game of four (three guests) the upload is 0.3 to 0.5 Mbit/s on
   average in the campaign with peaks of 2 to 3 Mbit/s, and about 3 Mbit/s on average and 10 Mbit/s at most in the biggest waves;
-  a home line of 5 Mbit/s upload carries the campaign, 10 Mbit/s the waves. A guest on a bad link is sent up to three times as much
-  while he catches up (the other guests are not). A snapshot is capped at about 6 kB per client apart from what every attacker needs; far enemies are sent less often.
+  a home line of 5 Mbit/s upload carries the campaign, 10 Mbit/s the waves. A guest far away (180 ms there and back) is
+  sent up to twice as much, for he is always several snapshots behind (T08-141); the other guests are not.
+  When a guest's line or the host's upload carries less than the fight takes, he gets fewer snapshots a second and not late ones
+  (T08-142): on 40 kB per second about 17 a second instead of 30, a quarter of a second old. A snapshot is capped at about 6 kB per client apart from what every attacker needs; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
 - **Player limit:** 4 players with the host unless the host sets another number on SESSION SETTINGS (2 to 8). Who comes after
   that is refused with "The host is full".
@@ -131,8 +134,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Characters** (T09-009): *CHARACTER* on the multiplayer screen is who the others see you as (and you, in the third-person view). The
   list is the `.nfo` files of `Models/Player`; the choice is kept in `coop.toml`. A machine that does not have the character shows Sam.
   A stand-in: everybody still has Sam's voice.
-- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
-  none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
+- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one; `Sam` and
+  three digits, each machine its own, for who never chose one: a host lets nobody in under a name that is taken, T08-139), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
   and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at
   most). Your own row says "<name> (you)". The names of the other players float above their heads with a bar of their health (T10-014b), through walls too.
 - **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
@@ -165,6 +168,29 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   the others there, with the chapter's weapons and protection for 3 s from his first action; while his game is still loading his body is
   protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far, the scripted music, the mission, the camera that plays and what scripts
   have moved are told to him too. Where a door has shut behind the others, the level's own co-op portal takes him to them (T08-084).
+- **What a level gave once, to the players who were there (T08-126).** Read in the scripts of the 42 campaign levels, what happens
+  once, for the players of that moment, and so is not there for who comes later:
+  - *Vehicles made for the number of players* (a script asks for the players of a chapter, counts them and starts the group for that
+    number): `6_5` (helicopters at the start of the boss chapter: 1, 2, 3 or 4 of them), `7_1` (aircraft, and a turret for the third and
+    fourth player) and `7_4` (the balls of the arena) **count again when a player comes in** while that chapter is played, so that he
+    has a vehicle too (a stand-in: the original counts once, a player who comes in later is on foot there); a player who comes back
+    into a seat that was held, or who dies and is born again, is not counted again. `1_4`, `3_4`, `5_1` and `5_2` count in the first seconds
+    of the level, not in a chapter: who comes later finds the craft that were made for the count then (a free one he can take) and no
+    more; no script waits for him to ride. `7_7` makes a fighter for each player born during the boss chapter (T08-121).
+  - *Teleports and the like* work for the player who steps into the area or the one nearest (`1_1`, `1_6`, `1_7`, `2_4`, `4_1`, `5_3`, `5_6`) or for all
+    (`2_4`: `TeleportPlayersToCurentChapter`); a timer that kills the players (`7_3`, `7_4`, `7_5`) kills who is there when it ends, a late
+    player too. Nothing more.
+  - *Messages of Netricsa* (41 levels): the lines said before he came are not in his log; his mission, its icon and beacons are told to him
+    (below). *Doors that shut behind the team*: the level's portal (T08-084).
+  - `7_7` asks `macIsSinglePlayer` once, at the start: a game that the host starts alone has the rule "when the boss reaches the
+    detector, everybody dies and the chapter starts again" switched off for good, also when friends come in later (the other way round it
+    stays); not changed, it only spares players.
+  - *How soon his mission line, objectives and music come.* They are part of the block that the host repeats once a second for ever and
+    sends again at once on a change, so nothing is missing for good. Measured over the in-memory link with the real host and guest
+    (`1_1`, a guest 13 s in): a clean link, joined after 0.07 s and the mission and music in the first half second; a bad one (100 ms,
+    20 ms jitter, 2 % lost), joined after 1.05 s, mission and music within half a second of that; no lasting difference in either.
+    The first whole snapshot (300 kB) over a phone's link took 1.0 to 1.6 s in a throwaway transport test (8 seeds, not kept). Lines that Netricsa said before he
+    came are not repeated.
 
 ## 5. Diagnostics
 
@@ -256,7 +282,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
-- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. The older `ss2-server` program still serves no game.
+- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. `ss2-server` starts it (T08-131).
 - A few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
   they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:

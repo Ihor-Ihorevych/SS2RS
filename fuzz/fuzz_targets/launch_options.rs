@@ -2,13 +2,11 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ss2_core::cli::{Role, parse_launch_options};
+use ss2_core::cli::parse_launch_options;
 
 fuzz_target!(|data: &str| {
     let args: Vec<String> = data.split(['\0', '\n']).map(str::to_owned).collect();
-    for role in [Role::Client, Role::Server] {
-        let _ = parse_launch_options(role, args.clone());
-    }
+    let _ = parse_launch_options(args);
     let spaced: Vec<String> = data.split_whitespace().map(str::to_owned).collect();
-    let _ = parse_launch_options(Role::Client, spaced);
+    let _ = parse_launch_options(spaced);
 });

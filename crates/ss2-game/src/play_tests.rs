@@ -78,6 +78,29 @@ fn the_view_is_drawn_on_along_the_way_of_the_body_and_the_game_does_not_see_it()
     assert!((s.rendered_camera(16.0 / 9.0).position - eye).length() < 1.0e-5);
 }
 
+/// T09-882: a walker a lift carries is drawn on along the lift's way as well, as far as the frame is past the step: a view that
+/// stood where the tick left it while the lift's own picture went on would step at 60 a second at any frame rate.
+#[test]
+fn the_view_of_a_walker_that_a_platform_carries_is_drawn_on_with_the_platform() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 1.0);
+    s.set_view_ahead(0.01);
+    let still = s.rendered_camera(16.0 / 9.0).position;
+    // A platform that took him 5 m a second to the east in the last step.
+    s.ridden = Vec3::new(5.0, 0.0, 0.0);
+    let carried = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        ((carried - still) - Vec3::new(0.05, 0.0, 0.0)).length() < 1.0e-4,
+        "{:?}",
+        carried - still
+    );
+    // Not in a game that is stepped to the end of every frame, which asks for no lead.
+    s.set_view_ahead(0.0);
+    assert!((s.rendered_camera(16.0 / 9.0).position - still).length() < 1.0e-4);
+    // And the game's own place is where it was.
+    assert!((s.camera().position - still).length() < 1.0e-4);
+}
+
 #[test]
 fn a_started_shaker_shakes_the_rendered_camera_and_not_the_player_s_own_eye() {
     // T09-255: the thunder of `1_7`.
@@ -3938,6 +3961,10 @@ fn a_switch_in_view_is_used_and_prompted_but_not_through_a_wall() {
     let z = s.camera().position.z;
     let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
     assert!(s.usable_in_view(), "a switch two metres ahead is prompted");
+    assert_eq!(s.use_prompt(), Some(UsePrompt::Use));
+    // T09-883: its box is looked for once, however often the prompt asks.
+    assert!(s.usable_in_view());
+    assert_eq!(s.usage_boxes.borrow().keys().collect::<Vec<_>>(), [&near]);
     assert_eq!(s.use_object(), Some(near));
 
     // Another one behind the wall, within the usage distance, is neither prompted nor used.

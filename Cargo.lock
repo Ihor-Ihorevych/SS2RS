@@ -3026,6 +3026,7 @@ dependencies = [
  "ss2-platform-api",
  "ss2-render",
  "ss2-render-api",
+ "ss2-server",
  "ss2-sim",
  "ss2-testkit",
  "ss2-transport",
@@ -3054,6 +3055,7 @@ dependencies = [
  "cpal",
  "lewton",
  "libc",
+ "ogg",
  "ss2-audio-api",
  "ss2-core",
  "ss2-testkit",
@@ -3278,6 +3280,7 @@ version = "0.1.0"
 dependencies = [
  "arbitrary",
  "flate2",
+ "glam",
  "ss2-audio",
  "ss2-audio-api",
  "ss2-core",
@@ -3299,9 +3302,11 @@ dependencies = [
  "ss2-server",
  "ss2-sim",
  "ss2-testkit",
+ "ss2-transport",
  "ss2-ui",
  "ss2-vfs",
  "ss2-video",
+ "ss2-world",
 ]
 
 [[package]]
@@ -3456,11 +3461,10 @@ version = "0.1.0"
 name = "ss2-server"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "serde",
- "ss2-core",
- "ss2-sim",
+ "tempfile",
  "toml",
- "tracing",
 ]
 
 [[package]]

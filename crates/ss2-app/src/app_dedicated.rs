@@ -5,24 +5,74 @@
 //! rules, the level changes and the network of a host at home. What a host's player decides with a key is decided here
 //! by a clock: the statistics are left after [`STATISTICS_SECONDS`], a team out of lives goes on from its chapter after
 //! [`GAME_OVER_SECONDS`], and after the campaign's end the first level starts again. The world stands while nobody is
-//! connected.
+//! connected. The server writes down where the game is ([`Place`]), so that it can go on from there after a restart.
 
 use std::io::BufRead as _;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ss2_platform_api::{AppControl, AppHandler as _, FrameInfo};
 
 use super::{App, FIRST_LEVEL, Phase};
+use crate::coop_runtime::CoopRole;
+use crate::play::TEST_ROOM_ID;
 
 /// The server's frame: one step of the game (`TICK_HZ`).
 const FRAME: Duration = Duration::from_micros(1_000_000 / ss2_game::coop::TICK_HZ as u64);
+/// The frame while nobody is connected (T08-133): the world stands and only a newcomer's first word is waited for. Four ticks, which
+/// the host's loop still catches up with.
+const RESTING_FRAME: Duration = Duration::from_micros(4 * FRAME.as_micros() as u64);
 /// The longest frame the game is told of, after a stall.
 const LONGEST_FRAME: Duration = Duration::from_millis(250);
 /// How long the players read the statistics of a level before the next one starts (chosen).
 const STATISTICS_SECONDS: f32 = 15.0;
 /// How long a team lies dead with no lives left before it goes on (chosen).
 const GAME_OVER_SECONDS: f32 = 8.0;
+
+/// What can be typed on the server's console.
+const ORDERS: &str = "status, kick NUMBER, map LEVEL or quit";
+
+/// `--level last`: go on where the game was when the server ended (T08-140).
+const LAST: &str = "last";
+
+/// Where the game of a server is: what it writes down, for the server that is started after it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Place {
+    level: String,
+    /// The chapter the players have got to; none before the first of them came.
+    chapter: Option<String>,
+}
+
+impl Place {
+    /// The file beside the settings; servers on other ports have others.
+    fn file(folder: &Path, port: u16) -> PathBuf {
+        folder.join(format!("server-{port}.toml"))
+    }
+
+    fn render(&self) -> String {
+        let clean = |s: &str| s.replace(['"', '\n', '\r'], "");
+        let mut out =
+            String::from("# Where the game of this server is (--level last goes on there).\n");
+        out.push_str(&format!("level = \"{}\"\n", clean(&self.level)));
+        if let Some(chapter) = &self.chapter {
+            out.push_str(&format!("chapter = \"{}\"\n", clean(chapter)));
+        }
+        out
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let value = |key: &str| {
+            let mut lines = text.lines().filter_map(|line| line.split_once('='));
+            let (_, value) = lines.find(|(k, _)| k.trim() == key)?;
+            Some(value.trim().trim_matches('"').to_owned()).filter(|v| !v.is_empty())
+        };
+        Some(Self {
+            level: value("level")?,
+            chapter: value("chapter"),
+        })
+    }
+}
 
 /// What the server remembers besides the game.
 #[derive(Debug, Default)]
@@ -31,6 +81,9 @@ pub(super) struct Dedicated {
     first: String,
     /// Seconds the statistics have been up, or the team has been out of lives.
     waited: f32,
+    /// Where the game was last seen, and the file that says so.
+    place: Place,
+    place_file: Option<PathBuf>,
 }
 
 /// What was typed on the server's console.
@@ -38,6 +91,8 @@ pub(super) struct Dedicated {
 enum Order {
     Status,
     Kick(u8),
+    /// Another level, or the names of all of them.
+    Map(Option<String>),
     Quit,
     Unknown,
 }
@@ -59,17 +114,41 @@ fn quit_on_signal(_say: mpsc::Sender<String>) {}
 
 fn order(line: &str) -> Option<Order> {
     let mut words = line.split_whitespace();
-    let order = match (words.next()?, words.next().map(str::parse)) {
+    let order = match (words.next()?, words.next()) {
         ("status", None) => Order::Status,
         ("quit" | "exit" | "stop", None) => Order::Quit,
-        ("kick", Some(Ok(slot))) => Order::Kick(slot),
+        ("kick", Some(slot)) => slot.parse().map_or(Order::Unknown, Order::Kick),
+        ("map", level) => Order::Map(level.map(str::to_owned)),
         _ => Order::Unknown,
     };
     Some(order)
 }
 
+impl Dedicated {
+    /// The game is in `chapter` of `level` now: written down when it is news. A level nobody has begun yet has no chapter.
+    fn is_at(&mut self, level: &str, chapter: Option<&str>) {
+        let same = self.place.level == level;
+        if same && (chapter.is_none() || self.place.chapter.as_deref() == chapter) {
+            return;
+        }
+        self.place = Place {
+            level: level.to_owned(),
+            chapter: chapter.map(str::to_owned),
+        };
+        if let Some(file) = &self.place_file
+            && let Err(e) =
+                crate::write_trouble::write_replacing(file, self.place.render().as_bytes())
+        {
+            tracing::warn!(error = %e, "cannot write down where the game is: {}", file.display());
+            // Once is enough.
+            self.place_file = None;
+        }
+    }
+}
+
 impl App {
-    /// Make this app a server that starts with `level` (the campaign's first one when none is named).
+    /// Make this app a server that starts with `level` (the campaign's first one when none is named, where the game was
+    /// for [`LAST`]).
     ///
     /// # Errors
     /// There is no game data, or no such level in it.
@@ -77,15 +156,42 @@ impl App {
         if self.levels.vfs().is_none() {
             return Err("a server needs the game's files: name their folder with --data".into());
         }
-        let wanted = level.unwrap_or_else(|| FIRST_LEVEL.to_owned());
-        let entries = self.levels.entries();
-        let first = entries
-            .iter()
-            .find(|e| e.id.eq_ignore_ascii_case(&wanted))
-            .map(|e| e.id.clone())
+        let mut wanted = level.unwrap_or_else(|| FIRST_LEVEL.to_owned());
+        if wanted.eq_ignore_ascii_case(LAST) {
+            wanted = FIRST_LEVEL.to_owned();
+            if let Some(place) = self.place_file().and_then(|f| self.last_place(&f)) {
+                self.serve_from(FIRST_LEVEL.to_owned());
+                self.go_on_at(place);
+                return Ok(());
+            }
+            tracing::info!("no game of this server is written down: it starts with {wanted}");
+        }
+        let first = self
+            .level_named(&wanted)
             .ok_or_else(|| format!("the game has no level {wanted:?}"))?;
         self.serve_from(first);
         Ok(())
+    }
+
+    /// The level of that name, however its letters are written.
+    fn level_named(&self, name: &str) -> Option<String> {
+        let mut entries = self.levels.entries().into_iter();
+        entries
+            .find(|e| e.id.eq_ignore_ascii_case(name))
+            .map(|e| e.id)
+    }
+
+    /// The players go to another level, or start this one again (T08-138). They begin it as a level that is chosen, without
+    /// the weapons of the one they leave.
+    fn change_level(&mut self, level: String) {
+        tracing::info!("the game goes to {level}");
+        self.drop_pending_carry();
+        self.campaign_ending = false;
+        self.pending_end_movie = None;
+        if let Some(server) = &mut self.dedicated {
+            server.waited = 0.0;
+        }
+        self.start_level = Some(level);
     }
 
     fn serve_from(&mut self, first: String) {
@@ -95,7 +201,42 @@ impl App {
         // A server's game is nobody's save.
         self.save_dir = None;
         self.start_level = Some(first.clone());
-        self.dedicated = Some(Dedicated { first, waited: 0.0 });
+        self.dedicated = Some(Dedicated {
+            first,
+            place_file: self.place_file(),
+            ..Dedicated::default()
+        });
+    }
+
+    fn place_file(&self) -> Option<PathBuf> {
+        let args = match &self.coop_menu_args {
+            Some(args) => args,
+            None => crate::coop_app::requested()?,
+        };
+        let CoopRole::Host { port } = args.role else {
+            return None;
+        };
+        Some(Place::file(self.options_path.as_deref()?.parent()?, port))
+    }
+
+    /// Where the server before this one had got to, in a level that is there.
+    fn last_place(&self, file: &Path) -> Option<Place> {
+        let mut place = Place::parse(&std::fs::read_to_string(file).ok()?)?;
+        place.level = self.level_named(&place.level)?;
+        Some(place)
+    }
+
+    fn go_on_at(&mut self, place: Place) {
+        tracing::info!(
+            "the game goes on in {}, {}",
+            place.level,
+            place.chapter.as_deref().unwrap_or("from its start")
+        );
+        self.start_level = Some(place.level.clone());
+        self.start_chapter.clone_from(&place.chapter);
+        if let Some(server) = &mut self.dedicated {
+            server.place = place;
+        }
     }
 
     /// Run the server until it is told to stop.
@@ -112,7 +253,17 @@ impl App {
                 }
             })
             .map_err(|e| format!("cannot read the console: {e}"))?;
-        tracing::info!("dedicated server: type status, kick NUMBER or quit (Ctrl+C)");
+        tracing::info!("dedicated server: type {ORDERS} (Ctrl+C)");
+        let rules = self.game.changed_rules();
+        tracing::info!(
+            "the rules of the game: {} difficulty, {}",
+            self.game.gameplay.difficulty.name(),
+            if rules.is_empty() {
+                "the rest as usual".to_owned()
+            } else {
+                rules.join(", ")
+            }
+        );
         let mut last = Instant::now();
         let mut due = last;
         for index in 0.. {
@@ -125,7 +276,7 @@ impl App {
             if self.frame(&FrameInfo { index, delta }) == AppControl::Exit {
                 break;
             }
-            due += FRAME;
+            due += self.server_frame();
             let now = Instant::now();
             match due.checked_duration_since(now) {
                 Some(left) => std::thread::sleep(left),
@@ -134,6 +285,16 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    /// How long the server's next frame is.
+    fn server_frame(&self) -> Duration {
+        let empty = self.coop.as_ref().is_some_and(|c| c.nobody_connected());
+        if empty && self.level_end.is_none() && matches!(self.phase, Some(Phase::Playing(_))) {
+            RESTING_FRAME
+        } else {
+            FRAME
+        }
     }
 
     fn obey(&mut self, line: &str) {
@@ -159,9 +320,16 @@ impl App {
                     tracing::info!("nobody has the number {slot}");
                 }
             }
-            Some(Order::Unknown) => {
-                tracing::info!("unknown: type status, kick NUMBER or quit");
+            Some(Order::Map(Some(name))) => match self.level_named(&name) {
+                Some(level) => self.change_level(level),
+                None => tracing::info!("the game has no level {name:?}: type map for their names"),
+            },
+            Some(Order::Map(None)) => {
+                let entries = self.levels.entries().into_iter().map(|e| e.id);
+                let names: Vec<_> = entries.filter(|id| id != TEST_ROOM_ID).collect();
+                tracing::info!("the levels: {}", names.join(", "));
             }
+            Some(Order::Unknown) => tracing::info!("unknown: type {ORDERS}"),
         }
     }
 
@@ -185,6 +353,9 @@ impl App {
         }
         match &mut self.phase {
             Some(Phase::Playing(playing)) => {
+                let world = playing.session.gameplay();
+                let chapter = world.current_chapter().and_then(|c| world.entity_name(c));
+                server.is_at(&playing.level_id, chapter);
                 // Nobody looks at these here; the clients have copies of their own.
                 let _ = playing.session.take_combat_fx();
                 let _ = playing.session.gameplay_mut().take_effect_events();

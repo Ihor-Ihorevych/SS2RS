@@ -124,6 +124,9 @@ pub fn map_key(code: W) -> Option<KeyCode> {
         W::ScrollLock => KeyCode::ScrollLock,
         W::Pause => KeyCode::Pause,
         W::ContextMenu => KeyCode::ContextMenu,
+        // T10-176: Command on a Mac; elsewhere the key is the system's.
+        W::SuperLeft if cfg!(target_os = "macos") => KeyCode::SuperLeft,
+        W::SuperRight if cfg!(target_os = "macos") => KeyCode::SuperRight,
         _ => return None,
     })
 }
@@ -436,9 +439,15 @@ mod tests {
 
     #[test]
     fn unnamed_keys_are_dropped_not_guessed() {
-        for k in [W::MediaPlayPause, W::PrintScreen, W::SuperLeft] {
+        for k in [W::MediaPlayPause, W::PrintScreen] {
             assert_eq!(map_key(k), None, "{k:?}");
         }
+        let command = cfg!(target_os = "macos");
+        assert_eq!(
+            [W::SuperLeft, W::SuperRight].map(map_key),
+            [KeyCode::SuperLeft, KeyCode::SuperRight].map(|k| command.then_some(k)),
+            "Command on a Mac, the Windows key elsewhere"
+        );
         assert_eq!(
             key_event(W::PrintScreen, ElementState::Pressed, false),
             None

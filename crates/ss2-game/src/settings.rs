@@ -2510,6 +2510,31 @@ impl GameSettings {
         out
     }
 
+    /// These settings with the rule `id` ([`RULE_ROWS`]) set to `value`, spelled as the options file spells it (T08-132).
+    ///
+    /// # Errors
+    /// There is no such rule, or it does not take that value: what it takes, to be shown to whoever typed it.
+    pub fn with_rule(&self, id: &str, value: &str) -> Result<GameSettings, String> {
+        if !RULE_ROWS.contains(&id) {
+            return Err(format!("there is no rule called {id:?}"));
+        }
+        let mut screen = build_screen(self, &[], 15.0).map_err(|e| e.to_string())?;
+        screen.load(id, value).map_err(|e| e.to_string())?;
+        Ok(self
+            .clone()
+            .with_options_text(&format!("{id} = \"{value}\"")))
+    }
+
+    /// The rules that are not as they normally are, each as `rule=value`.
+    pub fn changed_rules(&self) -> Vec<String> {
+        let normal = values_of(&GameSettings::default());
+        values_of(self)
+            .into_iter()
+            .filter(|row| RULE_ROWS.contains(&row.0.as_str()) && !normal.contains(row))
+            .map(|(id, value)| format!("{id}={value}"))
+            .collect()
+    }
+
     /// These settings with the values of an options text ([`GameSettings::options_text`]) put over them. **Never fails**: a line that is not `name = "value"`, a
     /// name this build does not know, one of the rows the settings file keeps, and a value its row refuses are all skipped. The window mode of the text is
     /// taken only when it agrees with the settings file about being fullscreen (so a `fullscreen` edited in the settings file wins, and `exclusive` is

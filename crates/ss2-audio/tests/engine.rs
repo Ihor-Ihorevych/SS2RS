@@ -368,6 +368,126 @@ fn underruns_lengthen_the_mix_ahead_a_step_at_a_time_up_to_a_cap() {
     engine.shutdown();
 }
 
+/// A device that opens with the buffer it is asked for and remembers each opening; a test counts its late calls.
+#[derive(Clone, Default)]
+struct Buffered {
+    opened: Arc<Mutex<Vec<DeviceRequest>>>,
+    /// The biggest buffer it gives, if it has one.
+    most: Option<u32>,
+}
+
+impl Buffered {
+    fn sizes(&self) -> Vec<u32> {
+        let opened = self.opened.lock().unwrap();
+        opened.iter().map(|o| o.buffer_frames).collect()
+    }
+
+    fn call_late(&self, times: u64) {
+        let opened = self.opened.lock().unwrap();
+        let counters = &opened.last().unwrap().counters;
+        counters.late.fetch_add(times, Ordering::Relaxed);
+    }
+}
+
+impl OutputBackend for Buffered {
+    fn open(
+        &mut self,
+        request: &DeviceRequest,
+        _reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        self.opened.lock().unwrap().push(request.clone());
+        Ok(OpenedDevice {
+            name: "buffered".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: Some(request.buffer_frames.min(self.most.unwrap_or(u32::MAX))),
+        })
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        DeviceHealth::Running
+    }
+    fn close(&mut self) {}
+    fn drains_by_itself(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_device_called_too_late_is_opened_again_with_twice_the_buffer_up_to_a_cap() {
+    let dev = Buffered::default();
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 512,
+        max_device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    assert_eq!(engine.status().latency_ms, 40.0);
+    std::thread::sleep(Duration::from_millis(600));
+    // One hiccup is no reason to interrupt the sound.
+    dev.call_late(1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512]);
+    dev.call_late(5);
+    wait_for(2.0, "a bigger buffer", || dev.sizes() == [512, 1024]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    wait_for(2.0, "the biggest", || dev.sizes() == [512, 1024, 2048]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512, 1024, 2048], "no further");
+    let status = engine.status();
+    assert_eq!((status.late, status.device_losses), (16, 0));
+    engine.shutdown();
+}
+
+#[test]
+fn a_device_that_gives_no_bigger_buffer_is_not_opened_over_and_over() {
+    let dev = Buffered {
+        most: Some(512),
+        ..Buffered::default()
+    };
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 512,
+        max_device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    wait_for(2.0, "the one try", || dev.sizes() == [512, 1024]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512, 1024]);
+    engine.shutdown();
+}
+
+#[test]
+fn the_mix_ahead_holds_all_the_device_can_take_at_once() {
+    // Two buffers of 2,048 frames at 48 kHz are 85.3 ms: a device that empties both finds them mixed.
+    let dev = Buffered::default();
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    let status = engine.status();
+    assert!(
+        (85.4..=100.0).contains(&status.latency_ms),
+        "{} ms mixed ahead",
+        status.latency_ms
+    );
+    assert!(status.rendered_frames >= 4096 * 44_100 / 48_000);
+    engine.shutdown();
+}
+
 #[test]
 fn the_ring_is_kept_at_the_target_latency_and_no_further() {
     // A device that never consumes holds the engine at its target: 40 ms of a 48 kHz device is 1,920 frames.

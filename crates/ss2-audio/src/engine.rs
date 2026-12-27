@@ -64,6 +64,22 @@ const DEFAULT_LATENCY_MS: f32 = 40.0;
 const DEFAULT_MAX_LATENCY_MS: f32 = 400.0;
 #[cfg(not(target_os = "android"))]
 const DEFAULT_MAX_LATENCY_MS: f32 = 200.0;
+/// The device buffer asked for, in frames. On Linux the callback runs as an ordinary thread, and with 256 frames a tone crackled
+/// through PulseAudio and PipeWire while the processor was busy, and broke up all the time where PipeWire works in steps of 1024;
+/// with 512 both were clean (T06-026).
+#[cfg(target_os = "linux")]
+const DEFAULT_DEVICE_BUFFER: u32 = 512;
+#[cfg(not(target_os = "linux"))]
+const DEFAULT_DEVICE_BUFFER: u32 = 256;
+/// The most the device buffer grows to. Elsewhere than on Linux it stays: nothing of the kind was measured there.
+#[cfg(target_os = "linux")]
+const MAX_DEVICE_BUFFER: u32 = 2048;
+#[cfg(not(target_os = "linux"))]
+const MAX_DEVICE_BUFFER: u32 = DEFAULT_DEVICE_BUFFER;
+/// The device is opened again with twice the buffer after this many late calls within [`UNDERRUN_REPORT_SECS`].
+const LATE_CALLS: u64 = 3;
+/// What is mixed ahead beyond the most the device can take at once, in milliseconds.
+const LATENCY_MARGIN_MS: f32 = 10.0;
 /// How often the log gets a line about the device running dry, in seconds.
 const UNDERRUN_REPORT_SECS: u64 = 10;
 /// At most this many blocks are rendered in one tick, so a stall cannot turn into a long burst of work.
@@ -86,11 +102,14 @@ pub struct EngineConfig {
     pub max_latency_ms: f32,
     /// The device buffer to ask for, in frames at the device rate (the driver may clamp it); 0 is the driver's own.
     pub device_buffer_frames: u32,
+    /// The most the device buffer grows to when the system calls for audio too late; no more than `device_buffer_frames`: it
+    /// stays as it is.
+    pub max_device_buffer_frames: u32,
 }
 
 impl Default for EngineConfig {
     /// 44.1 kHz mixing, 25 voices (the original's defaults), 256-frame blocks (5.8 ms), 40 ms of mix-ahead growing to 200 ms,
-    /// a 256-frame device buffer.
+    /// a 256-frame device buffer (512 on Linux).
     fn default() -> Self {
         Self {
             mixer: MixerConfig {
@@ -101,7 +120,8 @@ impl Default for EngineConfig {
             block_frames: 256,
             latency_ms: DEFAULT_LATENCY_MS,
             max_latency_ms: DEFAULT_MAX_LATENCY_MS,
-            device_buffer_frames: 256,
+            device_buffer_frames: DEFAULT_DEVICE_BUFFER,
+            max_device_buffer_frames: MAX_DEVICE_BUFFER,
         }
     }
 }
@@ -156,6 +176,8 @@ pub struct EngineStatus {
     pub latency_ms: f32,
     /// Times the device ran out of audio.
     pub underruns: u64,
+    /// Times the system called for audio too late, after the device had played all it held ([`DeviceCounters::late`]).
+    pub late: u64,
     /// Times an open device was lost.
     pub device_losses: u64,
     /// Times a device was opened (the first one counts).
@@ -302,6 +324,7 @@ impl AudioEngine {
                 },
                 latency_ms: cfg.latency_ms,
                 underruns: 0,
+                late: 0,
                 device_losses: 0,
                 device_opens: 0,
                 rendered_frames: 0,
@@ -541,6 +564,7 @@ impl AudioEngine {
     pub fn status(&self) -> EngineStatus {
         let mut status = lock(&self.shared.status).clone();
         status.underruns = self.shared.counters.underruns.load(Ordering::Relaxed);
+        status.late = self.shared.counters.late.load(Ordering::Relaxed);
         let delay = self.shared.counters.delay_us.load(Ordering::Relaxed);
         status.output_delay_ms = (delay > 0 && matches!(status.device, DeviceState::Open { .. }))
             .then(|| delay as f32 / 1000.0);
@@ -581,9 +605,9 @@ struct OpenSink {
     fade_total: usize,
     underruns_seen: u64,
     last_bump: Instant,
-    /// When the device's counters were last written to the log, and what they were then (underruns, callbacks).
+    /// When the device's counters were last written to the log, and what they were then (underruns, callbacks, late calls).
     last_report: Instant,
-    reported: (u64, u64),
+    reported: (u64, u64, u64),
 }
 
 enum Sink {
@@ -608,8 +632,10 @@ struct Engine {
     latency_ms: f32,
     /// The output device the player chose; `None` is the system's default.
     wanted: Option<String>,
-    /// The choice changed: open again at the next tick.
-    reopen: bool,
+    /// Close the device and open it again at the next tick, and why.
+    reopen: Option<&'static str>,
+    /// The device buffer to ask for: the configured one, or what it has grown to.
+    device_buffer: u32,
     /// The log has said that the chosen device cannot be used.
     missing_logged: bool,
     /// Commands applied so far (compared with the sequence numbers of the voices).
@@ -653,7 +679,8 @@ impl Engine {
             },
             latency_ms: cfg.latency_ms,
             wanted: None,
-            reopen: false,
+            reopen: None,
+            device_buffer: cfg.device_buffer_frames,
             missing_logged: false,
             applied: 0,
             block: vec![0.0; cfg.block_frames * 2],
@@ -811,7 +838,7 @@ impl Engine {
                 if device != self.wanted {
                     self.wanted = device;
                     self.missing_logged = false;
-                    self.reopen = true;
+                    self.reopen = Some("another output device was chosen");
                 }
             }
             Command::Shutdown => return true,
@@ -824,10 +851,10 @@ impl Engine {
             self.publish();
             return;
         }
-        if std::mem::take(&mut self.reopen) {
+        if let Some(reason) = self.reopen.take() {
             // A choice, not a loss: no delay and nothing counted.
             if matches!(self.sink, Sink::Open(_)) {
-                self.close_device("another output device was chosen".to_owned());
+                self.close_device(reason.to_owned());
             }
             if let Sink::Closed {
                 next_try, attempts, ..
@@ -851,6 +878,7 @@ impl Engine {
                         return;
                     }
                 }
+                self.adapt_buffer();
                 self.adapt_latency();
                 self.fill();
             }
@@ -860,6 +888,32 @@ impl Engine {
             }
         }
         self.publish();
+    }
+
+    /// A system that keeps calling for audio too late gets a device with twice the buffer: mixing further ahead does not help a
+    /// callback that does not run. One late call does not count, nor what happens while the device is starting up.
+    fn adapt_buffer(&mut self) {
+        let Sink::Open(sink) = &self.sink else {
+            return;
+        };
+        let Some(frames) = sink.info.buffer_frames else {
+            return;
+        };
+        let late = self.shared.counters.late.load(Ordering::Relaxed) - sink.reported.2;
+        // A device that gave less than it was asked for has no more to give.
+        if frames >= self.cfg.max_device_buffer_frames
+            || frames < self.device_buffer
+            || late < LATE_CALLS
+            || sink.opened_at.elapsed() <= Duration::from_millis(500)
+        {
+            return;
+        }
+        self.device_buffer = (frames * 2).min(self.cfg.max_device_buffer_frames);
+        tracing::info!(
+            "audio: the system called for sound too late {late} times; opening the device with a buffer of {} frames",
+            self.device_buffer
+        );
+        self.reopen = Some("a bigger buffer is needed");
     }
 
     /// An underrun lengthens the mix-ahead by 10 ms (at most once per half second, and not in the first half second after opening,
@@ -894,8 +948,16 @@ impl Engine {
                     self.latency_ms
                 );
             }
+            let late = self.shared.counters.late.load(Ordering::Relaxed);
+            let missed = late - sink.reported.2;
+            if missed > 0 {
+                tracing::info!(
+                    "audio: the system called for sound too late {missed} times in the last {} s",
+                    now.duration_since(sink.last_report).as_secs()
+                );
+            }
             sink.last_report = now;
-            sink.reported = (underruns, callbacks);
+            sink.reported = (underruns, callbacks, late);
         }
     }
 
@@ -1002,8 +1064,8 @@ impl Engine {
         let counters = Arc::clone(&self.shared.counters);
         let mut result = None;
         // The asked-for buffer size first; a driver that refuses it gets its own.
-        let sizes: &[u32] = if self.cfg.device_buffer_frames > 0 {
-            &[self.cfg.device_buffer_frames, 0]
+        let sizes: &[u32] = if self.device_buffer > 0 {
+            &[self.device_buffer, 0]
         } else {
             &[0]
         };
@@ -1072,6 +1134,13 @@ impl Engine {
             let fade_total = ((f64::from(self.cfg.mixer.declick_ms) * f64::from(info.sample_rate)
                 / 1000.0) as usize)
                 .max(64);
+            // A device may empty its whole buffer, two periods of what was asked for, before it calls: that much has to be ready.
+            if let Some(frames) = info.buffer_frames {
+                let at_once = 2000.0 * frames as f32 / info.sample_rate as f32;
+                self.latency_ms = self
+                    .latency_ms
+                    .max((at_once + LATENCY_MARGIN_MS).min(self.cfg.max_latency_ms));
+            }
             self.opens += 1;
             let now = Instant::now();
             self.sink = Sink::Open(Box::new(OpenSink {
@@ -1085,7 +1154,12 @@ impl Engine {
                 underruns_seen: 0,
                 last_bump: now,
                 last_report: now,
-                reported: (0, 0),
+                // The counters run on over a lost device: what was before is not this one's.
+                reported: (
+                    counters.underruns.load(Ordering::Relaxed),
+                    counters.callbacks.load(Ordering::Relaxed),
+                    counters.late.load(Ordering::Relaxed),
+                ),
             }));
             self.mixer.set_speakers(speakers);
             // Fill the ring, then let the device start: its first callbacks find audio.

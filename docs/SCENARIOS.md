@@ -506,7 +506,7 @@ What it showed, host and three guests (bots; the seat of a guest is his number; 
 |---|---|---|---|
 | Pyramid `7_7` | four fighters at x 76, 71, 66, 61 (5 m apart), boss dead at 69 to 91 s | at 7 s: his fighter came to x 61, the spot of the third (0.1 m); **fixed**, now x 56 | in place (`bdie`): every one comes back after pressing fire (1.05 s at the quickest) and gets a fighter, in any order (see below). Out of lives (`wipe`): all four start the chapter again, in four fighters, the boss at 1,000,000 |
 | Dragon `5_7` | one turret (one seat): one rides, the others hold arrows and wait; each takes it in turn; the boss dies at 134 to 557 s and the level ends for everybody | at 40 s: at the start place with the same weapons (250 bullets, 50 shells, no arrows), no seat; the others go on | all come back in place and take the turret in turn; out of lives: all at the start, the boss at 50,000 |
-| Transformer `6_5` | helicopters appear at about 70 s, one for each player there (four for four, three for three) | at 100 s: on foot at the start, no helicopter (the three are taken); none was made for him | the host gets a helicopter again, the guests out of lives stay down; out of lives: all at the start together, the boss at 100,000 |
+| Transformer `6_5` | helicopters appear at about 70 s, one for each player there (four for four, three for three) | at 100 s: on foot at the start, no helicopter (the three are taken); since T08-126 the script counts him in and makes one for him (a stand-in: the original leaves him on foot) | the host gets a helicopter again, the guests out of lives stay down; out of lives: all at the start together, the boss at 100,000 |
 
 A wave (`7_4`, 139 enemies up): the guest who came 15 s in stood at the level's start (21 m from the nearest enemy) with 200 health and
 200 armour and the same weapons, alive 15 s later; the host sent 340 kB/s to each of the guests.
@@ -787,6 +787,59 @@ lift or mover moves only when a script plays it, so a ride is followed only when
 that is not in the list of what a player brings about is taken as done only after everything else was tried, one at a time and the nearest to the
 place first (`taken as done (not walked to)`): a pair that is `ok` only through those says so in its line.
 
+### Every lift and every ride (T07-100)
+
+`every_lift_carries_him` (`campaign_lifts_tests.rs`, a child of `campaign_stuck_tests.rs`) lists the movers of a level a player can stand on whose
+clip moves them half a metre or more, and rides them in a real `PlaySession`: the player is put on it (or beside it), the events its script waits
+for are raised one after another until the clip runs, and he is followed to the end. `two_on_a_lift` (`campaign_lift_duo_tests.rs`, a child of
+`campaign_guest_tests.rs`) rides one of them with a host and a guest. Neither opens a window; both do nothing unless asked.
+
+| Line | Meaning |
+|---|---|
+| `LIFT RIDE`, `LIFT DECORATION`, `LIFT HARDLY MOVES` | the list: name and index, clip, the chapter it belongs to, which script starts it after what, the way (end against start, seconds, top speed, the biggest jolt between two frames, the turn), how many places there are to stand on it, its models. `DECORATION`: nobody can stand on it |
+| `LIFT HULL ...` | a static model whose own clip moves one of its hulls: these push, but do not carry sideways |
+| `LIFT still / walk / jump / edge ...` | one ride: `carried`, `carried, but slid`, `OFF IT`, `PUSHED THROUGH or left under it`, `could not stand on it`, `never started`, `DIED`; how it was started (`BY HAND`: nothing that the tool could raise started it), where he ended and where his place on it ended, when he was off it, and how far he walks from there towards the next chapter's place |
+| `LIFT late ...` | he stands beside it and it leaves: whether it comes back |
+| `LIFT save ...` | a save in the middle of the way, loaded into a second game that goes on beside the first |
+| `LIFT die ...` | he dies in the middle: where he and the lift are after the restart |
+| `LIFT DUO ...` | how far the guest's picture of himself is from his place on the lift, its biggest step in one frame, how far it is from the host's, where both ended; for the one left behind: where each portal that is on takes him, and what becomes of him when he jumps after the lift |
+
+```sh
+SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_HOW=still,jump SS2_LIFTS_SECONDS=230 \
+  cargo test --release -p ss2-app --lib every_lift_carries_him -- --nocapture
+SS2_LIFTS_DUO=both,host SS2_LIFTS_LEVEL=5_6_skyislands SS2_LIFTS_ONLY=AnimatedMover003#3 SS2_LIFTS_CLIP=Fly \
+  SS2_LIFTS_CHAPTER=Chapter003 SS2_GUEST_LINK=phone \
+  cargo test --release -p ss2-app --lib two_on_a_lift -- --nocapture
+```
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_LIFTS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_LIFTS_HOW` | `list`, `still`, `walk`, `jump`, `edge`, `save`, `die`, `late`, or `all` | `still` |
+| `SS2_LIFTS_ONLY`, `SS2_LIFTS_CLIP`, `SS2_LIFTS_CHAPTER` | one mover (the start of `name#index`), one clip, the chapter to start from | every one, the first chapter whose start its script waits for |
+| `SS2_LIFTS_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_LIFTS_SECONDS` | the most seconds of one ride | 120 |
+| `SS2_LIFTS_FLOOD` | the most cells of the walk from his end | 200 |
+| `SS2_LIFTS_TRACE` | `n`: tell where he and his place are at every n-th tick | none |
+| `SS2_LIFTS_DUO` | who is on the lift when it goes: `both`, `host`, `guest`, `dies` (both, and the guest dies half way), `hops` (both, and the guest jumps once a second). The link is `SS2_GUEST_LINK`. Give the ride's own chapter with it: from the level's first one, what lies on the way (barriers) may still be shut | none: the test does nothing |
+
+The enemies are taken away and he is kept healthy, so only the ride is judged. A lift whose clip begins elsewhere is first brought there by
+playing the clip that ends there (`brought to its start by hand`). A jumper jumps once a second. What it prints is game content: keep it out of the
+repository.
+
+### The ends of `1_6` and `3_3` (T09-710)
+
+The generic bot (`auto_*`) is lost in both levels, so their last chapters are played step by step in a real session, up to the exit
+(`campaign_endings_tests.rs`, two data-gated tests by hand, no window, under a minute each in an optimised build):
+
+```
+cargo test --release -p ss2-app --lib -- --ignored --nocapture --test-threads=1 the_end_of_
+```
+
+`NOT WALKED: ...` says where the player was put instead of walking there. In `3_3` he gets to the last symbol by himself: one column of the
+row stops 1.1 m over the floor, the others 3.6 m. Its jump pad throws him on to the next one, if he flies on from the pad's far side: at a
+run a throw carries him 16 m, and the columns are 20 m apart.
+
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 
 Single stills cannot show a thing that flickers or pops, so this tool looks at a level the way a player does: a camera that
@@ -873,6 +926,61 @@ What is not measured: bones of a guest's bodies (its place only), doors, lifts, 
 144 frames (they are stepped by tick as the bodies were), the same pieces on a guest that are flung far (a body thrown at 100 m/s
 is shown at the rate of its snapshots, 7 a second).
 
+## Nobody jerks at 60 frames a second (T09-882)
+
+`the_pose_scan` (above) knew only the steps round a frame; at 60 frames a second a quick stroke of the animation file (a leg that
+swings 70 degrees between two keys of 1/30 s, a tail that speeds up for a key) was a find, and at 144 it was not, because there
+the steps round it were as quick. Now every sample also carries what the *clip itself* does to each bone over that very step
+(`Sample::own`: the clips of the state of the frame, their clocks and mixes, put one frame back and compared with now, with none
+of the bends and tilts laid over): a step of which the clip makes half or more is a `Swing`, the animation's own, counted apart
+and not as a jerk. A step the clip does not make is ours or the original's (a clip that starts over, a mix that is lost).
+
+```text
+SS2_POSES=1 SS2_POSES_RATES=60 SS2_POSES_JITTER=1 ...   # frames of 15, 17 and 18 ms in turns (no display is exact)
+SS2_POSES_KEYS=Run:R_UpperLeg ...                        # the keys of one bone in one clip of every kind of the batch
+SS2_POSES_TRACE=Tail05,Tail06 SS2_POSES_DUMP=<folder>    # the place of those bones in every frame, and the clip's own step
+SS2_POSES_HOST=1 SS2_POSES_LEVEL=<levels> ... the_host_scan   # a co-op host's view, mover parts and doors at 60 and 144
+```
+
+The csv has two more columns: how far the clips themselves move all bones over the step, and (with `TRACE`) the bone's own.
+A `RootHold` now counts only when the body catches up with a step half as long again as the ones before it (a body that stops
+and starts slowly has stopped).
+
+What the 60 frames showed (122 kinds, as above; finds of `Jerk`/`There`, `Swing`):
+
+- **The file's own: 304 `Swing`s.** The Rhino's legs (`R_UpperLeg`: 67 and 64 degrees between two keys of 1/30 s in `Run`, the shorter
+  arc, the sign of the keys the same, nothing left out: 2,000 degrees a second, 70 degrees in one frame at 60 and 23 at 144), the
+  Dragon's tail (`Fly1`: the root of the tail turns 2 degrees over one key, which is 0.6 m at its tip), the
+  Tank General's crusher (a part that turns more than half a turn a frame, so that it looks to step) and the albinos' arms. They
+  are the animation as the file has it; the scan stopped counting them.
+- **Left, 211 `Jerk`s, 166 of them two turrets** (`shooter_mask` 91, `turret_plasma` 75): the eyes step 6 cm at each shot (every
+  0.433 s) in the frame the `Fire` action starts over; the clip's own end and start are the same (seam 0.001 m), so it is not the
+  file's seam. Not traced further.
+- The rest are one to twelve a kind and start on the frame of an action or a death: an arm of the albinos and the Albino-with-Chick
+  (`Walk`+`Fire` over a run), the T-Mech's leg when `Fire` goes over `Idle`, the bride, the first frame of a death (a hit and
+  a death cut in the original as well), the Rhino's legs (12, not explained), and the spine of the Centaur and Hellchick (140
+  degrees for one frame: the look's bend is the clamp of an angle wrapped to a half turn, which flips from one limit to the other
+  when the target passes straight behind the body; the original's formula was not read for this, so it is left).
+- **Frames of 15, 17 and 18 ms** (`SS2_POSES_JITTER`): 270 `Jerk`s against 211 and 67 `RootHold`s against 35. The Transformer standing
+  flips its `Idle` and `Walk` clips every four frames when its speed hovers at the limit (the 50 ms keeping of a clip, `Dwell`, is
+  the original's step and does not stop a flip every 70 ms), and the bodies that stand and start are the other part. Not changed.
+
+On a co-op host at 144 frames (`the_host_scan`; the host steps the world in ticks of 60 a second and draws the state of the last
+one; the player's own body is drawn on by `set_view_ahead`):
+
+- **The parts a mover carries** (a lift, a platform) moved with every second or third frame: 1,141 jerks and 12 held frames in the
+  jungle with every mover played, against 6 at 60. `puppet_glide::Ahead` draws each on from the last tick by the part of a tick
+  the frame is past it (the way of the last tick gone on with): 6 and 12, the same as at 60 (the end of the scripted loop).
+- **A walker a platform carries** was drawn on by his own steps only, so that his view stood where the tick left it while the
+  platform went on; and **the view in a ride** (`drive`) was not drawn on at all. Both are drawn on now by the way the ground, or
+  the ride, went in the last step (`PlaySession::ridden`, 0 in a game stepped with the frame). The view of the walker on a walk is
+  smooth: 2 jerks at 60 and at 144 on the plain ground of the village. In the village run 40 steps of 0.15 to 0.28 m of the view at
+  144 frames remain with the camera exactly on the feet (a fast slide, not a ride or a platform: not traced).
+- **Doors** are drawn on by `DoorRuntime::openness_after`; no door was moving in the levels run, so they are not measured.
+- **Not extended:** projectiles, thrown things (the pieces of a burst are stepped with the frame by the app's own debris, by its code; not measured) and the third person's
+  body. A projectile of a host is where its tick put it; the scan found none in the runs (the host's player had no projectile
+  weapon in them), so none is drawn on.
+
 ## The save audit
 
 `crates/ss2-app/src/save_audit_tests.rs` (T09-875) asks of every level whether a save is the same game at any moment. A seeded stream of keys plays
@@ -948,6 +1056,68 @@ SS2_DATA_DIR="<the game folder>" SS2_PACE=15,60,144,u,h SS2_PACE_OUT=/some/file.
 What a column that differs from the 60 one means is in the roadmap line of T03-107: the cause, what was fixed and what
 the original does by frame on purpose. The game's own time is the script's (a frame is simulated for its real length, up
 to the 0.1 s step cap, T03-101), so at `h` the game's clock runs behind the script's: the "play time" rows show it.
+
+## A player who does what nobody plans for (`reckless_tests`, T12-028)
+
+`crates/ss2-app/src/reckless_tests.rs` plays a level the way people do in the first hour: seeded, with no window, through the keys, the mouse, the
+pad, the fingers and the window events a person has, in the real app loop. It runs and turns wildly, jumps off every edge, holds fire and
+changes weapon in the middle of a shot, a reload or a throw, throws a grenade and sets off a serious bomb at its own feet, presses use on
+everything and gets on rides, quick saves and quick loads at any moment (dead, falling, in a cutscene, in a ride, in the frame a level
+changes), loads an older save or one of another level, opens the pause menu and dives into every row of the options with the keys, the mouse
+and the pad, types into every text field (any character, 4,000 of them), opens the developer console and types real and unreal commands, loses
+and regains the focus, minimises and resizes the window, leaves to the main menu and starts another level, also while a level loads, quits,
+and lets time pass unevenly (a frame of 0 s, 0.25 s, 2 s or 30 s, and thirty frames of 1/240 s). Everything goes through input, except where
+the tool puts the player somewhere (told below). With `SS2_RECKLESS_COOP` the host is this player in a hosted game and up to three guests of the guest tool play as recklessly
+(they run, jump, shoot, change weapon, press every key, die, come and go, and the host changes the level while one of them is dead).
+
+What is **not** a person's input: every weapon and the ammunition to its cap every ten seconds (a player finds them); now and then the player
+is **put** next to a thing of the level (a ride, a door, a switch, an item, a spawner) or in the air 3 to 63 m over one, and next to a ride
+looking at it; another level is started by the app's own function for it (`start_loading`), and a level left for the main menu by `leave_game`
+(the clicks that do the same are made as well); an older quick save is written back to the quick save's place before F9 is pressed; one
+quick save at a moment of the tool's choice is read by a second app of the level and the two are compared (`SAVE`). The first three are named in the lines
+that `SS2_RECKLESS_LOG` prints. Sound is on (the audio engine on its headless device); the picture is not drawn (no renderer: a card that stops
+the app the frame it is given one is what an offscreen renderer of 64 by 64 gave here, which nobody has looked into).
+
+```sh
+SS2_RECKLESS_LEVEL=1_2_approachingvillage SS2_RECKLESS_SECONDS=90 SS2_RECKLESS_SEEDS=1-5 \
+  cargo test --release -p ss2-app --lib the_reckless_player -- --nocapture --test-threads=1
+```
+
+Build with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true` to have the overflow and debug checks of a
+debug build at the speed of a release one (about 4 s of game time in 1 s). Needs the game data and does nothing without `SS2_RECKLESS_LEVEL`.
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `SS2_RECKLESS_LEVEL` | level ids, comma separated, or `all` (the campaign) | none: the test does nothing |
+| `SS2_RECKLESS_SECONDS` | game time of each run | 60 |
+| `SS2_RECKLESS_SEEDS` | `3`, `1,4,9` or `1-5` | 1 |
+| `SS2_RECKLESS_PART` | `i/n`: every n-th level from number `i` on | all of them |
+| `SS2_RECKLESS_UNTIL` | stop a run after this frame (to look at the state a find was made in) | none |
+| `SS2_RECKLESS_LOG` | tell every macro (put somewhere, another level, a save, a console line, a window event, a long frame) with its frame | off |
+| `SS2_RECKLESS_COOP` | the hosted game with reckless guests | off |
+| `SS2_RECKLESS_SAVES` | the most quick saves read by a second app in a run | 2 |
+| `SS2_RECKLESS_SILENT` | no audio engine | sound on |
+
+**Repeating a find:** a run is the level, the seed and the frame. The stream of what he does is made from the level and the seed alone, one draw for
+what a frame needs wherever the game is (the frames of a loading screen draw a fixed number), so two runs of the same build do the same; the line of a
+find says `seed` and `frame`, and `SS2_RECKLESS_UNTIL=<frame>` stops the run after it. A level that loads on another thread may be ready a frame
+earlier or later, which can move a run; a panic of that thread is told by the wait that follows it.
+
+| Line | Meaning |
+|---|---|
+| `PANIC` | a panic (also an overflow or an index error), with its place and what the game was doing |
+| `HANG` | no frame for five minutes: the process is ended (a loop cannot be caught) |
+| `NUMBER` | a position, a speed, a health or an armour that is not finite (the checks of the campaign sweep) |
+| `CAMERA` | no camera to look from: a position or an orientation that is not finite |
+| `UNDER` | alive 30 m under the level for ten seconds |
+| `STUCK` | dead for a minute of fire presses, a cutscene for a minute, a menu for two minutes of pressing everything, or, after the run, no way back to the game (Escape, Enter, fire, use in turn), or no way to move in any of four directions |
+| `SEAT` | in a seat for four minutes of use presses, or after the run, no way out of one |
+| `LOAD` | a level that never finished loading (and the last panic, if the loader's thread had one) |
+| `SLOW` | one frame that took five seconds |
+| `SAVE` | a quick save that does not load, or loads into another game (what differs is told; the app's own "Game loaded" line and a co-op seat's name are not) |
+| `ODD` | what looks odd and may hurt nobody: things outside the level's box, lists that only grew, a puppet that fell far, a player put into rock |
+
+What the lines say is game content: keep it out of the repository.
 
 ## A whole evening of play (`evening_tests`, T03-108)
 

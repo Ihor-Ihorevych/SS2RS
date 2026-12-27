@@ -63,6 +63,8 @@ pub(crate) struct CoopApp {
     /// T08-043: the weapon and grenade presses of the last moments.
     keys: crate::coop_keys::CoopKeys,
     stats_log: f32,
+    /// How many guests the last of those lines told of.
+    stats_clients: usize,
     /// Seconds the connection has been refused or lost.
     ended_for: f32,
     /// A client: the host told that the level is over, so its silence is the statistics screen (T08-048).
@@ -121,10 +123,12 @@ impl CoopApp {
     /// The port cannot be bound or the host address cannot be resolved.
     pub(crate) fn start(args: &CoopArgs, level: &str) -> Result<Self, String> {
         let clock = AppClock::new();
+        let players = args.max_players.unwrap_or_else(coop_net::max_players);
+        let seats = coop_net::seats_for(players, args.dedicated);
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port, &args.password)?,
+                rt: coop_net::app_host(*port, &args.password, seats)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
@@ -159,7 +163,9 @@ impl CoopApp {
         let beacon = match &live {
             Live::Host { port, .. } => {
                 let locked = !args.password.is_empty();
-                crate::coop_discovery::HostBeacon::open(*port, locked)
+                // Its list says how many can play: not the empty seat of a dedicated server.
+                let players = seats - u8::from(args.dedicated);
+                crate::coop_discovery::HostBeacon::open(*port, locked, players)
             }
             Live::Client { .. } => None,
         };
@@ -172,6 +178,7 @@ impl CoopApp {
             idle_at: 0,
             keys: Default::default(),
             stats_log: 0.0,
+            stats_clients: 0,
             ended_for: 0.0,
             host_on_stats: false,
             host_note,
@@ -336,13 +343,18 @@ impl CoopApp {
                 if self.stats_log >= STATS_LOG_SECONDS {
                     self.stats_log = 0.0;
                     let s = rt.link().endpoint().stats();
-                    tracing::info!(
-                        clients = rt.clients().count(),
-                        full = s.full_snapshots,
-                        delta = s.delta_snapshots,
-                        out_per_sec = s.bytes_out_per_sec,
-                        "co-op host link"
-                    );
+                    let clients = rt.clients().count();
+                    // T08-133: a server may stand empty for weeks: it says so once.
+                    if clients > 0 || self.stats_clients > 0 {
+                        tracing::info!(
+                            clients,
+                            full = s.full_snapshots,
+                            delta = s.delta_snapshots,
+                            out_per_sec = s.bytes_out_per_sec,
+                            "co-op host link"
+                        );
+                    }
+                    self.stats_clients = clients;
                 }
             }
             Live::Client { rt, .. } => {
@@ -537,6 +549,15 @@ impl CoopApp {
         self.host_on_stats = true;
     }
 
+    /// The host's tick and how far into the next one the last frame ended, seconds; `None` when this process does not host
+    /// (T09-882: the drawing of what a tick moves is drawn on by it).
+    pub(crate) fn host_ahead(&self) -> Option<(u32, f32)> {
+        match &self.live {
+            Live::Host { rt, .. } => Some((rt.tick(), rt.ahead())),
+            _ => None,
+        }
+    }
+
     /// Whether this process hosts: its world steps in ticks of 60 a second whatever its frames do (T09-881).
     pub(crate) fn is_host(&self) -> bool {
         matches!(self.live, Live::Host { .. })
@@ -545,6 +566,11 @@ impl CoopApp {
     /// Whether this process is a client (the host owns its seat's weapons).
     pub(crate) fn is_client(&self) -> bool {
         matches!(self.live, Live::Client { .. })
+    }
+
+    /// Whether this is a host none of whose guests is there (T08-133).
+    pub(crate) fn nobody_connected(&self) -> bool {
+        matches!(&self.live, Live::Host { rt, .. } if rt.clients().next().is_none())
     }
 
     /// T08-099: where others can join the game this machine hosts; `None` on a client.
@@ -714,6 +740,7 @@ impl CoopApp {
             idle_at: 0,
             keys: Default::default(),
             stats_log: 0.0,
+            stats_clients: 0,
             ended_for: 0.0,
             host_on_stats: false,
             host_note: None,

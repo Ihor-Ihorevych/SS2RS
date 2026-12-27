@@ -8,7 +8,7 @@
 //! the system bars showing and no safe margin.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use android_activity::input::{InputEvent, Keycode};
 use android_activity::{AndroidApp, InputStatus};
@@ -184,6 +184,94 @@ fn read_insets(env: &mut Env, activity: &JObject) -> JniResult<SafeInsets> {
     })
 }
 
+/// Show `url` in the app the player has for it (T10-171): `Intent.ACTION_VIEW`, which the system answers with the browser or, for a
+/// Telegram address, with Telegram. An error when no app takes it (`ActivityNotFoundException`).
+fn view_link(env: &mut Env, activity: &JObject, url: &str) -> JniResult<()> {
+    let text = env.new_string(url)?;
+    let uri = env
+        .call_static_method(
+            jni_str!("android/net/Uri"),
+            jni_str!("parse"),
+            jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+            &[JValue::Object(&text)],
+        )?
+        .l()?;
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let intent = env.new_object(
+        jni_str!("android/content/Intent"),
+        jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+        &[JValue::Object(&action), JValue::Object(&uri)],
+    )?;
+    env.call_method(
+        activity,
+        jni_str!("startActivity"),
+        jni_sig!("(Landroid/content/Intent;)V"),
+        &[JValue::Object(&intent)],
+    )?;
+    Ok(())
+}
+
+/// Where `url` leads (T12-029): one HEAD request with Java's own `HttpURLConnection`, which does not follow the redirect. Empty when the
+/// page leads nowhere.
+fn read_redirect(env: &mut Env, url: &str) -> JniResult<String> {
+    /// The longest wait for a connection and for the answer, each, in milliseconds.
+    const PATIENCE: i32 = 15_000;
+    let text = env.new_string(url)?;
+    let address = env.new_object(
+        jni_str!("java/net/URL"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&text)],
+    )?;
+    let connection = env
+        .call_method(
+            &address,
+            jni_str!("openConnection"),
+            jni_sig!("()Ljava/net/URLConnection;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &connection,
+        jni_str!("setInstanceFollowRedirects"),
+        jni_sig!("(Z)V"),
+        &[JValue::Bool(false)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setConnectTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setReadTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    let head = env.new_string("HEAD")?;
+    env.call_method(
+        &connection,
+        jni_str!("setRequestMethod"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&head)],
+    )?;
+    let name = env.new_string("Location")?;
+    let place = env
+        .call_method(
+            &connection,
+            jni_str!("getHeaderField"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    env.call_method(&connection, jni_str!("disconnect"), jni_sig!("()V"), &[])?;
+    if place.is_null() {
+        return Ok(String::new());
+    }
+    let place = env.cast_local::<JString>(place)?;
+    place.try_to_string(env)
+}
+
 /// The text of the clipboard's first item (T08-086). Android lets only the app in front read it.
 fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>> {
     let service = env.new_string("clipboard")?;
@@ -236,6 +324,47 @@ fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>
         .l()?;
     let text = env.cast_local::<JString>(text)?;
     Ok(Some(text.try_to_string(env)?))
+}
+
+/// The tag of the language the player has set, `ru-RU` (T10-175): Java's default locale, which the system sets when it starts the app.
+/// (`AndroidApp::config` has the language too, but ends the program over one with three letters.)
+fn read_language(env: &mut Env) -> JniResult<String> {
+    let locale = env
+        .call_static_method(
+            jni_str!("java/util/Locale"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/Locale;"),
+            &[],
+        )?
+        .l()?;
+    let tag = env
+        .call_method(
+            &locale,
+            jni_str!("toLanguageTag"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    env.cast_local::<JString>(tag)?.try_to_string(env)
+}
+
+/// The milliseconds to add to UTC in the player's time zone at `millis` after 1970 (T10-175).
+fn read_utc_offset(env: &mut Env, millis: i64) -> JniResult<i32> {
+    let zone = env
+        .call_static_method(
+            jni_str!("java/util/TimeZone"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/TimeZone;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &zone,
+        jni_str!("getOffset"),
+        jni_sig!("(J)I"),
+        &[JValue::Long(millis)],
+    )?
+    .i()
 }
 
 /// The gamepads among the input devices (T03-111). `known` is the answer of the last time and stays while the devices do.
@@ -405,6 +534,33 @@ impl SystemUi for AndroidSystemUi {
             answered += 1;
         }
         answered
+    }
+
+    fn open_link(&self, url: &str) -> bool {
+        with_activity(&self.app, |env, activity| view_link(env, activity, url))
+            .inspect_err(|error| tracing::warn!("the link was not opened: {error}"))
+            .is_ok()
+    }
+
+    fn redirect_of(&self, url: &str) -> Option<String> {
+        with_activity(&self.app, |env, _| read_redirect(env, url))
+            .inspect_err(|error| tracing::info!("no answer from {url}: {error}"))
+            .ok()
+    }
+
+    fn language(&self) -> Option<String> {
+        with_activity(&self.app, |env, _| read_language(env))
+            .inspect_err(|error| tracing::warn!("the phone's language was not read: {error}"))
+            .ok()
+    }
+
+    fn utc_offset_seconds(&self, at: SystemTime) -> Option<i32> {
+        let millis = at.duration_since(UNIX_EPOCH).ok()?.as_millis();
+        let millis = i64::try_from(millis).ok()?;
+        with_activity(&self.app, |env, _| read_utc_offset(env, millis))
+            .inspect_err(|error| tracing::warn!("the phone's time zone was not read: {error}"))
+            .ok()
+            .map(|offset| offset / 1000)
     }
 
     fn clipboard_text(&self) -> Option<String> {

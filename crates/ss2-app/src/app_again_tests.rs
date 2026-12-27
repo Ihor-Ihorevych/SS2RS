@@ -266,6 +266,7 @@ fn a_host_and_his_guest_both_go_on_from_the_level_they_are_in() {
         role,
         name: name.into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     let mut host = app();
@@ -305,7 +306,10 @@ fn a_host_and_his_guest_both_go_on_from_the_level_they_are_in() {
     host.restart_level();
     assert!(goes_on(&host));
     let mut followed = false;
+    // Looked at as soon as the host plays again: on a slow machine the guest needs longer to come back than they had played.
+    let mut anew = false;
     run(&mut host, &mut guest, &mut |h, g| {
+        anew |= h.is_playing() && playing(h).session.stats().time < time;
         if matches!(&g.phase, Some(Phase::Loading(_))) {
             assert!(goes_on(g), "the guest has the level");
             followed = true;
@@ -313,7 +317,7 @@ fn a_host_and_his_guest_both_go_on_from_the_level_they_are_in() {
         followed && seated(h) && seated(g)
     });
     assert_eq!((scene(&host), scene(&guest)), (hosts, guests));
-    assert!(playing(&host).session.stats().time < time, "a new game");
+    assert!(anew, "a new game");
     assert!(playing(&host).session.seated().contains(&PlayerSlot(1)));
 }
 

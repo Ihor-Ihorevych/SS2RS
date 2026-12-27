@@ -55,6 +55,9 @@ cargo run --release -p ss2-app
 frame stats: 488 frames in 5.0 s of frame time; ms mean/p99/worst: logic 0.93/1.64/2.38, particles 0.03/0.05/0.12, ...
 ```
 
+Behind it the line names the steps of a frame by their mean, the dearest first (`steps, ms mean: simulation 0.75, aim and HUD state 0.08, ...`,
+T09-883). It works on a dedicated server too, where five seconds of frame time can take minutes to come together.
+
 The line goes to the terminal and to `ss2-app.log` (on Windows `%LOCALAPPDATA%\SS2RS\logs`). Only frames of a running
 level are counted: not the menus, the pause screen, loading or the frame that enters a level.
 
@@ -430,4 +433,3 @@ feature's dependencies, run `cargo deny --all-features check` (the CI run does n
 - Tracy is not integrated: its client library compiles C++ and the viewer must match the library version, which
   makes setups fragile. If a developer needs it, a `profile-tracy` feature can be added next to `profile` later.
 - Network profiling (`net_graph`, T08-018) and frame pacing (T03-013) have their own tasks.
-- `ss2-server` is not instrumented yet.

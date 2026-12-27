@@ -34,6 +34,19 @@ impl GameplayWorld {
         }
     }
 
+    /// T08-126: a player who came into a running level is counted by the scripts that make vehicles for the players
+    /// of a chapter ([`crate::macros::MacroRuntime::count_players_again`]), so that he has one too.
+    pub(super) fn count_players_for_the_scripts(&mut self) {
+        let players = self.players.len();
+        let running: Vec<EntityId> = self.chapters.current.into_iter().collect();
+        let running: Vec<EntityId> = running
+            .into_iter()
+            .filter(|c| self.chapter_is_running(*c))
+            .collect();
+        self.macros
+            .count_players_again(players, &|c| running.contains(&c));
+    }
+
     /// T08-121: the seats whose birth the world info has not told yet, the oldest first (for the tools that follow a fight).
     #[must_use]
     pub fn births_owed(&self) -> Vec<u32> {

@@ -29,6 +29,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
         role,
         name: request.name.clone(),
         dedicated: false,
+        max_players: None,
         password: request.password.clone(),
     }
 }
@@ -58,6 +59,7 @@ impl CoopUx {
             .and_then(std::path::Path::parent)
             .map(|dir| dir.join("coop.toml"));
         let prefs = path.as_deref().map(CoopPrefs::load).unwrap_or_default();
+        let prefs = prefs.named();
         Self {
             path,
             prefs,
@@ -125,7 +127,7 @@ impl App {
             .coop_name
             .clone()
             .or_else(|| self.coop_ux.prefs.name.clone())
-            .unwrap_or_else(|| "Sam".to_owned());
+            .unwrap_or_else(crate::coop_lan::first_name);
         let mut screen = CoopMenu::new(self.levels.shown_entries(), DEFAULT_LEVEL, &name);
         screen.set_port(self.coop_ux.prefs.host_port());
         screen.set_max_players(

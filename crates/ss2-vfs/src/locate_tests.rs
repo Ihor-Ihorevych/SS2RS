@@ -494,6 +494,7 @@ fn every_linux_steam_folder_is_searched() {
         "/home/ann/.local/share/Steam",
         "/home/ann/.var/app/com.valvesoftware.Steam/.local/share/Steam",
         "/home/ann/.wine/drive_c/Program Files (x86)/Steam",
+        "/home/ann/snap/steam/common/.local/share/Steam",
     ] {
         let d = steam_at(linux(), root);
         assert_eq!(d.candidates.len(), 1, "{root}: {d:?}");
@@ -543,6 +544,53 @@ fn the_store_places_follow_the_program_files_variables() {
             "{var}"
         );
     }
+}
+
+/// T10-177: Steam for the Mac does not install this Windows game; CrossOver keeps the Steam that does in a "bottle".
+#[test]
+fn the_bottles_of_crossover_are_searched() {
+    let mac = || {
+        let mut env = FakeEnvironment::new(Os::MacOs);
+        env.home_dir = Some(PathBuf::from("/Users/ann"));
+        env
+    };
+    let bottles = "/Users/ann/Library/Application Support/CrossOver/Bottles";
+    let mac_bottles = mac().with_dir(bottles, &["Office", "Steam"]);
+    let steam = format!("{bottles}/Steam/drive_c/Program Files (x86)/Steam");
+    let d = steam_at(mac_bottles, &steam);
+    assert_eq!(d.candidates.len(), 1, "{d:?}");
+    assert_eq!(d.candidates[0].sources, [CandidateSource::Steam]);
+
+    let linux_bottles = linux().with_dir("/home/ann/.cxoffice", &["Games"]);
+    let steam = "/home/ann/.cxoffice/Games/drive_c/Program Files (x86)/Steam";
+    assert_eq!(steam_at(linux_bottles, steam).candidates.len(), 1);
+
+    // A copy that was not installed by Steam, and Wine's own folder on a Mac.
+    for (dir, source) in [
+        (
+            format!("{bottles}/Steam/drive_c/GOG Games"),
+            CandidateSource::Gog,
+        ),
+        (
+            "/Users/ann/.wine/drive_c/Program Files (x86)".to_owned(),
+            CandidateSource::Retail,
+        ),
+    ] {
+        let env = mac()
+            .with_dir(bottles, &["Steam"])
+            .with_dir(format!("{dir}/Serious Sam 2"), &["All_PC_01.gro"]);
+        let d = discover(&env, None);
+        assert_eq!(d.candidates.len(), 1, "{dir}: {d:?}");
+        assert_eq!(d.candidates[0].sources, [source], "{dir}");
+    }
+}
+
+#[test]
+fn the_folder_of_the_heroic_launcher_is_searched() {
+    let env = linux().with_dir("/home/ann/Games/Heroic/Serious Sam 2", &["All_PC_01.gro"]);
+    let d = discover(&env, None);
+    assert_eq!(d.candidates.len(), 1, "{d:?}");
+    assert_eq!(d.candidates[0].sources, [CandidateSource::Gog]);
 }
 
 #[test]

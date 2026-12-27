@@ -16,10 +16,12 @@
 //! writer exists what was read can be written and read again unchanged. [`TARGETS`] lists them all.
 
 mod builders;
+mod coop;
 pub mod mutate;
 mod seeds;
 mod targets;
 
+pub use coop::{coop_client, coop_host, coop_input, coop_replica, coop_wire};
 pub use seeds::Seed;
 pub use targets::*;
 
@@ -162,6 +164,12 @@ pub const TARGETS: &[Target] = &[
         seeds: seeds::net_chunks,
     },
     Target {
+        name: "movie_decode",
+        parsers: "ss2_video::Movie",
+        run: movie_decode,
+        seeds: seeds::movie_decode,
+    },
+    Target {
         name: "video_cues",
         parsers: "ss2_video::{parse_cues, companion_path}",
         run: video_cues,
@@ -175,8 +183,38 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "server_config",
-        parsers: "ss2_server::config::ServerSettings::{from_toml, validate, apply_launch_options}",
+        parsers: "ss2_server::config::ServerSettings::{from_toml, problems, arguments}",
         run: server_config,
         seeds: seeds::server_config,
+    },
+    Target {
+        name: "coop_wire",
+        parsers: "ss2_transport::wire::{decode, encode}",
+        run: coop_wire,
+        seeds: coop::coop_wire_seeds,
+    },
+    Target {
+        name: "coop_host",
+        parsers: "ss2_transport::HostEndpoint",
+        run: coop_host,
+        seeds: coop::coop_host_seeds,
+    },
+    Target {
+        name: "coop_client",
+        parsers: "ss2_transport::ClientEndpoint",
+        run: coop_client,
+        seeds: coop::coop_client_seeds,
+    },
+    Target {
+        name: "coop_replica",
+        parsers: "ss2_game::coop::CoopReplica, NetEvent::decode",
+        run: coop_replica,
+        seeds: coop::coop_replica_seeds,
+    },
+    Target {
+        name: "coop_input",
+        parsers: "ss2_game::coop::CoopHost",
+        run: coop_input,
+        seeds: coop::coop_input_seeds,
     },
 ];
