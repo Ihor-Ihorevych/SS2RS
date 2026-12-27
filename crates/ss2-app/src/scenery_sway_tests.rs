@@ -26,9 +26,9 @@ fn tree() -> SkinnedModelData {
 fn row(trees: usize) -> LevelScene {
     let mut room = LevelScene::test_room();
     room.skinned_models = vec![tree()];
-    let pillar = room.instances[3].clone();
+    let pillar = room.instances[3];
     for i in 0..trees {
-        let mut one = pillar.clone();
+        let mut one = pillar;
         one.transform.translation = Vec3::new(i as f32, 0.0, 0.0);
         room.instances.push(one);
         room.breakables.push(Breakable {
