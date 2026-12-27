@@ -76,7 +76,7 @@ simulates for gameplay**. What I could and could not check:
 - **`enhanced-determinism`** (rapier's cross-platform mode: no SIMD, `libm` maths) gives a **different hash** (`82a0e05d...`, also identical across runs) at about the same speed on this machine
   (rays 324 ns, 1,000 bodies 1.17 ms, controller 10.5 us). Which mode a result came from matters for any recorded replay or test fixture.
 - **Not checked: x86_64 against aarch64**, other compilers, or a thread count other than one (`parallel` was off). T07-026 exists for the cross-architecture test; until it runs, **no claim of cross-platform
-  determinism is made**, for rapier or for our own code.
+  determinism is made**, for rapier or for our own code. *(2026-12-27: it ran for our own controller, `../NETCODE.md` section 5; rapier was not part of it.)*
 
 ## Recommendation, and what it costs
 

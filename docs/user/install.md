@@ -1,9 +1,29 @@
 # Install and point SS2RS at your game data
 
-> **Status: playable, not finished.** The single-player campaign runs from the first level and co-op
-> works over a network (see the [FAQ](faq.md#what-works-today)). The first release, 0.1.0, is a
-> beta; there are nightly builds too, or build from source. Anything marked **planned** is a roadmap task that does
-> not exist in the code today.
+> **Status: a beta.** The single-player campaign runs from the first level and co-op works over a network
+> (see the [FAQ](faq.md#what-works-today)). Anything marked **planned** is a roadmap task that does not exist in the
+> code today.
+
+## In short
+
+You need your own copy of *Serious Sam 2* for the PC.
+
+**On a PC**
+
+1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it
+   anywhere you can write.
+2. Start `ss2-app`. It looks for your Serious Sam 2 folder and asks for it when it finds none: type or paste the path, or
+   drop the folder on the window.
+
+**On an Android phone** (Android 8 or newer, experimental)
+
+1. Download the `.apk` file from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) on the phone and open it.
+   Android asks whether you allow installs from there.
+2. Make a folder named `SeriousSam2` in the phone's main storage, next to `DCIM` and `Download`. Copy all `.gro` files of
+   your Serious Sam 2 folder into it, about 3 GB: with a USB cable, choose "File transfer" on the phone.
+3. Start the game, tap **Allow access to all files** and switch it on. The game finds the folder by itself.
+
+If something goes wrong: [Troubleshooting](troubleshooting.md).
 
 ## What SS2RS is
 
@@ -37,9 +57,9 @@ No document says that other editions, storefront copies or other patch levels wo
 verified. The [crash report template](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/.github/ISSUE_TEMPLATE/crash.md)
 asks for the store, version and patch level so the project can collect that information.
 
-A checker for the folder exists: `ss2-doctor <folder>` (T11-013) lists the archives, tells you which are missing or damaged
-and reports the patch level from the newest patch file name. Whether the download archives hold it is not checked here; from a source checkout run
-`cargo run -p ss2-vfs --bin ss2-doctor -- <folder>`. The first-run wizard (T10-019, shown by the window since T10-019b) finds the install by itself when it can (see [First run](../FIRST_RUN.md)).
+The game checks the folder when you choose it and says what is missing. A checker for the command line, `ss2-doctor` (T11-013),
+lists the archives, tells you which are missing or damaged and reports the patch level from the newest patch file name. It is
+not in the packages; from a source checkout run `cargo run -p ss2-vfs --bin ss2-doctor -- <folder>`.
 
 With `--mod <Name>` (or `--all-mods`) the same command also checks the mods in `Content/<Name>/` of the install: missing
 files, bad references, version mismatch and files that two mods both replace. What it checks, and what it does not,
@@ -50,9 +70,12 @@ is in [Mod validation](../MOD_VALIDATION.md).
 - **PC first:** Windows, then Linux and macOS ([README](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/README.md)).
 - **Windows version:** Windows 10 or later (64-bit). The program declares this and per-monitor high-DPI support in its
   manifest, so on a high-resolution screen with display scaling the window is sharp, not stretched.
-- **Android:** started on 2026-12-19; the nightly build holds a debug-signed APK (arm64 phones and the x86_64
-  emulator) that reads or imports your game data. Tried on one phone only; see [`docs/ANDROID.md`](../ANDROID.md).
-  Other platforms (iOS and others) are planned for later.
+- **Linux:** glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12. The package of 0.1.0 alone needs glibc 2.43 (Ubuntu
+  26.04).
+- **Android:** experimental, Android 8 or newer. One APK for arm64 phones and x86_64 devices; it reads your `.gro` files from
+  a folder on the phone, or copies them into its own. Tried on one phone only; the details are in
+  [`docs/ANDROID.md`](../ANDROID.md).
+- Other platforms (iOS and others) are planned for later.
 
 ## Where to get a build
 
@@ -61,10 +84,11 @@ beta; what is still missing for 1.0 is in [PC_1_0_CHECKLIST.md](../PC_1_0_CHECKL
 the game says so in the main menu and, if you say yes, downloads it and restarts (on Android the browser opens the APK).
 
 There is also the [`nightly` pre-release](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/nightly): an automatic build of `main`
-with packages for Windows (zip), Linux and macOS (Apple silicon) (tar.gz), an Android APK and a
-`SHA256SUMS` file. No game content is in them. Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at
-your own install (or pick the folder in the first-run screen). Nightly builds can be broken, and they are
-**unsigned**, so Windows or macOS may show a warning.
+with the same packages. It has the newest changes and can be broken: take the release unless you want to try something that is
+not in it yet.
+
+The packages are Windows (zip), Linux and macOS on Apple silicon (tar.gz), an Android APK and a `SHA256SUMS` file. No game
+content is in them. They are **unsigned** until 1.0, so Windows or macOS may show a warning.
 
 Or build from source; the tools and the pinned Rust version are listed in [DEV_TOOLS.md](../DEV_TOOLS.md):
 
@@ -83,19 +107,19 @@ the archives themselves, as the game installs them:
 
 Things to check:
 
-- **Point at the folder that contains the `.gro` files**, not at the `Serious Sam 2` folder above it.
-  A parent folder without archives directly inside is rejected with a message that asks for the folder
-  containing `All_PC_01.gro`.
-- **Sub-folders are ignored.** The `Content` folder and mod folders inside the install are not read.
+- **Choose the folder that contains the `.gro` files.** On the first-run screen a folder just above it, a folder inside it or
+  a file in it will do as well: the game finds the right one. `SS2_DATA_DIR` and `--data` must name the folder itself.
+- **Mods stay where the original keeps them**, in `Content/<Name>/` inside the install. Nothing else in the sub-folders is read.
 - **Do not add other `.gro` files** to this folder. Every `.gro` file directly inside is loaded.
 - **Do not rename, re-zip or edit the archives.** Archives are loaded base first, then patches in
   numeric order, and a later archive replaces an earlier file with the same path. Renaming a patch can
   change which copy wins.
 
-## Pointing SS2RS at the data (today)
+## Pointing SS2RS at the data without the first-run screen
 
-Set the environment variable **`SS2_DATA_DIR`** to the folder with the `.gro` files. The tools and the
-data-gated tests read this variable. You can also pass the folder to `gro-tool` with `--data`.
+The first-run screen remembers the folder you choose, so most players need nothing from here on. For tools, tests and scripts,
+set the environment variable **`SS2_DATA_DIR`** to the folder with the `.gro` files, or pass `--data <folder>` to `ss2-app` and
+`gro-tool`.
 
 Windows (PowerShell, for the current session):
 
