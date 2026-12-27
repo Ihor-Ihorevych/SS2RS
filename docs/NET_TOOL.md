@@ -48,6 +48,37 @@ What the numbers mean: **received** counts packets that arrived at least once; l
 already arrived (jitter larger than the packet spacing causes this by itself, which is why `bad_wifi` shows far more than its 2 % of deliberate reordering); **duplicates received** counts second copies.
 Percentiles are the nearest rank.
 
+## The UDP proxy: a bad link for real builds
+
+`net-tool proxy` (T08-017b) puts a link on **real UDP traffic** between a client and a server that are not modified, so a build can be tried at 100 ms and 2 % loss without a flag in it. (The game's own
+`--bad-network <preset>` does the same inside one process; use one or the other, not both, or the delays add up.)
+
+```
+net-tool proxy --to SERVER_HOST:PORT [--listen 127.0.0.1:7778] [--preset bad] [--seconds N]
+```
+
+Start the server as usual, start the proxy, and point the client at the proxy's address (`--listen`) instead of the server's. The server sees each client as a separate peer with its own source port; the client
+sees the proxy's address as the server. The link applies **to each direction**, so `--preset mobile` (50 ms) is a round trip of about 100 ms.
+
+| Option | Meaning |
+|---|---|
+| `--to ADDR` | The real server (required). |
+| `--listen ADDR` | Where clients send to; default `127.0.0.1:7778` (this PC only). Use `0.0.0.0:PORT` to take clients from the network. |
+| `--preset NAME` and the overrides of `netsim run` | The link. The names of `netsim presets`, and the game's words `lte`, `wifi` and `bad` as well. |
+| `--seed N` | Random seed; every client derives its own streams from it. |
+| `--max-clients N` | Default 64. A datagram from one more client is dropped and counted. |
+| `--idle-seconds N` | Default 60. A client that has been quiet this long (and has nothing on its way) is forgotten and its upstream socket closed; if it comes back it gets a fresh one, which the server sees as a new source port. |
+| `--seconds N` | End after N seconds (0: run until Ctrl+C). |
+| `--report-seconds N` | Print the counters every N seconds (default 10; 0: only at the end). |
+
+Several clients at once is the normal case: each has its own upstream socket, its own pair of links and its own random streams, so one client's bandwidth limit does not delay another's. The run **ends cleanly** on
+`--seconds` or Ctrl+C (also Ctrl+Break and SIGTERM): the sockets close, packets still in flight are dropped, and the final counters are printed (flows opened, expired and open, per direction what came in, what went out, what was lost
+on the wire, dropped by a full queue, duplicated or held back to reorder, and socket errors). Exit code 0; 2 for an error such as an address that cannot be bound.
+
+What it is not: it cannot make a link **asymmetric** (the same link both ways); it is a timer-driven loop of one thread that sleeps a quarter of a millisecond when idle, so delays are right to within about a
+millisecond (Windows timers can be coarser, up to some 15 ms), not microsecond-exact; and it does not look into the datagrams (no handshake or session knowledge, any UDP protocol works). Its decisions live in
+`net_tool::proxy::Flows` and are tested in virtual time; the tests in `tools/net-tool/tests/proxy.rs` run the real proxy and the real binary over loopback sockets.
+
 ## Soak test
 
 `netsim soak` runs headless bots against a session server for a number of virtual minutes and checks invariants: see [SOAK.md](SOAK.md).
@@ -66,7 +97,7 @@ in the overrides (the link's own validation refuses zero as well).
 
 - **Record and play back a session.** There is no simulation to record yet; the playback driver is T08-025b. This tool reads and checks files, it does not make them.
 - **A scenario that looks like the game's traffic** (many small packets per tick from several clients, a bursty snapshot stream). Today it is one steady one-way stream; a two-way run (`Duplex`) and a round-trip report
-  are not built. The **socket-level conditioner** that applies these presets to real UDP traffic is T08-017b.
+  are not built. (The **socket-level conditioner**, T08-017b, is `net-tool proxy` above.)
 - **Machine-readable output** (JSON) for scripts and the progress dashboard (T11-012); the text is for people, and `replay verify` has an exit code for scripts.
 - **Scenario files** (a TOML that describes a run, to commit next to a test); today the options are the interface.
 - It is **not in the release archives** (`docs/PACKAGING.md` lists what ships); it is a development tool.

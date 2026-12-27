@@ -340,13 +340,8 @@ fn the_audio_and_state_seeds_are_valid() {
         ss2_audio_api::replication::AudioEvent::decode(&seed("audio_event", name))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
-    ss2_game::campaign::CarryOver::from_bytes(&seed("game_state_bytes", "carry_empty"))
-        .expect("carry");
-    ss2_game::campaign::UnlockSet::from_bytes(&seed("game_state_bytes", "unlocks_empty"))
-        .expect("unlocks");
     ss2_game::difficulty::CampaignDifficulty::from_bytes(&seed("game_state_bytes", "difficulty"))
         .expect("difficulty");
-    ss2_game::campaign::CampaignNote::from_bytes(&seed("game_state_bytes", "note")).expect("note");
 }
 
 #[test]
