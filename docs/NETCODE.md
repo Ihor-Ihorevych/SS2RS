@@ -85,7 +85,13 @@ Steps marked **(built)** are the modules above; **(planned)** steps have a task 
   `Vec`. Do not read the clock; time is the tick counter. Randomness only from a seeded generator whose state is part of the
   replicated state.
 - Code that **predicts** (the player's movement) must give the **same result on the client and on the server** for the same inputs and
-  state, on x86_64 and aarch64: the same operations in the same order, no platform-specific math (roadmap T07-026 tests this).
+  state, on x86_64 and aarch64: the same operations in the same order, no platform-specific math. The one exception is the sine
+  and cosine of the view's angles, which the system's library rounds. **Measured (T07-026, 2026-12-27):** 20 players run, jump and
+  are thrown through a yard for ten seconds each. Linux x86_64, Linux aarch64 and macOS aarch64 are off the Windows x86_64 run
+  by the same amounts: 5 of the 20 players get to places that differ in some digit, the farthest by 0.06 mm after ten seconds without
+  a word from the host. With two of three angles turned by a last digit on purpose, 2 of 7,600 half seconds were off by more than
+  1 mm, the worst by 7 mm (a foot that just catches an edge, or just does not); from 2 cm on the client is put right. So
+  players on different systems need no tolerance of their own. `crates/ss2-physics/tests/same_everywhere.rs` keeps it so.
 
 ### What to replicate (proposed in RFC 0005; not yet a rule)
 

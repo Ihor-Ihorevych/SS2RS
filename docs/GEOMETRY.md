@@ -40,8 +40,8 @@ Conventions every query follows:
 
 The queries use only `+ - * /`, `sqrt`, `min`, `max`, `abs` and comparisons on `f32`, no trigonometry (whose results differ between
 math libraries) and no fused multiply-add, so the same inputs should give the same bits on every machine. A test checks that repeating a
-sweep gives identical bits. **That the bits agree between x86_64 and aarch64 has not been tested** (it is T07-026); the claim is by
-construction, not by measurement.
+sweep gives identical bits. Between x86_64 and aarch64 the walks of the player's controller, which are made of these queries, come to
+the same places (T07-026; `NETCODE.md` section 5 has the numbers); the queries alone were not compared bit by bit.
 
 ## How it was tested
 
@@ -72,4 +72,4 @@ short of the edge; an exact tangent is not tested).
 
 - **Oriented boxes outside a query.** `QueryWorld` casts and overlaps boxes, turned or not, against every collider (by a separating axis test, and a box against a sphere by moving the sphere the other way). `Obb` itself has no public overlap or sweep: nothing outside `ss2-physics` would call one (`Obb` is used there by the debug drawing only).
 - **A single set of `Aabb`, `Sphere` and `Plane`** for `ss2-render-api` and `ss2-physics`: proposed in RFC 0016, not decided.
-- **The cross-architecture bit-for-bit check** (T07-026) and benchmarks of the queries (T07-017).
+- **A cross-architecture check of the queries alone, bit for bit** (the controller's is T07-026) and benchmarks of the queries (T07-017).
