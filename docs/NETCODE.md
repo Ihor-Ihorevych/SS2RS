@@ -274,8 +274,8 @@ the predicted path, and side effects such as sounds triggered by predicted movem
 - **Determinism tests** for the sim-safe crates: run the same script twice, compare; the entity store gets an iteration-order test
   (RFC 0005).
 - **Fuzzing** (`docs/FUZZING.md`) covers parsers that take untrusted bytes; the packet decoders will join it when the wire format exists.
-- **A real network** is not tested anywhere yet: the socket-level conditioner (T08-017b) and the transport (RFC 0006) are missing.
-  Every number in these pages comes from a simulation.
+- **A real network**: `net-tool proxy` (T08-017b, `docs/NET_TOOL.md`) puts a `LinkConfig` on the real UDP traffic of unmodified
+  builds, and `--bad-network` does it inside one process. Most numbers in these pages still come from a simulation.
 
 ### Hit fairness (T08-064)
 

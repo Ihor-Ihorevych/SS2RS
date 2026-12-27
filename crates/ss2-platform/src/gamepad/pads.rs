@@ -240,6 +240,21 @@ impl GamepadTranslator {
         let state = self.pads.get_mut(&pad.0).expect("inserted above");
         match event {
             PadEvent::Connected | PadEvent::Disconnected => {}
+            // T03-117: `gilrs` tells the press first and the value after it, and never the value of a first press that is
+            // a full one. A pull that is already known is left alone; the value corrects one that was not full.
+            PadEvent::Button {
+                button: button @ (Button::LeftTrigger2 | Button::RightTrigger2),
+                pressed,
+            } => {
+                let axis = if button == Button::LeftTrigger2 {
+                    GamepadAxis::LeftTrigger
+                } else {
+                    GamepadAxis::RightTrigger
+                };
+                if pressed && state.sent.get(&axis).is_none_or(|&sent| sent == 0.0) {
+                    Self::emit_axis(state, pad, axis, 1.0, &mut out);
+                }
+            }
             PadEvent::Button { button, pressed } => {
                 if let Some(button) = button_from_gilrs(button) {
                     Self::set_button(state, pad, button, pressed, &mut out);
@@ -840,6 +855,32 @@ mod tests {
                 }
             )
             .is_empty()
+        );
+    }
+
+    /// T03-117: `gilrs` takes the first press of a trigger for a full one before it looks at its value, and drops the
+    /// value 1 that follows as nothing new: the first pull of a trigger without a way in between never fired.
+    #[test]
+    fn the_first_pull_of_a_trigger_counts_when_only_its_press_is_told() {
+        let mut t = connected();
+        let press = |button, pressed| PadEvent::Button { button, pressed };
+        let events = t.translate(PAD, press(Button::RightTrigger2, true));
+        assert_eq!(value_of(&events, GamepadAxis::RightTrigger), Some(1.0));
+        let value = |value| PadEvent::ButtonValue {
+            button: Button::RightTrigger2,
+            value,
+        };
+        assert!(
+            t.translate(PAD, press(Button::RightTrigger2, false))
+                .is_empty()
+        );
+        let let_go = t.translate(PAD, value(0.0));
+        assert_eq!(value_of(&let_go, GamepadAxis::RightTrigger), Some(0.0));
+        // Pulled slowly, the values say it all and the press adds nothing.
+        t.translate(PAD, value(0.8));
+        assert!(
+            t.translate(PAD, press(Button::RightTrigger2, true))
+                .is_empty()
         );
     }
 

@@ -214,9 +214,13 @@ fn replace_history_of(dir: &Path, vfs: &LayeredVfs, id: &str) -> Vec<(VfsPath, V
         .ok()
         .and_then(|path| vfs.read(&path).ok());
     let bytes = in_stack.or_else(|| {
-        let file = crate::mods::mod_folder(dir, id).ok()?.join(REPLACE_HISTORY);
-        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= MAX_REPLACE_HISTORY);
-        small.then(|| std::fs::read(file).ok()).flatten()
+        // Through `DirectoryVfs`, which finds the name in any case: `replacehistory.txt` is the same file on Windows (T13-001c).
+        let folder = DirectoryVfs::new(crate::mods::mod_folder(dir, id).ok()?).ok()?;
+        let path = VfsPath::new(REPLACE_HISTORY).ok()?;
+        let small = folder
+            .stat(&path)
+            .is_ok_and(|stat| stat.size <= MAX_REPLACE_HISTORY);
+        small.then(|| folder.read(&path).ok()).flatten()
     });
     bytes
         .map(|b| parse_replace_history(&String::from_utf8_lossy(&b)))
@@ -527,6 +531,25 @@ mod tests {
         )
         .unwrap();
         assert_ne!(first, content(four.path()));
+    }
+
+    /// T13-001c: a loose `ReplaceHistory.txt` is found whatever its case (a Linux or macOS disk may tell the two apart; Windows does
+    /// not, so this fails without the fix only on those two, where CI runs it).
+    #[test]
+    fn a_loose_replace_history_is_found_in_any_case() {
+        let dir = install();
+        crate::modinstall::fixture::write_gro(
+            &dir.path().join("Content/Alpha"),
+            "z_AlphaDb.gro",
+            &[("Content/Alpha/Databases/p.ep", "alpha-db")],
+        );
+        std::fs::write(
+            dir.path().join("Content/Alpha/replacehistory.TXT"),
+            "\"Content/SeriousSam2/Databases/p.ep\" \"Content/Alpha/Databases/p.ep\"\n",
+        )
+        .unwrap();
+        let start = start_mods(dir.path(), Some(&names(&["alpha"])), &[]).unwrap();
+        assert_eq!(start.redirects, 1);
     }
 
     /// Data-gated (T13-003): the install's own mods. Renovation starts and wins files; InSamnity! 2 has program code of its own

@@ -25,7 +25,6 @@ pub mod chapter_maxes;
 pub mod chapter_start;
 pub mod charge;
 pub mod cheats;
-mod checksum;
 pub mod circular_saw;
 pub mod combat_fx;
 pub mod combat_fx_data;

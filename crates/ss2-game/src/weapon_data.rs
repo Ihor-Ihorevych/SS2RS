@@ -209,7 +209,7 @@ impl AmmoKind {
     }
 
     /// The kind named `name` (its own [`Debug`] spelling, e.g. `"Bullets"`), the reverse of
-    /// `format!("{kind:?}")` — T09-025b's carry-over key for `campaign::carry::PlayerCarry`'s
+    /// `format!("{kind:?}")` — the carry-over key for `campaign::carry::PlayerCarry`'s
     /// ammo map, which this crate does not know the meaning of, so the caller must round-trip
     /// through a stable text key rather than an index of its own choosing.
     #[must_use]
