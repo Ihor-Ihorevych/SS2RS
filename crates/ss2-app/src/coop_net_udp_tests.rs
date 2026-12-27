@@ -1035,7 +1035,7 @@ fn wandering(who: usize, seconds: f32) -> NetInput {
 
 /// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): `SS2_LIVE_CLIENTS` players (2) without a window join a server that
 /// really runs, stand still for `SS2_LIVE_SECS` seconds (30), or walk and shoot with `SS2_LIVE_PLAY=1`, and say how that went. They
-/// leave at once when somebody else is there.
+/// leave at once when somebody else is there. `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
 #[test]
 #[ignore = "joins the server named by SS2_LIVE"]
 fn live_server() {
@@ -1053,7 +1053,7 @@ fn live_server() {
     let start = std::time::Instant::now();
     let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
     struct Guest {
-        rt: ClientRuntime<NetClientLink<UdpTransport>>,
+        rt: ClientRuntime<NetClientLink<AppTransport>>,
         game: FakeReplica,
         joined: Option<u64>,
         got_at: u64,
@@ -1061,7 +1061,7 @@ fn live_server() {
     }
     let mut guests: Vec<Guest> = (1..=count)
         .map(|n| Guest {
-            rt: udp_client(&addr, &format!("Test{n}"), now()).unwrap(),
+            rt: app_client(&addr, &format!("Test{n}"), "", now()).unwrap(),
             game: FakeReplica::default(),
             joined: None,
             got_at: 0,
