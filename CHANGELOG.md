@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A sound file in a mod that is damaged on purpose can no longer close the game.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
 - Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
 - Linux, macOS and Android: the dates in the save list are in your own time zone.

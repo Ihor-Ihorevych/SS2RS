@@ -455,6 +455,12 @@ pub fn audio_decode(data: &[u8]) {
             }
         }
     }
+    // Music opens its files on a way of its own.
+    if let Ok(music) =
+        ss2_audio::stream::OggDecoder::open(Box::new(std::io::Cursor::new(data.to_vec())))
+    {
+        assert!(music.channels() >= 1 && music.rate() >= 1);
+    }
     if let Ok(w) = ss2_audio::wav::decode(data) {
         assert!((1..=2).contains(&w.channels) && w.rate >= 1);
         assert_eq!(w.samples.len() % usize::from(w.channels), 0);
