@@ -534,3 +534,150 @@ fn a_silent_client_is_not_sent_many_times_what_a_talking_one_is() {
     let events = events.filter(|e| matches!(e, ClientEvent::Event { .. }));
     assert_eq!(events.count(), 12 * 60);
 }
+
+/// What became of the events of a fight: the bytes the host sent for them, and how late they came (in rounds): the median, the
+/// 99th of a hundred and the last.
+fn events_of_a_fight(link: LinkConfig, each: u32) -> (u64, [u32; 3]) {
+    const TICKS: u32 = 600;
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(Impaired::new(ht, link, 5), HostConfig::new(hs()));
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
+    let (mut now, mut before) = (0, 0);
+    let (mut late, mut seen) = (Vec::new(), Vec::new());
+    for step in 0..TICKS + 500 {
+        now += STEP;
+        host.set_tick(step);
+        let _ = host.poll(now);
+        for e in client.poll(now) {
+            if let ClientEvent::Event { bytes } = e {
+                let n = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+                if n == u32::MAX {
+                    continue;
+                }
+                late.push(step - (120 + n / each));
+                seen.push(n);
+            }
+        }
+        if step == 60 {
+            // The host sends one event alone until it is confirmed: that is over before the fight.
+            host.send_event(&u32::MAX.to_le_bytes());
+        }
+        if step == 120 {
+            before = host.stats().bytes_out_total;
+        }
+        // Small snapshots, by which the host knows the line.
+        if step % 2 == 0 {
+            host.send_snapshot(1, step, 0, &step.to_le_bytes());
+        }
+        if (120..120 + TICKS).contains(&step) {
+            for i in 0..each {
+                let mut bytes = vec![0; 60];
+                bytes[..4].copy_from_slice(&((step - 120) * each + i).to_le_bytes());
+                host.send_event(&bytes);
+            }
+        }
+        host.flush(now);
+        client.flush(now);
+    }
+    assert!(seen.iter().copied().eq(0..TICKS * each), "all, in order");
+    late.sort_unstable();
+    let at = |permille: usize| late[(late.len() - 1) * permille / 1000];
+    let sent = host.stats().bytes_out_total - before;
+    (sent, [at(500), at(990), at(1000)])
+}
+
+/// T08-141: an event is not repeated in every round until its confirmation has come all the way back (a player 180 ms away
+/// was sent each one six times), and one that is lost is not missed for long, however many are on their way (it was sent again
+/// only once it was one of the sixteen oldest, more than a second later).
+#[test]
+fn a_far_players_events_cost_what_a_near_ones_do_and_a_lost_one_comes_soon() {
+    let line = |latency_ms: u64, loss_percent: u32| LinkConfig {
+        latency_us: latency_ms * 1000,
+        loss_ppm: loss_percent * 10_000,
+        ..LinkConfig::default()
+    };
+    let (near, _) = events_of_a_fight(line(0, 0), 1);
+    let (far, late) = events_of_a_fight(line(90, 0), 1);
+    println!("near {near} bytes, far {far}, late {late:?}");
+    assert!(far <= near * 5 / 4, "{far} bytes, near {near}");
+    assert!(late[2] <= 7, "{late:?}");
+    let (far, late) = events_of_a_fight(line(90, 8), 1);
+    println!("far and bad {far}, late {late:?}");
+    assert!(far <= near * 2, "{far} bytes on a bad line, near {near}");
+    assert!(late[1] <= 8, "{late:?}");
+    let (_, late) = events_of_a_fight(line(90, 8), 4);
+    println!("a busy fight, late {late:?}");
+    assert!(late[1] <= 10 && late[2] <= 30, "{late:?}");
+}
+
+/// A world of about 8 kB of numbers that look alike nowhere, in which now and then somebody appears: his record moves all that
+/// comes after it.
+fn world(n: u32) -> Vec<u8> {
+    let mut b: Vec<u8> = (0..8_000u32)
+        .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+        .collect();
+    for k in 0..n / 15 {
+        let at = 1_000 + (k as usize * 64) % 2_000;
+        b.splice(at..at, [k as u8 | 1; 64]);
+    }
+    for k in 0..40 {
+        b[k * 5] = b[k * 5].wrapping_add(n as u8);
+    }
+    b
+}
+
+/// The snapshots of ten seconds over `link`: the bytes a second, how many arrived of how many, and the longest gap between two
+/// that arrived (in snapshots).
+fn snapshots_over(link: LinkConfig) -> (u64, usize, u32, u32) {
+    const N: u32 = 300;
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(Impaired::new(ht, link, 5), HostConfig::new(hs()));
+    let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
+    let mut now = 0;
+    let mut before = 0;
+    let mut got = Vec::new();
+    for step in 0..2 * N + 200 {
+        now += STEP;
+        host.set_tick(step);
+        let _ = host.poll(now);
+        for (tick, bytes) in snapshots(&client.poll(now)) {
+            assert_eq!(*bytes, world(tick / 2), "tick {tick} is wrong");
+            got.push(tick / 2);
+        }
+        if step == 160 {
+            before = host.stats().bytes_out_total;
+        }
+        if step % 2 == 0 && step < 2 * N + 160 {
+            host.send_snapshot(1, step, 0, &world(step / 2));
+        }
+        host.flush(now);
+        client.flush(now);
+    }
+    got.retain(|n| *n >= 80);
+    let gap = got.windows(2).map(|w| w[1] - w[0]).max().unwrap_or(0);
+    let sent = (host.stats().bytes_out_total - before) / 10;
+    (sent, got.len(), N, gap)
+}
+
+/// T08-141: who appears in a fight moves all that comes after him in the bytes, and a player 180 ms away was sent the whole
+/// moved world until his confirmation was back: six times. On a line that loses packets nothing hangs on one that may be lost.
+#[test]
+fn a_far_players_snapshots_do_not_repeat_a_shifted_world() {
+    let line = |latency_us: u64, loss_ppm: u32| LinkConfig {
+        latency_us,
+        loss_ppm,
+        ..LinkConfig::default()
+    };
+    let (near, ..) = snapshots_over(line(0, 0));
+    let (far, got, of, gap) = snapshots_over(line(90_000, 0));
+    println!("near {near} bytes a second, far {far}");
+    assert!(far <= near * 3, "{far} bytes a second, near {near}");
+    assert_eq!((got, gap), (of as usize, 1), "and all of them arrive");
+    let (sent, got, _, gap) = snapshots_over(line(90_000, 80_000));
+    println!("over a bad line {sent}: {got} arrive, {gap} apart at most");
+    assert!(got >= 180 && gap <= 7, "{got} arrive, {gap} apart at most");
+}

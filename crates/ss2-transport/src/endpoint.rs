@@ -9,7 +9,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
 
-use ss2_net::events::{EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver};
+use ss2_net::events::{
+    EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver, Repeat,
+};
 use ss2_net::inputstream::{
     InputBuffer, InputConfig, InputFrame, InputPacket, InputSender, InputTake,
 };
@@ -37,6 +39,12 @@ use crate::{MAX_DATAGRAM, Transport};
 const FIRST_PAUSE_US: u64 = 50_000;
 /// How far behind the host's tick an input may arrive and still be handed out in order.
 const MAX_CATCH_UP_TICKS: u32 = 120;
+/// A line that loses this many of a thousand packets is one that loses packets.
+const LOSSY_PERMILLE: u32 = 10;
+/// What a confirmation may take beyond one and a half round trips before it is overdue: the frames of the two machines.
+const REPEAT_SLACK_US: u64 = 30_000;
+/// How many snapshots in a row may be made against one that is not confirmed yet.
+const MAX_ON_UNCONFIRMED: u8 = 2;
 /// The most datagrams of events one client gets in one flush.
 const MAX_EVENT_PACKETS: usize = 6;
 /// Snapshots being reassembled at once; older partial ones are dropped.
@@ -223,6 +231,8 @@ pub struct HostNetStats {
 struct SnapshotHistory {
     sent: VecDeque<(u32, Vec<u8>)>,
     acked: Option<u32>,
+    /// T08-141: the last snapshot made against a confirmed one, and how many were made against it since.
+    sure: Option<(u32, u8)>,
     /// The ticks of the snapshots the client confirmed lately, oldest first.
     acked_recent: VecDeque<u32>,
     last_full_us: Option<u64>,
@@ -249,6 +259,7 @@ impl SnapshotHistory {
         Self {
             sent: VecDeque::new(),
             acked: None,
+            sure: None,
             acked_recent: VecDeque::new(),
             last_full_us: None,
             pending_full: None,
@@ -330,6 +341,26 @@ impl HostClient {
     /// Whether nothing came from this client for so long that its link must be gone.
     fn is_unheard(&self, now_us: u64) -> bool {
         now_us.saturating_sub(self.heard_us) >= UNHEARD_US
+    }
+
+    /// Whether this client's line loses packets, or nobody knows yet.
+    fn is_lossy(&self) -> bool {
+        self.quality
+            .loss_permille()
+            .is_none_or(|loss| loss >= LOSSY_PERMILLE)
+    }
+
+    /// T08-141: how the events are repeated on this client's line: a third time at once when it loses packets, and after that
+    /// when the confirmation is overdue.
+    fn repeat(&self) -> Repeat {
+        let unknown = Repeat::default();
+        Repeat {
+            copies: if self.is_lossy() { unknown.copies } else { 2 },
+            pause_us: self
+                .quality
+                .rtt_us()
+                .map_or(unknown.pause_us, |rtt| rtt * 3 / 2 + REPEAT_SLACK_US),
+        }
     }
 
     /// Whether an event waits for its confirmation (`latest`: the last event's number) and this client has confirmed none.
@@ -926,6 +957,7 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         }
         let unheard = c.is_unheard(now);
+        let lossy = c.is_lossy();
         let s = &mut c.snaps;
         if s.drip.is_some() {
             // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
@@ -959,12 +991,31 @@ impl<T: Transport> HostEndpoint<T> {
             }
         }
         let mut payload = None;
+        let mut sure = None;
         if let Some((bt, bb)) = base {
-            let d = encode_delta(bb, bytes);
+            let mut d = encode_delta(bb, bytes);
+            let mut on = *bt;
+            sure = Some((tick, 0));
+            // On a long line the confirmed one is several snapshots old, and when somebody appeared since then, all that comes
+            // after him in the bytes has moved. So one or two in a row are made against a newer one that itself needs only
+            // what is confirmed, if that saves a datagram. When it is lost, so are they: not on a line that loses packets.
+            if !lossy
+                && let Some((near, used)) = s.sure
+                && near > *bt
+                && used < MAX_ON_UNCONFIRMED
+                && let Some((_, nb)) = s.sent.iter().find(|(t, _)| *t == near)
+            {
+                let e = encode_delta(nb, bytes);
+                if e.len().div_ceil(FRAGMENT_PAYLOAD) < d.len().div_ceil(FRAGMENT_PAYLOAD) {
+                    (d, on) = (e, near);
+                    sure = Some((near, used + 1));
+                }
+            }
             if d.len() < bytes.len() {
-                payload = Some((d, *bt));
+                payload = Some((d, on));
             }
         }
+        s.sure = sure;
         let (payload, baseline) = payload.unwrap_or_else(|| (bytes.to_vec(), NO_BASELINE));
         if payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
@@ -1075,9 +1126,7 @@ impl<T: Transport> HostEndpoint<T> {
                     // Without an event when the log has forgotten them all: where it starts now is confirmed just the same.
                     let mut packet = self.log.packet(&c.cursor);
                     packet.events.truncate(1);
-                    let (wire, last) = events_wire(packet);
-                    c.cursor.note_sent(last.unwrap_or(0));
-                    send_wire(&mut self.transport, *peer, &wire);
+                    send_events(&mut self.transport, *peer, &mut c.cursor, packet);
                 }
                 continue;
             }
@@ -1088,18 +1137,16 @@ impl<T: Transport> HostEndpoint<T> {
                 }
                 c.repeated_us = now_us;
             }
-            // The oldest the client has not confirmed, again and again, and after them what it was never sent. (Only a round in
-            // which something is sent counts: the cursor takes a round without for one in which nothing is owed.)
-            c.cursor.next_round();
-            let mut packet = self.log.packet(&c.cursor);
+            // What the client was never sent, and what it should have confirmed by now. (Only a round in which something may be
+            // sent counts for the cursor.)
+            let repeat = c.repeat();
+            c.cursor.next_round(now_us, repeat);
             for _ in 0..MAX_EVENT_PACKETS {
-                let (wire, last) = events_wire(packet);
-                let Some(last) = last else {
+                let packet = self.log.due_packet(&c.cursor);
+                if packet.events.is_empty() {
                     break;
-                };
-                c.cursor.note_sent(last);
-                send_wire(&mut self.transport, *peer, &wire);
-                packet = self.log.fresh_packet(&c.cursor);
+                }
+                send_events(&mut self.transport, *peer, &mut c.cursor, packet);
             }
             if let Some(ack) = c.inputs.as_ref().and_then(|b| b.ack_tick()) {
                 let tick = u32::try_from(ack).unwrap_or(u32::MAX);
@@ -1233,8 +1280,13 @@ fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now
     }
 }
 
-/// One datagram of events and the number of the last in it, `None` for an empty one.
-fn events_wire(packet: EventPacket<Vec<u8>>) -> (Wire, Option<u64>) {
+/// Sends one datagram of events: as many of `packet` as fit.
+fn send_events<T: Transport>(
+    t: &mut T,
+    peer: PeerId,
+    cursor: &mut EventCursor,
+    packet: EventPacket<Vec<u8>>,
+) {
     let mut events: Vec<WireEvent> = Vec::new();
     let mut size = 32;
     for e in packet.events {
@@ -1242,18 +1294,18 @@ fn events_wire(packet: EventPacket<Vec<u8>>) -> (Wire, Option<u64>) {
         if size > MAX_DATAGRAM && !events.is_empty() {
             break;
         }
+        cursor.note_sent(e.seq);
         events.push(WireEvent {
             seq: e.seq,
             tick: u32::try_from(e.tick).unwrap_or(u32::MAX),
             bytes: e.event,
         });
     }
-    let last = events.last().map(|e| e.seq);
     let wire = Wire::Events {
         oldest_seq: packet.oldest_seq,
         events,
     };
-    (wire, last)
+    send_wire(t, peer, &wire);
 }
 
 /// What a client needs to know.
