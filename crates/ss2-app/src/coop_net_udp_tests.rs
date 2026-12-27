@@ -1008,8 +1008,34 @@ fn a_joiner_that_drops_mid_transfer_leaves_the_host_and_the_others_alone() {
     assert!(rig.run_until(600, |r| !r.clients[c].g.snapshots.is_empty()));
 }
 
-/// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): two clients without a window join a server that really runs, stand
-/// still for `SS2_LIVE_SECS` seconds (30) and say how that went. They leave at once when somebody else is there.
+/// What a player of [`live_server`] does who does not stand still (`SS2_LIVE_PLAY`): walks a curve of his own, jumps now and then,
+/// fires half of the time and comes back when he dies.
+fn wandering(who: usize, seconds: f32) -> NetInput {
+    let turn = 0.5 + 0.15 * who as f32;
+    let beat = (seconds * 2.0) as usize + who;
+    let mut buttons = 0;
+    if beat % 4 < 2 {
+        buttons |= ss2_game::coop::held::FIRE;
+    }
+    if beat.is_multiple_of(7) {
+        buttons |= ss2_game::coop::held::JUMP;
+    }
+    NetInput {
+        movement: [0, 0, 127],
+        yaw: who as f32 + seconds * turn,
+        buttons,
+        pressed: if beat.is_multiple_of(8) {
+            ss2_game::coop::pressed::RESPAWN
+        } else {
+            0
+        },
+        ..NetInput::default()
+    }
+}
+
+/// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): `SS2_LIVE_CLIENTS` players (2) without a window join a server that
+/// really runs, stand still for `SS2_LIVE_SECS` seconds (30), or walk and shoot with `SS2_LIVE_PLAY=1`, and say how that went. They
+/// leave at once when somebody else is there.
 #[test]
 #[ignore = "joins the server named by SS2_LIVE"]
 fn live_server() {
@@ -1017,59 +1043,78 @@ fn live_server() {
         eprintln!("SKIPPED (SS2_LIVE=ADDRESS:PORT names no server)");
         return;
     };
-    let secs = std::env::var("SS2_LIVE_SECS").ok();
-    let secs: u64 = secs.and_then(|s| s.parse().ok()).unwrap_or(30);
+    let number = |key: &str, or: u64| {
+        let said = std::env::var(key).ok();
+        said.and_then(|s| s.parse().ok()).unwrap_or(or)
+    };
+    let secs = number("SS2_LIVE_SECS", 30);
+    let count = number("SS2_LIVE_CLIENTS", 2) as usize;
+    let play = number("SS2_LIVE_PLAY", 0) == 1;
     let start = std::time::Instant::now();
     let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
-    let mut clients: Vec<_> = ["Test1", "Test2"]
-        .iter()
-        .map(|name| {
-            let rt = udp_client(&addr, name, now()).unwrap();
-            (rt, FakeReplica::default(), None, 0)
+    struct Guest {
+        rt: ClientRuntime<NetClientLink<UdpTransport>>,
+        game: FakeReplica,
+        joined: Option<u64>,
+        got_at: u64,
+        longest_wait: u64,
+    }
+    let mut guests: Vec<Guest> = (1..=count)
+        .map(|n| Guest {
+            rt: udp_client(&addr, &format!("Test{n}"), now()).unwrap(),
+            game: FakeReplica::default(),
+            joined: None,
+            got_at: 0,
+            longest_wait: 0,
         })
         .collect();
-    let (mut last, mut longest_wait) = (now(), 0);
+    let mut last = now();
     while start.elapsed().as_secs() < secs {
         std::thread::sleep(Duration::from_millis(15));
         let n = now();
-        for (i, (rt, game, joined, got_at)) in clients.iter_mut().enumerate() {
-            // The second one waits until the first one knows that nobody else is there.
-            if i == 1 && n < 5_000_000 {
+        for (i, guest) in guests.iter_mut().enumerate() {
+            // The others wait until the first one knows that nobody else is there.
+            if i > 0 && n < 5_000_000 {
                 continue;
             }
-            let before = game.snapshots.len();
+            let before = guest.game.snapshots.len();
+            let input = if play {
+                wandering(i, n as f32 / 1e6)
+            } else {
+                NetInput::default()
+            };
             let dt = (n - last) as f32 / 1e6;
-            rt.frame(game, &NetInput::default(), dt, n);
-            if let (None, ConnState::Connected(slot)) = (*joined, rt.state()) {
-                *joined = Some(n);
-                if usize::from(slot.0) != i + 1 {
+            guest.rt.frame(&mut guest.game, &input, dt, n);
+            if let (None, ConnState::Connected(slot)) = (guest.joined, guest.rt.state()) {
+                guest.joined = Some(n);
+                if usize::from(slot.0) > count || (i == 0 && slot.0 != 1) {
                     println!("LIVE somebody else is playing: leaving");
                     return;
                 }
             }
-            if game.snapshots.len() > before {
-                if *got_at > 0 {
-                    longest_wait = longest_wait.max(n - *got_at);
+            if guest.game.snapshots.len() > before {
+                if guest.got_at > 0 {
+                    guest.longest_wait = guest.longest_wait.max(n - guest.got_at);
                 }
-                *got_at = n;
+                guest.got_at = n;
             }
         }
         last = n;
     }
-    for (rt, game, joined, _) in &clients {
+    for guest in &guests {
+        let (rt, game) = (&guest.rt, &guest.game);
         let tick = |s: Option<&(u32, u32, Vec<u8>)>| s.map_or(0, |s| s.0);
+        let bytes: usize = game.snapshots.iter().map(|s| s.2.len()).sum();
         println!(
-            "LIVE {:?} joined after {:?} ms, {} snapshots over {} host ticks, {} events, level {:?}",
+            "LIVE {:?} joined after {:?} ms, {} snapshots of {} bytes over {} host ticks, longest wait {} ms, {} events, level {:?}",
             rt.state(),
-            joined.map(|j| j / 1000),
+            guest.joined.map(|j| j / 1000),
             game.snapshots.len(),
+            bytes / game.snapshots.len().max(1),
             tick(game.snapshots.last()) - tick(game.snapshots.first()),
+            guest.longest_wait / 1000,
             game.events.len(),
             rt.announced().map(|a| a.level.clone())
         );
     }
-    println!(
-        "LIVE longest wait for a snapshot {} ms",
-        longest_wait / 1000
-    );
 }
