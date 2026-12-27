@@ -1,289 +1,242 @@
-//! `ss2-server` — the headless SS2RS dedicated server (no window, GPU or audio).
+//! `ss2-server` — a co-op server that nobody plays on, without a window.
 //!
-//! It reads a configuration file (`--config FILE`; `--print-config` prints an annotated example),
-//! the command line overrides the file, logs to the terminal and optionally a rotating file, serves
-//! metrics if asked, and runs the simulation loop with a console on standard input. **There is no
-//! network yet** (the transport does not exist): the server runs an empty world and nobody can
-//! join. See `docs/DEDICATED_SERVER.md`.
+//! The server is the game itself (`ss2-app --dedicated`, T08-004), so that it plays by the same rules. This program is the
+//! name people look for (T08-131): it reads a settings file if it is given one, and starts the game that lies beside it.
+//! See `docs/DEDICATED_SERVER.md`.
 
-mod metrics;
-mod runtime;
-
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex};
+use std::process::{Command, ExitCode};
 
-use ss2_core::cli::{Parsed, Role, parse_launch_options, usage};
-use ss2_core::logfile::FileLogConfig;
-
-use metrics::{Metrics, MetricsServer};
-use runtime::{Runtime, SystemClock};
-use ss2_server::config;
 use ss2_server::config::ServerSettings;
 
-/// What a run of the server binary should do.
-#[derive(Debug)]
-enum Outcome {
-    /// Print this text and exit successfully (`--help`, `--version`, `--print-config`).
+/// The game's program.
+const GAME: &str = if cfg!(windows) {
+    "ss2-app.exe"
+} else {
+    "ss2-app"
+};
+
+const HELP: &str = "usage: ss2-server [options]
+
+Hosts a co-op game that nobody plays on this machine, without a window. It starts the game (ss2-app), which has to lie in
+the same folder, and it needs the files of your own Serious Sam 2 install. Players join with MULTIPLAYER > SPECIFY SERVER.
+
+  --data DIR             the folder with your Serious Sam 2 install (not needed when the game was played on this machine)
+  --host PORT            the UDP port to listen on (25600)
+  --name NAME            the name players see
+  --password WORD        what players have to type to get in
+  --max-players N        how many can play at once, 1 to 7 (4)
+  --level NAME           the level to start in (1_1_jungle)
+  --log-level LEVEL      off, error, warn, info (default), debug, trace
+  --config FILE          read these from a file; an option on the command line wins
+  --print-config         print an example of that file and exit
+  -h, --help             show this text
+  -V, --version          show the version
+
+Type status, kick NUMBER or quit while it runs; Ctrl+C is quit too.
+";
+
+/// What a run of this program should do.
+#[derive(Debug, PartialEq)]
+enum Ask {
+    /// Print this text and exit successfully.
     Print(String),
-    /// A normal start with these (validated) settings.
-    Run(Box<ServerSettings>),
+    /// Start the game with these arguments.
+    Serve(Vec<String>),
 }
 
-/// Take `--config FILE` / `--config=FILE` and `--print-config` out of the arguments; the rest go to
-/// the shared launch-option parser.
-fn split_server_args<I: IntoIterator<Item = String>>(
-    args: I,
-) -> Result<(Option<PathBuf>, bool, Vec<String>), String> {
-    let (mut config, mut print_config, mut rest) = (None, false, Vec::new());
+/// Take what is ours out of the arguments; the rest is the game's to judge.
+fn ask(
+    args: impl IntoIterator<Item = String>,
+    read: &dyn Fn(&Path) -> std::io::Result<String>,
+) -> Result<Ask, String> {
+    let (mut config, mut rest) = (None, Vec::new());
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
-        if arg == "--print-config" {
-            print_config = true;
-        } else if arg == "--config" {
-            config = Some(PathBuf::from(
-                args.next().ok_or("--config needs a file name")?,
-            ));
-        } else if let Some(value) = arg.strip_prefix("--config=") {
-            config = Some(PathBuf::from(value));
-        } else {
-            rest.push(arg);
-        }
-    }
-    Ok((config, print_config, rest))
-}
-
-/// Parse the arguments after the program name; `read` loads a file's text.
-fn execute<I: IntoIterator<Item = String>>(
-    args: I,
-    read: &dyn Fn(&Path) -> std::io::Result<String>,
-) -> Result<Outcome, String> {
-    let (config_path, print_config, rest) = split_server_args(args)?;
-    if print_config {
-        return Ok(Outcome::Print(ServerSettings::example_toml()));
-    }
-    match parse_launch_options(Role::Server, rest).map_err(|e| e.to_string())? {
-        Parsed::Help => Ok(Outcome::Print(format!(
-            "{}  --config FILE  read the server configuration from a TOML file (see --print-config)\n  --print-config  print an annotated example configuration and exit\n",
-            usage(Role::Server, "ss2-server")
-        ))),
-        Parsed::Version => Ok(Outcome::Print(format!(
-            "ss2-server {}\n",
-            env!("CARGO_PKG_VERSION")
-        ))),
-        Parsed::Run(options) => {
-            let mut settings = match &config_path {
-                Some(path) => {
-                    let text =
-                        read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-                    ServerSettings::from_toml(&text)
-                        .map_err(|e| format!("{}: {e}", path.display()))?
-                }
-                None => ServerSettings::default(),
-            };
-            settings.apply_launch_options(&options);
-            let problems = settings.validate();
-            if !problems.is_empty() {
-                return Err(format!(
-                    "invalid configuration:\n  {}",
-                    problems.join("\n  ")
-                ));
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Ask::Print(HELP.to_owned())),
+            "-V" | "--version" => {
+                return Ok(Ask::Print(format!(
+                    "ss2-server {}\n",
+                    env!("CARGO_PKG_VERSION")
+                )));
             }
-            Ok(Outcome::Run(Box::new(settings)))
+            "--print-config" => return Ok(Ask::Print(ServerSettings::example_toml())),
+            "--config" => config = Some(args.next().ok_or("--config needs a file name")?),
+            // Said for it below.
+            "--dedicated" => {}
+            _ => match arg.strip_prefix("--config=") {
+                Some(file) => config = Some(file.to_owned()),
+                None => rest.push(arg),
+            },
         }
     }
+    let settings = match config {
+        Some(file) => {
+            let text = read(Path::new(&file)).map_err(|e| format!("cannot read {file}: {e}"))?;
+            let settings = ServerSettings::from_toml(&text).map_err(|e| format!("{file}: {e}"))?;
+            let problems = settings.problems();
+            if !problems.is_empty() {
+                return Err(format!("{file}:\n  {}", problems.join("\n  ")));
+            }
+            settings
+        }
+        None => ServerSettings::default(),
+    };
+    let mut words = vec!["--dedicated".to_owned()];
+    words.extend(settings.arguments(&rest));
+    words.extend(rest);
+    Ok(Ask::Serve(words))
 }
 
-fn serve(settings: &ServerSettings) -> Result<(), String> {
-    let log_ready = match &settings.log_dir {
-        Some(dir) => ss2_core::logging::init_logging_with_file(
-            &settings.log_filter(),
-            FileLogConfig::new(dir),
-        )
-        .map_err(|e| format!("cannot open the log file: {e}"))?,
-        None => ss2_core::logging::init_logging(&settings.log_filter()),
-    };
-    let _ = log_ready;
-    tracing::info!(name = %settings.name, bind = %settings.bind, max_players = settings.max_players, tick_hz = settings.tick_hz, "ss2-server starting (no network yet: the server runs an empty world)");
-
-    let shared = Arc::new(Mutex::new(Metrics::default()));
-    let metrics_server = match &settings.metrics_bind {
-        Some(addr) => {
-            let server = MetricsServer::start(addr, Arc::clone(&shared))
-                .map_err(|e| format!("cannot serve metrics on {addr}: {e}"))?;
-            tracing::info!(addr = %server.local_addr(), "metrics are served at /metrics and /healthz");
-            Some(server)
-        }
-        None => None,
-    };
-
-    let mut runtime = Runtime::new(settings, shared)?;
-    let (lines_tx, lines_rx) = mpsc::channel::<String>();
-    if settings.console {
-        std::thread::Builder::new()
-            .name("ss2-console".into())
-            .spawn(move || {
-                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                    if lines_tx.send(line).is_err() {
-                        break;
-                    }
-                }
-            })
-            .map_err(|e| format!("cannot start the console reader: {e}"))?;
+/// The game in the folder of this program.
+fn game() -> Result<PathBuf, String> {
+    let me = std::env::current_exe().map_err(|e| format!("cannot find its own folder: {e}"))?;
+    let game = me.with_file_name(GAME);
+    if game.is_file() {
+        return Ok(game);
     }
-    let reason = runtime.run(
-        &mut SystemClock::new(),
-        &mut || lines_rx.try_recv().ok(),
-        None,
-    );
-    tracing::info!(?reason, "ss2-server stopping");
-    if let Some(server) = metrics_server {
-        server.stop();
+    Err(format!(
+        "{GAME} is not here: {}. The server is the game without a player: keep both files of the package in one folder.",
+        game.display()
+    ))
+}
+
+/// Become the game: a service manager's signals and the exit code are its own.
+#[cfg(unix)]
+fn serve(game: &Path, args: &[String]) -> Result<ExitCode, String> {
+    use std::os::unix::process::CommandExt as _;
+    let e = Command::new(game).args(args).exec();
+    Err(format!("{} does not start: {e}", game.display()))
+}
+
+/// Start the game in this console and wait for it.
+#[cfg(not(unix))]
+fn serve(game: &Path, args: &[String]) -> Result<ExitCode, String> {
+    // Ctrl+C reaches both. The game tells its players and ends; this one waits for that.
+    #[cfg(windows)]
+    if let Err(e) = ctrlc::set_handler(|| {}) {
+        eprintln!("ss2-server: Ctrl+C will not wait for the game to end: {e}");
     }
-    Ok(())
+    let status = Command::new(game)
+        .args(args)
+        .status()
+        .map_err(|e| format!("{} does not start: {e}", game.display()))?;
+    let code = status.code().and_then(|c| u8::try_from(c).ok());
+    Ok(ExitCode::from(code.unwrap_or(1)))
+}
+
+/// The console of a double click closes with the program: leave it open until what went wrong was read.
+fn wait_to_be_read() {
+    use std::io::IsTerminal as _;
+    if cfg!(windows) && std::env::args_os().len() == 1 && std::io::stdin().is_terminal() {
+        eprintln!("\nPress Enter to close.");
+        let _ = std::io::stdin().read_line(&mut String::new());
+    }
 }
 
 fn main() -> ExitCode {
-    match execute(std::env::args().skip(1), &|path| {
-        std::fs::read_to_string(path)
-    }) {
-        Ok(Outcome::Print(text)) => {
+    let args = std::env::args_os()
+        .skip(1)
+        .map(|arg| arg.to_string_lossy().into_owned());
+    let words = match ask(args, &|path| std::fs::read_to_string(path)) {
+        Ok(Ask::Print(text)) => {
             print!("{text}");
-            ExitCode::SUCCESS
+            return ExitCode::SUCCESS;
         }
-        Ok(Outcome::Run(settings)) => match serve(&settings) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("ss2-server: {message}");
-                ExitCode::from(1)
-            }
-        },
+        Ok(Ask::Serve(words)) => words,
         Err(message) => {
             eprintln!("ss2-server: {message}");
-            ExitCode::from(2)
+            return ExitCode::from(2);
         }
+    };
+    let code = game()
+        .and_then(|game| serve(&game, &words))
+        .unwrap_or_else(|message| {
+            eprintln!("ss2-server: {message}");
+            ExitCode::FAILURE
+        });
+    if code != ExitCode::SUCCESS {
+        wait_to_be_read();
     }
+    code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn no_files(_: &Path) -> std::io::Result<String> {
-        Err(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "no such file",
-        ))
-    }
-
-    fn exec(args: &[&str]) -> Result<Outcome, String> {
-        execute(args.iter().map(|s| (*s).to_owned()), &no_files)
-    }
-
-    fn exec_with_file(args: &[&str], text: &'static str) -> Result<Outcome, String> {
-        execute(args.iter().map(|s| (*s).to_owned()), &|_| {
-            Ok(text.to_owned())
+    /// What it does with `args` when each file it asks for holds `file`.
+    fn asked(args: &[&str], file: Option<&'static str>) -> Result<Ask, String> {
+        ask(args.iter().map(|s| (*s).to_owned()), &|_| {
+            file.map(str::to_owned)
+                .ok_or_else(|| std::io::ErrorKind::NotFound.into())
         })
     }
 
-    #[test]
-    fn without_arguments_it_runs_with_the_defaults() {
-        let Ok(Outcome::Run(settings)) = exec(&[]) else {
-            panic!("expected a run");
-        };
-        assert_eq!(*settings, ServerSettings::default());
+    fn started(args: &[&str], file: Option<&'static str>) -> String {
+        match asked(args, file) {
+            Ok(Ask::Serve(words)) => words.join(" "),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
-    fn help_prints_the_server_usage_and_the_config_options_and_not_the_client_options() {
-        let Ok(Outcome::Print(text)) = exec(&["--help"]) else {
-            panic!("expected usage text");
-        };
-        assert!(
-            text.contains("ss2-server") && text.contains("--bind"),
-            "{text}"
+    fn it_starts_the_game_without_a_player_and_hands_on_what_it_is_told() {
+        assert_eq!(started(&[], None), "--dedicated");
+        assert_eq!(
+            started(
+                &["--level", "2_1_swamp", "--host", "27000", "--dedicated"],
+                None
+            ),
+            "--dedicated --level 2_1_swamp --host 27000"
         );
-        assert!(
-            text.contains("--config") && text.contains("--print-config"),
-            "{text}"
+    }
+
+    #[test]
+    fn a_settings_file_is_read_and_the_command_line_wins() {
+        let file = Some("port = 27000\nmax_players = 6");
+        for named in [&["--config", "s.toml"][..], &["--config=s.toml"]] {
+            assert_eq!(
+                started(named, file),
+                "--dedicated --host 27000 --max-players 6"
+            );
+        }
+        assert_eq!(
+            started(&["--config", "s.toml", "--host", "1"], file),
+            "--dedicated --max-players 6 --host 1"
         );
-        assert!(!text.contains("--connect"), "{text}");
     }
 
     #[test]
-    fn version_names_the_program_and_its_version() {
-        let Ok(Outcome::Print(text)) = exec(&["--version"]) else {
-            panic!("expected the version");
-        };
-        assert!(text.starts_with("ss2-server "), "{text}");
-        assert!(text.contains(env!("CARGO_PKG_VERSION")), "{text}");
+    fn a_file_that_is_missing_or_wrong_is_refused_with_its_name() {
+        let refused = |file| asked(&["--config", "s.toml"], file).unwrap_err();
+        assert!(refused(None).contains("cannot read s.toml"));
+        assert!(refused(Some("max_player = 3")).contains("max_player"));
+        let both = refused(Some("max_players = 0\nport = 0"));
+        assert!(both.contains("max_players") && both.contains("port"));
+        assert!(asked(&["--config"], None).unwrap_err().contains("file"));
     }
 
     #[test]
-    fn print_config_prints_an_example_that_is_a_valid_file() {
-        let Ok(Outcome::Print(text)) = exec(&["--print-config"]) else {
-            panic!("expected the example");
+    fn it_answers_what_is_asked_of_itself() {
+        let printed = |arg| match asked(&[arg], None) {
+            Ok(Ask::Print(text)) => text,
+            other => panic!("{other:?}"),
         };
         assert_eq!(
-            ServerSettings::from_toml(&text).unwrap(),
-            ServerSettings::default()
+            printed("--version"),
+            format!("ss2-server {}\n", env!("CARGO_PKG_VERSION"))
         );
-    }
-
-    #[test]
-    fn server_options_are_parsed_and_override_the_file() {
-        let Ok(Outcome::Run(s)) = exec(&["--bind", "0.0.0.0:27961", "--level=dm_x"]) else {
-            panic!("expected a run");
-        };
-        assert_eq!(s.bind, "0.0.0.0:27961");
-        assert_eq!(s.level.as_deref(), Some("dm_x"));
-        let Ok(Outcome::Run(s)) = exec_with_file(
-            &["--config", "s.toml", "--bind=1.2.3.4:5"],
-            "bind = \"9.9.9.9:9\"\nmax_players = 3",
-        ) else {
-            panic!("expected a run");
-        };
-        assert_eq!(
-            (s.bind.as_str(), s.max_players),
-            ("1.2.3.4:5", 3),
-            "the command line wins, the file's other values stay"
-        );
-    }
-
-    #[test]
-    fn a_missing_or_broken_file_and_bad_values_are_refused_with_every_problem() {
-        let missing = exec(&["--config", "nope.toml"]).unwrap_err();
-        assert!(
-            missing.contains("cannot read") && missing.contains("nope.toml"),
-            "{missing}"
-        );
-        let broken = exec_with_file(&["--config=s.toml"], "max_player = 3").unwrap_err();
-        assert!(
-            broken.contains("s.toml") && broken.contains("max_player"),
-            "{broken}"
-        );
-        let invalid =
-            exec_with_file(&["--config=s.toml"], "max_players = 0\ntick_hz = 0").unwrap_err();
-        assert!(
-            invalid.contains("max_players") && invalid.contains("tick_hz"),
-            "all problems at once: {invalid}"
-        );
-        assert!(exec(&["--config"]).unwrap_err().contains("needs a file"));
-        assert!(
-            exec(&["--bind", "localhost:1"])
-                .unwrap_err()
-                .contains("bind"),
-            "a bad address from the command line is caught too"
-        );
-    }
-
-    #[test]
-    fn client_only_options_are_rejected() {
-        for flag in [&["--connect", "host"][..], &["--listen"]] {
-            let message = exec(flag).unwrap_err();
-            assert!(message.contains(flag[0]), "{message}");
+        assert_eq!(printed("--print-config"), ServerSettings::example_toml());
+        let help = printed("--help");
+        // Every option a settings file stands for is told.
+        let all = "name = \"a\"\nport = 1\nmax_players = 1\npassword = \"a\"\nlevel = \"a\"\ndata_dir = \"a\"\nlog_level = \"off\"";
+        for option in started(&["--config", "s"], Some(all))
+            .split_whitespace()
+            .filter(|w| w.starts_with("--") && *w != "--dedicated")
+        {
+            assert!(help.contains(&format!("  {option} ")), "{option}");
         }
     }
 }

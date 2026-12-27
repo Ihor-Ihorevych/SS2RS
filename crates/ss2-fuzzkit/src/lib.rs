@@ -183,7 +183,7 @@ pub const TARGETS: &[Target] = &[
     },
     Target {
         name: "server_config",
-        parsers: "ss2_server::config::ServerSettings::{from_toml, validate, apply_launch_options}",
+        parsers: "ss2_server::config::ServerSettings::{from_toml, problems, arguments}",
         run: server_config,
         seeds: seeds::server_config,
     },

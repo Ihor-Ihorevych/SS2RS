@@ -121,10 +121,12 @@ impl CoopApp {
     /// The port cannot be bound or the host address cannot be resolved.
     pub(crate) fn start(args: &CoopArgs, level: &str) -> Result<Self, String> {
         let clock = AppClock::new();
+        let players = args.max_players.unwrap_or_else(coop_net::max_players);
+        let seats = coop_net::seats_for(players, args.dedicated);
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port, &args.password)?,
+                rt: coop_net::app_host(*port, &args.password, seats)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
@@ -159,7 +161,9 @@ impl CoopApp {
         let beacon = match &live {
             Live::Host { port, .. } => {
                 let locked = !args.password.is_empty();
-                crate::coop_discovery::HostBeacon::open(*port, locked)
+                // Its list says how many can play: not the empty seat of a dedicated server.
+                let players = seats - u8::from(args.dedicated);
+                crate::coop_discovery::HostBeacon::open(*port, locked, players)
             }
             Live::Client { .. } => None,
         };

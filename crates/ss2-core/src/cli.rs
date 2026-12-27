@@ -1,11 +1,8 @@
-//! Launch options shared by `ss2-app` and `ss2-server` (T03-020).
-//!
-//! One small parser for the options both programs understand, so they behave the same and are
-//! tested once. The app adds its own developer modes (`--screenshot`, `--smoke-frames`) on top.
+//! The launch options of `ss2-app` (T03-020). The app takes its co-op options and developer modes (`--host`, `--screenshot`)
+//! out before. (`ss2-server` hands what it is given to `ss2-app`, T08-131.)
 //!
 //! ```text
-//! ss2-app    [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...
-//! ss2-server [--bind ADDR] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...
+//! ss2-app [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...
 //! ```
 //!
 //! Options are `--name value` or `--name=value`; `--help`/`-h` and `--version`/`-V` stop parsing
@@ -16,32 +13,21 @@ use std::path::PathBuf;
 
 use crate::{Error, Result};
 
-/// Which program is parsing; it decides which options exist.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Role {
-    /// `ss2-app`: the windowed client (can join with `--connect` or host with `--listen`).
-    Client,
-    /// `ss2-server`: the headless dedicated server (no window, GPU or audio).
-    Server,
-}
-
-/// The options both programs share.
+/// What the command line says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaunchOptions {
     /// `--data DIR`: the folder with the user's own Serious Sam 2 install.
     pub data_dir: Option<PathBuf>,
-    /// `--mod NAME[,NAME]...` (client, T13-001b): the mods to start with, first loaded first (a later one wins), by the
+    /// `--mod NAME[,NAME]...` (T13-001b): the mods to start with, first loaded first (a later one wins), by the
     /// names of their `.mod` files with or without the ending. `Some` with no name (`--mod none`) is the plain game and
     /// beats the saved choice and the install's own; `None` leaves the choice to those.
     pub mods: Option<Vec<String>>,
     /// `--level NAME`: start directly in this level.
     pub level: Option<String>,
-    /// `--connect HOST[:PORT]` (client): join a server.
+    /// `--connect HOST[:PORT]`: join a server.
     pub connect: Option<String>,
-    /// `--listen` (client): host a game from this client.
+    /// `--listen`: host a game.
     pub listen: bool,
-    /// `--bind ADDR` (server): the address to listen on.
-    pub bind: Option<String>,
     /// `--portable`: keep all files next to the executable.
     pub portable: bool,
     /// `--set KEY=VALUE` (repeatable, in order): overrides for settings, applied with
@@ -65,22 +51,12 @@ fn invalid(detail: impl Into<String>) -> Error {
 }
 
 /// The usage text for `program` (for `--help` and for error messages).
-pub fn usage(role: Role, program: &str) -> String {
-    let (synopsis, specific) = match role {
-        Role::Client => (
-            "[--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...",
-            "  --connect HOST[:PORT]  join a server (IPv6 in brackets: [::1]:27960)\n  \
-             --listen               host a game from this client\n  \
-             --mod NAME[,NAME]...   start with these mods (`none`: the plain game); beats the saved choice\n",
-        ),
-        Role::Server => (
-            "[--bind ADDR] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...",
-            "  --bind ADDR            address to listen on\n",
-        ),
-    };
+pub fn usage(program: &str) -> String {
     format!(
-        "usage: {program} {synopsis}\n\n\
-         {specific}  \
+        "usage: {program} [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...\n\n  \
+         --connect HOST[:PORT]  join a server (IPv6 in brackets: [::1]:27960)\n  \
+         --listen               host a game from this client\n  \
+         --mod NAME[,NAME]...   start with these mods (`none`: the plain game); beats the saved choice\n  \
          --level NAME           start directly in this level\n  \
          --data DIR             folder with your own Serious Sam 2 install\n  \
          --portable             keep all files next to the executable\n  \
@@ -95,7 +71,7 @@ pub fn usage(role: Role, program: &str) -> String {
 /// # Errors
 /// [`Error::Invalid`] naming the offending option: an unknown argument, a missing, empty or
 /// malformed value, an option given twice, or `--connect` together with `--listen`.
-pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I) -> Result<Parsed> {
+pub fn parse_launch_options<I: IntoIterator<Item = String>>(args: I) -> Result<Parsed> {
     let mut options = LaunchOptions::default();
     let mut seen: BTreeSet<&'static str> = BTreeSet::new();
     let mut args = args.into_iter().peekable();
@@ -110,16 +86,15 @@ pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I)
             Some((name, value)) if name.starts_with("--") => (name, Some(value.to_owned())),
             _ => (arg.as_str(), None),
         };
-        let flag: &'static str = match (name, role) {
-            ("--portable", _) => "--portable",
-            ("--listen", Role::Client) => "--listen",
-            ("--data", _) => "--data",
-            ("--mod", Role::Client) => "--mod",
-            ("--level", _) => "--level",
-            ("--connect", Role::Client) => "--connect",
-            ("--bind", Role::Server) => "--bind",
-            ("--set", _) => "--set",
-            _ => return Err(unknown(&arg, role)),
+        let flag: &'static str = match name {
+            "--portable" => "--portable",
+            "--listen" => "--listen",
+            "--data" => "--data",
+            "--mod" => "--mod",
+            "--level" => "--level",
+            "--connect" => "--connect",
+            "--set" => "--set",
+            _ => return Err(unknown(&arg)),
         };
         // `--set` may be repeated; every other option may be given once.
         if flag != "--set" && !seen.insert(flag) {
@@ -160,12 +135,11 @@ pub fn parse_launch_options<I: IntoIterator<Item = String>>(role: Role, args: I)
                     }
                 };
             }
-            "--connect" => {
+            _ => {
                 validate_endpoint(&value)
                     .map_err(|why| invalid(format!("--connect {value}: {why}")))?;
                 options.connect = Some(value);
             }
-            _ => options.bind = Some(value),
         }
     }
     if options.connect.is_some() && options.listen {
@@ -191,14 +165,8 @@ fn parse_mod_names(value: &str) -> Result<Vec<String>> {
     }
 }
 
-fn unknown(arg: &str, role: Role) -> Error {
-    let program = match role {
-        Role::Client => "ss2-app",
-        Role::Server => "ss2-server",
-    };
-    invalid(format!(
-        "unknown argument '{arg}' for {program}; try --help"
-    ))
+fn unknown(arg: &str) -> Error {
+    invalid(format!("unknown argument '{arg}'; try --help"))
 }
 
 /// `HOST`, `HOST:PORT`, `[IPV6]` or `[IPV6]:PORT` with a port from 1 to 65535.
@@ -243,124 +211,118 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn parse(role: Role, args: &[&str]) -> Result<Parsed> {
-        parse_launch_options(role, args.iter().map(|s| (*s).to_owned()))
+    fn parse(args: &[&str]) -> Result<Parsed> {
+        parse_launch_options(args.iter().map(|s| (*s).to_owned()))
     }
 
-    fn run(role: Role, args: &[&str]) -> LaunchOptions {
-        match parse(role, args).unwrap() {
+    fn run(args: &[&str]) -> LaunchOptions {
+        match parse(args).unwrap() {
             Parsed::Run(o) => *o,
             other => panic!("expected Run, got {other:?}"),
         }
     }
 
-    fn err(role: Role, args: &[&str]) -> String {
-        parse(role, args).unwrap_err().to_string()
+    fn err(args: &[&str]) -> String {
+        parse(args).unwrap_err().to_string()
     }
 
     #[test]
     fn mod_names_are_a_list_and_none_is_the_plain_game() {
-        assert_eq!(run(Role::Client, &[]).mods, None);
-        let o = run(Role::Client, &["--mod", "Sam2Renovation.mod,Other"]);
+        assert_eq!(run(&[]).mods, None);
+        let o = run(&["--mod", "Sam2Renovation.mod,Other"]);
         assert_eq!(
             o.mods,
             Some(vec!["Sam2Renovation.mod".to_owned(), "Other".to_owned()])
         );
         assert_eq!(
-            run(Role::Client, &["--mod=a; b"]).mods,
+            run(&["--mod=a; b"]).mods,
             Some(vec!["a".to_owned(), "b".to_owned()])
         );
-        assert_eq!(run(Role::Client, &["--mod", "NONE"]).mods, Some(Vec::new()));
-        assert!(err(Role::Client, &["--mod", "none,a"]).contains("none"));
-        assert!(err(Role::Client, &["--mod", ",;"]).contains("--mod"));
-        assert!(err(Role::Client, &["--mod", "a", "--mod", "b"]).contains("twice"));
-        // The dedicated server mounts no data, so it does not pretend to know the option.
-        assert!(err(Role::Server, &["--mod", "a"]).contains("--mod"));
+        assert_eq!(run(&["--mod", "NONE"]).mods, Some(Vec::new()));
+        assert!(err(&["--mod", "none,a"]).contains("none"));
+        assert!(err(&["--mod", ",;"]).contains("--mod"));
+        assert!(err(&["--mod", "a", "--mod", "b"]).contains("twice"));
     }
 
     #[test]
     fn no_arguments_give_the_defaults() {
-        assert_eq!(run(Role::Client, &[]), LaunchOptions::default());
-        assert_eq!(run(Role::Server, &[]), LaunchOptions::default());
+        assert_eq!(run(&[]), LaunchOptions::default());
     }
 
     #[test]
     fn every_client_option_is_read() {
-        let o = run(
-            Role::Client,
-            &[
-                "--data",
-                "D:/Games/SS2",
-                "--level",
-                "1_1_jungle",
-                "--portable",
-            ],
-        );
+        let o = run(&[
+            "--data",
+            "D:/Games/SS2",
+            "--level",
+            "1_1_jungle",
+            "--portable",
+        ]);
         assert_eq!(o.data_dir, Some(PathBuf::from("D:/Games/SS2")));
         assert_eq!(o.level.as_deref(), Some("1_1_jungle"));
-        assert!(o.portable && !o.listen && o.connect.is_none() && o.bind.is_none());
+        assert!(o.portable && !o.listen && o.connect.is_none());
 
-        let o = run(Role::Client, &["--listen"]);
+        let o = run(&["--listen"]);
         assert!(o.listen);
-        let o = run(Role::Client, &["--connect", "example.org:27960"]);
+        let o = run(&["--connect", "example.org:27960"]);
         assert_eq!(o.connect.as_deref(), Some("example.org:27960"));
     }
 
     #[test]
     fn the_equals_form_works_like_the_separate_form() {
-        let a = run(Role::Client, &["--data=C:/SS2", "--level=dm_stadium"]);
-        let b = run(Role::Client, &["--data", "C:/SS2", "--level", "dm_stadium"]);
+        let a = run(&["--data=C:/SS2", "--level=dm_stadium"]);
+        let b = run(&["--data", "C:/SS2", "--level", "dm_stadium"]);
         assert_eq!(a, b);
     }
 
     #[test]
     fn help_and_version_are_recognised() {
         for flag in ["--help", "-h"] {
-            assert!(matches!(parse(Role::Client, &[flag]), Ok(Parsed::Help)));
+            assert!(matches!(parse(&[flag]), Ok(Parsed::Help)));
         }
         for flag in ["--version", "-V"] {
-            assert!(matches!(parse(Role::Server, &[flag]), Ok(Parsed::Version)));
+            assert!(matches!(parse(&[flag]), Ok(Parsed::Version)));
         }
     }
 
     #[test]
     fn unknown_arguments_are_errors_that_point_to_help() {
         for args in [&["--bogus"][..], &["stray"], &["--data", "d", "extra"]] {
-            let m = err(Role::Client, args);
+            let m = err(args);
             assert!(m.contains("--help"), "{m}");
         }
-        assert!(err(Role::Client, &["--bogus"]).contains("--bogus"));
+        assert!(err(&["--bogus"]).contains("--bogus"));
     }
 
     #[test]
     fn a_value_flag_without_a_value_names_the_flag() {
         for flag in ["--data", "--level", "--connect"] {
-            let m = err(Role::Client, &[flag]);
+            let m = err(&[flag]);
             assert!(m.contains(flag) && m.contains("needs a value"), "{m}");
         }
         // the next word is another flag: the value is missing, not "--level"
-        let m = err(Role::Client, &["--data", "--level", "x"]);
+        let m = err(&["--data", "--level", "x"]);
         assert!(m.contains("--data") && m.contains("needs a value"), "{m}");
     }
 
     #[test]
     fn empty_and_repeated_options_are_errors() {
-        assert!(err(Role::Client, &["--level="]).contains("--level"));
-        let m = err(Role::Client, &["--data", "a", "--data", "b"]);
+        assert!(err(&["--level="]).contains("--level"));
+        let m = err(&["--data", "a", "--data", "b"]);
         assert!(m.contains("--data") && m.contains("twice"), "{m}");
-        assert!(err(Role::Client, &["--portable", "--portable"]).contains("twice"));
+        assert!(err(&["--portable", "--portable"]).contains("twice"));
     }
 
     #[test]
     fn connecting_and_listening_cannot_be_combined() {
-        let m = err(Role::Client, &["--connect", "host", "--listen"]);
+        let m = err(&["--connect", "host", "--listen"]);
         assert!(m.contains("--connect") && m.contains("--listen"), "{m}");
     }
 
     #[test]
     fn connect_accepts_hosts_ports_and_bracketed_ipv6() {
         for ok in ["host", "host:27960", "127.0.0.1:1", "[::1]:27960", "[::1]"] {
-            assert!(parse(Role::Client, &["--connect", ok]).is_ok(), "{ok}");
+            assert!(parse(&["--connect", ok]).is_ok(), "{ok}");
         }
         for bad in [
             ":27960",
@@ -371,56 +333,39 @@ mod tests {
             "a b",
             "[::1",
         ] {
-            let m = err(Role::Client, &["--connect", bad]);
+            let m = err(&["--connect", bad]);
             assert!(m.contains("--connect"), "{bad}: {m}");
         }
     }
 
     #[test]
-    fn options_belong_to_their_role() {
-        let o = run(
-            Role::Server,
-            &["--bind", "0.0.0.0:27960", "--level", "dm_x"],
-        );
-        assert_eq!(o.bind.as_deref(), Some("0.0.0.0:27960"));
-        assert!(err(Role::Server, &["--connect", "h"]).contains("--connect"));
-        assert!(err(Role::Server, &["--listen"]).contains("--listen"));
-        assert!(err(Role::Client, &["--bind", "x"]).contains("--bind"));
-    }
-
-    #[test]
     fn set_overrides_are_collected_in_order_and_may_repeat() {
-        for role in [Role::Client, Role::Server] {
-            let o = run(role, &["--set", "vsync=off", "--set=master_volume=0.5"]);
-            assert_eq!(o.set, ["vsync=off", "master_volume=0.5"]);
-        }
+        let o = run(&["--set", "vsync=off", "--set=master_volume=0.5"]);
+        assert_eq!(o.set, ["vsync=off", "master_volume=0.5"]);
     }
 
     #[test]
     fn set_needs_a_key_value_pair() {
         for args in [&["--set", "vsync"][..], &["--set", "=1"], &["--set="]] {
-            let m = err(Role::Client, args);
+            let m = err(args);
             assert!(m.contains("--set"), "{m}");
         }
-        let m = err(Role::Client, &["--set", "vsync"]);
+        let m = err(&["--set", "vsync"]);
         assert!(m.contains("KEY=VALUE"), "{m}");
-        assert!(err(Role::Client, &["--set"]).contains("needs a value"));
+        assert!(err(&["--set"]).contains("needs a value"));
     }
 
     #[test]
     fn set_values_feed_the_settings_overrides() {
-        let o = run(
-            Role::Client,
-            &["--set", "vsync=off", "--set", "fullscreen=1"],
-        );
+        let o = run(&["--set", "vsync=off", "--set", "fullscreen=1"]);
         let mut settings = crate::settings::Settings::default();
         settings.apply_overrides(&o.set).unwrap();
         assert!(!settings.vsync && settings.fullscreen);
     }
 
     #[test]
-    fn usage_lists_the_options_of_the_role() {
-        let client = usage(Role::Client, "ss2-app");
+    fn usage_lists_the_options() {
+        let client = usage("ss2-app");
         for needle in [
             "ss2-app",
             "--connect",
@@ -433,9 +378,5 @@ mod tests {
         ] {
             assert!(client.contains(needle), "{needle}\n{client}");
         }
-        assert!(!client.contains("--bind"));
-        let server = usage(Role::Server, "ss2-server");
-        assert!(server.contains("--bind") && !server.contains("--connect"));
-        assert!(server.contains("--set"));
     }
 }

@@ -266,6 +266,7 @@ fn a_host_and_his_guest_both_go_on_from_the_level_they_are_in() {
         role,
         name: name.into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     let mut host = app();

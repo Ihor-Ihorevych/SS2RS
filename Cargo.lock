@@ -3460,11 +3460,10 @@ version = "0.1.0"
 name = "ss2-server"
 version = "0.1.0"
 dependencies = [
+ "ctrlc",
  "serde",
- "ss2-core",
- "ss2-sim",
+ "tempfile",
  "toml",
- "tracing",
 ]
 
 [[package]]

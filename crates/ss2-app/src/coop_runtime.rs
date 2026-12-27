@@ -102,6 +102,8 @@ pub struct CoopArgs {
     pub dedicated: bool,
     /// `--password WORD` (T08-090): what a host asks for and a client gives; empty for none.
     pub password: String,
+    /// `--max-players N` (T08-131): how many can play, a host at home included; `None`: as the options say.
+    pub max_players: Option<u8>,
 }
 
 static LAUNCH: OnceLock<CoopArgs> = OnceLock::new();
@@ -116,11 +118,11 @@ pub fn launch_args() -> Option<&'static CoopArgs> {
     LAUNCH.get()
 }
 
-/// Takes `--host [PORT]`, `--dedicated` and `--name NAME` out of `args` and returns what is left; `--connect` stays for the
-/// shared launch options. `Ok(None)` when no co-op flag is there.
+/// Takes `--host [PORT]`, `--dedicated`, `--max-players N`, `--password WORD` and `--name NAME` out of `args` and returns what
+/// is left; `--connect` stays for the shared launch options. `Ok(None)` when no co-op flag is there.
 ///
 /// # Errors
-/// A bad port, a missing name, `--host` with `--connect`, or a flag given twice.
+/// A bad port or number of players, a missing name, `--host` with `--connect`, or a flag given twice.
 pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>), String> {
     let mut rest = Vec::with_capacity(args.len());
     let mut host: Option<u16> = None;
@@ -128,6 +130,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let mut connect: Option<String> = None;
     let mut dedicated = false;
     let mut password = String::new();
+    let mut max_players: Option<String> = None;
     let mut words = args.into_iter().peekable();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -151,6 +154,12 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
                     .next()
                     .filter(|p| !p.is_empty() && p.len() <= MAX_PASSWORD)
                     .ok_or("--password needs a word of up to 128 bytes")?;
+            }
+            "--max-players" => {
+                let value = words.next().ok_or("--max-players needs a number")?;
+                if max_players.replace(value).is_some() {
+                    return Err("--max-players was given twice".into());
+                }
             }
             "--name" => {
                 let value = words
@@ -181,6 +190,9 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let role = match (host, connect) {
         (Some(_), Some(_)) => return Err("--host and --connect cannot be used together".into()),
         (Some(port), None) => CoopRole::Host { port },
+        (None, _) if max_players.is_some() => {
+            return Err("--max-players needs --host or --dedicated".into());
+        }
         (None, Some(addr)) => CoopRole::Client {
             addr: with_default_port(&addr),
         },
@@ -189,11 +201,23 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         }
         (None, None) => return Ok((None, rest)),
     };
+    let (fewest, most) = if dedicated {
+        (1, crate::coop_net::MAX_ON_DEDICATED)
+    } else {
+        crate::coop_lan::PLAYER_LIMITS
+    };
+    let max_players = max_players
+        .map(|text| {
+            let n = text.parse().ok().filter(|n| (fewest..=most).contains(n));
+            n.ok_or_else(|| format!("--max-players: {text:?} is not from {fewest} to {most}"))
+        })
+        .transpose()?;
     let args = CoopArgs {
         role,
         name,
         dedicated,
         password,
+        max_players,
     };
     Ok((Some(args), rest))
 }

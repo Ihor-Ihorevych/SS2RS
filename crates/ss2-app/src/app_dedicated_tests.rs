@@ -22,6 +22,7 @@ fn server() -> App {
         role: CoopRole::Host { port: 0 },
         name: "Server".into(),
         dedicated: true,
+        max_players: None,
         password: String::new(),
     });
     a.serve_from(TEST_ROOM_ID.to_owned());

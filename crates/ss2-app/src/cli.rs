@@ -1,6 +1,6 @@
 //! Command-line parsing for `ss2-app`.
 
-use ss2_core::cli::{LaunchOptions, Parsed, Role, parse_launch_options};
+use ss2_core::cli::{LaunchOptions, Parsed, parse_launch_options};
 use ss2_ui::ScreenId;
 use std::path::PathBuf;
 
@@ -98,7 +98,7 @@ const USAGE: &str = "usage:\n  ss2-app [launch options] [--forget-data]   (see -
 pub enum Mode {
     /// Open the window and run interactively.
     Window {
-        /// The launch options shared with ss2-server.
+        /// The launch options.
         options: LaunchOptions,
         /// `--forget-data`: forget the remembered game folder first, so that the first-run wizard shows again.
         forget_data: bool,
@@ -472,7 +472,7 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
 
 /// The names of `--mod` (the launch options' rules: a list, or `none` for the plain game).
 fn parse_mods(text: &str) -> Result<Vec<String>, String> {
-    match parse_launch_options(Role::Client, ["--mod".to_owned(), text.to_owned()]) {
+    match parse_launch_options(["--mod".to_owned(), text.to_owned()]) {
         Ok(Parsed::Run(options)) => Ok(options.mods.unwrap_or_default()),
         Ok(_) => Err(format!("invalid --mod '{text}'")),
         Err(e) => Err(e.to_string()),
@@ -519,6 +519,7 @@ pub const APP_HELP: &str = concat!(
     "  --name NAME            the name the other players see\n",
     "  --password WORD        the password of the co-op game to host or to join\n",
     "  --dedicated            host without playing: no window (needs the game files; type quit to stop)\n",
+    "  --max-players N        how many can play in the game --host or --dedicated hosts (4 unless the options say otherwise)\n",
     "  --hot-reload           developer mode: serve loose files of Content, read sounds, weapon timings and shaders again\n",
     "                         when they change\n",
     "  --log-level LEVEL      how much to log: off, error, warn, info (default), debug, trace (RUST_LOG wins)\n",
@@ -601,7 +602,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                 return parse_level_screenshot(all);
             }
             // `--forget-data`, `--debug-shots` and `--combo-weapons` belong to the app alone; everything else is a
-            // launch option shared with ss2-server.
+            // launch option.
             let forgets = all.iter().filter(|a| *a == "--forget-data").count();
             if forgets > 1 {
                 return Err("--forget-data given twice".to_owned());
@@ -631,7 +632,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
             let all = rest
                 .into_iter()
                 .filter(|a| a != "--forget-data" && a != "--debug-shots" && a != "--combo-weapons");
-            match parse_launch_options(Role::Client, all).map_err(|e| e.to_string())? {
+            match parse_launch_options(all).map_err(|e| e.to_string())? {
                 Parsed::Run(options) => Ok(Mode::Window {
                     options: *options,
                     forget_data: forgets == 1,

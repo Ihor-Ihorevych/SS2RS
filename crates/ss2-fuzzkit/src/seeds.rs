@@ -503,13 +503,12 @@ pub fn server_config() -> Vec<Seed> {
         ),
         text(
             "full",
-            "name = \"a\"\nbind = \"[::1]:1\"\nmax_players = 64\ntick_hz = 1000\npassword = \"secret\"\nlevel = \"L\"\n\
-             data_dir = \"d\"\nlog_dir = \"l\"\nmetrics_bind = \"127.0.0.1:9100\"\nlog_level = \"OFF\"\nconsole = false\nmotd = \"hi\"\n",
+            "name = \"a\"\nport = 1\nmax_players = 7\npassword = \"--secret\"\nlevel = \"L\"\ndata_dir = \"d\"\nlog_level = \"OFF\"\n",
         ),
         text("typo", "max_player = 4\n"),
         text(
             "out_of_range",
-            "max_players = 200\ntick_hz = 0\nbind = \"host:1\"\n",
+            "max_players = 200\nport = 0\nlog_level = \"loud\"\n",
         ),
     ]
 }

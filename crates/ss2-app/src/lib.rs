@@ -240,11 +240,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     };
     let result = match mode {
         cli::Mode::Help => {
-            print!(
-                "{}{}",
-                ss2_core::cli::usage(ss2_core::cli::Role::Client, "ss2-app"),
-                cli::APP_HELP
-            );
+            print!("{}{}", ss2_core::cli::usage("ss2-app"), cli::APP_HELP);
             Ok(())
         }
         cli::Mode::Version => {
