@@ -13,7 +13,9 @@ You need your own copy of *Serious Sam 2* for the PC.
 1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it
    anywhere you can write.
 2. Start `ss2-app`. It looks for your Serious Sam 2 folder and asks for it when it finds none: type or paste the path, or
-   drop the folder on the window.
+   drop the folder on the window. On Linux, if a double click does nothing (some file managers start no programs), open a
+   terminal in the unpacked folder and type `./ss2-app`. On a Mac, see [Troubleshooting](troubleshooting.md) when it is not
+   opened because Apple cannot check it.
 
 **Getting the files on Linux or a Mac.** On Linux, install Serious Sam 2 in Steam as usual: SS2RS finds it. Steam for the Mac
 does not offer the game. Copy the folder with the `.gro` files from a Windows PC to `Games/Serious Sam 2` in your home folder,
