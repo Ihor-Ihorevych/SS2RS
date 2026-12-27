@@ -867,7 +867,7 @@ impl GameplayWorld {
     }
 
     /// How loud the engine of `ride`, which a player drives, is this tick: the `share` of its own speed he asks of it, 0 to 1
-    /// (T06-090, [`PuppetRuntime::moving_sound_ratio`]).
+    /// (T06-090, [`super::PuppetRuntime::moving_sound_ratio`]).
     pub fn set_ride_sound(&mut self, ride: EntityId, share: f32) {
         if let Some(puppet) = self.puppets.get_mut(&ride) {
             puppet.vigour.hear(share.clamp(0.0, 1.0));
