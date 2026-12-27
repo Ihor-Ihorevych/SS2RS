@@ -23,9 +23,11 @@ use ss2_platform_api::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
+use winit::error::ExternalError;
 use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::PhysicalKey;
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::display;
@@ -35,11 +37,15 @@ use crate::gamepad::GamepadSource;
 #[cfg(all(target_os = "android", feature = "gamepad"))]
 use crate::gamepad::{AndroidInput as GamepadSource, android_pads};
 use crate::input::{self, HeldInputs};
+use crate::raw_mouse::RawMouse;
 use crate::system_ui::{self, SafeInsets};
 use crate::translate::{self, Observed, ResizeFilter};
 
 /// Largest logical window size we accept (a typo guard, not a real limit).
 const MAX_DIMENSION: u32 = 16_384;
+
+/// A cursor the system would not give is asked for again this often.
+const CURSOR_RETRY: Duration = Duration::from_millis(50);
 
 /// Why [`run`] stopped abnormally.
 #[derive(Debug, thiserror::Error)]
@@ -136,6 +142,8 @@ pub struct PlatformWindow {
     /// Shared with the loop, which must know whether the cursor is captured (to stop reporting
     /// absolute positions) and releases the capture when the window loses focus.
     captured: Arc<AtomicBool>,
+    /// The app asked for the cursor and has not let it go: it is taken as soon as the system gives it (T03-116).
+    wanted: Arc<AtomicBool>,
     /// Whether the free cursor shows ([`Self::set_cursor_shown`]).
     shown: Arc<AtomicBool>,
 }
@@ -222,23 +230,59 @@ impl PlatformWindow {
     /// **Losing focus releases the capture** (the OS drops the grab anyway); capture again from
     /// the `FocusChanged(true)` event if the game wants it back.
     ///
+    /// **A window without the focus does not take it** (T03-116): an X server gives the pointer to whoever asks, and a
+    /// level that was ready while the player read something else locked it into the game's window. It is taken when the
+    /// focus comes. Refused for the moment (a window manager may hold the pointer itself for the click that brought the
+    /// window to the front), it is asked for again until it is had or let go of.
+    ///
     /// # Errors
     /// The OS refused both grab modes; the cursor is left as it was.
     pub fn set_cursor_captured(&self, captured: bool) -> Result<(), String> {
+        self.wanted.store(captured, Ordering::Relaxed);
         if captured {
-            self.window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
-                .map_err(|e| format!("cannot capture the cursor: {e}"))?;
-            self.window.set_cursor_visible(false);
-        } else {
-            // Releasing cannot meaningfully fail; the cursor must come back regardless.
-            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
-            self.window
-                .set_cursor_visible(self.shown.load(Ordering::Relaxed));
+            return if self.window.has_focus() {
+                self.take_cursor()
+            } else {
+                Ok(())
+            };
         }
-        self.captured.store(captured, Ordering::Relaxed);
+        // Releasing cannot meaningfully fail; the cursor must come back regardless.
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        self.window
+            .set_cursor_visible(self.shown.load(Ordering::Relaxed));
+        self.captured.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn take_cursor(&self) -> Result<(), String> {
+        self.window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+            .map_err(|e| {
+                if matches!(e, ExternalError::NotSupported(_)) {
+                    // Asking again would not help.
+                    self.wanted.store(false, Ordering::Relaxed);
+                }
+                format!("cannot capture the cursor: {e}")
+            })?;
+        self.window.set_cursor_visible(false);
+        self.captured.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether the cursor was asked for and is still to be taken.
+    fn cursor_is_due(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed) && !self.is_cursor_captured() && self.window.has_focus()
+    }
+
+    /// Whether the window is one of an X server.
+    fn is_on_x11(&self) -> bool {
+        self.display.display_handle().is_ok_and(|display| {
+            matches!(
+                display.as_raw(),
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
+            )
+        })
     }
 
     /// Show or hide the cursor while it is free (T10-166: it goes away while a pad is used). A captured one is hidden
@@ -312,6 +356,9 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         held: HeldInputs::default(),
         focused: false,
         unfocused: false,
+        on_x11: false,
+        raw_mouse: RawMouse::default(),
+        asked_for_cursor: Instant::now(),
         frame_index: 0,
         last_frame: None,
         failure: None,
@@ -412,6 +459,11 @@ struct Driver<'a> {
     /// The system said the window lost the focus and has not given it back. Not the same as `!focused`: a pad is read
     /// on a platform that never reports the focus.
     unfocused: bool,
+    /// The window is one of an X server, which tells the movements of a held mouse twice.
+    on_x11: bool,
+    raw_mouse: RawMouse,
+    /// When a cursor that was refused was last asked for again.
+    asked_for_cursor: Instant,
     frame_index: u64,
     last_frame: Option<Instant>,
     failure: Option<PlatformError>,
@@ -466,7 +518,7 @@ impl Driver<'_> {
         }
         if !focused
             && let Some(window) = &self.window
-            && window.is_cursor_captured()
+            && (window.is_cursor_captured() || window.wanted.load(Ordering::Relaxed))
         {
             let _ = window.set_cursor_captured(false);
         }
@@ -588,12 +640,15 @@ impl Driver<'_> {
             .create_window(attributes)
             .map_err(|e| PlatformError::Window(e.to_string()))?;
         self.main_window = Some(window.id());
-        self.window = Some(PlatformWindow {
+        let window = PlatformWindow {
             window: Arc::new(window),
             display: event_loop.owned_display_handle(),
             captured: Arc::new(AtomicBool::new(false)),
+            wanted: Arc::new(AtomicBool::new(false)),
             shown: Arc::new(AtomicBool::new(true)),
-        });
+        };
+        self.on_x11 = window.is_on_x11();
+        self.window = Some(window);
         Ok(())
     }
 
@@ -749,6 +804,10 @@ impl ApplicationHandler for Driver<'_> {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && self.focused
         {
+            let twice = self.on_x11 && self.cursor_is_captured();
+            if !self.raw_mouse.counts((dx, dy), twice) {
+                return;
+            }
             let motion = InputEvent::MouseMotion {
                 dx: dx as f32,
                 dy: dy as f32,
@@ -762,6 +821,12 @@ impl ApplicationHandler for Driver<'_> {
             self.poll_pads(event_loop);
         }
         if let Some(window) = &self.window {
+            if window.cursor_is_due() && self.asked_for_cursor.elapsed() > CURSOR_RETRY {
+                self.asked_for_cursor = Instant::now();
+                if let Err(e) = window.take_cursor() {
+                    tracing::debug!("{e}");
+                }
+            }
             window.window().request_redraw();
         } else if system_ui::system_ui().is_some_and(|ui| ui.is_gone()) {
             // T03-097: `winit` does not pass on that Android destroys the activity, and the system waits for this loop to
