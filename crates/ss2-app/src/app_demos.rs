@@ -290,7 +290,11 @@ impl App {
             Some(Demo::Playing(player)) => draw_player(player, renderer, size),
             _ => {
                 let mut list = DrawList::default();
-                list.texts.push(loading_line(self.pad_in_use));
+                let mut line = loading_line(self.pad_in_use);
+                line.text = ss2_ui::own_text::say(self.hud.strings(), &line.text)
+                    .into_owned()
+                    .into();
+                list.texts.push(line);
                 renderer
                     .render(&list, theme::BACKGROUND)
                     .map(drop)

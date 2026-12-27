@@ -11,7 +11,9 @@
 use std::path::PathBuf;
 
 use ss2_render::{ImageHandle, Renderer};
+use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::mods::DETAIL_COLUMNS;
+use ss2_ui::own_text;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
 use ss2_vfs::{InstalledMod, InstalledMods, ProblemKind, VfsPath, normalize_mod_id};
 
@@ -205,6 +207,7 @@ pub(crate) fn entries(
     installed: &InstalledMods,
     enabled: &[String],
     running: &[String],
+    strings: &StringTable,
 ) -> Vec<SlotEntry> {
     let order = load_order(installed, enabled);
     let mut mods: Vec<&InstalledMod> = installed.mods.iter().filter(|m| !m.is_base()).collect();
@@ -213,7 +216,7 @@ pub(crate) fn entries(
         (at.unwrap_or(order.len()), m.info.name.to_lowercase())
     });
     mods.into_iter()
-        .map(|m| entry(installed, m, &order, running))
+        .map(|m| entry(installed, m, &order, running, strings))
         .collect()
 }
 
@@ -222,6 +225,7 @@ fn entry(
     m: &InstalledMod,
     order: &[String],
     running: &[String],
+    strings: &StringTable,
 ) -> SlotEntry {
     let id = m.id();
     let position = order.iter().position(|e| e == id);
@@ -234,38 +238,39 @@ fn entry(
         (None, false, true) => ("OFF", "Off: stops when you leave".to_owned()),
         (None, false, false) => ("OFF", "Off".to_owned()),
     };
+    // Each sentence is put into the language in force before it is broken into lines (T10-151).
+    let said = |text: &str| wrap(&own_text::say(strings, text), DETAIL_COLUMNS);
     let mut details = Vec::new();
     if let Some(author) = &m.info.author {
-        details.extend(wrap(&format!("By {author}"), DETAIL_COLUMNS));
+        details.extend(said(&format!("By {author}")));
     }
     match &blocked {
-        Some(why) => details.extend(wrap(&format!("Cannot run: {why}."), DETAIL_COLUMNS)),
-        None => details.extend(wrap(
+        Some(why) => details.extend(said(&format!("Cannot run: {why}."))),
+        None => details.extend(said(
             "Data only: it changes the game's files, not its program.",
-            DETAIL_COLUMNS,
         )),
     }
     if !m.requires.is_empty() {
-        details.extend(wrap(
-            &format!("Needs {} (turned on with it).", m.requires.join(", ")),
-            DETAIL_COLUMNS,
-        ));
+        details.extend(said(&format!(
+            "Needs {} (turned on with it).",
+            m.requires.join(", ")
+        )));
     }
     if let (Some(at), true) = (position, order.len() > 1) {
-        details.extend(wrap(
-            &format!("Loaded {} of {}; a later mod wins.", at + 1, order.len()),
-            DETAIL_COLUMNS,
-        ));
+        details.extend(said(&format!(
+            "Loaded {} of {}; a later mod wins.",
+            at + 1,
+            order.len()
+        )));
     }
     let archives = m.archives.len();
-    details.extend(wrap(
-        &format!(
-            "Mod file {id}.mod; {archives} archive{}.",
-            if archives == 1 { "" } else { "s" }
-        ),
-        DETAIL_COLUMNS,
-    ));
+    details.extend(said(&if archives == 1 {
+        format!("Mod file {id}.mod; 1 archive.")
+    } else {
+        format!("Mod file {id}.mod; {archives} archives.")
+    }));
     let picture = if m.info.thumbnail.is_some() { id } else { "" };
+    let status = own_text::say(strings, &status);
     let mut entry = SlotEntry::new(id, &m.info.name, picture, &status);
     entry.age = right.to_owned();
     entry.details = details;
@@ -279,6 +284,7 @@ fn add_conflicts(
     dir: &std::path::Path,
     installed: &InstalledMods,
     order: &[String],
+    strings: &StringTable,
 ) {
     if order.len() < 2 {
         return;
@@ -304,10 +310,11 @@ fn add_conflicts(
         } else {
             format!("Files other mods have too: {won} won, {lost} lost.")
         };
-        // Under the place in the load order, above what a picture may cut off.
-        let file = format!("Mod file {}", overlay.id);
-        let at = row.details.iter().position(|l| l.starts_with(&file));
+        // Under the place in the load order, above what a picture may cut off: the line that names the mod's file.
+        let file = format!("{}.mod", overlay.id);
+        let at = row.details.iter().position(|l| l.contains(&file));
         let at = at.unwrap_or(row.details.len());
+        let text = own_text::say(strings, &text);
         row.details.splice(at..at, wrap(&text, DETAIL_COLUMNS));
     }
 }
@@ -363,9 +370,9 @@ impl App {
             .filter(|id| installed.get(id).is_some())
             .collect();
         let order = load_order(&installed, &enabled);
-        let mut rows = entries(&installed, &enabled, &running);
+        let mut rows = entries(&installed, &enabled, &running, self.hud.strings());
         if let Some(mods) = self.levels.mods() {
-            add_conflicts(&mut rows, &mods.dir, &installed, &order);
+            add_conflicts(&mut rows, &mods.dir, &installed, &order, self.hud.strings());
         }
         let mut screen = SlotScreen::new(SlotMode::Mods, rows);
         if let Some(problem) = problem {
@@ -447,9 +454,20 @@ impl App {
         let order = load_order(&open.installed, &open.enabled);
         let message = message
             .or_else(|| pending_note(&order, &open.running, command_line).map(str::to_owned));
-        let mut rows = entries(&open.installed, &open.enabled, &open.running);
+        let mut rows = entries(
+            &open.installed,
+            &open.enabled,
+            &open.running,
+            self.hud.strings(),
+        );
         if let Some(mods) = self.levels.mods() {
-            add_conflicts(&mut rows, &mods.dir, &open.installed, &order);
+            add_conflicts(
+                &mut rows,
+                &mods.dir,
+                &open.installed,
+                &order,
+                self.hud.strings(),
+            );
         }
         if let Some(screen) = &mut self.slots {
             screen.set_entries(rows);

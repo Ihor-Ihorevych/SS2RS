@@ -17,6 +17,8 @@ pub mod import_screen;
 pub mod l10n;
 pub mod lobby;
 mod menu_strings;
+pub mod own_text;
+pub use menu_strings::menu_text as say_menu;
 
 pub use draw::*;
 pub use geometry::*;

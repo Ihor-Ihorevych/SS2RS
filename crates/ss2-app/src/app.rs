@@ -2006,7 +2006,9 @@ impl App {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
-                    self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                    let said =
+                        ss2_ui::own_text::say(self.hud.strings(), "Game loaded").into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
                     // T09-875: the rest of a conversation is said again.
                     session.gameplay_mut().say_again(spoken);
@@ -2014,7 +2016,8 @@ impl App {
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
                     let text = format!("Cannot load: {e}");
-                    self.hud.say(Talker::Netricsa, &text, 4.0);
+                    let said = ss2_ui::own_text::say(self.hud.strings(), &text).into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 4.0);
                 }
             }
         }
@@ -4575,6 +4578,7 @@ impl App {
                 self.draw_list.clear();
                 if let Some(setup) = &self.setup {
                     setup.screen.draw(&mut self.draw_list);
+                    ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                     skinned = self.menu_view.build_list(&self.draw_list);
                 }
                 theme::BACKGROUND
@@ -4612,6 +4616,7 @@ impl App {
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 self.draw_list.clear();
                 picker.draw(&mut self.draw_list);
+                ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                 skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
@@ -5745,6 +5750,7 @@ impl App {
             .and_then(crate::coop_app::CoopApp::banner)
             && self.state.scene == Scene::Playing
         {
+            let text = ss2_ui::own_text::say(self.hud.strings(), &text);
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
         // T09-775: the team's deaths.
@@ -5766,7 +5772,11 @@ impl App {
             && let Some(lines) = &self.spectating
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
-            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
+            let strings = self.hud.strings();
+            let lines = lines
+                .clone()
+                .map(|l| ss2_ui::own_text::say(strings, &l).into_owned());
+            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), &lines);
         }
         // T08-061 end.
         // T08-048: the co-op scoreboard.

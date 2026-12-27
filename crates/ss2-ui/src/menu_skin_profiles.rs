@@ -58,10 +58,11 @@ impl MenuSkin {
             let room = r.w * 0.7;
             Self::line(out, zurich, &row.label, at, text_height, left, color, room);
             if !row.right.is_empty() {
+                let right = self.say("ProfileSelection", &row.right);
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
                 let end = HAlign::Right;
-                Self::text(out, verdana, small, &row.right, x, y, end, PALE_BLUE);
+                Self::text(out, verdana, small, &right, x, y, end, PALE_BLUE);
             }
         }
         // The arrows at the ends of the list (the original's two arrow buttons, centred over and under it).
