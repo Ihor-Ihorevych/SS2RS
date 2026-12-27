@@ -2597,6 +2597,17 @@ pub(crate) fn take_level_screenshot(
                             .collect();
                         eprintln!("script clip: {id:?} at {at:?}: {clips:?}");
                     }
+                    if let Some(p) = particles.as_mut() {
+                        let seen_from = view.eye.map_or(scene.start().position, Vec3::from_array);
+                        p.settle_static_clips(
+                            &mut gameplay,
+                            &scene,
+                            &script_draw,
+                            view.script,
+                            seen_from,
+                            game.vfs(),
+                        );
+                    }
                 }
                 crate::puppet_render::pose(
                     &mut renderer,

@@ -6,8 +6,8 @@ use ss2_vfs::{EntryKind, Vfs, VfsPath};
 use ss2_game::shaker::ShakingParams;
 
 use super::{
-    AliveCue, AliveSet, EffectFiles, EntityId, Mat4, ParticleSystem, Playing, PuppetEffectsView,
-    PuppetModel, SlotAt, Table, Vec3, cues_of, table_of,
+    AliveCue, AliveSet, Cue, EffectFiles, EntityId, Mat4, ParticleSystem, Playing,
+    PuppetEffectsView, PuppetModel, Running, SlotAt, Table, Vec3, cues_of, find_lasting, table_of,
 };
 
 #[test]
@@ -206,7 +206,16 @@ fn a_step_shakes_from_the_foot_once_and_from_the_puppet_when_there_is_no_foot() 
             };
             let place = |_, _: &SlotAt| Some(Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)));
             let playing = std::iter::once(playing);
-            view.follow(playing, &place, Vec3::ZERO, &mut system, &mut files, &vfs)
+            let clips = |_| Vec::new();
+            view.follow(
+                playing,
+                &place,
+                &clips,
+                Vec3::ZERO,
+                &mut system,
+                &mut files,
+                &vfs,
+            )
         };
         assert!(at(0.1).is_empty());
         let shakes = at(0.35);
@@ -276,6 +285,7 @@ fn a_living_puppet_keeps_its_alive_effects_until_it_dies_or_is_gone() {
         view.follow(
             std::iter::once(playing),
             &place,
+            &|_| Vec::new(),
             Vec3::ZERO,
             system,
             files,
@@ -361,6 +371,152 @@ fn puppets_with_no_alive_effects_leave_the_places_to_those_that_have_them() {
         alive: true,
         wading: None,
     });
-    view.follow(playing, &place, Vec3::ZERO, &mut system, &mut files, &vfs);
+    view.follow(
+        playing,
+        &place,
+        &|_| Vec::new(),
+        Vec3::ZERO,
+        &mut system,
+        &mut files,
+        &vfs,
+    );
     assert_eq!(system.len(), 1);
+}
+
+/// A rocket launcher whose clip `Fire` starts a looping smoke 0.1 s in, and a frame of it at a time.
+struct Launcher {
+    view: PuppetEffectsView,
+    system: ParticleSystem,
+    files: EffectFiles,
+    vfs: ss2_vfs::MemoryVfs,
+}
+
+impl Launcher {
+    fn new(life_type: u32) -> Self {
+        let vfs = ss2_vfs::MemoryVfs::new();
+        let mut files = EffectFiles::default();
+        let smoke = crate::combat_particles::tests::effect(life_type, 5.0, 40.0, 0.5);
+        files.insert("smoke.pfx".to_owned(), Some(std::sync::Arc::new(smoke)));
+        let cue = Cue {
+            delay: 0.1,
+            slot: "Exhaust".to_owned(),
+            at: Some(SlotAt {
+                attachment: None,
+                local: Mat4::IDENTITY,
+            }),
+            effects: vec![Weighted {
+                weight: 1,
+                effect: "smoke.pfx".to_owned(),
+                scale: 1.0,
+            }],
+            attached: true,
+            shake: None,
+            first_pass_only: false,
+            lasts: false,
+        };
+        let mut table = Table::from([("fire".to_owned(), vec![cue])]);
+        let mut view = PuppetEffectsView::default();
+        if find_lasting(&mut table, &mut files, &vfs) {
+            view.lasting.insert("launcher.ep".to_owned());
+        }
+        view.tables.insert("launcher.ep".to_owned(), table);
+        Self {
+            view,
+            system: ParticleSystem::new(ss2_particles::SystemConfig::default()),
+            files,
+            vfs,
+        }
+    }
+
+    /// One frame of the launcher drawn (or not) with `main` as the clip that is heard and `clips` as all it plays; gives
+    /// back how many smokes are kept and how many the particle system has.
+    fn frame(&mut self, main: Option<&str>, clips: &[(&'static str, f32, bool)]) -> (usize, usize) {
+        let playing = main.map(|clip| Playing {
+            id: EntityId::new(1, 0),
+            ep_path: "launcher.ep",
+            clip,
+            phase: clips.first().map_or(0.0, |c| c.1),
+            looped: false,
+            pass: 0,
+            position: Vec3::X,
+            evil: true,
+            alive: true,
+            wading: None,
+        });
+        let all = |_| {
+            let clip = |&(clip, since, looped): &(&'static str, f32, bool)| Running {
+                clip,
+                since,
+                looped,
+            };
+            clips.iter().map(clip).collect()
+        };
+        self.view.follow(
+            playing.into_iter(),
+            &|_, _: &SlotAt| Some(Mat4::from_translation(Vec3::Y)),
+            &all,
+            Vec3::ZERO,
+            &mut self.system,
+            &mut self.files,
+            &self.vfs,
+        );
+        self.system.update(0.05, Vec3::ZERO);
+        (self.view.kept.len(), self.system.len())
+    }
+
+    /// The smoke has had the time to clear.
+    fn cleared(&mut self) -> usize {
+        for _ in 0..20 {
+            self.system.update(0.1, Vec3::ZERO);
+        }
+        self.system.len()
+    }
+}
+
+/// T09-905: the smoke of a launcher's shot went on for ever, and one more with every shot.
+#[test]
+fn a_looping_effect_ends_with_the_clip_that_started_it() {
+    let mut one = Launcher::new(1);
+    let fire = |since| [("Fire", since, false)];
+    assert_eq!(one.frame(Some("Fire"), &fire(0.0)), (0, 0));
+    assert_eq!(one.frame(Some("Fire"), &fire(0.2)), (1, 1));
+    assert_eq!(one.frame(Some("Fire"), &fire(0.3)), (1, 1), "once");
+    assert_eq!(one.frame(Some("Idle"), &[("Idle", 0.0, true)]).0, 0);
+    assert_eq!(one.cleared(), 0, "the clip is over");
+    // Another shot before the last clip was over: the first one's smoke ends, the second has its own.
+    assert_eq!(one.frame(Some("Fire"), &fire(0.5)), (1, 1));
+    assert_eq!(one.frame(Some("Fire"), &fire(0.0)).0, 0);
+    assert_eq!(one.frame(Some("Fire"), &fire(0.2)).0, 1);
+    assert_eq!(one.cleared(), 1);
+    // The launcher is gone.
+    assert_eq!(one.frame(None, &[]).0, 0);
+    assert_eq!(one.cleared(), 0);
+}
+
+/// T09-905: what the owner plays besides does not matter, nor when it is first seen (a saved game, a co-op guest that
+/// comes later).
+#[test]
+fn a_looping_effect_lasts_while_other_clips_play_over_its_own() {
+    let mut one = Launcher::new(2);
+    let run = |since| ("Fire", since, true);
+    assert_eq!(
+        one.frame(Some("Fire"), &[run(7.0)]),
+        (1, 1),
+        "in the middle"
+    );
+    let over = [("Shoot", 0.0, false), run(7.1)];
+    assert_eq!(one.frame(Some("Shoot"), &over), (1, 1));
+    // The next round of a looping clip is the same clip.
+    assert_eq!(one.frame(Some("Fire"), &[run(0.0)]), (1, 1));
+    assert_eq!(one.frame(Some("Shoot"), &over[..1]).0, 0);
+    assert_eq!(one.cleared(), 0);
+}
+
+/// One that ends by itself is started as the event is passed, and goes on after the clip.
+#[test]
+fn an_effect_that_ends_by_itself_does_not_depend_on_the_clip() {
+    let mut one = Launcher::new(0);
+    assert!(one.view.lasting.is_empty());
+    assert_eq!(one.frame(Some("Fire"), &[("Fire", 0.15, false)]), (0, 1));
+    assert_eq!(one.frame(Some("Idle"), &[("Idle", 0.0, true)]), (0, 1));
 }

@@ -124,7 +124,10 @@ use crate::level_session::{
 };
 use crate::power_up_look::PowerUpLooks;
 use crate::puppet_glide::{Dwell, Glide};
-use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
+use crate::script_anim::{
+    Action, Base, ClipEnd, Faded, Fades, Layers, ScriptAnims, base_pose, clip_weight,
+    last_key_time, lay_over,
+};
 use ss2_game::spine_look::LookParams;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
@@ -1623,6 +1626,77 @@ pub(crate) struct Playing<'a> {
     pub wading: Option<ss2_game::fluids::Wading>,
 }
 
+/// One clip something drawn plays, whichever of its layers it is on (T09-905).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Running<'a> {
+    /// The animation's name.
+    pub clip: &'a str,
+    /// Seconds since it began, at its own speed and not wrapped.
+    pub since: f32,
+    pub looped: bool,
+}
+
+/// Every clip the puppet or corpse `id` plays at `time` seconds (T09-905), where [`playing`] gives the one that is
+/// heard: what level scripts started on it, its attack or action, the upper-body override, what it stands, moves
+/// or lies with and what it plays as long as it lives. One played once over the others is among them until it has faded out; what it lies with, as long as
+/// it is drawn.
+pub(crate) fn running<'a>(
+    draws: &'a PuppetDraws,
+    cache: &'a PuppetModelCache,
+    world: &'a GameplayWorld,
+    id: EntityId,
+    time: f32,
+) -> Vec<Running<'a>> {
+    let mut out = Vec::new();
+    let Some(slot) = draws.slots.get(&id) else {
+        return out;
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return out;
+    };
+    let fade = world.macro_blend_seconds(id);
+    if slot.living_intent.is_some() {
+        out.extend(crate::script_anim::running(world, id, fade));
+    }
+    out.extend(own_clips(slot, &model.skinned, fade, time));
+    out
+}
+
+/// The clips of [`running`] that `slot` plays of its own, on every layer.
+fn own_clips<'a>(
+    slot: &Slot,
+    model: &'a SkinnedModelData,
+    fade: f32,
+    time: f32,
+) -> impl Iterator<Item = Running<'a>> {
+    let of = |player: &AnimationPlayer, speed: f32| {
+        let animation = model.animations.get(player.animation as usize)?;
+        // A held first frame never starts.
+        player.start.is_finite().then(|| Running {
+            clip: &animation.name,
+            since: (time - player.start) * speed,
+            looped: player.mode == PlayMode::Loop,
+        })
+    };
+    let action = slot.action.as_ref().and_then(|action| {
+        let clip = of(&action.player, action.speed.abs())?;
+        let last = last_key_time(&model.animations[action.player.animation as usize]);
+        let end = if clip.looped {
+            ClipEnd::Loop
+        } else {
+            ClipEnd::FadeOut
+        };
+        (clip_weight(end, clip.since, last, fade) > 0.0).then_some(clip)
+    });
+    let body = slot.body.as_ref().and_then(|body| of(body, 1.0));
+    // T09-900: under all else what it plays as long as it lives, if that is not what it stands with.
+    let life = slot.life.filter(|life| *life != slot.player);
+    let life = life.and_then(|life| of(&life, 1.0));
+    [action, body, of(&slot.player, 1.0), life]
+        .into_iter()
+        .flatten()
+}
+
 /// How many passes of an animation `length` seconds long came before the one `since` seconds after its start.
 pub(crate) fn pass_of(since: f32, length: f32, looped: bool) -> u32 {
     if looped && length > 0.0 {
@@ -2668,6 +2742,57 @@ mod tests {
         assert!(
             (drawn.transform_point3(Vec3::Y * 2.0) - (position + Vec3::Y * 6.0)).length() < 1e-5
         );
+    }
+
+    /// T09-905: the clips under an action go on beside it; an action is over once it has faded out.
+    #[test]
+    fn a_body_plays_the_clips_of_all_its_layers() {
+        let mut model = model_with_clips(&["Run", "Fire", "Blink"]);
+        model.animations[0].duration = 3.0;
+        let mut slot = Slot {
+            first: 0,
+            parts: 1,
+            transform: Mat4::IDENTITY,
+            ep_path: String::new(),
+            player: AnimationPlayer::looping(0, 0.0),
+            action: Some(Action {
+                player: AnimationPlayer::once(1, 5.0),
+                speed: 2.0,
+            }),
+            living_intent: Some(AnimIntent::Scripted),
+            shown: std::collections::BTreeMap::new(),
+            scripted: None,
+            moving: true,
+            life: None,
+            body: None,
+            fades: Fades::default(),
+            blended: None,
+            posed: None,
+            seated: false,
+        };
+        let at = |slot: &Slot, time: f32| {
+            let clips = own_clips(slot, &model, 0.2, time);
+            clips
+                .map(|c| (c.clip.to_owned(), c.since, c.looped))
+                .collect::<Vec<_>>()
+        };
+        let run = |since| ("Run".to_owned(), since, true);
+        let fire = ("Fire".to_owned(), 0.5, false);
+        assert_eq!(at(&slot, 5.25), [fire, run(5.25)]);
+        // Its second is over after half of one at this speed, and then it fades.
+        assert_eq!(at(&slot, 5.55).len(), 2, "fading out");
+        assert_eq!(at(&slot, 5.75), [run(5.75)]);
+        // What it plays as long as it lives, once also when it is all it plays.
+        let blink = AnimationPlayer::looping(2, 1.0);
+        slot.life = Some(blink);
+        assert_eq!(at(&slot, 6.0), [run(6.0), ("Blink".to_owned(), 5.0, true)]);
+        slot.player = blink;
+        assert_eq!(at(&slot, 6.0).len(), 1);
+        slot.life = None;
+        // What a body lies with is held.
+        slot.action = None;
+        slot.player = AnimationPlayer::once(1, 0.0);
+        assert_eq!(at(&slot, 60.0).len(), 1);
     }
 
     #[test]
