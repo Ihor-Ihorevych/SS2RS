@@ -1847,6 +1847,16 @@ fn a_rider_is_shot_at_where_his_ride_is_aimed_at() {
     assert!((low.y - (hull.feet.y - s.gameplay.puppet(ride).unwrap().position.y)).abs() < 0.01);
 }
 
+/// T09-887: a guided shot hunts the ride and is led by how fast that goes; an aimed one is not led at a rider.
+#[test]
+fn a_guided_shot_at_a_rider_is_led_by_his_ride() {
+    let (mut s, _) = craft_at_full_speed();
+    assert!((s.hunted_velocity().length() - 20.0).abs() < 0.2);
+    assert_eq!(s.player_velocity(), Vec3::ZERO);
+    s.dismount();
+    assert_eq!(s.hunted_velocity(), s.player_velocity());
+}
+
 /// T09-855: what a ride kills is its rider's on the team's board.
 #[test]
 fn a_kill_by_a_ride_is_the_riders() {

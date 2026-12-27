@@ -47,6 +47,8 @@ use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_format_mdl::Model;
 use ss2_vfs::{Vfs, VfsPath};
 
+pub use crate::ride_cameras::RideCamera;
+
 use crate::enemy_attacks::{self, ShootBlast};
 use crate::level_files;
 use crate::model_attach::AttachmentRig;
@@ -264,155 +266,6 @@ pub enum RideKind {
     Other,
 }
 
-/// A ride camera of `Databases/Cameras.rsc` (`docs/re/camera-tables.md`): the pitch range
-/// (`cc_fMinPitch`/`cc_fMaxPitch`) and the distances behind and above the target as graphs over
-/// the pitch, points of (pitch in degrees, metres) joined by straight lines and held flat past
-/// the ends (a constant graph has one point).
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct RideCamera {
-    /// Lowest look, radians.
-    pub min_pitch: f32,
-    /// Highest look, radians.
-    pub max_pitch: f32,
-    /// Metres behind the target, over the pitch.
-    #[serde(deserialize_with = "known_graph")]
-    pub behind: &'static [(f32, f32)],
-    /// Metres above the ride, over the pitch.
-    #[serde(deserialize_with = "known_graph")]
-    pub above: &'static [(f32, f32)],
-}
-
-/// Every camera [`RideCamera::named`] knows apart from the default.
-const CAMERA_NAMES: [&str; 11] = [
-    "HoverFighterCamera",
-    "HoverFighterCameraPyramid",
-    "RollingBallCamera",
-    "TurretsCamera",
-    "FlyingSaucer",
-    "HelicopterCamera",
-    "Dino_M_Camera",
-    "Dino_S_Camera",
-    "3rdPersonCamera",
-    "3rdPersonCamera_Close",
-    "3rdPersonRideCamera",
-];
-
-/// A saved graph read back as the table's own.
-fn known_graph<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<&'static [(f32, f32)], D::Error> {
-    let saved = <Vec<(f32, f32)> as serde::Deserialize>::deserialize(deserializer)?;
-    CAMERA_NAMES
-        .into_iter()
-        .map(RideCamera::named)
-        .flat_map(|c| [c.behind, c.above])
-        .find(|graph| **graph == *saved)
-        .ok_or_else(|| serde::de::Error::custom("a camera graph that is not in the table"))
-}
-
-/// The value of the graph `points` at `x`.
-fn sample(points: &[(f32, f32)], x: f32) -> f32 {
-    let (Some(first), Some(last)) = (points.first(), points.last()) else {
-        return 0.0;
-    };
-    if x <= first.0 {
-        return first.1;
-    }
-    if x >= last.0 {
-        return last.1;
-    }
-    for pair in points.windows(2) {
-        let ((x0, y0), (x1, y1)) = (pair[0], pair[1]);
-        if x <= x1 {
-            let t = if x1 > x0 { (x - x0) / (x1 - x0) } else { 1.0 };
-            return y0 + (y1 - y0) * t;
-        }
-    }
-    last.1
-}
-
-impl RideCamera {
-    /// The camera `Databases/Cameras.rsc` names `name` (`camera-tables.md`), `3rdPersonRideCamera`
-    /// for any other ride camera. The player's own third-person cameras (`3rdPersonCamera`,
-    /// `3rdPersonCamera_Close`) are here too ([`crate::third_person`]).
-    #[must_use]
-    pub fn named(name: &str) -> Self {
-        type Graph = &'static [(f32, f32)];
-        let (min, max, behind, above): (f32, f32, Graph, Graph) = match name {
-            "HoverFighterCamera" => (-45.0, 45.0, &[(0.0, 5.0)], &[(0.0, 0.5)]),
-            "HoverFighterCameraPyramid" => (
-                -45.0,
-                45.0,
-                &[(0.0, 5.0), (34.9429, 4.63678)],
-                &[(0.0, 0.5), (35.0426, 1.44661)],
-            ),
-            "RollingBallCamera" => (-45.0, 40.0, &[(0.0, 6.57)], &[(0.0, 2.3)]),
-            "TurretsCamera" => (-30.0, 45.0, &[(0.0, 4.68)], &[(0.0, 2.066), (30.0, 2.3)]),
-            "FlyingSaucer" => (-45.0, 45.0, &[(0.0, 5.72)], &[(0.0, 0.5)]),
-            "HelicopterCamera" => (
-                -45.0,
-                45.0,
-                &[(-2.09512, 23.0493), (84.1715, 22.2993)],
-                &[(-0.92751, 8.50837), (88.0909, 8.10282)],
-            ),
-            "Dino_M_Camera" => (-30.0, 30.0, &[(0.0, 7.0)], &[(0.0, 3.0)]),
-            "Dino_S_Camera" => (-30.0, 30.0, &[(0.0, 6.21001)], &[(0.0, 3.096)]),
-            // T09-222: the two cameras of a puppet seen in the third person.
-            "3rdPersonCamera" => (
-                -90.0,
-                70.0,
-                &[
-                    (-90.0, 0.0),
-                    (-45.0, 0.05),
-                    (-30.0, 0.4),
-                    (-15.0, 0.8),
-                    (0.118_676, 1.026_98),
-                    (15.0, 0.8),
-                    (30.0, 0.4),
-                    (45.0, 0.05),
-                    (90.0, 0.0),
-                ],
-                &[(-90.0, 1.5), (-0.016_205, 1.870_33), (90.0, 1.5)],
-            ),
-            "3rdPersonCamera_Close" => (-90.0, 70.0, &[(0.0, 4.0)], &[(0.0, 1.424)]),
-            _ => (-30.0, 35.0, &[(0.0, 5.85)], &[(0.0, 1.646)]),
-        };
-        Self {
-            min_pitch: min.to_radians(),
-            max_pitch: max.to_radians(),
-            behind,
-            above,
-        }
-    }
-
-    /// How far behind the target the camera is at the pitch `pitch` (radians, up positive).
-    #[must_use]
-    pub fn behind_at(&self, pitch: f32) -> f32 {
-        sample(self.behind, pitch.to_degrees())
-    }
-
-    /// How far above the ride the target is at the pitch `pitch` (radians, up positive).
-    #[must_use]
-    pub fn above_at(&self, pitch: f32) -> f32 {
-        sample(self.above, pitch.to_degrees())
-    }
-
-    /// Where the camera looking along `forward` at the pitch `pitch` is put for a puppet whose
-    /// eyes are at `eye` and whose `op_fCameraOriginOffsetY` is `origin`, and the point it is
-    /// pulled back from (the original's third-person placement, read in its decompiled game
-    /// code): the target is above the puppet's **eyes** (`GetViewOrigin`: `pbp_vViewOrigin` times
-    /// the puppet's stretch above its placement, [`crate::entities::PuppetRuntime::eye_point`]) by
-    /// the graph's height and the offset, neither stretched, and the camera is the graph's
-    /// distance back from it along the whole look, so that it rises as the player looks down.
-    /// The same placement serves a ride (the ride's eyes) and the player seen in the third person
-    /// (his own).
-    #[must_use]
-    pub fn place(&self, eye: Vec3, origin: f32, forward: Vec3, pitch: f32) -> (Vec3, Vec3) {
-        let target = eye + Vec3::Y * (self.above_at(pitch) + origin);
-        (target, target - forward * self.behind_at(pitch))
-    }
-}
-
 /// The attack of the ride the player's primary fire button starts (`sp_pfPlayerFire` 1).
 ///
 /// A shot is one pass of a shooting clip ([`GunPass`]; a ride with several clips plays them in
@@ -506,7 +359,7 @@ impl RideGun {
 
 /// The fire button on a ride's gun: a new shot each pass's period while the button is held, and
 /// the blasts of the shot under way as their time comes. A shot once started plays out when the
-/// button is let go (a stand-in: whether the original cuts the clip short was not read).
+/// button is let go, as in the original (`docs/re/puppet-attacks.md` section 3, `StopAttack`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct GunClock {
@@ -1010,7 +863,7 @@ pub fn read_ride(vfs: &dyn Vfs, path: &str) -> Option<RideProfile> {
     Some(RideProfile {
         seats,
         kind,
-        camera: RideCamera::named(
+        camera: crate::ride_cameras::Cameras::read(vfs).named(
             &object(root, "pp_cCameras")
                 .map(|c| text(c, "pp_id3rdPersonRideCamera"))
                 .unwrap_or_default(),

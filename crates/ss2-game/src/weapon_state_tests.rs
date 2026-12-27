@@ -331,6 +331,61 @@ fn a_charge_held_past_its_time_fires_by_itself_at_full_power() {
     assert!(w.charge_clock(&p).expect("charging again").since_start < 0.01);
 }
 
+/// T09-892: the reload key fills a magazine that has been shot from, and no other, once in three seconds.
+#[test]
+fn the_reload_key_fills_a_magazine_that_has_been_shot_from() {
+    let p = WeaponTimingParams {
+        min_recoil_duration: 0.5,
+        max_recoil_duration: 0.5,
+        fires_to_reload: 6,
+        reload_anim_duration: 0.4,
+        ..Default::default()
+    };
+    let mut w = WeaponMachine::new();
+    let mut ammo = UnlimitedAmmo;
+    assert!(w.reload(&p).is_empty(), "a full magazine");
+    w.step(0.01, true, &p, &mut ammo);
+    assert_eq!(
+        (w.state(), w.shots_since_reload()),
+        (WeaponState::Recoil, 1)
+    );
+    let events = w.reload(&p);
+    assert!(!events.is_empty());
+    assert_eq!(
+        (w.state(), w.shots_since_reload()),
+        (WeaponState::Reload, 0)
+    );
+    // The clip plays to its end, whatever the fire key does, and the weapon fires again.
+    w.step(0.3, true, &p, &mut ammo);
+    assert_eq!(w.state(), WeaponState::Reload);
+    let events = w.step(0.11, false, &p, &mut ammo);
+    assert!(events.contains(&WeaponEvent::Reloaded));
+    w.step(0.01, true, &p, &mut ammo);
+    assert_eq!(w.shots_since_reload(), 1);
+    // Another within three seconds is not taken, and one after them is.
+    assert!(w.reload(&p).is_empty());
+    for _ in 0..6 {
+        w.step(0.5, false, &p, &mut ammo);
+    }
+    assert!(!w.reload(&p).is_empty());
+    // A weapon without a magazine has nothing to fill, and one that goes down goes down.
+    let none = WeaponTimingParams {
+        fires_to_reload: 0,
+        ..p
+    };
+    let mut other = WeaponMachine::new();
+    other.step(0.01, true, &none, &mut ammo);
+    assert!(other.reload(&none).is_empty());
+    let mut down = WeaponMachine::new();
+    down.step(0.01, true, &p, &mut ammo);
+    let slow = WeaponTimingParams {
+        activate_duration: 0.5,
+        ..p
+    };
+    down.begin_put_down(&slow, false);
+    assert!(down.reload(&slow).is_empty());
+}
+
 #[test]
 fn colt_reloads_after_six_shots() {
     // weapon-runtime-behaviour.md section 2.1 / weapon-timing.md test vector 3.

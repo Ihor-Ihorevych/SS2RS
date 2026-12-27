@@ -302,6 +302,7 @@ impl PlaySession {
             ..crate::freefly::FreeFlyInput::default()
         };
         self.camera.update(0.0, &turn);
+        self.limit_the_look();
         (self.camera.yaw(), self.camera.pitch())
     }
 

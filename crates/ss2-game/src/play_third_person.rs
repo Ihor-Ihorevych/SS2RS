@@ -11,6 +11,7 @@ use ss2_render_api::Camera;
 use ss2_vfs::Vfs;
 
 use super::{Mode, PlaySession, VIEW_RAY_DISTANCE};
+use crate::ride_cameras::RideCamera;
 use crate::third_person::{
     self, AIM_START, BodyMotion, PLAYER_PARAMS, PROBE_RADIUS, PlayerCameras, WALL_GAP,
 };
@@ -87,6 +88,18 @@ impl PlaySession {
             || scene.is_some_and(|camera| camera.clip_known)
     }
 
+    /// Keep the look within what the camera behind the player allows, while the view is there (T13-003d).
+    pub(super) fn limit_the_look(&mut self) {
+        if self.renders_in_third_person() {
+            let RideCamera {
+                min_pitch,
+                max_pitch,
+                ..
+            } = self.player_cameras.camera;
+            self.camera.clamp_pitch(min_pitch, max_pitch);
+        }
+    }
+
     /// The point the third-person camera looks from and where it would be with nothing in the way.
     fn third_person_rig(&self) -> (Vec3, Vec3) {
         let eye = self.camera.camera();
@@ -132,6 +145,7 @@ impl PlaySession {
             self.third_person.ratio = 1.0;
             return;
         }
+        self.limit_the_look();
         let (target, wanted) = self.third_person_rig();
         let hit = self.camera_hit(target, wanted);
         self.third_person.ratio = third_person::pulled_in(self.third_person.ratio, hit, dt);

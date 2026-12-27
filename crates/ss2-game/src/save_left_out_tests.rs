@@ -305,6 +305,16 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
         "the rule of infinite ammunition, given again by `sync_weapon_rules` at every frame",
     ),
     (
+        "ss2-game/src/weapon_state.rs",
+        "reload_began",
+        "when the last reload began: after a load the reload key does not wait out its three seconds",
+    ),
+    (
+        "ss2-game/src/weapon_switch.rs",
+        "reload_asked",
+        "the reload key as it was pressed; the next step of the weapons takes it",
+    ),
+    (
         "ss2-game/src/weapon_switch.rs",
         "host_ammo",
         "co-op client only",

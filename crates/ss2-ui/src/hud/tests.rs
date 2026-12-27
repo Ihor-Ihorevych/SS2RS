@@ -2050,6 +2050,59 @@ fn choosing_the_left_weapon_is_written_by_its_effect_while_it_lasts() {
     assert!(!says(&hud));
 }
 
+/// T09-892: the sprint switch says what it was set to, for three seconds, in the line of the left weapon's choice.
+#[test]
+fn the_sprint_switch_says_what_it_was_set_to() {
+    let mut hud = Hud::new();
+    hud.set_effects(super::TextEffects {
+        choose_left: Some(super::textfx::TextFx {
+            timing: [0.0, 60.0, 0.0],
+            position: (320.0, 200.0),
+            box_width: 400.0,
+            font: super::textfx::FxFont::Numbers,
+            scale: 0.5,
+            color: [1.0; 4],
+            shadow: [0.0, 0.0, 0.0, 1.0],
+            background: [0.0; 4],
+            parts: Vec::new(),
+            letters: Vec::new(),
+        }),
+        ..Default::default()
+    });
+    let state = HudState::default();
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let said = |hud: &Hud| {
+        let mut frame = HudFrame::default();
+        hud.draw((640, 480), &state, &res, &mut frame);
+        let of = |c: &HudCmd| match c {
+            HudCmd::Text { text, .. } if text.contains("Sprint") || text.contains("Choose") => {
+                Some(text.to_string())
+            }
+            _ => None,
+        };
+        let mut lines: Vec<String> = frame.cmds.iter().filter_map(of).collect();
+        lines.dedup();
+        lines
+    };
+    assert!(said(&hud).is_empty());
+    hud.set_choosing_left(true);
+    hud.update(0.5, &state);
+    hud.sprint_always(true);
+    assert_eq!(said(&hud), ["Sprint always: ON"]);
+    hud.update(1.0, &state);
+    hud.sprint_always(false);
+    assert_eq!(said(&hud), ["Sprint always: OFF"]);
+    hud.update(2.9, &state);
+    assert_eq!(said(&hud), ["Sprint always: OFF"]);
+    hud.update(0.2, &state);
+    assert_eq!(said(&hud), ["Choose left weapon"]);
+}
+
 #[test]
 fn a_smaller_boss_bar_stays_in_the_middle() {
     let numbers = font(HudImage::NumberFont, 8, 10, 9);
