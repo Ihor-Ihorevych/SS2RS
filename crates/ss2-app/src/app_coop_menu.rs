@@ -188,7 +188,10 @@ impl App {
             if raw_reason.contains("wrong password") {
                 screen.ask_join_password(&self.coop_ux.join_password);
             } else {
-                screen.show_join_problem(&ss2_ui::coop_addr::explain_end(raw_reason));
+                screen.show_join_problem(&ss2_ui::coop_addr::explain_end_with_mods(
+                    raw_reason,
+                    &crate::coop_net::mod_names(),
+                ));
             }
         }
     }

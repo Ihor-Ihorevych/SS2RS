@@ -197,6 +197,27 @@ impl ArchiveVfs {
         self.files.len()
     }
 
+    /// A 64-bit digest of what this archive serves (T13-006): every file's normalized path, uncompressed size and the CRC-32 the
+    /// archive's directory records for it, in path order. It reads the index that is already in memory (no file data), so it costs
+    /// nothing noticeable even for an archive of gigabytes, and two copies of an archive with the same files give the same value on
+    /// every machine. The archive's own file name is not part of it (the caller adds the name and the mount order).
+    pub fn fingerprint(&self) -> u64 {
+        let mut digest = crate::digest::Digest::new();
+        digest.u64(self.files.len() as u64);
+        for (path, entry) in &self.files {
+            digest.bytes(path.as_str().as_bytes());
+            digest.u64(entry.size);
+            // An entry that cannot be read directly has no checksum here: its path and size still count.
+            digest.u64(
+                entry
+                    .payload
+                    .as_ref()
+                    .map_or(u64::MAX, |p| u64::from(p.crc32)),
+            );
+        }
+        digest.finish()
+    }
+
     /// Raw names of entries that were not exposed because they are not valid VFS paths.
     pub fn skipped_entries(&self) -> &[String] {
         &self.skipped

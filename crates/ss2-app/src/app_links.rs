@@ -11,10 +11,13 @@ const TELEGRAM_GROUP: &str = "https://t.me/fd_rep";
 impl App {
     /// Put `text` up for a few seconds over whatever is on the screen: a line in big letters, and a second one in small ones.
     pub(super) fn tell(&mut self, text: impl Into<Cow<'static, str>>) {
-        self.notice = Some((
-            text.into(),
-            Instant::now() + crate::write_trouble::NOTICE_SHOWN,
-        ));
+        let text = text.into();
+        // T10-151: our own sentences, in the language in force.
+        let text = match ss2_ui::own_text::say(self.hud.strings(), &text) {
+            Cow::Owned(said) => Cow::Owned(said),
+            Cow::Borrowed(_) => text,
+        };
+        self.notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
     }
 
     /// "Telegram Group" of the main menu. Where nothing opens the link the player gets the address to type.

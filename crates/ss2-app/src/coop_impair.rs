@@ -147,6 +147,15 @@ impl Transport for AppTransport {
             Self::Test(t) => t.advance(now_us),
         }
     }
+
+    fn tracked_peers(&self) -> usize {
+        match self {
+            Self::Plain(t) => t.tracked_peers(),
+            Self::Impaired(t) => t.tracked_peers(),
+            #[cfg(test)]
+            Self::Test(t) => t.tracked_peers(),
+        }
+    }
 }
 
 #[cfg(test)]

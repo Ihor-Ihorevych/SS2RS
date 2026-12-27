@@ -605,7 +605,10 @@ impl CoopApp {
         match rt.state() {
             ConnState::Connecting => Some((format!("Connecting to {addr}..."), true)),
             // T08-074: the sentence says what happened and what to do.
-            ConnState::Refused(r) => Some((ss2_ui::coop_addr::refused_text(r, addr), true)),
+            ConnState::Refused(r) => Some((
+                ss2_ui::coop_addr::refused_text_with_mods(r, addr, &crate::coop_net::mod_names()),
+                true,
+            )),
             ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
             // T08-114: how long there is hope, so that nobody sits before a picture that never moves again.
             ConnState::Connected(_) if rt.link().reconnect_left_us().is_some() => {
@@ -641,9 +644,9 @@ impl CoopApp {
             return None;
         };
         match rt.state() {
-            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => {
-                Some(ss2_ui::coop_addr::refused_text(r, addr))
-            }
+            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => Some(
+                ss2_ui::coop_addr::refused_text_with_mods(r, addr, &crate::coop_net::mod_names()),
+            ),
             ConnState::Lost(r) if self.ended_for > ENDED_AFTER => {
                 Some(ss2_ui::coop_addr::lost_text(r))
             }

@@ -16,7 +16,8 @@ PC first. Mobile budgets/devices/packaging are Phase 2.
 - [x] **T12-013** · Localization QA pass (text overflow, fonts) · `S` · `P3`
 - [x] **T12-014** · User docs: "Install & point to your data", FAQ, troubleshooting, supported game versions (Steam/GOG/retail, patch level) · `M` · `P1` · 🟢
 - [x] **T12-015** · Bug triage process, severity definitions, issue templates (crash, desync, visual parity, gameplay parity) · `S` · `P1` · 🟢
-- [~] **T12-016** [INPRG @Ihor-Ihorevych · branch `T12-016-soak-test-farm-nightly` · 2026-12-27] · Soak test farm: nightly long co-op bot sessions on a dedicated server; leak/desync detectors · `L` · `P2`
+- [x] **T12-016** · Soak test farm: **a nightly job** (`soak` in `.github/workflows/nightly.yml`, no game data, a few minutes in a release build): four seeds of a virtual day of the host churn test (`ss2-transport/tests/churn.rs`: thousands of joins, drops, returns, refusals; every table of the host within its bound and empty when the guests are gone) and `net-tool netsim soak` with 16 bots for ten virtual hours on a bad line with a bot leaving and rejoining every 30 s (checked: passed, 0 false disconnects, 0 mismatched inputs); it fails only when a bound is broken or a bot is wrongly dropped; `docs/SOAK.md`. **Not done (T12-016b):** long bot sessions against a real dedicated server with the game's data (it needs a machine with the data) and a desync detector on real game state · `L` · `P2`
+- [ ] **T12-016b** · Soak farm on a real server: nightly long co-op sessions of bots against a dedicated server with the game's data (a self-hosted machine or the owner's), with resident memory and frame time over the run, and the state-hash desync check · `M` · `P2` · Deps: T12-016, T08-029c
 - [x] **T12-017** · PC 1.0 release checklist & go/no-go criteria (perf, parity, crash-free %, legal) · `S` · `P2`
 
 ## PHASE 2 — Android & other platforms

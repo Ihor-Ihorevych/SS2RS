@@ -23,6 +23,7 @@
 
 mod archive;
 mod check;
+mod digest;
 mod directory;
 mod install;
 mod layered;

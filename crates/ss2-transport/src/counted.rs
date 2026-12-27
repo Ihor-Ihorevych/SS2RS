@@ -88,4 +88,8 @@ impl<T: Transport> Transport for Counted<T> {
         self.now_us = self.now_us.max(now_us);
         self.inner.advance(now_us);
     }
+
+    fn tracked_peers(&self) -> usize {
+        self.inner.tracked_peers()
+    }
 }

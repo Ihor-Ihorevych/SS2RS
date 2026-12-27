@@ -33,7 +33,7 @@ impl MenuSkin {
             out,
             verdana,
             small,
-            &entry.level,
+            &self.say("Mods", &entry.level),
             centre,
             138.0,
             middle,
