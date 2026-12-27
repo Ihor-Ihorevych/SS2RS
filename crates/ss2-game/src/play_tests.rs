@@ -2597,8 +2597,9 @@ fn an_enemy_s_shot_goes_as_high_over_a_crouched_player_as_over_a_standing_one() 
         let time = to.x.hypot(to.z) / shot.velocity.x.hypot(shot.velocity.z);
         let height = (shot.position + shot.velocity * time).y - s.feet().y;
         assert!((height - PLAYER_SHOOT_TARGET).abs() < 0.01, "{height}");
+        // No lower than the top of a crouched player.
+        assert!(height > PLAYER_HULL_CROUCH_HEIGHT - 0.01, "{height}");
     }
-    assert!(PLAYER_SHOOT_TARGET >= PLAYER_HULL_CROUCH_HEIGHT);
 }
 
 /// T09-885: what the enemies look at to see a player stays up when he ducks: nothing low hides him.
