@@ -6362,6 +6362,15 @@ impl GameplayWorld {
         let ride_motion = self.ride_motions();
         // T09-523: who sits on a ride (the brain hears `StartRiding` and `StopRiding`).
         let seated = self.seated_riders();
+        // T09-884: whom no leap touches: a rider, whose ride is touched, and (T09-910) a boss too wide for the crowd,
+        // inside whose hull everybody around it stands.
+        let untouched: BTreeSet<EntityId> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && p.walks_free())
+            .map(|p| p.entity)
+            .chain(seated.iter().copied())
+            .collect();
         // T09-235: the puppets on a launch arc, which the arc moves, not their legs.
         let in_flight = &self.flights;
         // T09-114: the spawn sources that play their spawn animation.
@@ -6686,7 +6695,7 @@ impl GameplayWorld {
                 touching: puppet
                     .actions
                     .leap_way()
-                    .and_then(|way| leap_touch(puppet, way, &player_feet, &bodies, &seated)),
+                    .and_then(|way| leap_touch(puppet, way, &player_feet, &bodies, &untouched)),
             };
             // T09-079: the brain's event moments (boot, state change, the foe's death, a new foe,
             // the hits) are raised before this tick's band lookup, so what they start (a state
@@ -8420,13 +8429,13 @@ fn distance_to_segment(point: Vec3, a: Vec3, b: Vec3) -> f32 {
 }
 
 /// Whom the leaping `puppet`, carried along `way`, touches: the living players, who stand on
-/// `player_feet`, and the other puppets' `bodies` but the riders' (their ride is touched).
+/// `player_feet`, and the other puppets' `bodies` but those `untouched`.
 fn leap_touch(
     puppet: &PuppetRuntime,
     way: Vec3,
     player_feet: &[Vec3],
     bodies: &BTreeMap<EntityId, crate::enemy_bullets::PlayerBody>,
-    riders: &BTreeSet<EntityId>,
+    untouched: &BTreeSet<EntityId>,
 ) -> Option<crate::charge::Touch> {
     use crate::charge::Near;
     use crate::foe::Foe;
@@ -8440,7 +8449,7 @@ fn leap_touch(
     // A pack's bodies stand a little inside each other (`CROWD_SPACING`): nearer is a touch.
     let puppets = bodies
         .iter()
-        .filter(|(id, _)| **id != puppet.entity && !riders.contains(id))
+        .filter(|(id, _)| **id != puppet.entity && !untouched.contains(id))
         .map(|(id, body)| Near {
             who: Foe::Puppet(*id),
             feet: body.feet,
