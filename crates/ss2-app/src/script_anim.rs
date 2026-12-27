@@ -448,10 +448,11 @@ pub(crate) fn base_pose(
 
 /// What a character plays of its own, in the original's three groups: the clip it stands or
 /// moves with, over its arms and chest the upper-body override of its moving-animation scheme,
-/// and over both the clip of an attack or a behaviour's action (T09-276). Each moves only the
-/// bones it has keys for.
+/// and over both the clip of an attack or a behaviour's action (T09-276). Under all of them lies
+/// the clip it plays as long as it lives (T09-900). Each moves only the bones it has keys for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layers {
+    pub life: Option<AnimationPlayer>,
     pub player: AnimationPlayer,
     pub body: Option<AnimationPlayer>,
     pub action: Option<Action>,
@@ -485,6 +486,7 @@ impl Action {
 impl From<&AnimationPlayer> for Layers {
     fn from(player: &AnimationPlayer) -> Self {
         Self {
+            life: None,
             player: *player,
             body: None,
             action: None,
@@ -495,7 +497,21 @@ impl From<&AnimationPlayer> for Layers {
 impl Layers {
     /// The parent-relative pose they give `model` at `time`.
     pub(crate) fn pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
-        let mut pose = base_pose(model, &self.player, time);
+        let mut pose = match &self.life {
+            Some(life) => {
+                let mut pose = base_pose(model, life, time);
+                lay_over(
+                    &mut pose,
+                    model,
+                    self.player.animation as usize,
+                    time - self.player.start,
+                    self.player.mode == PlayMode::Loop,
+                    1.0,
+                );
+                pose
+            }
+            None => base_pose(model, &self.player, time),
+        };
         if let Some(body) = &self.body {
             lay_over(
                 &mut pose,

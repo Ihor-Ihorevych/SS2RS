@@ -277,7 +277,7 @@ fn client_events(
             NetEvent::Chat { slot, text } => {
                 let name = playing.session.player_name(slot).unwrap_or("");
                 chat.heard(name, &text);
-                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                sound.menu_sound(crate::menu_view::CHAT_SOUND);
             }
             // T09-012: a place somebody marked.
             NetEvent::Ping { slot, at, enemy } => {
@@ -4249,14 +4249,14 @@ impl App {
                 for (slot, text) in playing.session.take_chat() {
                     let name = playing.session.player_name(slot).unwrap_or("");
                     self.chat.heard(name, &text);
-                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                    self.sound.menu_sound(crate::menu_view::CHAT_SOUND);
                 }
                 // T10-041: who joined and who left, on every machine.
                 if self.coop.is_some() {
                     let team = playing.session.team();
                     for line in self.team_roll.update(self.hud.strings(), team) {
                         self.chat.note(&line);
-                        self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                        self.sound.menu_sound(crate::menu_view::CHAT_SOUND);
                     }
                 }
                 // The keyboard on the screen, a finger's or a pad's, needs the lower part of the picture.
@@ -6362,6 +6362,7 @@ impl AppHandler for App {
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,
+                menu_view::CHAT_SOUND,
                 menu_view::SELECT_SOUND,
                 menu_view::BACK_SOUND,
             ]);

@@ -421,6 +421,7 @@ fn posing_a_script_clip_is_cheap() {
 fn an_action_moves_only_the_bones_it_has_keys_for() {
     let model = bar();
     let action = |speed| Layers {
+        life: None,
         player: base(),
         body: None,
         action: Some(Action {
@@ -439,6 +440,26 @@ fn an_action_moves_only_the_bones_it_has_keys_for() {
     assert!((tip_angle(&palette(action(2.0), 0.25)) - QUARTER_TURN / 2.0).abs() < 1e-3);
     assert!((tip_angle(&palette(action(-1.0), 0.0)) - QUARTER_TURN).abs() < 1e-3);
     assert!(tip_angle(&palette(action(-1.0), 1.5)).abs() < 1e-3);
+}
+
+/// T09-900: the clip of being alive moves what no other clip moves, and nothing else.
+#[test]
+fn the_clip_of_being_alive_lies_under_the_others() {
+    let mut model = bar();
+    let spinning = Layers {
+        life: Some(AnimationPlayer::looping(1, 0.0)),
+        ..Layers::from(&base())
+    };
+    // The clip on top has keys for the bone: it wins.
+    let on_top = Layers::from(&base()).pose(&model, 0.5);
+    assert_eq!(spinning.pose(&model, 0.5), on_top);
+    // It has none: the bone turns, and the others are as the clip on top has them.
+    model.animations[0].tracks.retain(|t| t.bone != 1);
+    let still = Layers::from(&base()).pose(&model, 0.5);
+    let turned = spinning.pose(&model, 0.5);
+    assert_eq!(turned[0], still[0]);
+    let angle = turned[1].rotation.angle_between(still[1].rotation);
+    assert!((angle - QUARTER_TURN / 2.0).abs() < 1e-3, "{angle}");
 }
 
 #[test]
