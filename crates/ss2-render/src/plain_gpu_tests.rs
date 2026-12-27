@@ -64,6 +64,7 @@ fn skinned_square() -> SkinnedMeshData {
         indices: flat.indices,
         inverse_bind: vec![Mat4::IDENTITY],
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 

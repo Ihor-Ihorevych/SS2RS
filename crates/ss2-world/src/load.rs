@@ -286,7 +286,10 @@
 //!   track whose name is no bone is skipped, an animation with no bound track is left out. Key
 //!   times are seconds since the first frame and one pass lasts `last - first + 1` frames (the
 //!   frame count `ans.md` loops by), so the last key is held for one frame before the loop.
-//!   Scalar tracks and events are not carried.
+//!   Events are not carried.
+//! - The **shapes** of the surfaces (T04-166, RFC 0013 amendment 70; `mdl.md`, "Morph shapes in models") that some
+//!   animation of the host moves become channels of the skeleton and shapes of the parts, and the animation's scalar
+//!   tracks move them. A model without any is built exactly as before.
 //! - A placement plays what the level file says for it (T09-275): the animation its entity is
 //!   configured to loop ([`ss2_format_wld::StaticModel::configured_animation`]), else what its
 //!   animation queue holds ([`ss2_format_wld::StaticModel::animation`]), looped or played once
@@ -332,6 +335,7 @@
 //! [`load_level`] keeps no state between calls (the caches live in the call) and may run on any
 //! thread.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -584,7 +588,8 @@ pub fn load_standalone_material(
 
 /// The animations of the model file `path`, bound to its skeleton as [`load_standalone_model`] binds them, without
 /// building its meshes or reading its materials and textures (T09-859): for who only asks which clips there are and
-/// how long they last. Empty when the model has no skeleton or nothing binds to it.
+/// how long they last. Empty when the model has no skeleton or nothing binds to it. What moves the shapes of its meshes
+/// is not in them.
 ///
 /// # Errors
 /// When the model cannot be read or parsed.
@@ -593,7 +598,7 @@ pub fn load_model_animations(vfs: &dyn Vfs, path: &VfsPath) -> Result<Vec<Skelet
     let model = Model::from_bytes(&bytes)
         .map_err(|e| Error::invalid("model", format!("{}: {e}", path.as_str())))?;
     Ok(Loader::new(vfs)
-        .animations(path.as_str(), &model)
+        .animations(path.as_str(), &model, [])
         .map(|(_, animations, _)| animations)
         .unwrap_or_default())
 }
@@ -2242,11 +2247,13 @@ impl<'a> Loader<'a> {
     }
 
     /// The skeleton of `model`, its animations that bind to it and the one to play by default, or `None` (with a
-    /// skipped line where something was there but cannot be used).
-    fn animations(
+    /// skipped line where something was there but cannot be used). `surfaces` are all that are drawn on the skeleton:
+    /// it gets a channel for each of their shapes that shows ([`skin::with_shapes`]).
+    fn animations<'s>(
         &mut self,
         name: &str,
         model: &Model,
+        surfaces: impl IntoIterator<Item = &'s ss2_format_bmf::Surface>,
     ) -> Option<(SkeletonData, Vec<SkeletalAnimation>, u32)> {
         let skeleton = match &model.skeleton {
             SkeletonSource::None => return None,
@@ -2285,6 +2292,14 @@ impl<'a> Loader<'a> {
                 AnimSetSource::None => {}
             }
         }
+        let skeleton = match skin::with_shapes(&skeleton, surfaces, &sets) {
+            Ok(Some(shaped)) => shaped,
+            Ok(None) => skeleton,
+            Err(why) => {
+                self.skip(format!("model `{name}`: drawn without its shapes: {why}"));
+                skeleton
+            }
+        };
         let (animations, default_animation) = skin::bind_animations(&sets, &skeleton);
         if animations.is_empty() {
             self.skip(format!(
@@ -2318,7 +2333,18 @@ impl<'a> Loader<'a> {
         if !lod.surfaces.iter().any(skin::is_skinned) || model.anim_sets.is_empty() {
             return None;
         }
-        let (skeleton, animations, default_animation) = self.animations(name, model)?;
+        let further: Vec<_> = (1..model.meshes.len())
+            .map(|instance| self.further_mesh(model, instance, idents))
+            .collect();
+        let surfaces = std::iter::once(mesh)
+            .chain(further.iter().flatten().flatten().map(|f| f.mesh.as_ref()))
+            .flat_map(|m| m.lods.iter().filter(|l| l.is_for_pc()))
+            .flat_map(|l| &l.surfaces);
+        let surfaces: Vec<_> = surfaces.collect();
+        for why in surfaces.iter().flat_map(|s| &s.broken_morphs) {
+            self.skip(format!("model `{name}`: left out: {why}"));
+        }
+        let (skeleton, animations, default_animation) = self.animations(name, model, surfaces)?;
         let materials = self.surface_materials(name, model, 0, lod, embedded);
         let (mut parts, mut left_out, mut dropped) =
             skin::skinned_parts(&lod.surfaces, &skeleton, idents, lightmap_stream, |i| {
@@ -2326,8 +2352,12 @@ impl<'a> Loader<'a> {
             });
         // Further mesh instances are drawn with the first, on the same skeleton: the hand of a
         // weapon's view model.
-        for instance in 1..model.meshes.len() {
-            match self.further_instance(name, model, instance, &skeleton, idents) {
+        for (instance, read) in (1..).zip(further) {
+            let built = read.and_then(|f| match f {
+                Some(f) => self.further_instance(name, model, instance, &skeleton, &f),
+                None => Ok(Default::default()),
+            });
+            match built {
                 Ok((more, more_left_out, more_dropped)) => {
                     parts.extend(more);
                     left_out.extend(more_left_out);
@@ -2376,36 +2406,57 @@ impl<'a> Loader<'a> {
         })
     }
 
-    /// The animated parts of `model`'s mesh instance `instance` (not the first), what of it is
-    /// left out and the bone weights dropped. `idents` are the first instance's.
-    fn further_instance(
-        &mut self,
-        name: &str,
-        model: &Model,
+    /// The mesh of `model`'s mesh instance `instance` (not the first), `None` for an instance without one. `idents` are
+    /// the first instance's.
+    fn further_mesh<'m>(
+        &self,
+        model: &'m Model,
         instance: usize,
-        skeleton: &SkeletonData,
-        idents: &[String],
-    ) -> std::result::Result<(Vec<crate::scene::SkinnedPart>, Vec<String>, usize), String> {
-        let read;
-        let (mesh, idents, presets): (&Mesh, &[String], &[Material]) = match &model.meshes[instance]
-        {
+        idents: &'m [String],
+    ) -> std::result::Result<Option<FurtherMesh<'m>>, String> {
+        match &model.meshes[instance] {
             MeshSource::External(raw) => {
                 let bmf = VfsPath::new(raw).map_err(|e| format!("`{raw}`: {e}"))?;
                 let bytes = self
                     .vfs
                     .read(&bmf)
                     .map_err(|e| format!("`{}`: {e}", bmf.as_str()))?;
-                read = read_bmf(&bytes).map_err(|e| format!("`{}`: {e}", bmf.as_str()))?;
-                (&read.0, &read.3, &read.1)
+                let (mesh, presets, _, idents) =
+                    read_bmf(&bytes).map_err(|e| format!("`{}`: {e}", bmf.as_str()))?;
+                Ok(Some(FurtherMesh {
+                    mesh: Cow::Owned(mesh),
+                    idents: Cow::Owned(idents),
+                    presets: Cow::Owned(presets),
+                }))
             }
             // Names of an embedded mesh are the model file's, known only if the first one is
             // embedded too (no retail model mixes them).
             MeshSource::Embedded(mesh) if matches!(model.mesh(), MeshSource::Embedded(_)) => {
-                (mesh, idents, &model.materials)
+                Ok(Some(FurtherMesh {
+                    mesh: Cow::Borrowed(mesh),
+                    idents: Cow::Borrowed(idents),
+                    presets: Cow::Borrowed(&model.materials),
+                }))
             }
-            MeshSource::Embedded(_) => return Err("embedded after an external one".to_string()),
-            MeshSource::None => return Ok(Default::default()),
-        };
+            MeshSource::Embedded(_) => Err("embedded after an external one".to_string()),
+            MeshSource::None => Ok(None),
+        }
+    }
+
+    /// The animated parts of `model`'s mesh instance `instance` (not the first), what of it is
+    /// left out and the bone weights dropped.
+    fn further_instance(
+        &mut self,
+        name: &str,
+        model: &Model,
+        instance: usize,
+        skeleton: &SkeletonData,
+        FurtherMesh {
+            mesh,
+            idents,
+            presets,
+        }: &FurtherMesh<'_>,
+    ) -> std::result::Result<(Vec<crate::scene::SkinnedPart>, Vec<String>, usize), String> {
         let lod = mesh
             .lods
             .iter()
@@ -4563,6 +4614,13 @@ fn file_idents(bytes: &[u8]) -> Vec<String> {
     ss2_meta::Container::parse(bytes)
         .map(|c| c.idents.iter().map(|i| i.to_string()).collect())
         .unwrap_or_default()
+}
+
+/// A further mesh of a model (the hand of a weapon's view model), with the identifiers and the presets it names.
+struct FurtherMesh<'m> {
+    mesh: Cow<'m, Mesh>,
+    idents: Cow<'m, [String]>,
+    presets: Cow<'m, [Material]>,
 }
 
 /// A `.bmf` file's mesh, its embedded material presets, problems with those, and the file's identifier table (its
