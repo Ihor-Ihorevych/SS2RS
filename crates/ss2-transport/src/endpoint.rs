@@ -526,10 +526,12 @@ impl<T: Transport> HostEndpoint<T> {
     }
 
     /// The length of every table the host keeps about clients and strangers, by name, for a measurement of what only grows
-    /// (T03-108): connected clients, held seats, strangers told "unknown", clients thrown out, refused peers, events in the log
-    /// and what each connected client keeps of the snapshots it was sent.
+    /// (T03-108, T08-029b): connected clients, held seats, strangers told "unknown", clients thrown out, refused peers, events in
+    /// the log, the seat keeper's and the session's tables, the addresses the transport keeps, and what each connected client
+    /// keeps of the snapshots it was sent.
     pub fn sizes(&self) -> Vec<(&'static str, usize)> {
-        vec![
+        let mut sizes = self.server.sizes();
+        sizes.extend([
             ("clients", self.clients.len()),
             ("held clients", self.held_clients.len()),
             ("strangers", self.strangers.len()),
@@ -537,11 +539,15 @@ impl<T: Transport> HostEndpoint<T> {
             ("refused", self.refused.len()),
             ("event log", self.log.len()),
             ("pending events", self.pending.len()),
+            ("seats seated", self.seats.active_count()),
+            ("seats held", self.seats.held_count()),
+            ("transport peers", self.transport.tracked_peers()),
             (
                 "snapshots kept",
                 self.clients.values().map(|c| c.snaps.sent.len()).sum(),
             ),
-        ]
+        ]);
+        sizes
     }
 
     /// T08-062: the round trip and the loss of the link to the client in `slot`, as the host sees them (an estimate from

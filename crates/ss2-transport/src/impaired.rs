@@ -81,6 +81,10 @@ impl<T: Transport> Transport for Impaired<T> {
         self.inner.advance(now_us);
         self.pump();
     }
+
+    fn tracked_peers(&self) -> usize {
+        self.inner.tracked_peers()
+    }
 }
 
 #[cfg(test)]
