@@ -413,13 +413,13 @@ pub fn locate_text() -> Vec<Seed> {
     ]
 }
 
-/// The seeds of `lobby_text`: addresses of each kind and invite codes.
-pub fn lobby_text() -> Vec<Seed> {
+/// The seeds of `address_text`: addresses of each kind and a tunnel's.
+pub fn address_text() -> Vec<Seed> {
     vec![
         text("v4_port", "192.168.1.20:27015"),
         text("v6_port", "[::1]:27015"),
         text("name", "example.com"),
-        text("invite", "ss2-abcd-efgh-2345"),
+        text("tunnel", "tcp://0.tcp.ngrok.io:12345"),
         text("bad", "256.1.1.1:99999"),
     ]
 }

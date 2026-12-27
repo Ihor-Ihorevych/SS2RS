@@ -361,10 +361,13 @@ fn the_text_seeds_are_valid() {
         ss2_vfs::parse_library_folders(&text("locate_text", "library_folders")).len(),
         2
     );
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "v4_port")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "v6_port")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "name")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "bad")).is_err());
+    for name in ["v4_port", "v6_port", "name", "tunnel"] {
+        assert!(
+            ss2_ui::coop_addr::parse_address(&text("address_text", name), 25600).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(ss2_ui::coop_addr::parse_address(&text("address_text", "bad"), 25600).is_err());
 }
 
 // ---- the committed corpus equals what the builders write ---------------------------------------------------------------

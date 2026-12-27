@@ -42,7 +42,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | `game_state_bytes` | `ss2_game` `CampaignDifficulty::from_bytes` | read or refused; what reads writes and reads again to the same bytes |
 | `mods_text` | `ss2_vfs::ModManifest::parse`, `Nfo::parse`, `parse_current_mod` | read or refused; every key that was read is found again |
 | `locate_text` | `ss2_vfs::parse_reg_query`, `parse_library_folders`, `load_choice` | always an answer |
-| `lobby_text` | `ss2_ui::lobby::parse_address`, `normalize_invite` | read or refused; normalizing an invite twice changes nothing |
+| `address_text` | `ss2_ui::coop_addr::parse_address` | read (a host and a port from 1 up) or refused |
 | `net_chunks` | `ss2_net::join::ChunkSender` and `ChunkReceiver`, driven by `arbitrary` | an honest transfer (random order, repeats, drops) always delivers the blob intact; chunks with any header never panic or grow the receiver past its limit |
 | `movie_decode` | `ss2_video::Movie`: the headers, the sound track and the first pictures of an `.ogv` file | read or refused; the size stays within the player's limit; a picture has all its pixels |
 | `video_cues` | `ss2_video::parse_cues` and `companion_path` (the `.srt`/`.crt` files of a movie) | never fails; no more cues than lines; times and places are finite |

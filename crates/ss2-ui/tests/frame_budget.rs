@@ -17,7 +17,6 @@ use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::devconsole::{ConsoleView, LineKind};
 use ss2_ui::import_screen::ImportScreen;
 use ss2_ui::level_select::PickerEntry;
-use ss2_ui::lobby::{Lobby, LobbyConfig};
 use ss2_ui::options_panel::OptionsPanel;
 use ss2_ui::session_screens::{DeathMode, DeathScreen, LevelStats, SummaryScreen};
 use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
@@ -176,7 +175,6 @@ fn busy_overlays() -> CoopOverlays {
 fn newer_screens() -> Vec<(&'static str, Draw)> {
     let settings = settings_rows();
     let session = session_menu();
-    let lobby = Lobby::new(LobbyConfig::default());
     let death = DeathScreen::new(DeathMode::Solo);
     let summary = SummaryScreen::new(LevelStats {
         level: "A level".into(),
@@ -204,7 +202,6 @@ fn newer_screens() -> Vec<(&'static str, Draw)> {
                 session.draw(l);
             }),
         ),
-        ("lobby", Box::new(move |l| lobby.draw_into(l))),
         ("death", Box::new(move |l| death.draw_into(l))),
         ("summary", Box::new(move |l| summary.draw_into(l))),
         ("import", Box::new(move |l| import.draw_into(l))),

@@ -212,6 +212,28 @@ fn read(vfs: &dyn Vfs, path: &str) -> Result<Vec<u8>, String> {
     vfs.read(&vpath).map_err(|e| format!("{path}: {e}"))
 }
 
+/// The animations of the model at `model_path`, set by set.
+///
+/// # Errors
+/// The model or one of its animation sets cannot be read.
+pub(crate) fn animations(vfs: &dyn Vfs, model_path: &str) -> Result<Vec<Animation>, String> {
+    let model =
+        Model::from_bytes(&read(vfs, model_path)?).map_err(|e| format!("{model_path}: {e}"))?;
+    let mut all = Vec::new();
+    for source in &model.anim_sets {
+        match source {
+            AnimSetSource::Embedded(set) => all.extend(set.animations.iter().cloned()),
+            AnimSetSource::External(path) => {
+                let set =
+                    AnimSet::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?;
+                all.extend(set.animations);
+            }
+            AnimSetSource::Unreadable(_) | AnimSetSource::None => {}
+        }
+    }
+    Ok(all)
+}
+
 /// The animation called `name` among the animation sets of `model`.
 fn animation(vfs: &dyn Vfs, model: &Model, name: &str) -> Result<Option<Animation>, String> {
     for source in &model.anim_sets {

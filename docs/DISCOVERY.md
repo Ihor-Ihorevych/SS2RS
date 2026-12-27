@@ -41,7 +41,7 @@ A UDP service that answers a **spoofed** source address with more bytes than it 
   trust the list.
 - **The relay or rendezvous server** for invite codes over the internet, **NAT traversal and hole punching**, and a master server: none exists. The codes here are addresses, so they work for a host that can be reached directly.
 - **IPv6 multicast and Android multicast locks.** The sockets are IPv4 broadcast only, and nothing was tried between two machines.
-- **The lobby screen.** The co-op Join form lists the games; the lobby UI is T10-018.
+- **A lobby screen.** The co-op Join form lists the games; there is no lobby room (the lobby UI of T10-018 was removed in T10-018b).
 - **Server name hygiene beyond control characters** (profanity, impersonation of another server's name): a name is shown as the server sent it.
 
 ## How it was tested
