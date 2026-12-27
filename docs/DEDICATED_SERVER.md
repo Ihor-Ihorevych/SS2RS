@@ -76,7 +76,11 @@ Ubuntu 24.04 on a rented machine (6 virtual processors, 3 GB of memory), a relea
 | Processor, nobody connected | about 1 % of one core |
 | Two test clients over the internet, 14 ms away, 30 seconds | joined within 155 ms; 30 snapshots and 60 host ticks a second; the longest wait for a snapshot 156 ms |
 
-The clients were the test below: they stand still and load no level. **Not measured:** the processor with players connected, people playing, a fight, a level change, days of running.
+The clients were the test below: they stand still and load no level. **Not measured:** people playing, a level change, days of running.
+
+**A full server** (2026-12-27, T08-135): seven test players, the most it seats, who walk and shoot for 75 seconds in `1_1_jungle`, all on
+one laptop. The server's frame took 2.4 to 2.7 ms on average and 7.8 ms at most, of the 16.7 it has: about a sixth of one core. It sent 70 to 95 KB a
+second for all of them, 10 to 14 for each. Nobody waited longer than 54 ms for a snapshot.
 
 - **Game files:** the `All_PC_*` and `Patch_*` archives are enough (1.8 GB); the `Movies_PC_*` ones (1.2 GB) are not needed. They are your own copy: keep the
   folder readable for the server's account only.
@@ -85,6 +89,7 @@ The clients were the test below: they stand still and load no level. **Not measu
   players are refused and told which side is older. 0.1.0 and the state of 2026-12-27 do (both ways tried with `live_server`).
 - **Is it up?** `SS2_LIVE=ADDRESS:PORT cargo test -p ss2-app --lib -- --ignored --nocapture live_server` lets two clients without a window join it for
   30 seconds (`SS2_LIVE_SECS`) and prints how that went; it leaves at once when somebody else is there.
+  `SS2_LIVE_CLIENTS=7` brings a full team, `SS2_LIVE_PLAY=1` lets them walk and shoot.
 
 **A file that runs on any Linux, made on Windows.** The `musl` target gives one static file that needs no library of the machine and no C compiler:
 

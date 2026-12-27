@@ -475,3 +475,62 @@ fn a_busy_fights_events_all_arrive_and_soon() {
     assert!(late[late.len() / 2] <= 6, "soon");
     assert!(late[late.len() - 1] <= 30, "and never long after");
 }
+
+/// T08-135: a player whose link is gone is sent about as much as one who answers, not nine times that (as it was): what is sent
+/// into the hole comes out of it at once when the link is back, and until then it takes the room of the others' news.
+#[test]
+fn a_silent_client_is_not_sent_many_times_what_a_talking_one_is() {
+    let blackout = Rc::new(Cell::new(false));
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let mut r = Rig {
+        host: HostEndpoint::new(ht, HostConfig::new(hs())),
+        client: ClientEndpoint::connect(
+            Gate {
+                inner: ct,
+                blackout: blackout.clone(),
+            },
+            server,
+            ClientConfig::new(hs(), "Sam"),
+            0,
+        ),
+        now: 0,
+        host_events: Vec::new(),
+        client_events: Vec::new(),
+    };
+    for _ in 0..10 {
+        r.step();
+    }
+    // A fight of seven: about as many events, and a snapshot of about the size, as was seen in one.
+    let mut tick = 0u32;
+    let mut second = |r: &mut Rig<_, _>| {
+        let before = r.host.stats().bytes_out_total;
+        for _ in 0..60 {
+            r.host.send_event(&[7; 40]);
+            if tick.is_multiple_of(2) {
+                r.host.send_snapshot(1, tick, 0, &blob(tick)[..5_000]);
+            }
+            r.step();
+            tick += 1;
+        }
+        r.host.stats().bytes_out_total - before
+    };
+    second(&mut r);
+    let talking = second(&mut r);
+    blackout.set(true);
+    let silent: Vec<u64> = (0..9).map(|_| second(&mut r)).collect();
+    println!("talking {talking}, silent {silent:?} bytes a second");
+    assert!(
+        silent[1..].iter().all(|s| *s <= talking * 5 / 4),
+        "{silent:?}"
+    );
+    // The link is back: everything goes on, and no event is missing.
+    blackout.set(false);
+    second(&mut r);
+    // The last event is still on its way.
+    r.step();
+    let events = r.client_events.iter();
+    let events = events.filter(|e| matches!(e, ClientEvent::Event { .. }));
+    assert_eq!(events.count(), 12 * 60);
+}

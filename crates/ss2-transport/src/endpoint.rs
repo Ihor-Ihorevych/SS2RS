@@ -84,6 +84,11 @@ const DRIP_FRAGMENTS_PER_SEC: u64 = 1000;
 const DRIP_MAX_PER_FLUSH: usize = 64;
 /// After those resends a fresh whole snapshot waits this long.
 const FULL_CYCLE_US: u64 = 1_000_000;
+/// A client that plays sends its input in every tick. Of one that was not heard for this long the link is gone (T08-135): until
+/// something of it arrives it is sent one whole snapshot in `FULL_CYCLE_US` and what it owes an answer to every
+/// `UNHEARD_PAUSE_US`, not many times what it gets while it answers.
+const UNHEARD_US: u64 = 1_000_000;
+const UNHEARD_PAUSE_US: u64 = 250_000;
 /// How long one reconnect attempt waits for the host before the next backoff step.
 const RECONNECT_ATTEMPT_US: u64 = 3_000_000;
 /// The host answers a stranger's datagram with "unknown peer" at most this often per address.
@@ -316,9 +321,17 @@ struct HostClient {
     said: u32,
     /// T08-114: when a hello of a client that was in the game already was last taken for a return.
     back_us: u64,
+    /// T08-135: when something of it last arrived, and when the events were last repeated to it after that.
+    heard_us: u64,
+    repeated_us: u64,
 }
 
 impl HostClient {
+    /// Whether nothing came from this client for so long that its link must be gone.
+    fn is_unheard(&self, now_us: u64) -> bool {
+        now_us.saturating_sub(self.heard_us) >= UNHEARD_US
+    }
+
     /// Whether an event waits for its confirmation (`latest`: the last event's number) and this client has confirmed none.
     fn owes_answer(&self, latest: u64) -> bool {
         !self.answer.given && self.cursor.acked() < latest
@@ -566,6 +579,8 @@ impl<T: Transport> HostEndpoint<T> {
                             quality: Default::default(),
                             said: 0,
                             back_us: now,
+                            heard_us: now,
+                            repeated_us: now,
                         },
                     );
                     self.pending.push(HostEvent::Joined { slot, name });
@@ -728,6 +743,7 @@ impl<T: Transport> HostEndpoint<T> {
         self.server.heard_from(peer, now_us);
         if let Some(c) = self.clients.get_mut(&peer) {
             c.answer.heard();
+            c.heard_us = now_us;
         }
         match msg {
             Wire::Input { frames } => {
@@ -889,7 +905,8 @@ impl<T: Transport> HostEndpoint<T> {
     /// The blob is sent as a delta (XOR and zero-run coding, [`crate::delta`]) against the newest snapshot
     /// the client has confirmed, when that is smaller; otherwise whole. With no usable baseline (a new
     /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
-    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A blob that would need more than 1024 fragments is dropped.
+    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A client that was not heard for a
+    /// second is sent one whole snapshot a second and no repeats (T08-135). A blob that would need more than 1024 fragments is dropped.
     /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130).
     pub fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
         self.tick = self.tick.max(tick.saturating_add(1));
@@ -900,12 +917,13 @@ impl<T: Transport> HostEndpoint<T> {
         if c.owes_answer(self.log.latest_seq()) {
             return;
         }
+        let unheard = c.is_unheard(now);
         let s = &mut c.snaps;
         if s.drip.is_some() {
             // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
             return;
         }
-        let stalled = now.saturating_sub(s.last_progress_us) >= STALL_US;
+        let stalled = unheard || now.saturating_sub(s.last_progress_us) >= STALL_US;
         let base = if stalled {
             None
         } else {
@@ -915,7 +933,7 @@ impl<T: Transport> HostEndpoint<T> {
             && let (Some(ft), Some(last)) = (s.pending_full, s.last_full_us)
         {
             let since = now.saturating_sub(last);
-            if s.resends < MAX_FULL_RESENDS {
+            if s.resends < MAX_FULL_RESENDS && !unheard {
                 if since >= FULL_RESEND_US
                     && let Some((_, old)) = s.sent.iter().find(|(t, _)| *t == ft)
                 {
@@ -1056,7 +1074,14 @@ impl<T: Transport> HostEndpoint<T> {
                 continue;
             }
             pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
-            // The oldest the client has not confirmed, again and again, and after them what it was never sent.
+            if c.is_unheard(now_us) {
+                if now_us.saturating_sub(c.repeated_us) < UNHEARD_PAUSE_US {
+                    continue;
+                }
+                c.repeated_us = now_us;
+            }
+            // The oldest the client has not confirmed, again and again, and after them what it was never sent. (Only a round in
+            // which something is sent counts: the cursor takes a round without for one in which nothing is owed.)
             c.cursor.next_round();
             let mut packet = self.log.packet(&c.cursor);
             for _ in 0..MAX_EVENT_PACKETS {
