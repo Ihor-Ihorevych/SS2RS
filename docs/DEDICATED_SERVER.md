@@ -31,7 +31,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
 - Nobody plays on it: seat 0 is empty and nothing in the world sees a player there. The world stands while nobody is connected.
 - What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
   from its chapter after 8, and after the last level the first one of the command line starts again.
-- The rules (difficulty, lives, friendly fire, enemy multipliers) are those of the options files of the account it runs under.
+- The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
+  and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
 - It writes no saves: a restart begins at `--level` again.
 - On standard input: `status`, `kick NUMBER`, `quit`. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
@@ -154,6 +155,8 @@ ends with status 2.
 | `password` | `--password` | 1 to 128 bytes; it is handed on as an option, so other accounts of the machine may see it in the list of processes |
 | `level` | `--level` | the level to start in, `1_1_jungle` |
 | `log_level` | `--log-level` | `off`, `error`, `warn`, `info`, `debug` or `trace` |
+| `difficulty` | `--set difficulty=` | `tourist`, `easy`, `normal`, `hard` or `serious` |
+| `[rules]` | `--set RULE=` each | the rules of the game: `true` or `false`, or a number. The game checks names and values at its start |
 
 ## Docker
 

@@ -21,3 +21,23 @@
 
 # off, error, warn, info, debug or trace.
 # log_level = "info"
+
+# tourist, easy, normal, hard or serious.
+# difficulty = "normal"
+
+# The rules of the game: those of COOPERATIVE SETTINGS in the menu. This part has to stay the last one.
+# [rules]
+# use_lives = true
+# max_lives = 3
+# respawn_in_place = true
+# friendly_fire = false
+# rocket_jumping = false
+# infinite_ammo = false
+# weapons_stay = true
+# ammo_stays = true
+# health_armor_stay = true
+# disable_serious_bombs = false
+# enemy_multiplier = 1
+# extra_enemy_strength = 0
+# enemy_multiplier_per_player = 0
+# enemy_strength_per_player = 50

@@ -4,6 +4,7 @@
 //! `max_player = 4` must not silently leave the limit where it was). Every problem is reported at once. An option on the
 //! command line wins over its key. The password is never printed: `Debug` hides it.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::Deserialize;
@@ -45,6 +46,32 @@ pub struct ServerSettings {
     pub data_dir: Option<String>,
     /// `--log-level`: `off`, `error`, `warn`, `info`, `debug` or `trace`.
     pub log_level: Option<String>,
+    /// `--set difficulty=`: how hard the game is.
+    pub difficulty: Option<String>,
+    /// `--set RULE=`, each: the rules of the game, which the game knows and checks.
+    pub rules: BTreeMap<String, Rule>,
+}
+
+/// The value of a rule.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Rule {
+    /// On or off.
+    Switch(bool),
+    /// A number.
+    Count(i64),
+    /// As the game writes it.
+    Word(String),
+}
+
+impl fmt::Display for Rule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Switch(on) => f.write_str(if *on { "on" } else { "off" }),
+            Self::Count(n) => write!(f, "{n}"),
+            Self::Word(word) => f.write_str(word),
+        }
+    }
 }
 
 impl fmt::Debug for ServerSettings {
@@ -57,6 +84,8 @@ impl fmt::Debug for ServerSettings {
             .field("level", &self.level)
             .field("data_dir", &self.data_dir)
             .field("log_level", &self.log_level)
+            .field("difficulty", &self.difficulty)
+            .field("rules", &self.rules)
             .finish()
     }
 }
@@ -98,7 +127,11 @@ impl ServerSettings {
                 "password must be 1 to {LONGEST_PASSWORD} bytes (leave it out for an open server)"
             ));
         }
-        for (key, value) in [("level", &self.level), ("data_dir", &self.data_dir)] {
+        for (key, value) in [
+            ("level", &self.level),
+            ("data_dir", &self.data_dir),
+            ("difficulty", &self.difficulty),
+        ] {
             if let Some(value) = value
                 && !is_value(value)
             {
@@ -112,6 +145,11 @@ impl ServerSettings {
                 "log_level {level:?} is not one of {}",
                 LOG_LEVELS.join(", ")
             ));
+        }
+        for (rule, value) in &self.rules {
+            if !is_value(rule) || rule.contains('=') || !is_value(&value.to_string()) {
+                problems.push(format!("rules: {rule:?} cannot be used"));
+            }
         }
         problems
     }
@@ -140,6 +178,12 @@ impl ServerSettings {
                 out.extend([option.to_owned(), value.clone()]);
             }
         }
+        // `--set` may stand there many times, and the last one wins: those on the command line come after these.
+        let difficulty = self.difficulty.iter().map(|d| ("difficulty", d.clone()));
+        let rules = self.rules.iter().map(|(r, v)| (r.as_str(), v.to_string()));
+        for (key, value) in difficulty.chain(rules) {
+            out.extend(["--set".to_owned(), format!("{key}={value}")]);
+        }
         out
     }
 
@@ -161,7 +205,25 @@ impl ServerSettings {
              # The level to start in.\n\
              # level = \"1_1_jungle\"\n\n\
              # off, error, warn, info, debug or trace.\n\
-             # log_level = \"info\"\n"
+             # log_level = \"info\"\n\n\
+             # tourist, easy, normal, hard or serious.\n\
+             # difficulty = \"normal\"\n\n\
+             # The rules of the game: those of COOPERATIVE SETTINGS in the menu. This part has to stay the last one.\n\
+             # [rules]\n\
+             # use_lives = true\n\
+             # max_lives = 3\n\
+             # respawn_in_place = true\n\
+             # friendly_fire = false\n\
+             # rocket_jumping = false\n\
+             # infinite_ammo = false\n\
+             # weapons_stay = true\n\
+             # ammo_stays = true\n\
+             # health_armor_stay = true\n\
+             # disable_serious_bombs = false\n\
+             # enemy_multiplier = 1\n\
+             # extra_enemy_strength = 0\n\
+             # enemy_multiplier_per_player = 0\n\
+             # enemy_strength_per_player = 50\n"
         )
     }
 }
@@ -178,6 +240,11 @@ mod tests {
         level = "2_1_swamp"
         data_dir = 'D:\Serious Sam 2'
         log_level = "Debug"
+        difficulty = "hard"
+        [rules]
+        friendly_fire = true
+        max_lives = 9
+        weapons_stay = "off"
     "#;
 
     fn words(text: &[&str]) -> Vec<String> {
@@ -213,6 +280,14 @@ mod tests {
                 "D:\\Serious Sam 2",
                 "--log-level",
                 "Debug",
+                "--set",
+                "difficulty=hard",
+                "--set",
+                "friendly_fire=on",
+                "--set",
+                "max_lives=9",
+                "--set",
+                "weapons_stay=off",
             ])
         );
     }
@@ -250,6 +325,8 @@ mod tests {
             level: Some("--dedicated".into()),
             data_dir: Some(String::new()),
             log_level: Some("loud".into()),
+            difficulty: Some(String::new()),
+            rules: BTreeMap::from([("a=b".into(), Rule::Switch(true))]),
         };
         let problems = s.problems();
         for key in [
@@ -260,13 +337,15 @@ mod tests {
             "level",
             "data_dir",
             "log_level",
+            "difficulty",
+            "rules",
         ] {
             assert!(
                 problems.iter().any(|p| p.starts_with(key)),
                 "{key} in {problems:?}"
             );
         }
-        assert_eq!(problems.len(), 7, "{problems:?}");
+        assert_eq!(problems.len(), 9, "{problems:?}");
     }
 
     #[test]
@@ -286,11 +365,12 @@ mod tests {
         );
         let used: String = example
             .lines()
-            .filter_map(|l| l.strip_prefix("# ").filter(|l| l.contains(" = ")))
+            .filter_map(|l| l.strip_prefix("# "))
+            .filter(|l| l.contains(" = ") || *l == "[rules]")
             .map(|l| format!("{l}\n"))
             .collect();
         let s = ServerSettings::from_toml(&used).unwrap();
         assert!(s.problems().is_empty(), "{:?}", s.problems());
-        assert_eq!(s.arguments(&[]).len(), 14, "all seven keys: {used}");
+        assert_eq!(s.arguments(&[]).len(), 2 * (8 + 14), "every key: {used}");
     }
 }

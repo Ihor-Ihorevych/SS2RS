@@ -5,3 +5,8 @@ password = "--secret"
 level = "L"
 data_dir = "d"
 log_level = "OFF"
+difficulty = "hard"
+[rules]
+friendly_fire = true
+max_lives = 9
+weapons_stay = "off"

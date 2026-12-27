@@ -56,7 +56,8 @@ impl PlatformClass {
     }
 }
 
-const OVERRIDE_KEYS: [&str; 9] = [
+/// The settings [`Settings::apply_override`] knows.
+pub const OVERRIDE_KEYS: [&str; 9] = [
     "vsync",
     "fullscreen",
     "master_volume",
