@@ -26,6 +26,7 @@ mod author.
 - Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
 - Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
 - Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now his game stood still for about seven seconds.
+- Co-op through a tunnel (ngrok): when the connection hangs, the game connects again by itself after five seconds. Until now it waited until the player lost his seat.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
 - Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
 - Linux, macOS and Android: the dates in the save list are in your own time zone.

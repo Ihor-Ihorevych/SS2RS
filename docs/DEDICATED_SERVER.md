@@ -81,6 +81,7 @@ The clients were the test below: they stand still and load no level. **Not measu
 **A full server** (2026-12-27, T08-135): seven test players, the most it seats, who walk and shoot for 75 seconds in `1_1_jungle`, all on
 one laptop. The server's frame took 2.4 to 2.7 ms on average and 7.8 ms at most, of the 16.7 it has: about a sixth of one core. It sent 70 to 95 KB a
 second for all of them, 10 to 14 for each. Nobody waited longer than 54 ms for a snapshot.
+The same in two heavy levels, 45 seconds each: 2.3 ms in `2_3_branchester` and 3.2 to 3.7 ms in `7_7_mental`, 95 to 300 KB a second for all, 50 ms at most.
 
 - **Game files:** the `All_PC_*` and `Patch_*` archives are enough (1.8 GB); the `Movies_PC_*` ones (1.2 GB) are not needed. They are your own copy: keep the
   folder readable for the server's account only.
