@@ -513,6 +513,14 @@ fn a_refused_action_fires_nothing_and_the_puppet_thinks_again_later() {
 /// The attacks of a puppet at the origin whose behaviour leaps at a player 8 m ahead, with another
 /// puppet at `other` (if any).
 fn leap_attacks(other: Option<Vec3>) -> (Vec<crate::ai::AttackEvent>, Option<ss2_sim::EntityId>) {
+    leap_attacks_past(other, None)
+}
+
+/// [`leap_attacks`], the other puppet's hull `radius` metres wide (if given).
+fn leap_attacks_past(
+    other: Option<Vec3>,
+    radius: Option<f32>,
+) -> (Vec<crate::ai::AttackEvent>, Option<ss2_sim::EntityId>) {
     let mut cb = sample_behavior();
     let leap = || vec![action(CbAction::LeapOntoFoe { id: "Jump".into() }, 1.0)];
     for land in &mut cb.states[0].land {
@@ -548,6 +556,7 @@ fn leap_attacks(other: Option<Vec3>) -> (Vec<crate::ai::AttackEvent>, Option<ss2
         let puppet = world.puppet_mut(other).unwrap();
         puppet.position = at;
         puppet.passive = true;
+        puppet.hull.radius = radius.unwrap_or(puppet.hull.radius);
         other
     });
     let corners = [
@@ -595,5 +604,9 @@ fn a_leap_lands_on_the_puppet_in_its_way() {
     assert_eq!(whom(&attacks), (Foe::Puppet(other.unwrap()), 20.0));
     // One beside its way is not hit.
     let (attacks, _) = leap_attacks(Some(Vec3::new(2.5, 0.0, -3.0)));
+    assert_eq!(whom(&attacks), (Foe::Player(0), 20.0));
+    // T09-910: nor is a boss whose hull is its whole model (129 m of radius for Kwongo): everybody in his arena
+    // stands inside it.
+    let (attacks, _) = leap_attacks_past(Some(Vec3::new(0.0, 0.0, -60.0)), Some(129.0));
     assert_eq!(whom(&attacks), (Foe::Player(0), 20.0));
 }

@@ -56,7 +56,7 @@ const VOICES: usize = 64;
 /// The most static models' animation sounds at once. **Chosen.**
 const STATIC_VOICES: usize = 32;
 /// How far into a newly started animation an event still counts, seconds.
-const LATE: f32 = 0.1;
+pub(crate) const LATE: f32 = 0.1;
 /// The sound sources a puppet's animations take in turn.
 const SOURCES: usize = 4;
 /// How long a looping animation sound fades out when its animation ends.

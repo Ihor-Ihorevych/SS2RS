@@ -37,7 +37,8 @@ mod author.
 - With the camera behind Sam you can look up 70 degrees at most, as in the original, and a mod's own cameras are used, for Sam and for what they ride (Serious Sam 2 Renovation has one that comes nearer as you look up).
 - Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
 - Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally. When you ride, they aim ahead of the ride by its speed.
-- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing.
+- The balloons that collect power over ChiFang crackle with electricity, as in the original game. The rocket launchers that shoot by themselves no longer leave one more plume of smoke at their exhaust with every shot, and the smoke of some bosses ends with the move it belongs to.
+- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing. The giant bosses do not count: everybody in their arena stands inside their body.
 - Trees, bushes and houses that are shot to pieces keep their own colours when you look at them from further away: broken palms no longer turn white.
 - Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
