@@ -38,6 +38,7 @@ use crate::gamepad::GamepadSource;
 use crate::gamepad::{AndroidInput as GamepadSource, android_pads};
 use crate::input::{self, HeldInputs};
 use crate::raw_mouse::RawMouse;
+use crate::shown::{Idle, Shown};
 use crate::system_ui::{self, SafeInsets};
 use crate::translate::{self, Observed, ResizeFilter};
 
@@ -275,6 +276,21 @@ impl PlatformWindow {
         self.wanted.load(Ordering::Relaxed) && !self.is_cursor_captured() && self.window.has_focus()
     }
 
+    /// Whether the desktop says after each picture that the next may come, and says nothing to a window nobody sees
+    /// (Wayland, T03-118). There a picture is to be kept back until [`PlatformApp::show_picture`]: handed over at once it
+    /// would hold the whole program up while the window is hidden.
+    pub fn is_told_when_to_show(&self) -> bool {
+        self.display
+            .display_handle()
+            .is_ok_and(|display| matches!(display.as_raw(), RawDisplayHandle::Wayland(_)))
+    }
+
+    /// Ask for the word that the picture about to be handed over was shown. Call it right before, and only then: the word
+    /// comes for a picture, and without one there would be none.
+    pub fn picture_follows(&self) {
+        self.window.pre_present_notify();
+    }
+
     /// Whether the window is one of an X server.
     fn is_on_x11(&self) -> bool {
         self.display.display_handle().is_ok_and(|display| {
@@ -327,6 +343,14 @@ pub trait PlatformApp: AppHandler {
     /// The window is going away; release anything tied to it. Default: nothing.
     fn window_lost(&mut self) {}
 
+    /// The picture drawn by the last frame may be shown now (T03-118): hand it over if it was kept back, with
+    /// [`PlatformWindow::picture_follows`] right before. Only a window that
+    /// [`is_told_when_to_show`](PlatformWindow::is_told_when_to_show) needs it. Default: nothing.
+    ///
+    /// While such a window is hidden the frames go on, about 60 a second, with no call of this between them, and after a
+    /// second it is told as a minimised one is: resized to nothing, and to its size again when it is seen.
+    fn show_picture(&mut self) {}
+
     /// The event loop is ending for good (T08-072): the last chance to say goodbye on a network. Default: nothing.
     fn exiting(&mut self) {}
 }
@@ -358,6 +382,8 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         unfocused: false,
         on_x11: false,
         raw_mouse: RawMouse::default(),
+        told_when_to_show: false,
+        shown: Shown::default(),
         asked_for_cursor: Instant::now(),
         frame_index: 0,
         last_frame: None,
@@ -462,6 +488,9 @@ struct Driver<'a> {
     /// The window is one of an X server, which tells the movements of a held mouse twice.
     on_x11: bool,
     raw_mouse: RawMouse,
+    /// The desktop says when the next picture may come (Wayland), and what it has said.
+    told_when_to_show: bool,
+    shown: Shown,
     /// When a cursor that was refused was last asked for again.
     asked_for_cursor: Instant,
     frame_index: u64,
@@ -648,8 +677,33 @@ impl Driver<'_> {
             shown: Arc::new(AtomicBool::new(true)),
         };
         self.on_x11 = window.is_on_x11();
+        self.told_when_to_show = window.is_told_when_to_show();
+        self.shown = Shown::default();
         self.window = Some(window);
         Ok(())
+    }
+
+    /// T03-118: the next picture was asked for. Sleep until the desktop wants it, and go on without one when it does not.
+    fn wait_for_the_word(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut flow = ControlFlow::Poll;
+        match self.shown.idle(now, self.last_frame.unwrap_or(now)) {
+            Idle::Wait(nap) => flow = ControlFlow::WaitUntil(now + nap),
+            Idle::Frame => self.frame(event_loop),
+            Idle::Hide => {
+                self.told_size(event_loop, 0, 0);
+                self.frame(event_loop);
+            }
+        }
+        event_loop.set_control_flow(flow);
+    }
+
+    /// The window has this size now, as far as the app is concerned.
+    fn told_size(&mut self, event_loop: &ActiveEventLoop, width: u32, height: u32) {
+        if self.resizes.accept(width, height) {
+            let events = translate::lifecycle_events(Observed::Resized { width, height });
+            self.deliver(event_loop, events);
+        }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -720,6 +774,8 @@ impl ApplicationHandler for Driver<'_> {
             return;
         }
         let observed = match event {
+            // A hidden window is told its size when it is seen again.
+            WindowEvent::Resized(_) if self.shown.is_hidden() => return,
             WindowEvent::Resized(size) => {
                 if !self.resizes.accept(size.width, size.height) {
                     return;
@@ -790,6 +846,15 @@ impl ApplicationHandler for Driver<'_> {
             WindowEvent::CloseRequested => Observed::CloseRequested,
             WindowEvent::Destroyed => Observed::Destroyed,
             WindowEvent::RedrawRequested => {
+                if self.told_when_to_show {
+                    self.app.show_picture();
+                    if self.shown.word(Instant::now())
+                        && let Some((width, height)) =
+                            self.window.as_ref().map(PlatformWindow::size)
+                    {
+                        self.told_size(event_loop, width, height);
+                    }
+                }
                 self.frame(event_loop);
                 return;
             }
@@ -827,7 +892,12 @@ impl ApplicationHandler for Driver<'_> {
                     tracing::debug!("{e}");
                 }
             }
-            window.window().request_redraw();
+            if !self.shown.is_asked() {
+                window.window().request_redraw();
+            }
+            if self.told_when_to_show {
+                self.wait_for_the_word(event_loop);
+            }
         } else if system_ui::system_ui().is_some_and(|ui| ui.is_gone()) {
             // T03-097: `winit` does not pass on that Android destroys the activity, and the system waits for this loop to
             // end: with it running on, the process stays with its main thread stuck, and the app opened again hangs in it.

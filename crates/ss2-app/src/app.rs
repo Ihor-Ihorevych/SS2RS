@@ -6186,6 +6186,18 @@ impl AppHandler for App {
     }
 
     fn frame(&mut self, frame: &FrameInfo) -> AppControl {
+        // T03-118: the desktop does not take the last picture (yet). A game others wait for goes on without; one's own stands
+        // still, as the picture does, until the window is known to be hidden and is treated as a minimised one.
+        if !self.minimised
+            && self.coop.is_none()
+            && self.dedicated.is_none()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(Renderer::holds_a_picture)
+        {
+            return self.control();
+        }
         profiling::frame();
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
@@ -6367,6 +6379,15 @@ impl AppHandler for App {
 }
 
 impl PlatformApp for App {
+    fn show_picture(&mut self) {
+        if let (Some(renderer), Some(window)) = (self.renderer.as_mut(), &self.window)
+            && renderer.holds_a_picture()
+        {
+            window.picture_follows();
+            renderer.show_held_picture();
+        }
+    }
+
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
         // T03-008: back from the background (Android makes a new window) the renderer is still here, with its device,
         // images and world: it only needs a surface on the new window.
@@ -6386,6 +6407,7 @@ impl PlatformApp for App {
             )
             .map_err(|e| crate::failure::renderer_failure(&e))?;
             let mut renderer = renderer;
+            renderer.hold_pictures(window.is_told_when_to_show());
             let report = renderer.report();
             if let Some(note) =
                 crate::failure::software_adapter_note(report.is_software(), &report.adapter)
