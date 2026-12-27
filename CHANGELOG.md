@@ -15,6 +15,7 @@ mod author.
 - Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
 - Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
+- German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 
 ## [0.1.1] - 2026-12-27
