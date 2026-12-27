@@ -40,10 +40,13 @@ jobs:
   package:
     name: package (${{ matrix.os }})
     # Pull requests only exercise Linux and Windows; tags, manual runs and the nightly build all three.
+    # Linux: the oldest Ubuntu there is a runner for, never `ubuntu-latest`. A program needs a C library (glibc) at least as new
+    # as the one it was linked with, so 0.1.0, built on 26.04, started on no older system (T12-030). When GitHub retires this
+    # runner, build in a container of an old system instead.
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","windows-latest","macos-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-22.04","windows-latest"]' || '["ubuntu-22.04","windows-latest","macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -99,6 +102,20 @@ jobs:
               exit 1
             fi
             echo "${program}: no Visual C++ runtime needed"
+          done
+
+      - name: The programs start on a Linux with glibc 2.35 or newer (T12-030)
+        if: runner.os == 'Linux'
+        run: |
+          # The versions the loader insists on: flags 0x00 (a weak one, 0x02, may be missing).
+          most=2.35
+          for program in "dist/${{ steps.meta.outputs.name }}"/ss2-*; do
+            needs=$(objdump -p "${program}" | awk '$2 == "0x00" && $4 ~ /^GLIBC_[0-9]/ { print substr($4, 7) }' | sort -V | tail -1)
+            echo "${program}: glibc ${needs}"
+            if [ -z "${needs}" ] || [ "$(printf '%s\n' "${needs}" "${most}" | sort -V | tail -1)" != "${most}" ]; then
+              echo "::error::${program} needs glibc ${needs:-?}, so it does not start on a system with ${most}"
+              exit 1
+            fi
           done
 
       - name: Smoke-test the packaged binary

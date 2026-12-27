@@ -33,6 +33,8 @@ You need your own, legally obtained copy of *Serious Sam 2*.
 1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it (on Windows: right-click the zip, "Extract All") anywhere you can write, for example your Documents folder.
 2. Start `ss2-app` (on Windows `ss2-app.exe`, with a second window of text beside the game: it shows the log, and closing it closes the game). It looks for your Serious Sam 2 folder and, when it finds none, asks for it: type or paste the folder's path, or drop the folder on the window.
 
+On Linux you need a system with glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12. **The Linux package of 0.1.0 is the exception: it needs glibc 2.43 (Ubuntu 26.04) and does not start on anything older;** the next version fixes that.
+
 The packages are not signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". macOS asks you to confirm in its security settings. Your settings, saves and logs are kept in your user folders, not in the unpacked folder.
 
 When a newer version is out the game says so in the main menu and, if you say yes, downloads it and restarts. To switch this off: Options, Network, "Look for new versions".
