@@ -101,6 +101,12 @@ fn a_saved_game_keeps_a_mods_camera_and_refuses_nonsense() {
     let camera = Cameras::of(&[changed]).named("X");
     let saved = rmp_serde::to_vec_named(&camera).unwrap();
     assert_eq!(rmp_serde::from_slice::<RideCamera>(&saved).unwrap(), camera);
+    // The bytes are those of the slices of 0.1.1.
+    let slice: &[(f32, f32)] = &[(0.0, 5.0), (90.0, 4.0)];
+    assert_eq!(
+        rmp_serde::to_vec_named(&camera.behind).unwrap(),
+        rmp_serde::to_vec_named(slice).unwrap()
+    );
     let not_a_number = vec![(0.0, f32::NAN)];
     for behind in [Vec::new(), vec![(0.0, 1.0); MOST_POINTS + 1], not_a_number] {
         let nonsense = RideCamera {
