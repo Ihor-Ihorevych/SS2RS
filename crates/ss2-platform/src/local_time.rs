@@ -79,8 +79,10 @@ mod unix {
                 {
                     continue;
                 }
-                // Every 700 days or so from 1990 to 2040.
-                for i in 0..26 {
+                // Every 700 days or so from 1990 to 2040. The `date` of macOS is asked from 2016 on: before, where a country has
+                // changed its standard time since, it puts today's number beside that day's name ("+0200 MSK").
+                let first = if cfg!(target_os = "macos") { 14 } else { 0 };
+                for i in first..26 {
                     let at = 631_200_000 + i * 60_500_000;
                     let mut date = Command::new("date");
                     if cfg!(target_os = "macos") {
