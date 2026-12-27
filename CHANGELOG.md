@@ -38,6 +38,7 @@ mod author.
 - Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language. In 0.1.0 this fails: download the new version by hand once if it does.
 - Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
 - Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
+- Linux: the sound no longer crackles while the processor is busy, and no longer breaks up all the time where PipeWire is set to longer steps.
 - Linux: when the game cannot start or stops with an error, a message window says why. Started with a double click it used to end without a word.
 - Linux: on a desktop without the library `libxkbcommon-x11` the game says which package to install. Until now it only crashed.
 - Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.

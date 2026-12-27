@@ -72,8 +72,8 @@ only sees git paths, so this needs either a temporary git index holding the pack
 ### 2.1 Linux containers: design points (PROPOSED, nothing built)
 
 - **AppImage:** the Linux build links `gilrs` (gamepad) and, through `cpal`, ALSA (audio output), and `release.yml` installs
-  `libudev-dev` and `libasound2-dev` to build. Whether the binary needs `libudev` and `libasound` at run time, and whether to bundle
-  them, is not checked.
+  `libudev-dev` and `libasound2-dev` to build. The program needs both at run time: `ldd` lists `libudev.so.1` and
+  `libasound.so.2` (T06-026). Whether to bundle them is not decided.
   Test on a clean system.
 - **Flatpak:** the sandbox denies arbitrary folder access. The engine must read a folder the player
   picks. Use the file-chooser portal (access only to the picked folder, fits T10-019) or an explicit
@@ -148,7 +148,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 4. The packaged `README.md` does not yet explain `SS2_DATA_DIR` to players.
 5. macOS: no `.app`, no Intel archive, no codesign or notarisation, no Apple Developer account.
 6. Windows: no installer and no code signing (T03-035). The executable declares Windows 10 or later and per-monitor DPI awareness in its manifest (T03-026); `ss2-server.exe` has no manifest.
-7. Linux: no AppImage or Flatpak (T03-011). The Flatpak folder-access design and whether `libudev` is needed at run time are unchecked.
+7. Linux: no AppImage or Flatpak (T03-011). The Flatpak folder-access design is unchecked.
 8. No clean-machine test exists for any archive (VC runtime, system libraries). The smoke run is the only check.
 9. Provenance, attestations and signing of `SHA256SUMS` are undecided.
 10. Reproducibility is verified on Windows (MSVC) only; the Linux and macOS archives are untested. `release.yml` now has a nightly schedule, but it has never run (Actions is blocked).
