@@ -205,6 +205,12 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.NoSaves", "No saved games."),
     ("SS2RSMsg.Damaged", "Damaged save"),
     ("SS2RSMsg.OtherVersionSave", "Save of another version"),
+    // The lines under the picture of a save (`menu_strings::detail_text`).
+    ("SS2RSMsg.SavePlayed", "played {time}"),
+    ("SS2RSMsg.SaveScore", "score {score}"),
+    ("SS2RSMsg.SaveKills", "kills {kills}"),
+    ("SS2RSMsg.SaveSecrets", "secrets {secrets}"),
+    ("SS2RSMsg.SaveMods", "mods: {mods}"),
     ("SS2RSMsg.JustNow", "just now"),
     ("SS2RSMsg.MinAgo", "{n} min ago"),
     ("SS2RSMsg.HoursAgo", "{n} h ago"),

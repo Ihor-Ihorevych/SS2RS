@@ -4,8 +4,12 @@
 
 use super::*;
 use crate::data_wizard::field_view;
+use crate::menu_strings::detail_text;
 use crate::name_entry::NameView;
 use crate::slot_screen::{SlotMode, SlotView, picture_rect};
+
+/// The most lines about a save that stand under its picture.
+const MAX_DETAILS: usize = 4;
 
 impl MenuSkin {
     /// Draw the save or load screen `view` into `out` (canvas units, appended).
@@ -121,11 +125,17 @@ impl MenuSkin {
                 let height = font.line_height() as f32 * scale * SY;
                 Self::line(out, font, text, at, height, HAlign::Center, color, room);
             };
-            put(zurich, ZURICH_SCALE * 0.85, &entry.level, 274.0, WHITE);
-            put(verdana, small, &entry.name, 298.0, PALE_BLUE);
+            let level = self.say(page, &entry.level);
+            put(zurich, ZURICH_SCALE * 0.85, &level, 274.0, WHITE);
+            let name = self.say(page, &entry.name);
+            put(verdana, small, &name, 298.0, PALE_BLUE);
             put(verdana, small, &entry.date, 312.0, PALE_BLUE);
-            for (y, line) in [326.0, 340.0, 354.0].into_iter().zip(&entry.details) {
-                put(verdana, small, line, y, WHITE);
+            // The fourth line is that of a game with mods (T10-186): the lines stand closer then.
+            let lines = entry.details.len().min(MAX_DETAILS);
+            let step = if lines > 3 { 12.0 } else { 14.0 };
+            for (i, line) in entry.details.iter().take(lines).enumerate() {
+                let line = detail_text(&self.strings, line);
+                put(verdana, small, &line, 326.0 + step * i as f32, WHITE);
             }
         }
 

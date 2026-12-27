@@ -666,6 +666,15 @@ fn slots_shot(
         let mut entry = SlotEntry::new(file, name, id, level);
         entry.age = age.to_string();
         entry.date = "2026-12-15 14:03 UTC".to_string();
+        // What a game played with mods says (T10-186).
+        entry.details = [
+            "NORMAL   played 1:12:34",
+            "score 12500",
+            "kills 37/120   secrets 1/4",
+            "mods: Renovation, Extra",
+        ]
+        .map(str::to_string)
+        .to_vec();
         entry
     };
     let mut entries = vec![

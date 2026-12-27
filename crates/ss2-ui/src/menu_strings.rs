@@ -893,6 +893,17 @@ pub fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a
     }
 }
 
+/// What the parts of a line about a save stand apart by ("NORMAL   played 1:02:03").
+const PART_GAP: &str = "   ";
+
+/// A line about a save in the language of `strings`, part by part (T10-186): the difficulty by the original's own word, the
+/// others by ours.
+pub fn detail_text(strings: &StringTable, line: &str) -> String {
+    let said = |part| menu_text(strings, "Statistics", part);
+    let parts: Vec<_> = line.split(PART_GAP).map(said).collect();
+    parts.join(PART_GAP)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -926,6 +937,22 @@ mod tests {
                 assert!(german.lines().any(|l| l.starts_with(&start)), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_line_about_a_save_is_said_part_by_part() {
+        let mut table = crate::l10n::own_table("deu");
+        table.add_table("PlayerProfile.Difficulty.Easy=LEICHT\n");
+        let said = |line| detail_text(&table, line);
+        assert_eq!(said("EASY   played 1:02:03"), "LEICHT   gespielt 1:02:03");
+        assert_eq!(said("score 12500"), "Punkte 12500");
+        assert_eq!(
+            said("kills 3/40   secrets 1/4"),
+            "Abschüsse 3/40   Geheimnisse 1/4"
+        );
+        assert_eq!(said("mods: Renovation, Extra"), "Mods: Renovation, Extra");
+        let english = "NORMAL   played 0:00:05";
+        assert_eq!(detail_text(&StringTable::new(), english), english);
     }
 
     #[test]
