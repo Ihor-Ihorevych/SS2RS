@@ -65,7 +65,7 @@ jobs:
           - game_state_bytes
           - mods_text
           - locate_text
-          - lobby_text
+          - address_text
           - net_chunks
           - movie_decode
           - video_cues

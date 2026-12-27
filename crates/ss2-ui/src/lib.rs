@@ -15,7 +15,6 @@ pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
 pub mod l10n;
-pub mod lobby;
 mod menu_strings;
 
 pub use draw::*;

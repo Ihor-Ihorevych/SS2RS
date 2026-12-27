@@ -469,7 +469,7 @@ Looked at (1920x1080, 1280x720, 1024x768; 2, 4 and 8 players; names of 3, 16 and
 the names over heads (spread and in a bunch), six lines of chat with a boss bar and a script line, waiting for the host, dead and
 waiting to come back, watching with and without lives, the PLAYERS page with seven names, the level-end statistics with eight
 players. What was wrong and is fixed is in the roadmap line of T08-120. The multiplayer screens of the game have no list of the
-players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
+players of a game that is being made (a lobby room with ready marks was removed, T10-018b); the host sees them on the
 PLAYERS page of the pause menu.
 
 ## Four players in the three vehicle bosses, and a guest who comes late (T08-121)

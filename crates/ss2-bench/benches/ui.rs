@@ -4,7 +4,6 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use ss2_core::settings::Settings;
-use ss2_ui::lobby::{Lobby, LobbyConfig};
 use ss2_ui::options_panel::OptionsPanel;
 use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen, TabSpec};
 use ss2_ui::{DrawList, Menu};
@@ -28,10 +27,6 @@ fn draw(c: &mut Criterion) {
         b.iter(|| settings.draw_into(black_box(&mut list)));
     });
 
-    let lobby = Lobby::new(LobbyConfig::default());
-    group.bench_function("draw_into_lobby", |b| {
-        b.iter(|| lobby.draw_into(black_box(&mut list)));
-    });
     group.finish();
 }
 
