@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(feature = "gamepad")]
 use crate::gamepad::android_pads::PadDevice;
@@ -111,6 +111,16 @@ pub trait SystemUi: Send + Sync {
     /// Where the page `url` leads to (its `Location`), without going there; empty when it leads nowhere, `None` without an answer
     /// (T12-029). Blocks on the network, so it is called from a thread of its own.
     fn redirect_of(&self, _url: &str) -> Option<String> {
+        None
+    }
+
+    /// The language the player has set, as `ru-RU` or `zh-Hant-TW` (T10-175); `None` when the platform says it otherwise.
+    fn language(&self) -> Option<String> {
+        None
+    }
+
+    /// The seconds to add to UTC for the player's clock at `at` (T10-175); `None` when the platform says it otherwise.
+    fn utc_offset_seconds(&self, _at: SystemTime) -> Option<i32> {
         None
     }
 
