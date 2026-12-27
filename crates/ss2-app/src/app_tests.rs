@@ -213,7 +213,7 @@ fn the_view_leans_sideways_as_the_option_says() {
         until_playing(&mut a);
         run_script(&mut a, [key(KeyCode::D, true)]);
         for index in 1..30 {
-            let delta = 1.0 / 60.0;
+            let delta = Duration::from_secs_f64(1.0 / 60.0);
             a.frame(&FrameInfo { index, delta });
         }
         session(&a).rendered_camera(16.0 / 9.0).right().y.abs()

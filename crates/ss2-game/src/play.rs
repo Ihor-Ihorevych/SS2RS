@@ -3524,7 +3524,7 @@ impl PlaySession {
     }
 
     /// Whether the player jumps onto what is in his way by himself: his option "Use auto jump" (T09-891), given every
-    /// frame. It holds for the player at this machine in his own game; see [`Self::walk_now`].
+    /// frame. It holds for the player at this machine in his own game; a co-op guest always has it.
     pub fn set_auto_jump(&mut self, on: bool) {
         self.auto_jump = on;
     }
@@ -3536,7 +3536,7 @@ impl PlaySession {
         let own = self.replica.is_none() && self.active == self.local;
         WalkConfig {
             auto_jump: self.walk.auto_jump && (self.auto_jump || !own),
-            ..self.walk.clone()
+            ..self.walk
         }
     }
 
