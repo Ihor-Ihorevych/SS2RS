@@ -22,6 +22,9 @@ mod author.
 - Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
 - Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
 - German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
+- Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
+- Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally.
+- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing.
 - Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
 - Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
 - macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.

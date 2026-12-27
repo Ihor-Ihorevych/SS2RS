@@ -588,25 +588,30 @@ impl GameplayWorld {
             return AttackTarget::Nobody;
         };
         match puppet.blackboard.foe {
-            Some(Foe::Puppet(id)) => {
-                self.puppet(id)
-                    .map_or(AttackTarget::Nobody, |foe| AttackTarget::Puppet {
-                        target: foe.target_id(),
-                        aim: if foe.body.is_some() {
-                            foe.shoot_target()
-                        } else {
-                            foe.position + Vec3::Y * ((foe.hull.bottom + foe.hull.top) * 0.5)
-                        },
-                        position: foe.position,
-                        velocity: foe.velocity,
-                    })
-            }
-            Some(Foe::Player(_)) => AttackTarget::Player,
+            Some(foe) => self.target_of(foe),
             None if senses::can_be_enemy_to_alignment(puppet.alignment, Alignment::Good) => {
                 AttackTarget::Player
             }
             None => AttackTarget::Nobody,
         }
+    }
+
+    /// `foe` as the target of an attack: nobody when it is a puppet that is gone.
+    pub(crate) fn target_of(&self, foe: Foe) -> AttackTarget {
+        let Foe::Puppet(id) = foe else {
+            return AttackTarget::Player;
+        };
+        self.puppet(id)
+            .map_or(AttackTarget::Nobody, |foe| AttackTarget::Puppet {
+                target: foe.target_id(),
+                aim: if foe.body.is_some() {
+                    foe.shoot_target()
+                } else {
+                    foe.position + Vec3::Y * ((foe.hull.bottom + foe.hull.top) * 0.5)
+                },
+                position: foe.position,
+                velocity: foe.velocity,
+            })
     }
 
     /// A melee blow's kick on the body of the puppet `target` ([`PuppetRuntime::body_kick`]).

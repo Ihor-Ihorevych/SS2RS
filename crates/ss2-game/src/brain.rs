@@ -107,6 +107,15 @@ pub enum Executed {
     /// The puppet's [`ActionRunner`] took the action (an instant one, already applied, or a
     /// latent behaviour that now runs).
     Handled,
+    /// A leap touched somebody (T09-884).
+    Touch {
+        /// `la_slInflictedDamage`.
+        damage: f32,
+        /// Whom it touched.
+        by: crate::foe::Foe,
+        /// What it does to him.
+        blow: crate::enemy_attacks::Blow,
+    },
 }
 
 /// The geometry [`execute`] needs, and what the [`ActionRunner`]'s classes read.
@@ -178,8 +187,8 @@ pub struct ExecContext {
     pub foe_point: Option<Vec3>,
     /// The puppet is in the air (a jump or a fall).
     pub airborne: bool,
-    /// The puppet's body touches the foe's.
-    pub foe_touching: bool,
+    /// Whom the body of a leaping puppet touches ([`crate::charge::touched`]).
+    pub touching: Option<crate::charge::Touch>,
     /// The shots its primary and secondary fire keys have left (`macSetPrimaryAmmo`, `macSetSecondaryAmmo`);
     /// `None`: no limit (T09-246).
     pub ammo: [Option<i64>; 2],
