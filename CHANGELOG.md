@@ -15,6 +15,10 @@ mod author.
 - `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
 - A server's owner chooses the difficulty and the co-op rules on the command line (`--set difficulty=hard --set friendly_fire=on`) or in the server's settings file.
 
+### Changed
+
+- A server with nobody on it uses about a quarter of the processor time it did, and no longer fills its log.
+
 ### Fixed
 
 - A sound or movie file in a mod that is damaged on purpose can no longer close the game.

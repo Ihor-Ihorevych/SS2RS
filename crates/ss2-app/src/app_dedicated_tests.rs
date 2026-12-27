@@ -17,9 +17,13 @@ fn frames(a: &mut App, seconds: f32) {
 
 /// A server in the test room, on a port the system picks.
 fn server() -> App {
+    server_on(0)
+}
+
+fn server_on(port: u16) -> App {
     let mut a = app();
     a.coop_menu_args = Some(CoopArgs {
-        role: CoopRole::Host { port: 0 },
+        role: CoopRole::Host { port },
         name: "Server".into(),
         dedicated: true,
         max_players: None,
@@ -48,6 +52,31 @@ fn nobody_plays_on_a_server_and_its_world_waits_for_the_first_player() {
     assert!(session(&mut a).seat_player(PlayerSlot(1), "Ann"));
     frames(&mut a, 0.5);
     assert!(session(&mut a).stats().time > before + 0.3, "and goes on");
+}
+
+/// T08-133: a server nobody is on looks for a newcomer four times less often than it steps a game, and is at full speed from the
+/// frame he is there in.
+#[test]
+fn an_empty_server_rests_until_somebody_comes() {
+    let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    assert_eq!(a.server_frame(), RESTING_FRAME);
+    let started = Instant::now();
+    let mut guest =
+        crate::coop_net::app_client(&format!("127.0.0.1:{port}"), "Ann", "", 0).unwrap();
+    while a.server_frame() == RESTING_FRAME {
+        assert!(started.elapsed() < Duration::from_secs(20), "he is let in");
+        guest.idle(started.elapsed().as_micros() as u64);
+        a.frame(&FrameInfo {
+            index: 0,
+            delta: RESTING_FRAME,
+        });
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(a.server_frame(), FRAME);
+    assert_eq!(session(&mut a).seat_count(), 1);
 }
 
 /// T08-132: what `--set` put into the settings is what the game on the server is played by.
