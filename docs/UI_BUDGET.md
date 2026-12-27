@@ -34,9 +34,9 @@ an owned title, an owned About line, an owned button label and a list that is no
 
 ## The newer screens (T10-023b)
 
-They format their text as they draw, so the "no owned text" rule does not hold for them. The test holds them to **48 quads and 128 text runs**, a list that does not grow over 50 frames and an unchanged frame. Measured: settings (30 rows) 15 and 51, session settings 9 and 12, lobby 3 and 5, death 2 and 4, summary 5 and 12, import 3 and 11, co-op overlays (16 players and the chat) 25 and 94, developer console 1 and 19. The console is drawn by `ConsoleView::draw`, which makes a new list and clones its lines every frame.
+They format their text as they draw, so the "no owned text" rule does not hold for them. The test holds them to **48 quads and 128 text runs**, a list that does not grow over 50 frames and an unchanged frame. Measured: settings (30 rows) 15 and 51, session settings 9 and 12, death 2 and 4, summary 5 and 12, import 3 and 11, co-op overlays (16 players and the chat) 25 and 94, developer console 1 and 19. The console is drawn by `ConsoleView::draw`, which makes a new list and clones its lines every frame.
 
-**Time** (`cargo bench -p ss2-bench --bench ui`, release, Intel Core Ultra 9 185H, Windows 11 Pro, other builds running): `draw_into` of the main menu 132 ns, of a settings screen with two rows 3.6 µs, of the lobby's start page 585 ns.
+**Time** (`cargo bench -p ss2-bench --bench ui`, release, Intel Core Ultra 9 185H, Windows 11 Pro, other builds running): `draw_into` of the main menu 132 ns, of a settings screen with two rows 3.6 µs. (The lobby screens of T10-018, measured then at 585 ns, were removed in T10-018b.)
 
 ## Not covered (follow-up T10-023b)
 

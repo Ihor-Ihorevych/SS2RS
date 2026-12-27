@@ -152,10 +152,10 @@ pub const TARGETS: &[Target] = &[
         seeds: seeds::locate_text,
     },
     Target {
-        name: "lobby_text",
-        parsers: "ss2_ui::lobby::{parse_address, normalize_invite}",
-        run: lobby_text,
-        seeds: seeds::lobby_text,
+        name: "address_text",
+        parsers: "ss2_ui::coop_addr::parse_address",
+        run: address_text,
+        seeds: seeds::address_text,
     },
     Target {
         name: "net_chunks",

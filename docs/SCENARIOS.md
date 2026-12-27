@@ -469,7 +469,7 @@ Looked at (1920x1080, 1280x720, 1024x768; 2, 4 and 8 players; names of 3, 16 and
 the names over heads (spread and in a bunch), six lines of chat with a boss bar and a script line, waiting for the host, dead and
 waiting to come back, watching with and without lives, the PLAYERS page with seven names, the level-end statistics with eight
 players. What was wrong and is fixed is in the roadmap line of T08-120. The multiplayer screens of the game have no list of the
-players of a game that is being made (`ss2_ui::lobby`, with its ready marks, is not used by the app); the host sees them on the
+players of a game that is being made (a lobby room with ready marks was removed, T10-018b); the host sees them on the
 PLAYERS page of the pause menu.
 
 ## Four players in the three vehicle bosses, and a guest who comes late (T08-121)
@@ -839,6 +839,15 @@ cargo test --release -p ss2-app --lib -- --ignored --nocapture --test-threads=1 
 `NOT WALKED: ...` says where the player was put instead of walking there. In `3_3` he gets to the last symbol by himself: one column of the
 row stops 1.1 m over the floor, the others 3.6 m. Its jump pad throws him on to the next one, if he flies on from the pad's far side: at a
 run a throw carries him 16 m, and the columns are 20 m apart.
+
+## The weapon in view after a shot (`SS2_SHOT_FIRED`, T09-890)
+
+`SS2_SHOT_FIRED=<seconds>` draws a level screenshot's weapon (`--weapon <number>`) as it is that long after a shot, its `Fire` clip
+at its own speed: the launchers' screens counting down, the Serious Bomb's lighter and fuse. Without it the weapon is at rest.
+
+```sh
+SS2_SHOT_FIRED=0.8 ss2-app --level 1_1_jungle --screenshot out.png --size 1600x900 --weapon 11
+```
 
 ## Flicker and popping (`SS2_SHOT_FLICKER`, T04-158)
 

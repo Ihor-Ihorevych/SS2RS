@@ -235,8 +235,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "lobby_text"
-path = "fuzz_targets/lobby_text.rs"
+name = "address_text"
+path = "fuzz_targets/address_text.rs"
 test = false
 doc = false
 bench = false
