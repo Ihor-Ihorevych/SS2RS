@@ -131,13 +131,19 @@ impl CollisionMesh {
 }
 
 #[derive(MetaDeserialize)]
-struct RawVector {
+pub(crate) struct RawVector {
     #[meta(owner = "Vector3f", name = "1")]
     x: f32,
     #[meta(owner = "Vector3f", name = "2")]
     y: f32,
     #[meta(owner = "Vector3f", name = "3")]
     z: f32,
+}
+
+impl RawVector {
+    pub(crate) fn to_array(&self) -> [f32; 3] {
+        [self.x, self.y, self.z]
+    }
 }
 
 #[derive(MetaDeserialize)]

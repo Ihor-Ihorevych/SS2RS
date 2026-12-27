@@ -122,6 +122,7 @@ use crate::level_session::{
     Moment, alpha_cutoff, create_part_mesh, create_skinned_part_mesh, moment_of, pass_looks,
     shade_look, skinned_part_uvs, skinned_refraction,
 };
+use crate::power_up_look::PowerUpLooks;
 use crate::puppet_glide::{Dwell, Glide};
 use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
 use ss2_game::spine_look::LookParams;
@@ -687,12 +688,29 @@ pub(crate) struct PuppetModelCache {
     statics: BTreeMap<String, Vec<HeldPart>>,
     /// What the players' bodies are made from (`puppet_player.rs`).
     players: player::PlayerParts,
+    /// What the power-ups look like (T04-164), once read.
+    power_ups: Option<PowerUpLooks>,
 }
 
 impl PuppetModelCache {
     /// Bodies that are first asked for in play are read by a thread, from `vfs` (T03-098).
     pub(crate) fn read_in_background(&mut self, vfs: std::sync::Arc<dyn Vfs>) {
         self.players.read_in_background(vfs);
+    }
+
+    /// Read what the power-ups look like, unless they are read already.
+    pub(crate) fn load_power_ups(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+    ) -> &PowerUpLooks {
+        self.power_ups
+            .get_or_insert_with(|| PowerUpLooks::load(renderer, vfs))
+    }
+
+    /// What the power-ups look like; `None` before they are read.
+    pub(crate) fn power_ups(&self) -> Option<&PowerUpLooks> {
+        self.power_ups.as_ref()
     }
 
     /// An empty cache (T09-040: built fresh whenever the renderer's world is rebuilt — a device

@@ -37,6 +37,7 @@ use ss2_world::scene::LevelScene;
 use crate::combat_particles::{CombatParticles, Fight, Play};
 use crate::item_particles::ItemParticles;
 use crate::load_ahead::{Prepared, key_of, memo};
+use crate::power_up_look::{PowerUpEffects, Sparks};
 use crate::projectile_render::GlowRun;
 use crate::puppet_effects::{PuppetEffectsView, SlotPlace};
 use crate::puppet_render::Playing;
@@ -70,6 +71,8 @@ pub(crate) struct LevelParticles {
     breath: crate::cold_breath::ColdBreath,
     /// What the puppets' animations play at their slots.
     puppets: PuppetEffectsView,
+    /// What the power-ups of the players play (T04-164).
+    power_ups: PowerUpEffects,
     /// The glows of the items in the world.
     items: ItemParticles,
     /// Seeds the next one-shot effect's random numbers.
@@ -131,6 +134,10 @@ impl LevelParticles {
         for path in ss2_game::beam_gun::effect_files(vfs) {
             load_file(&mut files, vfs, &path);
         }
+        // T04-164: and the power-ups' of the players.
+        for path in ss2_game::power_up_looks::effect_files(vfs) {
+            load_file(&mut files, vfs, &path);
+        }
         for setup in gameplay.particle_effects() {
             let effect = load_file(&mut files, vfs, &setup.effect);
             let Some(effect) = effect else { continue };
@@ -169,6 +176,7 @@ impl LevelParticles {
             combat: CombatParticles::default(),
             breath: Default::default(),
             puppets: PuppetEffectsView::default(),
+            power_ups: PowerUpEffects::default(),
             items,
             next_seed: 1 << 32,
             synced: false,
@@ -242,6 +250,12 @@ impl LevelParticles {
     ) -> Vec<(Vec3, ShakingParams)> {
         self.puppets
             .follow(playing, place, eye, &mut self.system, &mut self.files, vfs)
+    }
+
+    /// Play the effects of the power-ups the seen players have ([`PowerUpEffects::follow`]); before [`Self::update`] too.
+    pub(crate) fn follow_power_ups(&mut self, wanted: &[Sparks<'_>], vfs: &dyn Vfs) {
+        self.power_ups
+            .follow(wanted, &mut self.system, &mut self.files, vfs);
     }
 
     /// Draw what the gameplay says of the fight this frame ([`CombatParticles::update`]); call it before

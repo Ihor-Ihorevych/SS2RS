@@ -12,7 +12,7 @@ need to know Rust. It has six pages:
 | [Tutorial: the example mod](tutorial.md) | make, check, inspect and load a tiny mod, step by step |
 | [Troubleshooting](troubleshooting.md) | every message of `ss2-doctor --mod`, its cause and its fix |
 
-> **Status: pre-alpha.** SS2RS plays the game's levels ([install guide](../user/install.md)) and mounts a chosen mod's files over
+> **Status: a beta.** SS2RS plays the game's levels ([install guide](../user/install.md)) and mounts a chosen mod's files over
 > the game's at start-up ([Mod loading](../MOD_LOADING.md)), but no mod has been played through yet. The checker
 > `ss2-doctor --mod` tells you what is wrong with a mod before you start it. Everything in these pages was checked against the
 > code or by running the tools; where something is a guess, it says so.

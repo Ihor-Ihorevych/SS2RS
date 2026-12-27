@@ -81,7 +81,16 @@ So the actual binding rule a loader must apply is: 1) read the envelope's own fi
 
 The real rule resolves 97.4 % of all checked envelopes, against 23.5 % for the id-as-id reading, and it is the *only* reading that is at all workable once the skeleton is external (0 %–28 % by id, 96 %–100 % by name). The remaining 8,352 envelopes (2.6 %) whose name is not found in the skeleton's own table are the same residual the direct-id check always had: animations shared with (or reused by) a model whose skeleton differs from the one the animation was exported against (for example `bullsoldierred.mdl`'s skeleton has no bone named `L_Hand`, a name some of its shared animations' envelopes still carry) — not a flaw in the name rule, a genuine retargeting mismatch the loader should skip over (reader invariant 3 below).
 
-The float envelopes address ids that are **not** bones: all 743 checked ids lie above the largest bone id of the skeleton (for example 104..107 with 91 bones in `boss_princchan.mdl`) and are not attachment child ids (`mdl.md`) either. **What consumes them is confirmed to be generic** (T01-058): `aniEvaluateStrength(default, id, &out)` evaluates any float track by `IDENT` the same way `aniEvaluatePosition`/`aniEvaluateRotation` evaluate a bone's transform — a first-class scalar animation channel, not a transform — but which caller asks for which id (a blend-shape weight, a shader parameter, an attachment's visibility, …) was not traced past the animation system itself, so **what they animate in this game stays unknown**; the same may hold for the palette ids beyond the skeleton found in `mdl.md`.
+The float envelopes address ids that are **not** bones: all 743 checked ids lie above the largest bone id of the skeleton (for example 104..107 with 91 bones in `boss_princchan.mdl`) and are not attachment child ids (`mdl.md`) either. **What consumes them is confirmed to be generic** (T01-058): `aniEvaluateStrength(default, id, &out)` evaluates any float track by `IDENT` the same way `aniEvaluatePosition`/`aniEvaluateRotation` evaluate a bone's transform — a first-class scalar animation channel, not a transform — but which caller asks for which id (a blend-shape weight, a shader parameter, an attachment's visibility, …) was not traced past the animation system itself, so what they animate in this game stayed unknown here; it is answered below ("Morph weights"). The same may hold for the palette ids beyond the skeleton found in `mdl.md`.
+
+### Morph weights
+
+**Answered by T02-050:** the float envelopes are the **weights of the mesh's morph shapes** (`mdl.md`, "Morph shapes in
+models"). Resolved through the identifier table of their own file, all 5,817 of them (5,074 in `.ans` files, 743 in
+the animations of eight models; 34 files) have a name beginning with `morph.`, for example `morph.exp.Blink Left` or
+`morph.RHand.Closed`, and 54 of the 55 different names are names of shapes in the retail meshes. The values run from
+-0.02 to 1.38; most tracks are 0 or 1 all the time (a hand that stays closed). They are looked up by name, as bones are,
+and blended by the rules of a bone's translation.
 
 ### Time
 
@@ -112,7 +121,7 @@ followed by class-specific members, for example `CSamSoundAnimEvent.ssae_idSound
 
 1. Per envelope: key count equals the list length; frames strictly ascend and lie inside the animation's range; reject otherwise.
 2. Normalise quaternions on load (the data is already unit length to 1e-4).
-3. **Look bones up by name, not by `target_id` as a raw bone id** (T01-430, "Target ids" above): resolve `target_id` through the envelope's own file's `IDNT` table to a name string, then find that name in the skeleton's own `IDNT` table (its index there is the bone id). Names not found in the skeleton (a retargeting mismatch) and all float envelope ids must be skipped, not indexed.
+3. **Look bones up by name, not by `target_id` as a raw bone id** (T01-430, "Target ids" above): resolve `target_id` through the envelope's own file's `IDNT` table to a name string, then find that name in the skeleton's own `IDNT` table (its index there is the bone id). Names not found in the skeleton (a retargeting mismatch) and all float envelope ids must be skipped, not indexed (a float envelope names a morph shape, "Morph weights" above).
 4. Never allocate from a count before checking it against the bytes remaining (a set reaches 2.5 MB).
 5. Treat events as optional: an unknown event class should fail the set or be skipped explicitly, never guessed.
 6. Interpolate translation and float envelopes linearly between the bracketing keys; interpolate rotation envelopes with slerp, negating the second key when the quaternion dot product is negative, falling back to a linear blend of the four components when the keys are nearly identical (T01-058, "Interpolation" above).
@@ -147,7 +156,7 @@ For `ScorpSoldier_Idle`'s first translation envelope: `target_id` 13; `Scorp.ans
 
 - Meaning of `CAnimSet.3` (values 4 to 85; not the bone count, the largest bone id or the animation count): **not resolved by T01-058** — no reader of this member was found in `Engine.dll`; it may be editor-only or consumed by a different module entirely.
 - ~~Interpolation between sparse keys, duration and looping~~ **Answered by T01-058** (sections "Interpolation" and "Duration and looping" above: lerp for translation/strength, slerp with shortest-path and a linear-identical fallback for rotation; loop/reverse/clamp playback modes with an optional fade-out window). How animations are **named** and selected by a human-readable name (the `.mas` schemes, T01-019/T01-057) stays open; selection by `IDENT` is answered (`CAnimation.1`, above).
-- What the float envelopes (ids above the bones) animate: **the delivery mechanism is answered** (`aniEvaluateStrength`, a generic scalar channel), but the actual consumer/purpose in this game is not; the 108 translation/rotation envelopes whose id is not a bone of the model's skeleton stay unanalysed.
+- ~~What the float envelopes (ids above the bones) animate~~: **answered** (T02-050, "Morph weights" above). The 108 translation/rotation envelopes whose id is not a bone of the model's skeleton stay unanalysed.
 - New from T01-058: a fourth envelope class, `CColorAnimEnvelope`, exists in the engine (evaluated via `aniEvaluateColor`) but was not observed in any of the 64,927 envelopes checked in this format's data.
 - Exact behaviour of each event class → gameplay specs.
 - ~~How a translation/rotation envelope's `target_id` binds to a `.skl` bone across files~~ **Answered by T01-430** (follow-up to T04-006; see "Target ids" above): by name, through each file's own `IDNT` table, not by treating `target_id` as a bone id. The residual 2.6 % (8,352 of 320,272 envelopes) whose resolved name is not a bone of the model's skeleton are animations shared with a model whose skeleton differs from the one they were exported against — not analysed further here, same as the pre-existing 197/14,665 `len` exceptions.

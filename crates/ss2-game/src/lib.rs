@@ -79,6 +79,7 @@ pub mod player;
 pub mod player_hull;
 pub mod player_look;
 pub mod player_view;
+pub mod power_up_looks;
 pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
