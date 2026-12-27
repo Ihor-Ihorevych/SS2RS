@@ -243,7 +243,11 @@ mod tests {
     fn the_newest_release_arrives_and_takes_the_place_of_a_program() {
         let address = fetch::redirect(LATEST).expect("GitHub answers");
         let version = Version::of_redirect(&address).expect("a published release");
-        let game = tempfile::tempdir().expect("a folder");
+        // Not every folder's name is in the letters of the system's language (T12-035).
+        let game = tempfile::Builder::new()
+            .prefix("Гра Сем ")
+            .tempdir()
+            .expect("a folder");
         let program = game.path().join(install::app_name());
         for (file, old) in [
             (program.clone(), "old"),
