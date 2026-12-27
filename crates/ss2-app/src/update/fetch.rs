@@ -90,9 +90,39 @@ pub(super) fn file(url: &str, to: &Path) -> Result<(), String> {
     answer(command).map(drop)
 }
 
-/// Unpack a `.zip` (Windows' own `tar` reads them) or a `.tar.gz` into `into`.
-pub(super) fn unpack(archive: &Path, into: &Path) -> Result<(), String> {
+/// Unpack a `.zip` (Windows' own `tar` reads them) or a `.tar.gz` into the folder it is in.
+///
+/// `tar` runs in that folder and hears only the file's name: it does not understand every folder's (T12-035).
+pub(super) fn unpack(archive: &Path) -> Result<(), String> {
+    let (Some(folder), Some(name)) = (archive.parent(), archive.file_name()) else {
+        return Err(format!("{}: not a file", archive.display()));
+    };
     let mut command = quiet(&of_the_system("tar"));
-    command.arg("-xf").arg(archive).arg("-C").arg(into);
+    command.arg("-xf").arg(name).current_dir(folder);
     answer(command).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T12-035: `tar` got the whole path, and Windows' own reads its arguments in the system's code page: in a folder with a
+    /// Cyrillic name on an English Windows it found nothing. (GNU `tar` takes what stands before a colon for another machine.)
+    #[test]
+    fn an_archive_is_unpacked_whatever_its_folder_is_called() {
+        let base = tempfile::tempdir().unwrap();
+        for name in ["plain", "Гра Серйозний Сем", "日本語 & co"] {
+            let folder = base.path().join(name);
+            std::fs::create_dir_all(folder.join("game")).unwrap();
+            std::fs::write(folder.join("game/new.txt"), "new").unwrap();
+            let mut pack = quiet(&of_the_system("tar"));
+            pack.args(["-cf", "a.tar", "game"]).current_dir(&folder);
+            answer(pack).unwrap();
+            std::fs::remove_dir_all(folder.join("game")).unwrap();
+
+            unpack(&folder.join("a.tar")).unwrap();
+            let unpacked = std::fs::read_to_string(folder.join("game/new.txt"));
+            assert_eq!(unpacked.unwrap(), "new", "{name}");
+        }
+    }
 }

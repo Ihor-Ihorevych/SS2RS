@@ -35,6 +35,7 @@ mod author.
 - Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
 - Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
 - Linux, macOS and Android: the dates in the save list are in your own time zone.
+- Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language. In 0.1.0 this fails: download the new version by hand once if it does.
 - Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
 - Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
 - Linux: when the game cannot start or stops with an error, a message window says why. Started with a double click it used to end without a word.
