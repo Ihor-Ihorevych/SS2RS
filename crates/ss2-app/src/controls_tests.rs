@@ -398,6 +398,9 @@ fn the_standard_bindings_leave_neither_the_keyboard_nor_the_pad_without_a_way() 
         // The shoulder buttons step through the weapons.
         "toggle_last_weapon",
         CHOOSE_LEFT,
+        // A pad's sprint is the click of a stick, and an empty Colt reloads by itself.
+        TOGGLE_SPRINT,
+        RELOAD,
     ];
     known.extend(SLOT_ACTIONS);
     for id in &pad {

@@ -1004,6 +1004,27 @@ fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
     assert_eq!(state(&pw), WeaponState::BringingUp);
 }
 
+/// T09-892: who throws a hand grenade is not bored: the clip waits its five seconds from then on.
+#[test]
+fn a_thrown_grenade_keeps_the_bored_clip_away() {
+    let mut d = data(0.2, 0.2, None, 0, 0);
+    d.timing.boring_anim_duration = Some(1.0);
+    let mut cache = cache_with(&[(12, d)]);
+    let vfs = MemoryVfs::new();
+    let none = OwnedWeapons::EMPTY;
+    let mut pw = PlayerWeapons::new(none, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    let mut wait = |pw: &mut PlayerWeapons, seconds: usize| {
+        for _ in 0..seconds * 10 {
+            pw.step(0.1, false, &mut cache, &vfs);
+        }
+        pw.machine().unwrap().state()
+    };
+    assert_eq!(wait(&mut pw, 4), WeaponState::Idle);
+    pw.mark_busy();
+    assert_eq!(wait(&mut pw, 4), WeaponState::Idle);
+    assert_eq!(wait(&mut pw, 2), WeaponState::Boring);
+}
+
 /// T09-855: a ride taken while the left hand's beam runs stops that beam too.
 #[test]
 fn a_ride_stops_the_beam_of_the_left_hand() {

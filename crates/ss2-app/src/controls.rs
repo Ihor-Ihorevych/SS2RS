@@ -49,11 +49,11 @@ impl InHand {
 }
 
 /// What a saved `bindings.toml` knows of the standard bindings: raise it with every line added to [`ADDED`].
-const REVISION: i64 = 1;
+const REVISION: i64 = 2;
 
 /// The standard bindings that came after players could save theirs, and the revision they came with. A file names every action,
 /// so without this list whoever had ever changed a key would never get a button that is new (T10-167).
-const ADDED: [(i64, &str, Binding); 7] = [
+const ADDED: [(i64, &str, Binding); 9] = [
     (1, FIRE, Binding::Key(KeyCode::ControlRight)),
     (1, ALT_FIRE, Binding::Key(KeyCode::Slash)),
     (1, GRENADE, Binding::Key(KeyCode::Period)),
@@ -73,6 +73,8 @@ const ADDED: [(i64, &str, Binding); 7] = [
         Binding::GamepadButton(GamepadButton::RightStick),
     ),
     (1, CHAT, Binding::GamepadButton(GamepadButton::DPadRight)),
+    (2, RELOAD, Binding::Key(KeyCode::R)),
+    (2, TOGGLE_SPRINT, Binding::Key(KeyCode::X)),
 ];
 
 /// Whether `binding` is a pad's.
@@ -112,7 +114,9 @@ pub(crate) const LOOK_DOWN: &str = "look_down";
 pub(crate) const JUMP: &str = "jump";
 pub(crate) const CROUCH: &str = "crouch";
 pub(crate) const SPRINT: &str = "sprint";
+pub(crate) const TOGGLE_SPRINT: &str = "toggle_sprint";
 pub(crate) const USE: &str = "use";
+pub(crate) const RELOAD: &str = "reload";
 pub(crate) const FIRE: &str = "fire";
 pub(crate) const ALT_FIRE: &str = "alt_fire";
 pub(crate) const GRENADE: &str = "grenade";
@@ -128,7 +132,7 @@ pub(crate) const CHAT: &str = "chat";
 pub(crate) const DISPLAY_NETRICSA: &str = "display_netricsa";
 
 /// Every action of the Controls tab, in the order of its rows.
-pub(crate) const ACTIONS: [ActionInfo; 37] = [
+pub(crate) const ACTIONS: [ActionInfo; 39] = [
     action(MOVE_FORWARD, "Move forward", Some("MoveForward")),
     action(MOVE_BACKWARD, "Move backward", Some("MoveBackward")),
     action(MOVE_LEFT, "Strafe left", Some("StrafeLeft")),
@@ -140,10 +144,16 @@ pub(crate) const ACTIONS: [ActionInfo; 37] = [
     action(JUMP, "Jump / up", Some("UpJump")),
     action(CROUCH, "Crouch / down", Some("DownDuck")),
     action(SPRINT, "Sprint", Some("Sprint")),
+    action(
+        TOGGLE_SPRINT,
+        "Toggle sprint (when enabled)",
+        Some("ToggleSprint"),
+    ),
     action(USE, "Use", Some("Use")),
     action(FIRE, "Primary fire", Some("PrimaryFire")),
     action(ALT_FIRE, "Secondary fire", Some("SecondaryFire")),
     action(GRENADE, "Throw hand grenade", Some("TertiaryFire")),
+    action(RELOAD, "Reload weapon(s)", Some("ReloadWeapon")),
     action("next_weapon", "Next weapon", Some("NextWeapon")),
     action("previous_weapon", "Previous weapon", Some("PreviousWeapon")),
     action(
@@ -617,6 +627,8 @@ impl KeyMap {
                 TOGGLE_DUAL,
                 vec![key(KeyCode::Z), pad(GamepadButton::DPadLeft)],
             ),
+            (RELOAD, vec![key(KeyCode::R)]),
+            (TOGGLE_SPRINT, vec![key(KeyCode::X)]),
             (CHOOSE_LEFT, vec![key(KeyCode::AltLeft)]),
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),

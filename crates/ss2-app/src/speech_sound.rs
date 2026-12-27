@@ -89,6 +89,13 @@ impl SpeechAudio {
         }
     }
 
+    /// Whether anybody talks or is about to.
+    #[cfg(test)]
+    pub(crate) fn has_a_line(&self) -> bool {
+        let busy = |l: &Line| l.waiting.is_some() || l.voice.is_some();
+        self.lines.iter().any(busy)
+    }
+
     /// How many speakers are talking.
     #[cfg(test)]
     pub(crate) fn talking(&self, audio: &dyn Audio) -> usize {

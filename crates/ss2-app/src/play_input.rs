@@ -17,8 +17,8 @@ use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
     ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, InHand, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
-    LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON,
-    USE,
+    LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, RELOAD, SPRINT,
+    THIRD_PERSON, TOGGLE_SPRINT, USE,
 };
 use crate::weapon_keys::{WeaponInput, WeaponKeys};
 
@@ -153,6 +153,10 @@ pub(crate) struct PlayControls {
     use_object: bool,
     /// The hand grenade button was pressed since it was last taken (T09-206).
     throw_grenade: bool,
+    /// The reload key was pressed since it was last taken (T09-892).
+    reload: bool,
+    /// The sprint switch's key was pressed since it was last taken (T09-892).
+    sprint_switched: bool,
     /// The co-op mark key was pressed since it was last taken (T09-012).
     ping: bool,
     /// The chat key was pressed since it was last taken (T10-014b).
@@ -220,6 +224,12 @@ impl PlayControls {
         }
         if self.keys.has(GRENADE, binding) {
             self.throw_grenade = true;
+        }
+        if self.keys.has(RELOAD, binding) {
+            self.reload = true;
+        }
+        if self.keys.has(TOGGLE_SPRINT, binding) {
+            self.sprint_switched = true;
         }
         if self.keys.has(crate::controls::PING, binding) {
             self.ping = true;
@@ -339,6 +349,21 @@ impl PlayControls {
         std::mem::take(&mut self.throw_grenade)
     }
 
+    /// Whether the reload key was pressed since the last call (T09-892).
+    pub(crate) fn take_reload(&mut self) -> bool {
+        std::mem::take(&mut self.reload)
+    }
+
+    /// The key of the sprint switch (T09-892): when it was pressed since the last call and this game lets a player sprint
+    /// (`enabled`), the switch goes over, and this says whether Sam now sprints without the key.
+    pub(crate) fn take_sprint_switched(&mut self, enabled: bool) -> Option<bool> {
+        if !std::mem::take(&mut self.sprint_switched) || !enabled {
+            return None;
+        }
+        self.switch_touch_sprint();
+        Some(self.touch_sprint)
+    }
+
     /// Whether the co-op mark key was pressed since the last call (T09-012).
     pub(crate) fn take_ping(&mut self) -> bool {
         std::mem::take(&mut self.ping)
@@ -359,7 +384,7 @@ impl PlayControls {
         self.touch_choose_left || self.action_held(CHOOSE_LEFT)
     }
 
-    /// The touch controls' sprint button was tapped.
+    /// The touch controls' sprint button was tapped, or the key of the same switch was pressed (T09-892).
     pub(crate) fn switch_touch_sprint(&mut self) {
         self.touch_sprint = !self.touch_sprint;
     }
@@ -405,6 +430,7 @@ impl PlayControls {
         self.toggle_view = false;
         self.use_object = false;
         self.throw_grenade = false;
+        self.reload = false;
         self.ping = false;
         self.chat = false;
         self.weapons.release_all();
@@ -560,6 +586,35 @@ mod tests {
         c.on_event(&button(MouseButton::Right, false));
         let input = c.frame(0.016);
         assert_eq!((input.fire, input.alt_fire), (true, false));
+    }
+
+    /// T09-892: the reload key and the sprint switch, each once a press.
+    #[test]
+    fn the_reload_and_the_sprint_switch_are_taken_once_a_press() {
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        assert!(!c.take_reload() && c.take_sprint_switched(true).is_none());
+        c.on_event(&key(KeyCode::R, true));
+        assert!(c.take_reload());
+        assert!(!c.take_reload(), "held: once");
+        c.on_event(&key(KeyCode::X, true));
+        c.on_event(&key(KeyCode::X, false));
+        assert_eq!(c.take_sprint_switched(true), Some(true));
+        assert_eq!(c.take_sprint_switched(true), None);
+        assert!(c.frame(0.016).sprint, "on with the key let go");
+        c.on_event(&key(KeyCode::X, true));
+        assert_eq!(c.take_sprint_switched(true), Some(false));
+        assert!(!c.frame(0.016).sprint);
+        // In a game without sprinting the key does nothing, then or later.
+        c.on_event(&key(KeyCode::X, false));
+        c.on_event(&key(KeyCode::X, true));
+        assert_eq!(c.take_sprint_switched(false), None);
+        assert_eq!(c.take_sprint_switched(true), None);
+        assert!(!c.touch_sprint());
+        // A press in a menu is no order for the game after it.
+        c.on_event(&key(KeyCode::R, false));
+        c.on_event(&key(KeyCode::R, true));
+        c.forget_presses();
+        assert!(!c.take_reload());
     }
 
     /// T03-105: the sprint switch of the touch controls stays on when the player stops, pauses or lets go of the stick, whatever the

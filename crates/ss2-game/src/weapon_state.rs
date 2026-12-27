@@ -71,9 +71,9 @@
 //!   [`AmmoSource`] once per shot and once per idle/boring tick, exactly where
 //!   `CanBeUsedForFiring`/`OnFire`'s payment are read in the spec.
 //! - The boring threshold counts from the *owner's* last not-idle time (`MarkNonIdle`), not the weapon's
-//!   last shot: a weapon brought up, a shot and the end of the boring state restart it
-//!   ([`WeaponMachine::mark_busy`] for the other hand's shots). **Stand-in:** the player's other attacks (a
-//!   thrown hand grenade) do not.
+//!   last shot: a weapon brought up, a shot and the end of the boring state restart it, and so do the other
+//!   hand's shots and a thrown hand grenade ([`WeaponMachine::mark_busy`]).
+//! - The reload key ([`WeaponMachine::reload`], T09-892) fills a magazine that is not empty yet.
 
 /// The weapon's current state (`docs/re/weapon-timing.md` section 1's ten-state enumeration,
 /// numbered there `WS_IDLE` 1 .. `WS_WAIT_FUSE_TO_BURN` 10; the numbers are not reproduced here,
@@ -302,6 +302,9 @@ impl AmmoSource for UnlimitedAmmo {
     }
 }
 
+/// The shortest time from the beginning of one reload to another by the reload key, in seconds.
+pub const RELOAD_KEY_GAP: f64 = 3.0;
+
 /// The weapon state machine itself. `Default`/[`WeaponMachine::new`] is a freshly brought-up
 /// weapon: [`WeaponState::Idle`], never fired, the "fire exactly one next" flag set (matching the
 /// original's constructor, `docs/re/weapon-timing.md` section 5).
@@ -327,6 +330,9 @@ pub struct WeaponMachine {
     /// Shots fired since the last reload (the Colt's magazine; irrelevant, and always 0, for a
     /// weapon whose `fires_to_reload` is 0).
     shots_since_reload: u32,
+    /// When the last reload began, for the reload key's [`RELOAD_KEY_GAP`]; a save does not hold it.
+    #[serde(skip)]
+    reload_began: Option<f64>,
     /// `en_fLastFirePower`.
     last_fire_power: f32,
     /// The `now` the last charge began. A shot does not reset it ([`Self::charge_clock`]).
@@ -358,6 +364,7 @@ impl WeaponMachine {
             busy_at: 0.0,
             fire_one_next: true,
             shots_since_reload: 0,
+            reload_began: None,
             last_fire_power: 0.0,
             charge_start: None,
             spin_elapsed: 0.0,
@@ -705,6 +712,44 @@ impl WeaponMachine {
         events
     }
 
+    /// The reload key (T09-892): a weapon with a magazine that has fired since its last reload fills it now, at rest or
+    /// as it recoils. Not within [`RELOAD_KEY_GAP`] seconds of the last reload. Chosen here: a weapon that is brought up,
+    /// put down or charging goes on with that (the original's key does not ask, and a weapon on its way down would come
+    /// back; the one weapon with a magazine, the Colt, does not charge).
+    pub fn reload(&mut self, params: &WeaponTimingParams) -> Vec<WeaponEvent> {
+        let mut events = Vec::new();
+        let ready = matches!(
+            self.state,
+            WeaponState::Idle | WeaponState::Boring | WeaponState::Recoil
+        );
+        let soon = self
+            .reload_began
+            .is_some_and(|at| self.now - at < RELOAD_KEY_GAP);
+        if !self.deleted
+            && ready
+            && !soon
+            && params.fires_to_reload > 0
+            && self.shots_since_reload > 0
+        {
+            self.begin_reload(params, &mut events);
+        }
+        events
+    }
+
+    /// `DoReload`: the magazine is full again at once, and the weapon is ready when the clip has played.
+    fn begin_reload(&mut self, params: &WeaponTimingParams, events: &mut Vec<WeaponEvent>) {
+        self.reload_began = Some(self.now);
+        self.shots_since_reload = 0;
+        self.fire_one_next = true;
+        self.transition(WeaponState::Reload, events);
+        let dur = if params.reload_duration_override > 0.0 {
+            params.reload_duration_override
+        } else {
+            params.reload_anim_duration
+        };
+        self.scheduled_end = Some(self.now + dur.max(0.0) as f64);
+    }
+
     fn transition(&mut self, to: WeaponState, events: &mut Vec<WeaponEvent>) {
         if self.state != to {
             events.push(WeaponEvent::StateChanged {
@@ -781,15 +826,7 @@ impl WeaponMachine {
                 } else if params.fires_to_reload > 0
                     && self.shots_since_reload >= params.fires_to_reload
                 {
-                    self.shots_since_reload = 0;
-                    self.fire_one_next = true;
-                    self.transition(WeaponState::Reload, events);
-                    let dur = if params.reload_duration_override > 0.0 {
-                        params.reload_duration_override
-                    } else {
-                        params.reload_anim_duration
-                    };
-                    self.scheduled_end = Some(self.now + dur.max(0.0) as f64);
+                    self.begin_reload(params, events);
                 } else {
                     self.transition(WeaponState::Idle, events);
                 }

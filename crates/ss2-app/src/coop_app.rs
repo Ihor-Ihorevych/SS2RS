@@ -534,6 +534,11 @@ impl CoopApp {
         self.keys.note_grenade(seq);
     }
 
+    /// T09-892: the reload key went down on this client (sent with the next inputs).
+    pub(crate) fn note_reload(&mut self) {
+        self.keys.note_reload();
+    }
+
     /// T09-012: the mark key went down (sent with the next inputs, a host's own included).
     pub(crate) fn note_ping(&mut self) {
         self.keys.note_ping();
