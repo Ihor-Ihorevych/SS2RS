@@ -1,0 +1,81 @@
+name: tmp-window
+on:
+  push:
+    branches: ["T03-114-*"]
+permissions:
+  contents: read
+jobs:
+  window:
+    name: window (${{ matrix.os }}, ${{ matrix.how }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, how: x11 }
+          - { os: ubuntu-24.04, how: x11-gl }
+          - { os: ubuntu-24.04, how: wayland }
+          - { os: ubuntu-24.04, how: nothing }
+          - { os: macos-latest, how: mac }
+          - { os: windows-latest, how: win }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libudev-dev libasound2-dev pkg-config imagemagick x11-utils
+          case "${{ matrix.how }}" in
+            x11) sudo apt-get install -y xvfb mesa-vulkan-drivers libvulkan1 vulkan-tools ;;
+            x11-gl) sudo apt-get install -y xvfb libegl1 libgl1-mesa-dri libgles2 ;;
+            wayland) sudo apt-get install -y weston mesa-vulkan-drivers libvulkan1 ;;
+          esac
+          dpkg -l | grep -E "libvulkan1|mesa-vulkan|libxkbcommon|libwayland-client|libxcursor|libxi6|libegl1" | awk '{print $2, $3}'
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-key: window
+          rustflags: ""
+      - run: cargo build --locked -p ss2-app
+      - name: Try it
+        run: |
+          mkdir -p shots try
+          exe=""; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          cp "target/debug/ss2-app$exe" try/
+          cat > try/run.sh <<'SH'
+          echo "=== smoke frames"
+          try/ss2-app --smoke-frames 120 > try/smoke.txt 2>&1; echo "exit $?"
+          tail -25 try/smoke.txt
+          echo "=== a new player's first start"
+          try/ss2-app --portable > try/first.txt 2>&1 &
+          P=$!
+          sleep 20
+          if [ "$RUNNER_OS" = macOS ]; then screencapture -x shots/first.png || echo "no picture"; fi
+          if [ -n "$DISPLAY" ]; then import -window root shots/first.png || echo "no picture"; xwininfo -root -tree | head -20; fi
+          if [ "$XDG_SESSION_TYPE" = wayland ]; then (cd shots && weston-screenshooter || echo "no picture"); fi
+          if kill -0 $P 2>/dev/null; then echo "still running after 20 s"; kill $P; wait $P; echo "after kill: $?"; else wait $P; echo "gone by itself, exit $?"; fi
+          tail -30 try/first.txt
+          find try -name "*.log" | head -3 | while read -r f; do echo "== $f"; tail -40 "$f"; done
+          true
+          SH
+          case "${{ matrix.how }}" in
+            x11 | x11-gl) xvfb-run -a -s "-screen 0 1280x720x24" bash try/run.sh ;;
+            wayland)
+              export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg"; mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+              weston --version
+              weston --backend=headless-backend.so --width=1280 --height=720 --socket=wl-try --idle-time=0 > try/weston.txt 2>&1 &
+              sleep 4; tail -5 try/weston.txt
+              env -u DISPLAY WAYLAND_DISPLAY=wl-try XDG_SESSION_TYPE=wayland bash try/run.sh ;;
+            *) bash try/run.sh ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: window-${{ matrix.os }}-${{ matrix.how }}
+          path: |
+            shots
+            try/*.txt
+          if-no-files-found: warn
