@@ -12,7 +12,7 @@ because it needs nightly Rust). Each target is one file in `fuzz/fuzz_targets/` 
 | Target | Entry point | Property |
 |---|---|---|
 | `console_line` | `Console::execute`, `complete`, `tokenize` (with the cheat commands registered and `sv_cheats 1`) | any line gives a value or an error |
-| `launch_options` | `parse_launch_options` for the client and the server | any command line is parsed or refused with a message |
+| `launch_options` | `parse_launch_options` | any command line is parsed or refused with a message |
 | `settings_file` | `Settings::load_from` on a file of any bytes | never fails; the volumes come out inside 0 to 1 |
 | `bindings_toml` | `BindingSet::from_toml_str` | parsed or refused; what parses can be written and read back identically |
 | `vfs_path` | `VfsPath::new`, `parent`, `join` | normalizing twice changes nothing; no empty, `.` or `..` segment, no upper case or backslash |

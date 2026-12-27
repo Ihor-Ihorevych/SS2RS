@@ -113,6 +113,8 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: The fuzz programs still compile (T12-034; they are not in the workspace, and only the nightly run builds them)
+        run: cargo check --locked --bins --manifest-path fuzz/Cargo.toml
       - name: Script tests (the deterministic release archive)
         run: python3 -m unittest discover -s scripts
 
