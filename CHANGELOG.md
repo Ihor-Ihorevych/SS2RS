@@ -14,6 +14,7 @@ mod author.
 
 - A power-up shows on the player who has it, as in the original: shiny blue while invulnerable, a few glints while invisible, glowing magma and sparks with serious damage, sparks with serious speed. You see it on the weapons in your hands, on your own body in the view from behind and on the other players in co-op.
 - The screens on the rocket and the grenade launcher work: they show the rocket or the grenade and count it down after a shot. A grenade waits in the launcher's tube, and the Serious Bomb's lighter has a flame and its fuse a spark.
+- Faces and hands move as in the original: Prince Chan sings with his mouth, a co-op partner's hands close around the weapon, the fuse of the Serious Bomb burns down as you light it, and Klodovik blinks.
 - Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
 - The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
 
