@@ -136,6 +136,32 @@ jobs:
           echo "${output}"
           echo "${output}" | grep -qi usage
 
+      - name: The window opens (T03-114)
+        if: runner.os != 'Linux'
+        timeout-minutes: 5
+        run: scripts/open_the_window.sh "dist/${{ steps.meta.outputs.name }}"
+
+      - name: The window opens, with X11 and with Wayland (T03-114)
+        if: runner.os == 'Linux'
+        timeout-minutes: 15
+        run: |
+          package="dist/${{ steps.meta.outputs.name }}"
+          # What the machine lacks is said in words, not with a crash.
+          sudo apt-get install -y xvfb
+          said=$(env -u DISPLAY -u WAYLAND_DISPLAY "${package}/ss2-app" --smoke-frames 1 2>&1 || true)
+          echo "${said}" | grep "There is no desktop here"
+          if ! ldconfig -p | grep -q libxkbcommon-x11; then
+            said=$(xvfb-run -a "${package}/ss2-app" --smoke-frames 1 2>&1 || true)
+            echo "${said}" | grep "apt install libxkbcommon-x11-0"
+          fi
+          sudo apt-get install -y libxkbcommon-x11-0 weston mesa-vulkan-drivers libvulkan1
+          xvfb-run -a -s "-screen 0 1280x720x24" scripts/open_the_window.sh "${package}"
+          export XDG_RUNTIME_DIR="${RUNNER_TEMP}/xdg"
+          mkdir -m 700 "${XDG_RUNTIME_DIR}"
+          weston --backend=headless-backend.so --width=1280 --height=720 --socket=wl-try --idle-time=0 > "${RUNNER_TEMP}/weston.txt" 2>&1 &
+          for _ in $(seq 20); do [ -S "${XDG_RUNTIME_DIR}/wl-try" ] && break; sleep 1; done
+          env -u DISPLAY WAYLAND_DISPLAY=wl-try scripts/open_the_window.sh "${package}"
+
       - name: Archive (deterministic, scripts/make_archive.py)
         env:
           SOURCE_DATE_EPOCH: ${{ steps.meta.outputs.epoch }}
