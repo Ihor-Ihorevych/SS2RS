@@ -241,7 +241,7 @@ impl WorldGpu {
         // A pose and a place kept back until their draw is seen are needed now.
         let pool = self.pool.get_mut();
         for i in outlines.iter().flat_map(|o| o.instances.clone()) {
-            Self::write_pending(pool, &self.skinned_meshes, &mut self.skinned[i]);
+            Self::write_pending(device, pool, &self.skinned_meshes, &mut self.skinned[i]);
         }
         pool.flush(queue);
         let mut matrices = vec![0f32; outlines.len() * (STRIDE / 4) as usize];
@@ -288,7 +288,7 @@ impl WorldGpu {
                     }
                     let mesh = &self.skinned_meshes[d.mesh as usize];
                     pass.set_bind_group(1, &d.palette_group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_vertex_buffer(0, d.vertices(mesh));
                     pass.set_vertex_buffer(1, d.region.slice(super::MATRIX_AT, 64));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);

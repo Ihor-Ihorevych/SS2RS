@@ -1197,7 +1197,8 @@ fn animated_placements_pose_with_finite_bounded_palettes() {
                 for step in 0..24 {
                     let t = animation.duration * step as f32 / 24.0;
                     let palette = model.palette(a, t);
-                    assert_eq!(palette.len(), model.skeleton.bones().len());
+                    // One for each bone, and one for each shape a clip moves (T04-166).
+                    assert_eq!(palette.len(), model.skeleton.pose_len());
                     for (b, m) in palette.iter().enumerate() {
                         let what =
                             format!("{id} `{}` `{}` t {t} bone {b}", model.name, animation.name);

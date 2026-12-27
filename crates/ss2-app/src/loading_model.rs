@@ -272,7 +272,8 @@ impl Piece {
                 let bones: Vec<Mat4> = (part.mesh.inverse_bind.iter().zip(&palette))
                     .map(|(bind, bone)| self.place * *bone * *bind)
                     .collect();
-                let corners = part.mesh.vertices.iter().map(|v| {
+                let vertices = part.mesh.shaped(&palette);
+                let corners = vertices.iter().map(|v| {
                     let mut blend = Mat4::ZERO;
                     let mut sum = 0.0;
                     for (&joint, &weight) in v.joints.iter().zip(&v.weights) {

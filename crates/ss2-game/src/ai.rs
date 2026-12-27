@@ -763,6 +763,13 @@ pub enum AttackGeometry {
     None,
     /// A melee blow that landed.
     Blow(crate::enemy_attacks::Blow),
+    /// A leap that touched somebody (T09-884).
+    Touch {
+        /// Whom: its foe, another player or another puppet.
+        by: crate::foe::Foe,
+        /// What it does to him.
+        blow: crate::enemy_attacks::Blow,
+    },
     /// A shot (a projectile or bullets) that left.
     Shot(crate::aim::ShotAim),
 }

@@ -39,6 +39,12 @@
 //!
 //! A model attached to a bone (a weapon in a hand) is placed with [`attachment_transform`].
 //!
+//! A mesh can have **shapes** ([`MeshShape`], RFC 0013 amendment 70): closed eyes, a mouth, a hand closed around a
+//! weapon. How far its vertices go towards one is a number an animation moves, and it is blended between animations by
+//! the rules of a bone's translation. So the skeleton carries it as a **channel** ([`SkeletonData::with_channels`]): a
+//! pose has a transform for every bone and then one for every channel, whose translation along x is the number, and a
+//! palette has its matrix at the same place. Whoever samples, blends or hands on a pose needs to know nothing of it.
+//!
 //! ```
 //! use ss2_core::math::{Mat4, Quat, Vec3};
 //! use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData, skin_matrices};
@@ -54,6 +60,7 @@
 //! assert!(skin.iter().all(|m| m.abs_diff_eq(Mat4::IDENTITY, 1e-6)));
 //! ```
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
@@ -85,6 +92,79 @@ pub struct SkinnedVertex {
     pub tangent: [f32; 4],
 }
 
+/// A shape some vertices of a skinned mesh go towards before the bones move them (RFC 0013 amendment 70): closed eyes,
+/// a mouth, a hand closed around a weapon.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MeshShape {
+    /// The entry of a palette that says how far: the place of its channel in the skeleton
+    /// ([`SkeletonData::channel_of_name`]).
+    pub channel: u32,
+    /// The vertices it moves.
+    pub vertices: Vec<u32>,
+    /// What it adds to the position of each of them, for the whole way.
+    pub positions: Vec<[f32; 3]>,
+    /// What it adds to the normal of each of them, for the whole way.
+    pub normals: Vec<[f32; 3]>,
+}
+
+impl MeshShape {
+    /// Less than this of a shape is nothing: it moves no vertex of the retail characters by a millimetre.
+    const LEAST: f32 = 1e-3;
+
+    /// How far `palette` says the mesh goes towards the shape: 0 for not at all, 1 for the whole way (an animation may
+    /// say a little less or more than that).
+    #[must_use]
+    pub fn weight(&self, palette: &[Mat4]) -> f32 {
+        palette
+            .get(self.channel as usize)
+            .map(channel_value)
+            .filter(|w| w.is_finite() && w.abs() >= Self::LEAST)
+            .unwrap_or(0.0)
+    }
+
+    /// Move `vertices` by `weight` of the shape. Shapes of one vertex add up.
+    pub fn add_to(&self, vertices: &mut [SkinnedVertex], weight: f32) {
+        let add = |to: &mut [f32; 3], what: &[f32; 3]| {
+            for (to, what) in to.iter_mut().zip(what) {
+                *to += what * weight;
+            }
+        };
+        for ((&i, position), normal) in self.vertices.iter().zip(&self.positions).zip(&self.normals)
+        {
+            if let Some(v) = vertices.get_mut(i as usize) {
+                add(&mut v.position, position);
+                add(&mut v.normal, normal);
+            }
+        }
+    }
+
+    /// What is wrong with the shape for a mesh of `vertices` vertices and `entries` palette entries, if anything.
+    fn problem(&self, vertices: usize, entries: usize) -> Option<String> {
+        let moved = self.vertices.len();
+        if self.positions.len() != moved || self.normals.len() != moved {
+            return Some(format!(
+                "moves {moved} vertices and has {} positions and {} normals",
+                self.positions.len(),
+                self.normals.len()
+            ));
+        }
+        if let Some(v) = self.vertices.iter().find(|v| **v as usize >= vertices) {
+            return Some(format!("moves vertex {v} of {vertices}"));
+        }
+        if self.channel as usize >= entries {
+            return Some(format!("is entry {} of {entries}", self.channel));
+        }
+        let finite = |list: &[[f32; 3]]| list.iter().flatten().all(|c| c.is_finite());
+        (!finite(&self.positions) || !finite(&self.normals)).then(|| "is not finite".to_string())
+    }
+}
+
+/// The number a channel's matrix in a palette stands for ([`SkeletonData::with_channels`]).
+#[must_use]
+pub fn channel_value(matrix: &Mat4) -> f32 {
+    matrix.w_axis.x
+}
+
 /// An indexed triangle list skinned by a bone palette.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SkinnedMeshData {
@@ -94,18 +174,33 @@ pub struct SkinnedMeshData {
     pub indices: Vec<u32>,
     /// The inverse bind matrix of each bone the mesh uses (model space to bone space at bind
     /// time); a vertex joint indexes this list, and a palette has one matrix per entry. 1 to
-    /// [`MAX_BONES`] entries.
+    /// [`MAX_BONES`] entries. After the bones it has an entry (nothing) for each channel of the skeleton.
     pub inverse_bind: Vec<Mat4>,
     /// The lightmap UV of each vertex in the bind pose (as many as `vertices`), chosen by the same rule as a
     /// static mesh's ([`crate::scene_data::MeshData::lightmap_uvs`], RFC 0013 amendment 10); `None` for a mesh with
     /// none.
     pub lightmap_uvs: Option<Vec<[f32; 2]>>,
+    /// The shapes its vertices can go towards (RFC 0013 amendment 70); empty for most meshes.
+    pub shapes: Vec<MeshShape>,
 }
 
 impl SkinnedMeshData {
+    /// The vertices as `palette` says they are before the bones move them: with the shapes that show in it added.
+    #[must_use]
+    pub fn shaped(&self, palette: &[Mat4]) -> Cow<'_, [SkinnedVertex]> {
+        let mut vertices = Cow::Borrowed(self.vertices.as_slice());
+        for shape in &self.shapes {
+            let weight = shape.weight(palette);
+            if weight != 0.0 {
+                shape.add_to(vertices.to_mut(), weight);
+            }
+        }
+        vertices
+    }
+
     /// Check that the mesh can be drawn: whole triangles, indices in range, finite values, 1 to
-    /// [`MAX_BONES`] bones, weights not negative, and every joint with a weight inside the bone
-    /// list.
+    /// [`MAX_BONES`] bones, weights not negative, every joint with a weight inside the bone
+    /// list, and shapes of vertices it has.
     ///
     /// # Errors
     /// [`Error::Invalid`] describing the first problem found.
@@ -168,6 +263,11 @@ impl SkinnedMeshData {
                 return bad(format!("lightmap UV {i} is not finite"));
             }
         }
+        for (i, shape) in self.shapes.iter().enumerate() {
+            if let Some(problem) = shape.problem(self.vertices.len(), self.inverse_bind.len()) {
+                return bad(format!("shape {i} {problem}"));
+            }
+        }
         Ok(())
     }
 
@@ -177,7 +277,8 @@ impl SkinnedMeshData {
     }
 
     /// The skinned position of vertex `index` for `palette` (one bone-to-model matrix per bone),
-    /// on the CPU, by the same rule the renderer uses; `None` for a bad index or palette length.
+    /// on the CPU, by the same rule the renderer uses; `None` for a bad index or palette length. The shapes are not
+    /// in it ([`Self::shaped`]).
     pub fn skinned_position(&self, index: usize, palette: &[Mat4]) -> Option<Vec3> {
         let v = self.vertices.get(index)?;
         if palette.len() != self.inverse_bind.len() {
@@ -272,7 +373,8 @@ impl SkeletonBone {
     }
 }
 
-/// A bone hierarchy: bones in an order where every parent precedes its children.
+/// A bone hierarchy: bones in an order where every parent precedes its children. After them it can have channels
+/// ([`SkeletonData::with_channels`]).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletonData {
     bones: Vec<SkeletonBone>,
@@ -282,6 +384,10 @@ pub struct SkeletonData {
     names: Vec<String>,
     /// Name to the first bone index with that name.
     name_indices: BTreeMap<String, usize>,
+    /// What each channel is called. A save holds skeletons (the doors and the movers whose hulls a clip moves): one
+    /// without channels is written as 0.1.1 wrote it, and one of 0.1.1 is read as having none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    channels: Vec<String>,
 }
 
 impl SkeletonData {
@@ -326,7 +432,48 @@ impl SkeletonData {
             parents,
             names,
             name_indices: BTreeMap::new(),
+            channels: Vec::new(),
         })
+    }
+
+    /// The same skeleton with a **channel** for each of `names`: a number that is animated with the bones and by their
+    /// rules, but moves none (how far a mesh goes towards a [`MeshShape`]; RFC 0013 amendment 70). A pose has a
+    /// transform for each after those of the bones, a palette a matrix; the number is the translation along x
+    /// ([`channel_value`]), and 0 at rest. The bones ([`Self::bones`], their names and indices) are as before.
+    ///
+    /// # Errors
+    /// [`Error::Invalid`] if bones and channels together are more than [`MAX_BONES`], or a name repeats.
+    pub fn with_channels<S: Into<String>>(
+        mut self,
+        names: impl IntoIterator<Item = S>,
+    ) -> Result<Self> {
+        let bad = |detail: String| Err(Error::invalid("skeleton", detail));
+        self.channels = names.into_iter().map(Into::into).collect();
+        if self.pose_len() > MAX_BONES {
+            return bad(format!(
+                "{} bones and {} channels, together there can be {MAX_BONES}",
+                self.bones.len(),
+                self.channels.len()
+            ));
+        }
+        for (i, name) in self.channels.iter().enumerate() {
+            if self.channels[..i].contains(name) {
+                return bad(format!("channel `{name}` repeats"));
+            }
+        }
+        Ok(self)
+    }
+
+    /// Where the channel called `name` stands in a pose and in a palette.
+    #[must_use]
+    pub fn channel_of_name(&self, name: &str) -> Option<usize> {
+        (self.channels.iter().position(|c| c == name)).map(|i| self.bones.len() + i)
+    }
+
+    /// How many transforms a pose has, and matrices a palette: one per bone and one per channel.
+    #[must_use]
+    pub fn pose_len(&self) -> usize {
+        self.bones.len() + self.channels.len()
     }
 
     /// The same skeleton with a name for each bone, in bone order (an empty string leaves that
@@ -382,14 +529,18 @@ impl SkeletonData {
     }
 
     /// Every bone's inverse bind matrix, in bone order (the mesh's bone list when a mesh uses the
-    /// whole skeleton).
+    /// whole skeleton), and one that does nothing for each channel.
     pub fn inverse_binds(&self) -> Vec<Mat4> {
-        self.bones.iter().map(|b| b.inverse_bind).collect()
+        (self.bones.iter().map(|b| b.inverse_bind))
+            .chain(self.channels.iter().map(|_| Mat4::IDENTITY))
+            .collect()
     }
 
-    /// Every bone's rest transform, in bone order.
+    /// Every bone's rest transform, in bone order, and then every channel at 0.
     pub fn rest_pose(&self) -> Vec<BoneTransform> {
-        self.bones.iter().map(|b| b.rest).collect()
+        (self.bones.iter().map(|b| b.rest))
+            .chain(self.channels.iter().map(|_| BoneTransform::IDENTITY))
+            .collect()
     }
 
     /// A local pose from tracks that address bones by id: the rest pose, with the translation of
@@ -444,19 +595,21 @@ impl SkeletonData {
     }
 
     /// The palette: each bone's bone-to-model matrix for the parent-relative `local` pose (one per
-    /// bone, in bone order), `model(bone) = model(parent) · local(bone)`.
+    /// bone, in bone order), `model(bone) = model(parent) · local(bone)`, and each channel's matrix after them.
     ///
     /// # Errors
-    /// [`Error::Invalid`] if `local` does not have one transform per bone.
+    /// [`Error::Invalid`] if `local` does not have one transform per bone and channel ([`Self::pose_len`]).
     pub fn model_transforms(&self, local: &[BoneTransform]) -> Result<Vec<Mat4>> {
-        if local.len() != self.bones.len() {
+        if local.len() != self.pose_len() {
             return Err(Error::invalid(
                 "pose",
-                format!("{} transforms for {} bones", local.len(), self.bones.len()),
+                format!("{} transforms for {} bones", local.len(), self.pose_len()),
             ));
         }
         let mut model: Vec<Mat4> = Vec::with_capacity(local.len());
-        for (l, parent) in local.iter().zip(&self.parents) {
+        // A channel has no parent.
+        let parents = self.parents.iter().chain(std::iter::repeat(&None));
+        for (l, parent) in local.iter().zip(parents) {
             let m = l.to_mat4();
             model.push(match parent {
                 Some(p) => model[*p] * m,
@@ -560,6 +713,7 @@ mod tests {
             indices: vec![0, 1, 2],
             inverse_bind: skeleton.inverse_binds(),
             lightmap_uvs: None,
+            shapes: Vec::new(),
         }
     }
 
@@ -811,6 +965,89 @@ mod tests {
         assert!(m.validate().is_err(), "a NaN lightmap UV");
         m.lightmap_uvs = Some(vec![[0.0, 0.0], [1.0, 0.0], [0.5, 0.5]]);
         m.validate().unwrap();
+    }
+
+    /// A channel is animated, blended and handed on with the bones, and no bone notices.
+    #[test]
+    fn a_channel_goes_through_a_pose_into_the_palette_and_moves_no_bone() {
+        let plain = two_bones().with_bone_names(["Root", "Head"]).unwrap();
+        let s = plain.clone().with_channels(["Blink", "Smile"]).unwrap();
+        assert_eq!((s.bones().len(), s.pose_len()), (2, 4));
+        assert_eq!(s.channel_of_name("Smile"), Some(3));
+        assert_eq!(s.channel_of_name("Head"), None, "a bone");
+        assert_eq!(s.index_of_name("Smile"), None, "no bone");
+        let mut local = s.rest_pose();
+        assert_eq!(local[3], BoneTransform::IDENTITY, "nothing shows at rest");
+        // The root is somewhere else and turned: the number does not follow it.
+        local[0] = BoneTransform::new(Quat::from_rotation_z(FRAC_PI_2), Vec3::new(5.0, 6.0, 7.0));
+        local[3].translation.x = 0.75;
+        let palette = s.model_transforms(&local).unwrap();
+        assert_eq!(
+            [&palette[2], &palette[3]].map(channel_value),
+            [0.0, 0.75],
+            "both channels, in order"
+        );
+        assert_eq!(palette[..2], plain.model_transforms(&local[..2]).unwrap());
+        assert_eq!(s.inverse_binds()[..2], plain.inverse_binds());
+        assert_eq!(s.inverse_binds().len(), 4);
+        assert!(s.model_transforms(&local[..2]).is_err(), "a bone pose only");
+        assert!(plain.clone().with_channels(["A", "A"]).is_err(), "twice");
+        let many = (0..MAX_BONES - 1).map(|i| i.to_string());
+        assert!(plain.with_channels(many).is_err(), "too many");
+    }
+
+    fn blink(channel: u32) -> MeshShape {
+        MeshShape {
+            channel,
+            vertices: vec![0, 2],
+            positions: vec![[0.0, 0.5, 0.0], [1.0, 0.0, 0.0]],
+            normals: vec![[0.0, 1.0, 0.0], [0.0; 3]],
+        }
+    }
+
+    #[test]
+    fn a_shape_moves_its_vertices_as_far_as_its_channel_says() {
+        let s = two_bones().with_channels(["Blink", "Smile"]).unwrap();
+        let mut m = strip(&s);
+        m.shapes = vec![blink(2), blink(3)];
+        m.validate().unwrap();
+        let at = |blink: f32, smile: f32| {
+            let mut local = s.rest_pose();
+            local[2].translation.x = blink;
+            local[3].translation.x = smile;
+            m.shaped(&s.model_transforms(&local).unwrap()).into_owned()
+        };
+        assert_eq!(at(0.0, 0.0), m.vertices, "as it was made");
+        assert!(matches!(m.shaped(&[]), Cow::Borrowed(_)), "and no copy");
+        assert_eq!(at(1e-4, f32::NAN), m.vertices, "next to nothing, and none");
+        let half = at(0.5, 0.0);
+        let was = &m.vertices;
+        assert_eq!(half[0].position[1], was[0].position[1] + 0.25);
+        assert_eq!(half[0].normal, [0.0, 0.5, 1.0]);
+        assert_eq!(half[2].position[0], was[2].position[0] + 0.5);
+        assert_eq!(half[1], was[1], "not one of its vertices");
+        let both = at(0.5, 1.0);
+        assert_eq!(
+            both[0].position[1],
+            was[0].position[1] + 0.75,
+            "they add up"
+        );
+    }
+
+    #[test]
+    fn bad_shapes_are_refused() {
+        let s = two_bones().with_channels(["Blink"]).unwrap();
+        let refused = |change: &dyn Fn(&mut MeshShape)| {
+            let mut m = strip(&s);
+            m.shapes = vec![blink(2)];
+            m.validate().unwrap();
+            change(&mut m.shapes[0]);
+            m.validate().is_err()
+        };
+        assert!(refused(&|b| b.vertices[1] = 3), "a vertex it does not have");
+        assert!(refused(&|b| b.channel = 3), "no such entry");
+        assert!(refused(&|b| b.normals.truncate(1)), "a normal missing");
+        assert!(refused(&|b| b.positions[0][2] = f32::INFINITY));
     }
 
     #[test]

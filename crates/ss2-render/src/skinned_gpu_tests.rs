@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::scene_data::{MeshData, MeshVertex, SceneLight, SceneLightKind, TextureData};
 use ss2_render_api::skinning::{
-    BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
+    BoneTransform, MeshShape, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
 };
 use ss2_render_api::{Aabb, Camera};
 use ss2_ui::Color;
@@ -96,6 +96,7 @@ fn skinned_bar(s: &SkeletonData) -> SkinnedMeshData {
         indices,
         inverse_bind: s.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 
@@ -167,6 +168,71 @@ fn a_two_bone_bar_bends_where_its_palette_says() {
         .unwrap();
     assert!(close(at(&img, point(1.0, -0.6)), RED_PX));
     assert_eq!(at(&img, point(0.0, -0.6)), SKY_PX);
+}
+
+/// T04-166: a shape of a mesh shows as far as its channel says, for each draw on its own, and a draw that shows none is
+/// the picture of the mesh without shapes, from the mesh's own vertices.
+#[test]
+fn a_shape_shows_as_far_as_the_pose_says() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton().with_channels(["Wide"]).unwrap();
+    let pose = |wide: f32| {
+        let mut local = s.rest_pose();
+        local[2].translation.x = wide;
+        s.model_transforms(&local).unwrap()
+    };
+    let plain = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    // The right corners of the upper half go 0.8 to the right.
+    let shaped = r
+        .create_skinned_mesh(&SkinnedMeshData {
+            shapes: vec![MeshShape {
+                channel: 2,
+                vertices: vec![6, 5],
+                positions: vec![[0.8, 0.0, 0.0]; 2],
+                normals: vec![[0.0; 3]; 2],
+            }],
+            ..skinned_bar(&s)
+        })
+        .unwrap();
+    let shot = |r: &mut Renderer| {
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+    };
+    r.set_skinned(vec![draw(plain, pose(0.0))]).unwrap();
+    let without = shot(&mut r);
+    r.set_skinned(vec![draw(shaped, pose(0.0))]).unwrap();
+    assert!(shot(&mut r).pixels == without.pixels, "at rest");
+    assert_eq!(r.shaped_draws(), 0, "from the mesh's own vertices");
+
+    let red = |img: &ImageRgba8, x: f32, y: f32| close(at(img, point(x, y)), RED_PX);
+    r.set_bone_palette(0, &pose(1.0)).unwrap();
+    let img = shot(&mut r);
+    assert!(red(&img, 0.0, 0.6) && red(&img, 0.9, 0.6), "the whole way");
+    assert!(red(&img, 0.0, -0.6) && !red(&img, 0.4, -0.6), "only there");
+    assert_eq!(r.shaped_draws(), 1);
+    r.set_bone_palette(0, &pose(0.5)).unwrap();
+    let img = shot(&mut r);
+    assert!(red(&img, 0.5, 0.6) && !red(&img, 0.9, 0.6), "half of it");
+    r.set_bone_palette(0, &pose(0.0)).unwrap();
+    assert!(shot(&mut r).pixels == without.pixels, "gone again");
+    assert_eq!(r.shaped_draws(), 0);
+
+    // Two draws of one mesh, each in its own shape.
+    let left = SkinnedDraw {
+        transform: Mat4::from_translation(Vec3::new(-0.9, 0.0, DEPTH)),
+        ..draw(shaped, pose(0.0))
+    };
+    r.set_skinned(vec![left, draw(shaped, pose(1.0))]).unwrap();
+    let img = shot(&mut r);
+    assert!(
+        red(&img, -0.9, 0.6) && !red(&img, -0.5, 0.6),
+        "the left one"
+    );
+    assert!(red(&img, 0.9, 0.6), "the right one");
+    assert_eq!(r.shaped_draws(), 1);
 }
 
 #[test]

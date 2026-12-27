@@ -316,6 +316,7 @@ struct TestTarget {
     pos: Vec3,
     received: Option<(f32, DamageType)>,
     enemy: bool,
+    ally: bool,
     puppet: bool,
     forces_piercing: bool,
     resilience: Option<f32>,
@@ -329,6 +330,7 @@ impl TestTarget {
             pos,
             received: None,
             enemy: true,
+            ally: false,
             puppet: false,
             forces_piercing: false,
             resilience: None,
@@ -354,6 +356,13 @@ impl TestTarget {
         self.enemy = false;
         self
     }
+
+    /// A character of the player's side.
+    fn ally(mut self) -> Self {
+        self.enemy = false;
+        self.ally = true;
+        self
+    }
 }
 
 impl DamageTarget for TestTarget {
@@ -368,6 +377,9 @@ impl DamageTarget for TestTarget {
     }
     fn is_enemy_of_player(&self) -> bool {
         self.enemy
+    }
+    fn is_enemy_of_evil(&self) -> bool {
+        self.ally
     }
     fn is_puppet(&self) -> bool {
         self.puppet
@@ -864,6 +876,112 @@ fn a_puppet_s_seeker_homes_on_the_player() {
         world.step(DT, &empty, Vec3::ZERO, &refs);
     }
     assert_eq!(world.homing_target(id), Some(SHOOTER));
+}
+
+/// The shot of the evil puppet 5 at the origin along -Z, with `players` alive (the first is the
+/// active one), flown for `seconds`.
+fn fly_enemy_seeker(
+    class: ProjectileClass,
+    players: &[Vec3],
+    targets: &[&TestTarget],
+    seconds: f32,
+) -> (ProjectileWorld, ProjectileId) {
+    let mut world = ProjectileWorld::new();
+    let mut points = players
+        .iter()
+        .zip(0u64..)
+        .map(|(&position, seat)| SeekPoint {
+            id: TargetId(if seat == 0 {
+                SHOOTER.0
+            } else {
+                u64::MAX - seat
+            }),
+            position,
+            velocity: Vec3::ZERO,
+        });
+    world.set_player(points.next());
+    world.set_other_players(points.collect());
+    let id = world.spawn(ProjectileSpawn {
+        owner: TargetId(5),
+        ..basic_spawn(class, Vec3::ZERO, Vec3::NEG_Z)
+    });
+    let refs: Vec<&dyn DamageTarget> = targets.iter().map(|t| *t as &dyn DamageTarget).collect();
+    let empty = QueryWorld::new();
+    for _ in 0..(seconds / DT).round() as u32 {
+        world.step(DT, &empty, Vec3::ZERO, &refs);
+    }
+    (world, id)
+}
+
+/// T09-880: two players in the cone's reach: the search takes the best placed one, not the nearest
+/// (which stands outside the cone and used to hide the other from the search).
+#[test]
+fn an_enemy_s_seeker_looks_at_every_player_not_at_the_nearest_alone() {
+    let beside = Vec3::new(8.0, 0.0, 2.0);
+    let ahead = Vec3::new(0.0, 0.0, -40.0);
+    for (players, wanted) in [
+        ([beside, ahead], TargetId(u64::MAX - 1)),
+        ([ahead, beside], SHOOTER),
+    ] {
+        let (world, id) = fly_enemy_seeker(seeker_class(), &players, &[], 0.2);
+        assert_eq!(world.homing_target(id), Some(wanted));
+    }
+}
+
+/// T09-880: an evil puppet's shot also finds a character of the player's side; never one of its own,
+/// a neutral one, or a thing that is no character.
+#[test]
+fn an_enemy_s_seeker_finds_the_player_s_allies_too() {
+    let far = Vec3::new(0.0, 0.0, 90.0);
+    let ally = TestTarget::new(6, Vec3::new(0.0, 0.0, -30.0)).ally();
+    let evil = TestTarget::new(7, Vec3::new(0.0, 0.0, -15.0));
+    let neutral = TestTarget::new(8, Vec3::new(0.0, 0.0, -20.0)).friendly();
+    let me = TestTarget::new(5, Vec3::ZERO);
+    let (world, id) = fly_enemy_seeker(seeker_class(), &[far], &[&me, &evil, &neutral, &ally], 0.2);
+    assert_eq!(world.homing_target(id), Some(TargetId(6)));
+    let (world, id) = fly_enemy_seeker(seeker_class(), &[far], &[&me, &evil, &neutral], 0.2);
+    assert_eq!(world.homing_target(id), None);
+}
+
+/// T09-880: a shot of a character on the player's side looks for evil ones and never for a player.
+#[test]
+fn an_ally_s_seeker_never_finds_a_player() {
+    let ally = TestTarget::new(5, Vec3::ZERO).ally();
+    let evil = TestTarget::new(7, Vec3::new(0.0, 0.0, -40.0));
+    let player = Vec3::new(0.0, 0.0, -20.0);
+    let (world, id) = fly_enemy_seeker(seeker_class(), &[player], &[&ally, &evil], 0.2);
+    assert_eq!(world.homing_target(id), Some(TargetId(7)));
+    let (world, id) = fly_enemy_seeker(seeker_class(), &[player], &[&ally], 0.2);
+    assert_eq!(world.homing_target(id), None);
+}
+
+/// T09-880: a dead player is no target: a shot does not take him, and one that followed him flies on
+/// straight.
+#[test]
+fn a_seeker_leaves_a_dead_player_alone() {
+    let ahead = Vec3::new(10.0, 0.0, -40.0);
+    let (mut world, id) = fly_enemy_seeker(seeker_class(), &[ahead], &[], 0.2);
+    assert_eq!(world.homing_target(id), Some(SHOOTER));
+    world.set_player_alive(false);
+    let empty = QueryWorld::new();
+    world.step(DT, &empty, Vec3::ZERO, &[]);
+    let course = world.velocity(id).unwrap();
+    for _ in 0..20 {
+        world.step(DT, &empty, Vec3::ZERO, &[]);
+    }
+    assert_eq!(world.velocity(id), Some(course));
+
+    let mut world = ProjectileWorld::new();
+    world.set_player(player_at(ahead));
+    world.set_player_alive(false);
+    let id = world.spawn(ProjectileSpawn {
+        owner: TargetId(5),
+        ..basic_spawn(seeker_class(), Vec3::ZERO, Vec3::NEG_Z)
+    });
+    for _ in 0..12 {
+        world.step(DT, &empty, Vec3::ZERO, &[]);
+    }
+    assert_eq!(world.homing_target(id), None);
 }
 
 /// `bp_fDontExplodePeriod` holds the explosion back, not the collision: a class that hits a wall

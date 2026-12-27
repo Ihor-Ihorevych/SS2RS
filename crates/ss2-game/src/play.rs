@@ -1138,7 +1138,7 @@ impl PlaySession {
                         let seen = self.as_player(slot, |s| {
                             s.vitals.is_alive().then(|| projectile::SeekPoint {
                                 id: TargetId(u64::MAX - u64::from(slot.0)),
-                                position: s.camera.position(),
+                                position: s.shoot_target(),
                                 velocity: s.player_velocity(),
                             })
                         });
@@ -1166,9 +1166,10 @@ impl PlaySession {
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
                     id: PLAYER_TARGET,
-                    position: self.camera.position(),
+                    position: self.shoot_target(),
                     velocity: self.player_velocity(),
                 }));
+                self.projectiles.set_player_alive(self.vitals.is_alive());
                 // The level's materials, for the bounces (read with the level's items).
                 if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
                     self.projectiles
@@ -1361,7 +1362,7 @@ impl PlaySession {
             // module docs). Runs before this tick's own camera/walker update below, so a puppet
             // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
             // "foe's last seen position" model, not a same-tick lookahead). The player's own
-            // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
+            // position is the point they look at to see him (T09-885), not the walker's feet.
             if self.gameplay.puppet_count() > 0 {
                 // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
                 // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
@@ -1397,8 +1398,7 @@ impl PlaySession {
                 // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
                 // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
                 for attack in &attacks {
-                    let slot = self.attack_slot(attack.attacker);
-                    self.as_player(slot, |s| s.handle_enemy_attack(attack));
+                    self.take_enemy_attack(attack);
                 }
                 // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
                 // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
@@ -1734,12 +1734,24 @@ impl PlaySession {
         }
     }
 
-    /// Which seat an attack of `attacker` is meant for: the player its brain hunts.
-    fn attack_slot(&self, attacker: ss2_sim::EntityId) -> crate::coop::PlayerSlot {
-        self.gameplay
-            .attack_foe_player(attacker)
+    /// Which seat `attack` is meant for: the player its attacker's brain hunts, or the one a leap touched.
+    fn attack_slot(&self, attack: &crate::ai::AttackEvent) -> crate::coop::PlayerSlot {
+        let player = match attack.geometry {
+            AttackGeometry::Touch {
+                by: crate::foe::Foe::Player(i),
+                ..
+            } => Some(i),
+            _ => self.gameplay.attack_foe_player(attack.attacker),
+        };
+        player
             .and_then(|i| self.foe_slots.get(i).copied())
             .unwrap_or(self.active)
+    }
+
+    /// One attack of a puppet, taken as the seat it is meant for.
+    fn take_enemy_attack(&mut self, attack: &crate::ai::AttackEvent) {
+        let slot = self.attack_slot(attack);
+        self.as_player(slot, |s| s.handle_enemy_attack(attack));
     }
 
     /// One attack of a puppet at the active player (T09-041/T09-048/T09-113).
@@ -1790,9 +1802,9 @@ impl PlaySession {
                 }
                 let owner = attacker.target_id();
                 let origin = attacker.position;
-                let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
-                    AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-                    AttackTarget::Puppet { target, aim, .. } => (aim, target),
+                let aim_at = match self.gameplay.attack_target(attack.attacker) {
+                    AttackTarget::Player => self.shoot_target(),
+                    AttackTarget::Puppet { aim, .. } => aim,
                     AttackTarget::Nobody => return,
                 };
                 let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
@@ -1806,7 +1818,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: projectile.homing.then_some(hunted),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                 }
@@ -1960,7 +1972,13 @@ impl PlaySession {
         damage: f32,
         geometry: AttackGeometry,
     ) {
-        let foe = self.gameplay.attack_target(attacker);
+        // T09-884: a leap lands on the one it touched, not on the foe it was meant for.
+        let (foe, geometry) = match geometry {
+            AttackGeometry::Touch { by, blow } => {
+                (self.gameplay.target_of(by), AttackGeometry::Blow(blow))
+            }
+            other => (self.gameplay.attack_target(attacker), other),
+        };
         // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
         // meets, other enemies, props and every player in it (T09-822).
         if let AttackGeometry::Blow(blow) = geometry
@@ -2035,7 +2053,7 @@ impl PlaySession {
     }
 
     /// A puppet's blast leaves it (T09-112, T09-113): from the blast's attachment (the puppet's
-    /// eye without one), aimed by [`crate::aim`] at the player's eye (led by the player's own
+    /// eye without one), aimed by [`crate::aim`] at the player's shoot target (led by the player's own
     /// velocity as the blast's prediction asks, missed by its up/down graph, barrel-clamped),
     /// scattered over the blast's ring with the puppet's own seeded generator. Bullet rays hit at
     /// once (the first thing each meets takes the damage: level geometry, another puppet, or the
@@ -2044,9 +2062,9 @@ impl PlaySession {
     /// catch, a lob out of reach) fires nothing, as in the original.
     fn fire_enemy_shot(&mut self, attacker: ss2_sim::EntityId, shot: EnemyShot, aim: ShotAim) {
         let foe = self.gameplay.attack_target(attacker);
-        let (foe_point, foe_target) = match foe {
-            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-            AttackTarget::Puppet { target, aim, .. } => (aim, target),
+        let foe_point = match foe {
+            AttackTarget::Player => self.shoot_target(),
+            AttackTarget::Puppet { aim, .. } => aim,
             AttackTarget::Nobody => return,
         };
         // T09-118: the shot is a threat sound the puppets around hear.
@@ -2185,7 +2203,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: class.homing.then_some(foe_target),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                     if let Some(mount) = mount {

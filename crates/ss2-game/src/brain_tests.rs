@@ -509,3 +509,91 @@ fn a_refused_action_fires_nothing_and_the_puppet_thinks_again_later() {
     assert!(events.is_empty());
     assert!(world.puppet(id).unwrap().alive);
 }
+
+/// The attacks of a puppet at the origin whose behaviour leaps at a player 8 m ahead, with another
+/// puppet at `other` (if any).
+fn leap_attacks(other: Option<Vec3>) -> (Vec<crate::ai::AttackEvent>, Option<ss2_sim::EntityId>) {
+    let mut cb = sample_behavior();
+    let leap = || vec![action(CbAction::LeapOntoFoe { id: "Jump".into() }, 1.0)];
+    for land in &mut cb.states[0].land {
+        land.handler = handler(CbMoment::Action, leap());
+    }
+    cb.handler = handler(CbMoment::Action, leap());
+    let mut brain = brain_of(&cb);
+    brain.attacks.leaps.push((
+        "Jump".into(),
+        crate::charge::LeapRecord {
+            animation: "empty".into(),
+            forward: 2.0,
+            up: 0.5,
+            damage: 20.0,
+            damage_type: DamageType::Punch,
+            kick_impulse: 0.0,
+            launch_heading: 0.0,
+            launch_pitch: 0.0,
+            run_away: 0.5,
+            wait_after: 0.0,
+            rotate: false,
+            after_animation: String::new(),
+            after_probability: 0.0,
+        },
+    ));
+    let (mut world, id) = world_with(brain);
+    if let Some(attack) = &mut world.puppet_mut(id).unwrap().attack {
+        attack.chase_speed = 6.0;
+    }
+    let other = other.map(|at| {
+        let report = world.spawn_records(&[puppet_record(8)]);
+        let other = report.entities[0].1.unwrap();
+        let puppet = world.puppet_mut(other).unwrap();
+        puppet.position = at;
+        puppet.passive = true;
+        other
+    });
+    let corners = [
+        Vec3::new(-40.0, 0.0, -40.0),
+        Vec3::new(-40.0, 0.0, 40.0),
+        Vec3::new(40.0, 0.0, 40.0),
+        Vec3::new(40.0, 0.0, -40.0),
+    ];
+    let floor = ss2_physics::spatial::TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(floor, vec![Default::default(); 2])
+        .unwrap();
+    let player = Vec3::new(0.0, 0.0, -8.0);
+    world.set_player_hull(0, crate::player_hull::PlayerHull::standing(player));
+    let profile = AiProfile::default();
+    let mut out = Vec::new();
+    for _ in 0..240 {
+        out.extend(world.think_ai(&physics, &[player + Vec3::Y * 1.6], &profile, 1.0 / 60.0));
+        if !out.is_empty() {
+            break;
+        }
+    }
+    (out, other)
+}
+
+/// T09-884: a leap that meets another puppet on its way hits that one, not the player it leapt at.
+#[test]
+fn a_leap_lands_on_the_puppet_in_its_way() {
+    use crate::ai::AttackGeometry;
+    use crate::foe::Foe;
+    let whom = |attacks: &[crate::ai::AttackEvent]| match attacks {
+        [
+            crate::ai::AttackEvent {
+                kind: AttackKind::Melee { damage },
+                geometry: AttackGeometry::Touch { by, .. },
+                ..
+            },
+        ] => (*by, *damage),
+        other => panic!("one touch: {other:?}"),
+    };
+    let (attacks, _) = leap_attacks(None);
+    assert_eq!(whom(&attacks), (Foe::Player(0), 20.0));
+    let (attacks, other) = leap_attacks(Some(Vec3::new(0.0, 0.0, -3.0)));
+    assert_eq!(whom(&attacks), (Foe::Puppet(other.unwrap()), 20.0));
+    // One beside its way is not hit.
+    let (attacks, _) = leap_attacks(Some(Vec3::new(2.5, 0.0, -3.0)));
+    assert_eq!(whom(&attacks), (Foe::Player(0), 20.0));
+}
