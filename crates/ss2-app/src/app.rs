@@ -3466,8 +3466,22 @@ impl App {
         self.menu.open_main();
     }
 
+    /// Whether something runs that is watched with the hands off everything: a film, a demo, a scene of a level, the wait
+    /// for the others.
+    fn is_watched(&self) -> bool {
+        self.window_focused
+            && !self.minimised
+            && (self.movie.is_some()
+                || self.demo.is_some()
+                || self.coop_wait
+                || self.is_playing() && self.cutscene_is_view())
+    }
+
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
+        if self.is_watched() {
+            ss2_platform::awake::somebody_is_here();
+        }
         // T08-043: a co-op client whose host is gone (or changed level) goes back to the menu, with the reason in the title.
         if let Some(reason) = self.coop_leave.take() {
             // T09-269: the host left after the campaign's end: this screen plays its own end sequence to the menu.

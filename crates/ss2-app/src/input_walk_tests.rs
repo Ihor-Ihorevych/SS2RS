@@ -748,6 +748,21 @@ fn a_stick_walks_as_far_as_it_is_pushed_and_on_after_a_pause() {
     assert!((full - 2.0 * half).abs() < 0.3 * half, "{half} of {full}");
 }
 
+/// The screen is kept on for what is watched with the hands off everything, and only while it is in front (T03-113).
+#[test]
+fn a_wait_for_the_others_is_watched_and_a_level_that_stands_is_not() {
+    let mut p = in_the_test_room();
+    p.a.window_focused = true;
+    assert!(p.a.is_playing() && !p.a.is_watched());
+    p.a.coop_wait = true;
+    assert!(p.a.is_watched());
+    p.a.minimised = true;
+    assert!(!p.a.is_watched());
+    p.a.minimised = false;
+    p.a.window_focused = false;
+    assert!(!p.a.is_watched());
+}
+
 /// The pad in the player's hands is pulled out: the game waits, nothing stays held, and a pad put in later goes on. Another
 /// pad on the table says nothing, not even by leaving.
 #[test]

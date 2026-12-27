@@ -526,6 +526,9 @@ impl Driver<'_> {
             source.poll(&mut events);
         }
         if !events.is_empty() {
+            if !self.unfocused {
+                crate::awake::somebody_is_here();
+            }
             self.deliver_input(event_loop, events);
         }
     }
