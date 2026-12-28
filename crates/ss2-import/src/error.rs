@@ -15,6 +15,12 @@ pub enum ImportError {
     },
     /// The chosen folder holds no `.gro` archive, here or one or two levels below.
     NoArchives,
+    /// The chosen folder holds no `.gro` archive but a packed copy of the game (a zip, rar or 7z file): the picker cannot
+    /// take a file, so the player has to unpack it and choose the folder it makes.
+    PackedCopy {
+        /// The name of the packed file.
+        name: String,
+    },
     /// There are `.gro` archives, but not `All_PC_01.gro`, which every install of the game has.
     NotThisGame {
         /// How many `.gro` files were seen.
@@ -70,6 +76,10 @@ impl ImportError {
             Self::NoArchives => {
                 "No Serious Sam 2 archives (.gro files) were found in that folder.".into()
             }
+            Self::PackedCopy { name } => format!(
+                "This folder holds a packed copy ({}). Unpack it first with a file manager, then choose the unpacked folder.",
+                shorten(name, 60)
+            ),
             Self::NotThisGame { archives } => format!(
                 "That folder has {archives} .gro archive(s) but not All_PC_01.gro, so it does not look like Serious Sam 2."
             ),
@@ -107,6 +117,9 @@ impl ImportError {
             Self::NoArchives | Self::NotThisGame { .. } => {
                 "Choose the folder of your own Serious Sam 2 install: the one that holds All_PC_01.gro."
             }
+            Self::PackedCopy { .. } => {
+                "The game is read from its unpacked folder, the one that holds All_PC_01.gro."
+            }
             Self::NotEnoughSpace { .. }
             | Self::Dest {
                 storage_full: true, ..
@@ -119,6 +132,18 @@ impl ImportError {
             Self::Worker(_) => "Restart the app and try again.",
         }
     }
+}
+
+/// `name` cut in the middle to at most `max` characters.
+fn shorten(name: &str, max: usize) -> String {
+    let n = name.chars().count();
+    if n <= max {
+        return name.to_owned();
+    }
+    let keep = max.saturating_sub(3);
+    let head: String = name.chars().take(keep.div_ceil(2)).collect();
+    let tail: String = name.chars().skip(n - keep / 2).collect();
+    format!("{head}...{tail}")
 }
 
 impl fmt::Display for ImportError {
