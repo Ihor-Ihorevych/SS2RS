@@ -297,7 +297,7 @@ pub(super) fn append_skinned_surface(
     mesh: &mut SkinnedMeshData,
     surface: &Surface,
     uv_map: Option<u32>,
-    lightmap_stream: Option<usize>,
+    lightmap_stream: Option<&super::LightStream>,
     skeleton: &SkeletonData,
     idents: &[String],
 ) -> usize {
@@ -307,18 +307,11 @@ pub(super) fn append_skinned_surface(
     } else {
         Vec::new()
     };
-    if let Some(k) = lightmap_stream {
-        let lightmap = surface.uv_sets.get(k);
+    if let Some(stream) = lightmap_stream {
         let uvs = mesh
             .lightmap_uvs
             .get_or_insert_with(|| vec![[0.0, 0.0]; mesh.vertices.len()]);
-        uvs.extend((0..surface.positions.len()).map(|i| {
-            lightmap
-                .and_then(|u| u.get(i))
-                .copied()
-                .filter(|u| u.iter().all(|c| c.is_finite()))
-                .unwrap_or([0.0, 0.0])
-        }));
+        uvs.extend(stream.uvs(surface));
     }
     let uvs = surface.uv_sets.get(super::base_uv_stream(surface, uv_map));
     let mut dropped = 0;
@@ -460,7 +453,7 @@ pub(super) fn skinned_parts(
             surface,
             uv_map,
             // A surface without the stream still gets lightmap UVs (zeros), in step with the vertices.
-            lightmap_stream.map(|s| s.of(surface).unwrap_or(usize::MAX)),
+            lightmap_stream,
             skeleton,
             idents,
         );

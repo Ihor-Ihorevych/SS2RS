@@ -16,8 +16,8 @@
 //! - a model that is missing, broken, has no mesh or no level of detail for the PC: its
 //!   placements are dropped (of the embedded models, the 9 whose `CMesh` has neither a render
 //!   nor a collision mesh are refused by `ss2-format-bmf` and get such a line);
-//! - a material that cannot be read: [`MaterialData::FALLBACK`] (a surface without material
-//!   gets it too, without a line);
+//! - a material that cannot be read: a plain light grey lit shade material, what the original's default shader draws (a surface
+//!   without material gets it too, without a line);
 //! - a texture that cannot be read or converted (a cube map that is not square, a block texture
 //!   whose largest kept level is not a multiple of 4): a white [`TextureData::solid`], the material
 //!   is kept.
@@ -62,8 +62,9 @@
 //! lightmaps", read by [`ss2_format_wld::Lightmap`]) is lit by its own baked texture
 //! (T07-035). Its UVs are the mesh's stream of the **name** the modifier gives its UV map: the world's identifier
 //! table names it, the mesh file's table names the streams, and the two ids cannot be compared (T01-419). A mesh
-//! without that name has its stream guessed from the layout, and one with no stream to guess is drawn unlit with one
-//! skipped line (the `lightmap` module). There is one stream per model: every part gets [`MeshData::lightmap_uvs`]
+//! without that name has its stream guessed from the layout, and one with no stream to guess has its lightmap read at the
+//! vertices' positions, as the original reads a UV map a mesh lacks, with one skipped line (the `lightmap` module;
+//! T04-181). There is one stream per model: every part gets [`MeshData::lightmap_uvs`]
 //! from it, and only the models that some lit placement uses get any. The name is that of the model's first lit
 //! placement (in every retail level all placements of a model agree on the stream).
 //! A placement then gets [`Instance::lightmap`]: its texture,
@@ -415,8 +416,8 @@ pub struct LightmapReport {
     pub lit_placements: usize,
     /// Placements that got a lightmap ([`Instance::lightmap`] or [`crate::scene::SkinnedInstance::lightmap`]).
     pub lightmapped: usize,
-    /// Lit placements left unlit because their model has no lightmap UVs (neither the
-    /// name nor a stream in [0, 1]): static or animated alike, since both get lightmap UVs from the same chosen stream (T04-047).
+    /// Lit placements left unlit because their model has no lightmap UVs (no triangle to light): static or animated
+    /// alike, since both get lightmap UVs from the same chosen stream (T04-047).
     pub unlit_no_uvs: usize,
     /// Lit placements left unlit because their lightmap could not be read or converted: static or animated alike.
     pub unlit_texture: usize,
@@ -435,7 +436,10 @@ pub struct LightmapReport {
     pub by_name: usize,
     /// Lit models without that name, by the position of the stream guessed from the layout.
     pub guessed: BTreeMap<usize, usize>,
-    /// Lit models without the name or a stream to guess: no lightmap UVs.
+    /// Lit models without the name or a stream to guess: their lightmap is read at the vertices' positions, as the
+    /// original reads a UV map a mesh lacks (T04-181; the bonsai of `3_4` and `3_5`).
+    pub at_positions: usize,
+    /// Lit models with no drawn triangle: no lightmap UVs.
     pub none_in_range: usize,
 }
 
@@ -2741,8 +2745,7 @@ impl<'a> Loader<'a> {
                     append_uv_stream(uvs, surface, Some(map));
                 }
                 // A surface without the stream still gets lightmap UVs (zeros), in step with the vertices.
-                let lightmap = lightmap_stream.map(|s| s.of(surface).unwrap_or(usize::MAX));
-                append_surface(&mut parts[i].mesh, surface, uv_map, lightmap);
+                append_surface(&mut parts[i].mesh, surface, uv_map, lightmap_stream);
                 append_tangents(&mut parts[i].mesh, surface);
             };
         for (surface, material) in surfaces.iter().zip(materials) {
@@ -2831,15 +2834,52 @@ impl<'a> Loader<'a> {
         match choice {
             Some(LightStream::Named(_)) => report.by_name += 1,
             Some(LightStream::At(k)) => *report.guessed.entry(*k).or_default() += 1,
+            Some(LightStream::Positions) => {
+                report.at_positions += 1;
+                let placements = if lit == 1 { "placement" } else { "placements" };
+                self.skip(format!(
+                    "model `{name}`: no UV stream of the lightmap's name and none in [0, 1]: the lightmap of its {lit} lit \
+                     {placements} is read at the vertices' positions"
+                ));
+            }
             None => {
                 report.none_in_range += 1;
                 let placements = if lit == 1 { "placement" } else { "placements" };
                 self.skip(format!(
-                    "model `{name}`: no UV stream of the lightmap's name and none in [0, 1], so no lightmap UVs \
-                     ({lit} lit {placements} drawn unlit)"
+                    "model `{name}`: no drawn triangle, so no lightmap UVs ({lit} lit {placements} drawn unlit)"
                 ));
             }
         }
+    }
+
+    /// What a surface with no material, or whose material cannot be read, is drawn with (T04-181). The original draws
+    /// such a surface with its default shader: a plain grey, `0xAAAAAA`, lit, on the front faces only (the faces it
+    /// culls are drawn in a colour that is off), with the outline of the triangles in `0xEEEEEE` over it. It is a shade
+    /// material so that the renderer culls the backs (a plain one is always two-sided): the mid grey texel times twice
+    /// the colour. **Stand-in:** the outline is not drawn. Retail has 11 surfaces without a material; the stray
+    /// triangle of `terrain_all.mdl` in `7_7` is one (it lies 1.7 m under the ground, and was drawn from both sides, so
+    /// it showed from beneath the level).
+    fn no_material(&mut self) -> Drawn {
+        let grey = self.mid_grey();
+        let data = MaterialData {
+            base_color: [1.0; 4],
+            base_texture: Some(grey),
+            double_sided: false,
+            shade: Some(ShadeMaterial {
+                colour: [170.0 / 255.0, 170.0 / 255.0, 170.0 / 255.0, 1.0],
+                full_bright: false,
+                blend: ParticleBlend::Opaque,
+                base_uv: ShadeMaterial::IDENTITY_UV,
+                shades: [None; 3],
+                add: None,
+                second_uv: [false; 4],
+                third_uv: [false; 4],
+                layers: None,
+                animation: None,
+            }),
+            ..MaterialData::FALLBACK
+        };
+        self.drawn(data, "", None, None, None)
     }
 
     /// The preset of an external `.mtr` file (read once per load).
@@ -3086,7 +3126,7 @@ impl<'a> Loader<'a> {
     /// `frame`).
     fn material_in(&mut self, material: Option<&Material>, outer: &Frame) -> Drawn {
         let Some(m) = material else {
-            return self.drawn(MaterialData::FALLBACK, "", None, None, None);
+            return self.no_material();
         };
         let pc: Vec<&ShaderConfig> = m
             .configs
@@ -3105,7 +3145,7 @@ impl<'a> Loader<'a> {
             .copied()
             .or(m.configs.first());
         let Some(stored) = config else {
-            return self.drawn(MaterialData::FALLBACK, "", None, None, None);
+            return self.no_material();
         };
         // Presets that look alike but take what is handed down differently stay apart, so that a placement can
         // rebuild a part's material from the one preset recorded for it (`Loader::material_presets`).
@@ -4535,27 +4575,20 @@ pub(super) fn base_uv_stream(surface: &Surface, uv_map: Option<u32>) -> usize {
 }
 
 /// Append one surface's triangles to `mesh`, taking the UV stream with map id `uv_map` (else the
-/// first, see [`base_uv_stream`]) and, with `lightmap_stream`, the lightmap UVs from the stream at that position.
+/// first, see [`base_uv_stream`]) and, with `lightmap_stream`, the lightmap UVs it names ([`LightStream::uvs`]).
 /// Non-finite normals and UVs are replaced (up, zero); positions are left for validation.
 fn append_surface(
     mesh: &mut MeshData,
     surface: &Surface,
     uv_map: Option<u32>,
-    lightmap_stream: Option<usize>,
+    lightmap_stream: Option<&LightStream>,
 ) {
     let base = index_u32(mesh.vertices.len());
-    if let Some(k) = lightmap_stream {
-        let lightmap = surface.uv_sets.get(k);
+    if let Some(stream) = lightmap_stream {
         let uvs = mesh
             .lightmap_uvs
             .get_or_insert_with(|| vec![[0.0, 0.0]; mesh.vertices.len()]);
-        uvs.extend((0..surface.positions.len()).map(|i| {
-            lightmap
-                .and_then(|u| u.get(i))
-                .copied()
-                .filter(|u| u.iter().all(|c| c.is_finite()))
-                .unwrap_or([0.0, 0.0])
-        }));
+        uvs.extend(stream.uvs(surface));
     }
     let uvs = surface.uv_sets.get(base_uv_stream(surface, uv_map));
     for (i, position) in surface.positions.iter().enumerate() {
