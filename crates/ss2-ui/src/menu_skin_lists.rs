@@ -184,18 +184,31 @@ impl MenuSkin {
         if let Some(warning) = view.warning {
             let warning = self.say(PAGE, warning);
             let room = 531.0 * SX;
-            let texels = room / height * verdana.line_height().max(1) as f32;
-            let mut lines = Vec::new();
-            verdana.wrap(&warning, texels as i32, |line: &str| {
-                lines.push(line.to_string())
-            });
-            for (i, line) in lines.iter().take(2).enumerate() {
+            // All of it, between the buttons and the line that says what the keys do: a long translation wraps to
+            // more lines, and the type gets smaller until they fit (T10-191).
+            let space = (view.hint_y - view.warning_y - 1.0 * SY).max(0.0);
+            let mut size = height;
+            let lines = loop {
+                // What is drawn is as high as the menu's text scale makes it, and so is the room it takes.
+                let drawn = out.menu_line(size).0;
+                let texels = room / drawn * verdana.line_height().max(1) as f32;
+                let mut lines = Vec::new();
+                verdana.wrap(&warning, texels as i32, |line: &str| {
+                    lines.push(line.to_string())
+                });
+                if lines.len() as f32 * drawn * 1.1 <= space || size < height * 0.4 {
+                    break lines;
+                }
+                size *= 0.92;
+            };
+            let pitch = out.menu_line(size).0 * 1.1;
+            for (i, line) in lines.iter().enumerate() {
                 let at = Vec2 {
                     x: CANVAS_W / 2.0,
-                    y: view.warning_y + i as f32 * height * 1.1,
+                    y: view.warning_y + i as f32 * pitch,
                 };
                 let middle = HAlign::Center;
-                Self::line(out, verdana, line, at, height, middle, PENDING_TEXT, room);
+                Self::line(out, verdana, line, at, size, middle, PENDING_TEXT, room);
             }
         }
         self.list_hint(view.hint, view.hint_y, out);

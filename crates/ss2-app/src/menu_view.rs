@@ -100,6 +100,14 @@ impl Assets {
     }
 }
 
+/// Whether a player with a pad in his hands is shown its buttons: the bar draws a picture of each, so only where the
+/// install has all four (`has` says which pictures it has).
+fn pad_shown(pad: bool, has: impl Fn(HudImage) -> bool) -> bool {
+    pad && [PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y]
+        .into_iter()
+        .all(|button| has(HudImage::Menu(MenuImage::Pad(button))))
+}
+
 /// The menus' assets and the frame built from them.
 #[derive(Default)]
 pub(crate) struct MenuView {
@@ -154,15 +162,17 @@ impl MenuView {
         self.tried = false;
     }
 
-    /// Whether the button bar shows a pad's buttons (T10-166), where the install has their pictures.
-    pub(crate) fn set_pad(&self, pad: bool) {
-        if let Some(assets) = &self.assets {
-            let pictured = [PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y]
-                .map(|button| HudImage::Menu(MenuImage::Pad(button)))
-                .iter()
-                .all(|image| assets.images.contains_key(image));
-            assets.skin.set_pad(pad && pictured);
-        }
+    /// Whether the button bar shows a pad's buttons (T10-166), where the install has their pictures. Says whether it
+    /// does: the lines the level list and the settings write under their rows must name the same (T10-191), so
+    /// they are told this and not the player's pad. Without the original's look nothing has pictures and the
+    /// placeholder screens name the buttons in words, so the pad is passed on as it is.
+    pub(crate) fn set_pad(&self, pad: bool) -> bool {
+        let Some(assets) = &self.assets else {
+            return pad;
+        };
+        let shown = pad_shown(pad, |image| assets.images.contains_key(&image));
+        assets.skin.set_pad(shown);
+        shown
     }
 
     /// The accessibility options the menus follow: the text size and the contrast.
@@ -463,6 +473,26 @@ mod tests {
     use ss2_core::input::NavInput;
 
     use super::*;
+
+    /// T10-191: without the pad buttons' pictures the bar shows the keys, so the lines under the lists must name keys.
+    #[test]
+    fn a_pad_is_shown_only_where_all_four_buttons_have_pictures() {
+        let pictures = |wanted: &'static [PadPicture]| {
+            move |image| {
+                wanted
+                    .iter()
+                    .any(|b| image == HudImage::Menu(MenuImage::Pad(*b)))
+            }
+        };
+        let all = &[PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y];
+        assert!(pad_shown(true, pictures(all)));
+        assert!(!pad_shown(true, pictures(&[])));
+        assert!(!pad_shown(true, pictures(&[PadPicture::A, PadPicture::B])));
+        assert!(!pad_shown(false, pictures(all)));
+        // No look of the original's loaded: the placeholder screens say it in words.
+        assert!(MenuView::default().set_pad(true));
+        assert!(!MenuView::default().set_pad(false));
+    }
 
     #[test]
     fn inputs_sound_by_what_they_did() {
