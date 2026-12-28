@@ -228,6 +228,12 @@ for round in 1 2 3 4; do
 done
 adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
 
+# Android has the tool for it from 12 on, and before 11 the page the pad opens is another one.
+if [ "${api}" -ge 31 ]; then
+  # shellcheck source=scripts/gamepad_in_an_emulator.sh
+  . "${here}/gamepad_in_an_emulator.sh"
+fi
+
 echo "== a crash, and the start after it"
 within 60 rooted || fail "the emulator gives no root"
 # Android 10 and older show a dialog of their own over ours, and keep no record that could be read: there the app just goes.
