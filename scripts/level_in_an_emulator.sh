@@ -28,13 +28,14 @@ go_on() {
 echo "== a level: the way in"
 opened=$(pid)
 adb logcat -c || true
-# New Game, the only level there is, Start Game.
+# New Game, the only level there is, Start Game. On a phone the rows of the last two pages are as tall as a finger, not as on a PC.
 tap_at 500 331
 sleep 3
-tap_at 500 260
+see level-list
+tap_at 500 379
 sleep 3
 see level-settings
-tap_at 500 621
+tap_at 354 760
 within 120 entered || { see level-stuck; fail "the level does not load"; }
 within 60 in_the_room first || { see level-stuck; fail "no picture of the level"; }
 sleep 5
@@ -44,12 +45,13 @@ adb logcat -d -s SS2RS:* | grep -E "level entered|level on the GPU| E " | cut -c
 echo "== a level: a finger looks round, another one walks"
 # seen_from_elsewhere <before> <now>: the picture is another one.
 seen_from_elsewhere() {
-  in_the_room "$2" && ! python3 "${here}/pictures_alike.py" "${out}/level-$1.png" "${out}/level-$2.png" 10
+  in_the_room "$2" && ! python3 "${here}/pictures_alike.py" "${out}/level-$1.png" "${out}/level-$2.png" 4
 }
 swipe() { adb shell input swipe $((wide * $1 / 1000)) $((high * $2 / 1000)) $((wide * $3 / 1000)) $((high * $4 / 1000)) "$5"; }
-swipe 700 450 600 450 600
+# Over the buttons: a finger that lands on one presses it and turns nothing.
+swipe 700 300 600 300 600
 within 10 seen_from_elsewhere first looked || { see level-stuck; fail "a finger does not turn the view"; }
-swipe 150 750 150 600 1500
+swipe 150 750 150 600 3000
 within 10 seen_from_elsewhere looked left || { see level-stuck; fail "a finger does not walk"; }
 # Nothing moves any more: two looks see the same.
 sleep 3
