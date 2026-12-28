@@ -1,6 +1,7 @@
 use super::*;
 use std::time::Duration;
 
+/// The logs of a game that was started before.
 fn logs() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("crashes")).unwrap();
@@ -9,6 +10,7 @@ fn logs() -> tempfile::TempDir {
         "GPU: Mali\nlevel 1_1 loaded\n",
     )
     .unwrap();
+    std::fs::write(dir.path().join(TOLD_FILE), "0").unwrap();
     dir
 }
 
@@ -64,7 +66,25 @@ fn the_helpers_answer_is_read_and_nonsense_is_no_fault() {
 fn a_run_that_ended_well_asks_nothing() {
     let dir = logs();
     assert_eq!(last_trouble(dir.path(), None, "Phone"), None);
-    assert!(!dir.path().join(TOLD_FILE).exists());
+    assert_eq!(told_until(dir.path()), Some(0));
+}
+
+/// T03-132: a crash of the version before, weeks old perhaps, is not what "the last time" was; the next one is told.
+#[test]
+fn the_first_start_that_can_tell_leaves_what_was_before_it() {
+    let dir = logs();
+    std::fs::remove_file(dir.path().join(TOLD_FILE)).unwrap();
+    std::fs::write(dir.path().join("crashes/crash-1.txt"), "Panic: old").unwrap();
+    let old = end(EndKind::Crash, now_ms() - 1000);
+    assert_eq!(last_trouble(dir.path(), Some(old), "Phone"), None);
+    let new = end(EndKind::Crash, now_ms() + 1000);
+    let told = last_trouble(dir.path(), Some(new), "Phone").unwrap();
+    assert!(!told.report.contains("Panic: old"), "{}", told.report);
+    // The very first start of all: there is no folder yet, and the crash of that run is told all the same.
+    let never = dir.path().join("SS2RS/logs");
+    assert_eq!(last_trouble(&never, None, "Phone"), None);
+    let new = end(EndKind::Crash, now_ms() + 1000);
+    assert!(last_trouble(&never, Some(new), "Phone").is_some());
 }
 
 #[test]
@@ -138,7 +158,7 @@ fn a_report_can_be_asked_for_at_any_time() {
         }
         assert!(asked.message.len() < 450, "{}", asked.message.len());
     }
-    assert!(!dir.path().join(TOLD_FILE).exists(), "nothing was told");
+    assert_eq!(told_until(dir.path()), Some(0), "nothing was told");
     std::fs::remove_file(dir.path().join("ss2-app.1.log")).unwrap();
     let first = on_request(dir.path(), "Poco X6");
     assert!(!first.report.contains("log before"), "{}", first.report);
@@ -148,6 +168,7 @@ fn a_report_can_be_asked_for_at_any_time() {
 #[test]
 fn a_fault_that_cannot_be_noted_is_not_told() {
     let dir = logs();
+    std::fs::remove_file(dir.path().join(TOLD_FILE)).unwrap();
     std::fs::create_dir(dir.path().join(TOLD_FILE)).unwrap();
     let crash = end(EndKind::Crash, now_ms());
     assert_eq!(last_trouble(dir.path(), Some(crash), "Phone"), None);
