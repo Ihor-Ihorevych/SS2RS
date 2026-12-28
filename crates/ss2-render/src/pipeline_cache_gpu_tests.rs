@@ -222,6 +222,34 @@ fn a_game_that_is_put_aside_behind_its_loading_screen_is_not_on_trial() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// T03-137: Android waits until the app has given its window back, and says after some seconds that it does not answer. The
+/// driver and a phone's storage may take their time over the file meanwhile.
+#[test]
+fn a_game_that_is_put_aside_does_not_wait_for_the_file_to_be_written() {
+    let _gpu = gpu_test_guard();
+    let dir = std::env::temp_dir().join(format!("ss2-plc-wait-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some((mut game, path)) = second_game(&dir) else {
+        return;
+    };
+    behind_the_loading_screen(&game, &path);
+    let slow = std::time::Duration::from_secs(2);
+    let writer = game.pipeline_store().unwrap().write_slowly(slow);
+    let began = std::time::Instant::now();
+    game.release_surface();
+    assert!(
+        began.elapsed() < slow / 2,
+        "it waited {:?}",
+        began.elapsed()
+    );
+    // The writer does what was left to it.
+    writer.join().unwrap();
+    let on_trial = path.with_extension("trying");
+    assert!(path.exists() && !on_trial.exists(), "the file has its name");
+    end(game);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// T03-136: what ended the game twice behind a loading screen was not the driver when it gets through one with the same kind of
 /// file; without that, three unlucky evenings in months would cost the cache.
 #[test]
