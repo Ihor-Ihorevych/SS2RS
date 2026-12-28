@@ -27,7 +27,10 @@ mkdir -p "${out}"
 export ANDROID_AVD_HOME="${HOME}/.android/avd"
 mkdir -p "${ANDROID_AVD_HOME}"
 
+# What says why it ended goes to the log, wherever the output of the command that failed goes.
+exec 3>&1
 fail() {
+  exec >&3
   echo "::error::Android API ${api}: $1"
   if ! booted; then exit 1; fi
   adb exec-out screencap -p > "${out}/failed.png" || true
@@ -67,11 +70,10 @@ start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr 
 # What is on the screen, as Android's own test tool sees it.
 # Not into the phone's storage: the page that chooses a folder shows that, and begins anew with every file written there.
 screen() {
-  # A dump that fails must not leave the one before it to be read.
-  adb shell rm -f /data/local/tmp/ss2rs-ui.xml
-  adb shell uiautomator dump /data/local/tmp/ss2rs-ui.xml > /dev/null 2>&1 || true
-  # While something on it moves the tool has nothing to say: then nothing is seen, and the caller looks again.
-  adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r' || true
+  # A dump that fails must not leave the one before it to be read. While something on it moves the tool has nothing to say, and
+  # the connection has pauses of its own: then nothing is seen, and the caller looks again.
+  local file=/data/local/tmp/ss2rs-ui.xml
+  adb shell "rm -f ${file}; uiautomator dump ${file} > /dev/null 2>&1; cat ${file} 2>/dev/null" 2>/dev/null | tr -d '\r' || true
 }
 shows() { screen | grep -qi "text=\"$1\""; }
 # press <x> <y>: as long as a finger. With `by_hand` the emulator itself is touched (from the upright phone's corner), not Android's
