@@ -33,6 +33,7 @@ mod author.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
 - Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
+- Android: the game needs less of the phone's processor (4 to 11 % less in heavy fights, measured on a PC): it is now compiled with the same care as the PC version.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
 ## [0.1.2] - 2026-12-28

@@ -60,10 +60,12 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 
-# Profile for the Android APK (docs/ANDROID.md): optimised like `release`, without debug info and stripped, so the
-# `.so` in the APK is tens of megabytes, not a gigabyte. A debug APK (`cargo apk build`) is far too slow to play.
+# Profile for the Android APK (docs/ANDROID.md): optimised like the PC's `dist` (T03-131), without debug info and stripped,
+# so the `.so` in the APK is tens of megabytes, not a gigabyte. A debug APK (`cargo apk build`) is far too slow to play.
 [profile.android]
 inherits = "release"
+lto = "thin"
+codegen-units = 1
 debug = false
 strip = "symbols"
 
