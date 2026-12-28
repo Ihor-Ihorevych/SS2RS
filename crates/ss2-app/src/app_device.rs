@@ -201,8 +201,8 @@ impl App {
 
     /// Tell the screens which device their hints are for.
     pub(super) fn show_device(&mut self) {
-        let pad = self.pad_in_use;
-        self.menu_view.set_pad(pad);
+        // The lines under the level list and the settings say what the bar shows (T10-191).
+        let pad = self.menu_view.set_pad(self.pad_in_use);
         if let Some(Phase::Picking(picker)) = &mut self.phase {
             picker.set_pad(pad);
         }

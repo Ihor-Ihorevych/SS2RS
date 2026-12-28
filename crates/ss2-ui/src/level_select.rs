@@ -87,7 +87,11 @@ pub fn group_title(group: &str) -> String {
     let mut letters = spaced.trim().chars();
     match letters.next() {
         Some(first) => first.to_uppercase().chain(letters).collect(),
-        None => group.to_string(),
+        // A folder that is only a number ("07_") is shown as that number.
+        None => match group.trim_matches('_').trim() {
+            "" => group.to_string(),
+            number => number.to_string(),
+        },
     }
 }
 
@@ -962,6 +966,10 @@ mod tests {
             ("multiplayer", "Multiplayer"),
             ("12_my_mod_levels", "My mod levels"),
             ("_x", "X"),
+            // T10-191: a folder that is only a number has no underscore after it.
+            ("07_", "07"),
+            ("07", "07"),
+            ("_", "_"),
             ("", ""),
         ] {
             assert_eq!(group_title(folder), shown, "{folder}");

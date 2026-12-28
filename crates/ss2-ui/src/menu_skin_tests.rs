@@ -1127,3 +1127,68 @@ fn the_level_list_and_the_settings_have_the_list_pages_frame() {
         });
     }
 }
+
+/// T10-191: a warning that wraps to three lines or more (a long translation) is drawn whole, smaller, between the buttons and
+/// the line under it, with and without a finger.
+#[test]
+fn a_long_warning_of_the_settings_is_drawn_whole_between_the_buttons_and_the_hint() {
+    use crate::single_setup::SetupScreen;
+    const ONCE: &str = "Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk. \
+        Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk. \
+        Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk. \
+        Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk. \
+        Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk.";
+    // Long enough for four lines or more at the size of the English text.
+    let long: &'static str = Box::leak(ONCE.repeat(3).into_boxed_str());
+    let letters = |frame: &HudFrame| -> Vec<Rect> {
+        frame
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                HudCmd::Image {
+                    image, rect, tint, ..
+                } if *image == HudImage::Menu(MenuImage::VerdanaFont) && *tint == PENDING_TEXT => {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for press in [None, Some(117.0)] {
+        crate::finger::with_press(press, || {
+            let skin = skin();
+            let setup = SetupScreen::new(Default::default(), "Jungle");
+            let mut view = setup.view();
+            view.warning = Some("Not much.");
+            let mut short = HudFrame::default();
+            skin.draw_setup(&view, 0.0, &mut short);
+            let one = letters(&short);
+            assert_eq!(one.len(), "Not much.".chars().count());
+            view.warning = Some(long);
+            let mut frame = HudFrame::default();
+            skin.draw_setup(&view, 0.0, &mut frame);
+            let drawn = letters(&frame);
+            // The spaces at which a line breaks are not drawn; every letter is.
+            let letters = long.chars().filter(|c| *c != ' ').count();
+            let all = long.chars().count();
+            assert!(
+                (letters..=all).contains(&drawn.len()),
+                "{press:?}: none is left out: {} of {letters}",
+                drawn.len()
+            );
+            let mut ys: Vec<i32> = drawn.iter().map(|r| r.y.round() as i32).collect();
+            ys.dedup();
+            // Smaller type takes more letters to a line, so how many lines it comes to depends on the room.
+            let at_least = if press.is_none() { 3 } else { 2 };
+            assert!(ys.len() >= at_least, "{press:?}: a long text: {ys:?}");
+            for r in &drawn {
+                assert!(r.y >= view.warning_y - 0.5, "{press:?}: {r:?}");
+                assert!(
+                    r.y + r.h <= view.hint_y + 0.5,
+                    "{press:?}: {r:?} runs into the hint at {}",
+                    view.hint_y
+                );
+            }
+        });
+    }
+}
