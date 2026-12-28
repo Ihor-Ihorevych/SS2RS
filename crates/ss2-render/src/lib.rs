@@ -1,6 +1,9 @@
 //! ss2-render — wgpu renderer (track T04): the 2D/UI renderer (quads, text, images, 9-slice, scissor,
 //! render-to-texture; `docs/UI_RENDERER.md`).
 
+mod astc;
+#[cfg(test)]
+mod astc_gpu_tests;
 mod batch;
 mod bc;
 mod blend_order;

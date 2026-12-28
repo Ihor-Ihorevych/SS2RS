@@ -2,7 +2,8 @@
 //!
 //! The game's textures are BC1/BC2/BC3 (DXT). Desktop GPUs sample them as they are; a mobile GPU (Mali,
 //! Adreno, PowerVR) has no BC support and would fail to create the texture. Then the renderer decodes the
-//! levels on the CPU and uploads RGBA8 with the same mip chain. That costs four to eight times the memory,
+//! levels on the CPU and uploads RGBA8 with the same mip chain (the opaque ones go as ASTC where it has that:
+//! [`crate::astc`]). That costs four to eight times the memory,
 //! so the top levels of a big texture can be dropped (`max_side`).
 //!
 //! The decoder follows the public S3TC definition: two RGB565 end points and 2-bit indices (BC1), a 4-bit
@@ -55,6 +56,8 @@ pub struct TextureMemory {
     pub bytes: u64,
     /// How many of them were block-compressed ones decoded to RGBA8 (the GPU has no block compression).
     pub decoded: u32,
+    /// How many of them were block-compressed ones sent as ASTC, which such a GPU mostly has (T04-176).
+    pub repacked: u32,
     /// Top mip levels left out of decoded textures to keep to the side cap.
     pub dropped_levels: u32,
     /// Top mip levels that were not sent at all: the texture detail option, the room the level's textures may take, a card
@@ -81,10 +84,11 @@ impl TextureMemory {
     /// One line for the log.
     pub fn summary(&self) -> String {
         format!(
-            "{} textures, {:.1} MiB on the GPU ({} decoded from block compression, {} top mip levels dropped, {} left out, {} made smaller than asked)",
+            "{} textures, {:.1} MiB on the GPU ({} decoded from block compression, {} repacked as ASTC, {} top mip levels dropped, {} left out, {} made smaller than asked)",
             self.textures,
             self.bytes as f64 / (1024.0 * 1024.0),
             self.decoded,
+            self.repacked,
             self.dropped_levels,
             self.left_out_levels,
             self.shrunk
@@ -93,7 +97,7 @@ impl TextureMemory {
 }
 
 /// Whether the device's block-compressed support is used: `native` is the adapter's feature, `env` the value of
-/// `SS2_NO_BC` (any value except empty, `0`, `false` or `no` turns it off, for testing the phone's path on a PC).
+/// `SS2_NO_BC`, or `SS2_NO_ASTC` for the feature ASTC (any value except empty, `0`, `false` or `no` turns it off, for testing the phone's path on a PC).
 pub(crate) fn use_native_bc(native: bool, env: Option<&str>) -> bool {
     let forced_off = env.is_some_and(|v| {
         let v = v.trim().to_ascii_lowercase();
@@ -109,7 +113,7 @@ pub(crate) fn max_side_from(env: Option<&str>, default: u32) -> u32 {
         .map_or(default, u32::next_power_of_two)
 }
 
-fn rgb565(word: u16) -> [u8; 3] {
+pub(crate) fn rgb565(word: u16) -> [u8; 3] {
     let (r, g, b) = (
         u32::from(word >> 11) & 31,
         u32::from(word >> 5) & 63,
@@ -130,7 +134,7 @@ fn mix(a: [u8; 3], b: [u8; 3], wa: u32, wb: u32) -> [u8; 3] {
 }
 
 /// The 16 texels of a BC1 colour block (row-major); `punch` is BC1's one-bit alpha (BC2 and BC3 always use four colours).
-fn colour_block(block: &[u8], punch: bool) -> [[u8; 4]; 16] {
+pub(crate) fn colour_block(block: &[u8], punch: bool) -> [[u8; 4]; 16] {
     let c0 = u16::from_le_bytes([block[0], block[1]]);
     let c1 = u16::from_le_bytes([block[2], block[3]]);
     let (a, b) = (rgb565(c0), rgb565(c1));

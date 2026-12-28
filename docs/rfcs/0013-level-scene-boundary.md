@@ -1545,6 +1545,12 @@ under it, one for ever. The scene knew the later shapes of a breakable placement
   into it. A model that holds other models is left out (no shipped one that breaks does).
 - The still build stays: it is what is drawn of a phase that does not move at the moment.
 
+### Amendment 72: textures that are repacked (T04-176)
+
+- `ss2_render::TextureMemory::repacked`: how many textures were sent as ASTC because the device has none of the game's
+  compressed formats. They are not among the `decoded`. Nothing else changes for the app: `create_texture` takes the same
+  `TextureData`, and `Renderer::native_block_compression` says whether the game's own formats are read, as before.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.

@@ -80,6 +80,10 @@ impl LimitsProfile {
         if self != Self::Native {
             wanted.remove(wgpu::Features::TEXTURE_COMPRESSION_BC);
         }
+        // What a phone has instead (T04-176).
+        if !(offered & wanted).contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+            wanted |= wgpu::Features::TEXTURE_COMPRESSION_ASTC;
+        }
         offered & wanted
     }
 
@@ -1255,6 +1259,13 @@ mod tests {
                 .features(features)
                 .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
         );
+        // ASTC only where the game's own compression is missing.
+        let astc = wgpu::Features::TEXTURE_COMPRESSION_ASTC;
+        assert!(!LimitsProfile::Native.features(features).contains(astc));
+        assert!(LimitsProfile::Mali.features(features).contains(astc));
+        let phone = features - wgpu::Features::TEXTURE_COMPRESSION_BC;
+        assert!(LimitsProfile::Native.features(phone).contains(astc));
+        assert!(!LimitsProfile::Mali.features(features - astc).contains(astc));
     }
 
     #[test]

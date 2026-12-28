@@ -29,6 +29,7 @@ mod author.
 - Android: a quick tap of a gamepad's cross or trigger always counts. Before, one that was shorter than a frame was lost.
 - Android: the page where you choose the game's folder is no longer empty now and then (seen on Android 15).
 - Android: the game stays open when the phone changes its look while you play: the dark theme in the evening, another wallpaper, bigger or bold text, another language. Before, it closed.
+- Android: the game's textures take about half the memory on nearly every phone, and a level's are ready sooner. The picture stays the same, and in the biggest levels your hands and weapons are no longer made blurry to save memory.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
 - Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
