@@ -137,7 +137,7 @@ are GitHub's automatic ones for the tag.
 
 Binaries are built with the `dist` Cargo profile (`cargo build --profile dist`): the release
 profile plus thin LTO, one codegen unit and stripped symbols. It is a separate profile so everyday
-builds stay fast.
+builds stay fast. The APK's profile, `android`, has the same settings (T03-131).
 
 ## 5. Pre-releases and hotfixes
 
