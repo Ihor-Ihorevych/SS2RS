@@ -46,6 +46,24 @@ pub(crate) struct Verdict {
     pub headline: String,
     /// The details, one per line.
     pub lines: Vec<String>,
+    /// The archives of the folder that could not be read (damaged, or cut short), by file name.
+    pub damaged: Vec<String>,
+}
+
+/// The sentence a start shows when the app's own copy of the game's files was begun and not finished (T03-141).
+pub(crate) const UNFINISHED_MESSAGE: &str =
+    "The copy of the game's files was not finished. Continue?";
+
+/// Whether `dir`, which the start would play from, is the app's own copy at `dest` and that copy was begun and not finished
+/// (the marker of [`ss2_import::fs::UNFINISHED_MARKER`], or a piece an earlier try left).
+pub(crate) fn is_unfinished_copy(dest: &Path, dir: &Path) -> bool {
+    same_folder(dest, dir) && ss2_import::fs::copy_unfinished(dest)
+}
+
+/// Whether two paths name the same folder (equal, or equal once links and `..` are resolved).
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b
+        || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
 /// Checks the folder the copy went into (runs on a worker thread).
@@ -54,11 +72,18 @@ pub(crate) type Validator = Arc<dyn Fn(&Path) -> Verdict + Send + Sync>;
 /// The PC's install check on a folder: the one the wizard and `ss2-doctor` use.
 pub(crate) fn system_validator() -> Validator {
     Arc::new(|dir: &Path| {
-        let summary = ss2_vfs::summarize(&ss2_vfs::check_install(dir));
+        let report = ss2_vfs::check_install(dir);
+        let summary = ss2_vfs::summarize(&report);
         Verdict {
             usable: summary.usable,
             headline: summary.headline,
             lines: summary.lines,
+            damaged: report
+                .archives
+                .iter()
+                .filter(|a| a.error.is_some())
+                .map(|a| a.name.clone())
+                .collect(),
         }
     })
 }
@@ -102,6 +127,9 @@ pub(crate) struct ImportFlow {
     finder: Option<Finder>,
     /// The folder under check that the flow accepts when the check passes (the copy, or a folder found in place).
     check_dir: PathBuf,
+    /// Whether the folder under check is one the player's own files are read from, where they are (a permission may be what is
+    /// missing), and not the app's own copy (which needs none).
+    in_place: bool,
     /// The time since the system was last asked about the permission.
     since_access_poll: f32,
     last_poll: Option<std::time::Instant>,
@@ -191,6 +219,7 @@ impl ImportFlow {
             source: None,
             finder: None,
             check_dir: setup.dest.clone(),
+            in_place: false,
             since_access_poll: 0.0,
             last_poll: None,
         };
@@ -243,10 +272,19 @@ impl ImportFlow {
     /// Look in the main storage for the install and, when there is one, check it where it is (T03-080).
     fn rescan(&mut self) {
         match self.finder.clone().and_then(|find| find()) {
+            // The app's own folder holding a copy that was cut off is not an install to play from.
+            Some(dir)
+                if same_folder(&dir, &self.dest_dir)
+                    && FsDest::new(&self.dest_dir).has_unfinished() =>
+            {
+                self.show_welcome();
+                self.screen.set_message(Some(UNFINISHED_MESSAGE.into()));
+            }
             Some(dir) => {
                 tracing::info!("an install was found in place at {}", dir.display());
                 self.screen.set_message(None);
-                self.verify_in(dir);
+                let in_place = !same_folder(&dir, &self.dest_dir);
+                self.verify_in(dir, in_place);
             }
             None => {
                 self.show_welcome();
@@ -364,6 +402,7 @@ impl ImportFlow {
             Cancelled,
             Start(Arc<dyn SourceTree>),
             Fail(String, String, bool),
+            Refused(Verdict),
             FailWith(ImportError),
             Show(CopyView),
             Verify,
@@ -443,20 +482,12 @@ impl ImportFlow {
             },
             Stage::Verifying(rx) => match rx.try_recv() {
                 Ok(verdict) if verdict.usable => Next::Accept,
-                // The permission was taken away while the folder was read: ask for it again, not an I/O error.
-                Ok(_) if self.backend.all_files_access() == Some(false) => Next::Welcome,
-                Ok(verdict) => {
-                    let mut message = verdict.headline;
-                    for line in verdict.lines.iter().take(3) {
-                        message.push(' ');
-                        message.push_str(line.trim());
-                    }
-                    Next::Fail(
-                        message,
-                        "This is not a complete install of the game. Check that every .gro file of your own Serious Sam 2 install is in the folder, and choose it again.".into(),
-                        false,
-                    )
+                // The permission was taken away while the player's own folder was read: ask for it again, not an I/O error.
+                // The app's own copy needs no permission, so its failed check is shown as it is (T03-141).
+                Ok(_) if self.in_place && self.backend.all_files_access() == Some(false) => {
+                    Next::Welcome
                 }
+                Ok(verdict) => Next::Refused(verdict),
                 Err(TryRecvError::Empty) => Next::Nothing,
                 Err(TryRecvError::Disconnected) => Next::Fail(
                     "The check of the copy stopped without an answer.".into(),
@@ -477,10 +508,17 @@ impl ImportFlow {
             }
             Next::Start(source) => self.start_job(source),
             Next::Fail(message, hint, retry) => self.fail(message, hint, retry),
+            Next::Refused(verdict) => self.refuse(verdict),
             Next::FailWith(error) => self.fail_with(&error),
             Next::Show(view) => self.screen.show(ImportView::Copying(view)),
             Next::Verify => self.verify(),
             Next::Accept => {
+                // The copy is whole and passed the check: it is no longer "not finished" (T03-141).
+                if !self.in_place
+                    && let Err(e) = FsDest::new(&self.dest_dir).finish()
+                {
+                    tracing::warn!("the mark of an unfinished copy could not be removed: {e}");
+                }
                 self.stage = Stage::Accepted;
                 self.screen.show(ImportView::Done);
                 return FlowEvent::Accepted(self.check_dir.clone());
@@ -489,16 +527,53 @@ impl ImportFlow {
         FlowEvent::None
     }
 
-    /// The copy is whole: check it on a worker thread.
-    fn verify(&mut self) {
-        self.verify_in(self.dest_dir.clone());
+    /// The check refused the folder: say why. When the folder is the app's own copy and the check names archives that could not
+    /// be read, those copies are removed and the page offers to try again, which writes them anew (a finished file of the right
+    /// size is otherwise skipped, so a damaged one would stay for ever).
+    fn refuse(&mut self, verdict: Verdict) {
+        let mut message = verdict.headline;
+        for line in verdict.lines.iter().take(3) {
+            message.push(' ');
+            message.push_str(line.trim());
+        }
+        if !self.in_place && !verdict.damaged.is_empty() {
+            let removed = FsDest::new(&self.dest_dir).remove_damaged(&verdict.damaged);
+            tracing::warn!(
+                "the copy has damaged archives; {} removed to be copied again: {}",
+                removed.len(),
+                removed.join(", ")
+            );
+            if !removed.is_empty() {
+                self.fail(
+                    message,
+                    format!(
+                        "Tap Try again: {} will be copied once more. If it is damaged again, the file in your own install may be damaged: copy it again from the original.",
+                        removed.join(", ")
+                    ),
+                    true,
+                );
+                return;
+            }
+        }
+        self.fail(
+            message,
+            "This is not a complete install of the game. Check that every .gro file of your own Serious Sam 2 install is in the folder, and choose it again.".into(),
+            false,
+        );
     }
 
-    /// Check the folder `dir` as an install on a worker thread; when it passes the flow accepts that folder.
-    fn verify_in(&mut self, dir: PathBuf) {
+    /// The copy is whole: check it on a worker thread.
+    fn verify(&mut self) {
+        self.verify_in(self.dest_dir.clone(), false);
+    }
+
+    /// Check the folder `dir` as an install on a worker thread; when it passes the flow accepts that folder. `in_place` says it
+    /// is the player's own folder read where it is, not the app's copy.
+    fn verify_in(&mut self, dir: PathBuf, in_place: bool) {
         let (tx, rx) = channel();
         let validator = self.validator.clone();
         self.check_dir = dir.clone();
+        self.in_place = in_place;
         let spawned = std::thread::Builder::new()
             .name("ss2-import-check".into())
             .spawn(move || {

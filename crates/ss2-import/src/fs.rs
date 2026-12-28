@@ -111,6 +111,21 @@ pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 /// The suffix of an unfinished file.
 pub const PART_SUFFIX: &str = ".part";
 
+/// The name of the small file that says a copy was begun in a folder and is not known to be whole (T03-141). The copy writes it
+/// before the first file it creates; the app removes it ([`FsDest::finish`]) when the copy is whole and passed the install check.
+/// A folder without it and without an unfinished piece is taken as complete, which is what a copy of 0.1.0 and 0.1.1 is.
+pub const UNFINISHED_MARKER: &str = ".ss2rs-copy-unfinished";
+
+/// Whether the game-data folder `dir` holds a copy that was begun and not finished: the marker, or a piece an earlier try left.
+pub fn copy_unfinished(dir: &Path) -> bool {
+    dir.join(UNFINISHED_MARKER).is_file()
+        || fs::read_dir(dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
+        })
+}
+
 /// How many bytes are written at most before the storage is asked to really have them (T03-060). What a device that lost
 /// its power had not stored yet can be missing or empty in a piece that has its full length; the next try compares more
 /// than this much of the piece's end with the source ([`crate::copy::CHECKED_TAIL`]).
@@ -172,13 +187,55 @@ impl FsDest {
         &self.dir
     }
 
-    /// Whether an earlier try left a file it had not finished.
+    /// Whether an earlier try left a copy it had not finished ([`copy_unfinished`]).
     pub fn has_unfinished(&self) -> bool {
-        fs::read_dir(&self.dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
-        })
+        copy_unfinished(&self.dir)
+    }
+
+    /// Say that a copy is under way here (the marker, [`UNFINISHED_MARKER`]); written once.
+    fn mark_started(&self) -> io::Result<()> {
+        let marker = self.dir.join(UNFINISHED_MARKER);
+        if marker.is_file() {
+            return Ok(());
+        }
+        fs::write(marker, b"A copy of the game's files into this folder was begun and has not been checked yet.\n")
+    }
+
+    /// The copy is whole and passed the install check: remove the marker. No marker is not an error.
+    ///
+    /// # Errors
+    /// The error of the removal, when the marker is there and cannot be removed.
+    pub fn finish(&self) -> io::Result<()> {
+        match fs::remove_file(self.dir.join(UNFINISHED_MARKER)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remove the finished archives of this folder that the install check found damaged, and their pieces, so that the next
+    /// copy writes them again (a finished file of the right size is otherwise skipped). Only a plain `.gro` file name lying
+    /// directly in this folder is touched (no path, no link); returns the names removed.
+    pub fn remove_damaged(&self, names: &[String]) -> Vec<String> {
+        let mut removed = Vec::new();
+        for name in names {
+            let plain = !name.is_empty()
+                && !name.contains(['/', '\\', ':'])
+                && name != "."
+                && name != ".."
+                && Path::new(name)
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("gro"));
+            if !plain {
+                continue;
+            }
+            let path = self.dir.join(name);
+            let is_file = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+            if is_file && fs::remove_file(&path).is_ok() {
+                removed.push(name.clone());
+            }
+            let _ = fs::remove_file(self.part(name));
+        }
+        removed
     }
 
     fn part(&self, name: &str) -> PathBuf {
@@ -196,6 +253,7 @@ impl DestTree for FsDest {
 
     fn create(&self, name: &str) -> io::Result<Box<dyn Write + Send>> {
         fs::create_dir_all(&self.dir)?;
+        self.mark_started()?;
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -282,7 +340,15 @@ mod tests {
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         names.sort();
-        assert_eq!(names, ["All_PC_01.gro", "Patch_02_068.gro"]);
+        // The marker stays until the app has checked the copy and calls `finish`.
+        assert_eq!(
+            names,
+            [UNFINISHED_MARKER, "All_PC_01.gro", "Patch_02_068.gro"]
+        );
+        assert!(copy_unfinished(&out), "whole files, but not checked yet");
+        dest.finish().unwrap();
+        dest.finish().unwrap();
+        assert!(!copy_unfinished(&out));
         // The second run finds both files finished.
         let again = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
         assert_eq!((again.copied, again.resumed), (0, 2));
@@ -324,6 +390,55 @@ mod tests {
         assert_eq!(report.bytes_copied, size - kept as u64);
         assert!(fs::read(to.path().join("All_PC_01.gro")).unwrap() == whole);
         assert!(!to.path().join("All_PC_01.gro.part").exists());
+    }
+
+    /// T03-141: a copy of 0.1.0 has neither marker nor piece and counts as whole; a begun one counts as not finished until
+    /// `finish`, and a piece alone is enough.
+    #[test]
+    fn a_folder_is_an_unfinished_copy_while_it_has_the_marker_or_a_piece() {
+        let to = tempfile::tempdir().unwrap();
+        assert!(!copy_unfinished(to.path()), "an empty folder");
+        write(to.path(), "All_PC_01.gro", b"whole");
+        assert!(!copy_unfinished(to.path()), "a copy of an older version");
+        write(to.path(), "Movies_PC_01.gro.part", b"half");
+        assert!(copy_unfinished(to.path()));
+        fs::remove_file(to.path().join("Movies_PC_01.gro.part")).unwrap();
+        let dest = FsDest::new(to.path());
+        assert!(!dest.has_unfinished());
+        // The first file made by a copy writes the marker; the one after it leaves it as it is.
+        drop(dest.create("Patch_02_068.gro").unwrap());
+        assert!(to.path().join(UNFINISHED_MARKER).is_file());
+        dest.abandon("Patch_02_068.gro");
+        assert!(dest.has_unfinished(), "the marker alone");
+        dest.finish().unwrap();
+        assert!(!dest.has_unfinished());
+        assert!(!FsDest::new(to.path().join("not-there")).has_unfinished());
+    }
+
+    #[test]
+    fn only_plain_archive_names_in_the_folder_are_removed_as_damaged() {
+        let outer = tempfile::tempdir().unwrap();
+        let to = outer.path().join("game-data");
+        write(&to, "All_PC_02.gro", b"bad");
+        write(&to, "All_PC_02.gro.part", b"piece");
+        write(&to, "All_PC_01.gro", b"good");
+        write(&to, "notes.txt", b"mine");
+        write(outer.path(), "Elsewhere.gro", b"not ours");
+        let dest = FsDest::new(&to);
+        let asked = [
+            "All_PC_02.gro".to_owned(),
+            "../Elsewhere.gro".to_owned(),
+            "sub/All_PC_01.gro".to_owned(),
+            "..\\Elsewhere.gro".to_owned(),
+            "notes.txt".to_owned(),
+            "Missing.gro".to_owned(),
+            String::new(),
+            "..".to_owned(),
+        ];
+        assert_eq!(dest.remove_damaged(&asked), ["All_PC_02.gro"]);
+        assert!(!to.join("All_PC_02.gro").exists() && !to.join("All_PC_02.gro.part").exists());
+        assert!(to.join("All_PC_01.gro").is_file() && to.join("notes.txt").is_file());
+        assert!(outer.path().join("Elsewhere.gro").is_file());
     }
 
     #[test]
