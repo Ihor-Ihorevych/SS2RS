@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    // Newer phones may give memory in pages of 16 KB, and Android 15 and newer load no library there that is laid out for
+    // 4 KB. NDK 28 does this by itself, an older one (CI has 27) has to be told (T03-124).
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=java");
     for var in [

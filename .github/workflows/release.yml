@@ -235,6 +235,46 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # What a player sees who has just installed it (T03-124): the first screen comes up, and after a crash the app offers a report.
+  # Android 8 is the oldest it says it runs on, and the emulator has only OpenGL there; 14 has Vulkan; the last has memory pages
+  # of 16 KB. There is no game data here, so no level is drawn.
+  start-android:
+    name: the APK starts (Android API ${{ matrix.api }}, ${{ matrix.kind }})
+    # After the signing, so that it is the very file players get; a pull request has no signing and tries the debug-signed one.
+    needs: [package-android, sign-android]
+    if: ${{ !cancelled() && needs.package-android.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api: 26
+            kind: default
+          - api: 34
+            kind: default
+          - api: 35
+            kind: google_apis_ps16k
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ needs.package-android.outputs.name }}
+          path: apk
+      - name: The emulator needs KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Install it and start it
+        run: scripts/apk_in_an_emulator.sh apk/*.apk ${{ matrix.api }} seen ${{ matrix.kind }}
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: seen-on-android-${{ matrix.api }}
+          path: seen
+          retention-days: 7
+
   # The release key (T03-103, docs/ANDROID.md): the owner's, from the repository's secrets, so that a newer APK installs over
   # an older one. A job of its own, which compiles and downloads nothing: no build script of a dependency ever runs where
   # the key is. Never for a pull request. Without the secrets (a fork) the debug-signed APK stays, but no tagged release is made.
@@ -297,7 +337,7 @@ jobs:
   # Only for tag pushes. Creates a DRAFT release; publishing it is a manual decision.
   draft-release:
     name: draft release
-    needs: [package, sign-android]
+    needs: [package, sign-android, start-android]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -306,6 +346,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          # The packages, and not the pictures and logs of `start-android`.
+          pattern: ss2rs-*
           path: assets
           merge-multiple: true
       - name: Checksums
@@ -348,6 +390,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
+          # The packages, and not the pictures and logs of `start-android`.
+          pattern: ss2rs-*
           path: assets
           merge-multiple: true
       - name: Checksums

@@ -2,7 +2,8 @@
 //! `ss2_app::report` (tested on a PC), the dialog, the system's record of the last end and the sharing from the Java class
 //! `Reports` (`java/`, loaded as `import.rs` loads the importer).
 //!
-//! The dialog is the phone's own, so it also shows when our graphics are what failed. **None of it has been run on a device.**
+//! The dialog is the phone's own, so it also shows when our graphics are what failed. It is tried in the emulator with every
+//! release (`scripts/apk_in_an_emulator.sh`), and has **not been run on a real phone**.
 //! Whatever fails here is a line in `adb logcat -s SS2RS` and no dialog; the game starts and ends as it would without.
 
 use std::path::PathBuf;

@@ -20,6 +20,8 @@ mod author.
 
 ### Fixed
 
+- Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
+- Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.

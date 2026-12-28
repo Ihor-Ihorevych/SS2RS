@@ -22,7 +22,8 @@ pub const POWER_ENV: &str = "SS2_GPU_POWER";
 /// choice on a PC (T04-131).
 pub const SURFACE_FORMAT_ENV: &str = "SS2_SURFACE_FORMAT";
 /// The environment variable that makes a PC behave like a phone GPU: `mali` (no block-compressed textures, the limits a
-/// Mali-G615 reports, MSAA of 4 and 8 only), `downlevel` (the least a GLES 3.0 device offers) or `default` (T04-132).
+/// Mali-G615 reports, MSAA of 4 and 8 only), `downlevel` (the least an OpenGL ES 3.1 device offers), `least` (OpenGL ES
+/// 3.0, T03-124) or `default` (T04-132).
 pub const LIMITS_ENV: &str = "SS2_GPU_LIMITS";
 
 /// A device to pretend to be ([`LIMITS_ENV`]).
@@ -36,6 +37,8 @@ pub enum LimitsProfile {
     Mali,
     /// wgpu's downlevel limits.
     Downlevel,
+    /// A device with OpenGL ES 3.0 only ([`LimitTier::Least`]).
+    Least,
 }
 
 impl LimitsProfile {
@@ -45,6 +48,7 @@ impl LimitsProfile {
             "" | "default" | "native" | "off" => Some(Self::Native),
             "mali" | "phone" => Some(Self::Mali),
             "downlevel" | "gles" => Some(Self::Downlevel),
+            "least" | "gles30" => Some(Self::Least),
             _ => None,
         }
     }
@@ -52,7 +56,9 @@ impl LimitsProfile {
     fn from_env() -> Self {
         match std::env::var(LIMITS_ENV) {
             Ok(word) => Self::parse(&word).unwrap_or_else(|| {
-                tracing::warn!("{LIMITS_ENV}={word:?} is not default, mali or downlevel; ignored");
+                tracing::warn!(
+                    "{LIMITS_ENV}={word:?} is not default, mali, downlevel or least; ignored"
+                );
                 Self::Native
             }),
             Err(_) => Self::Native,
@@ -83,7 +89,8 @@ impl LimitsProfile {
                 max_storage_buffer_binding_size: 128 << 20,
                 ..wgpu::Limits::default()
             },
-            Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
+            Self::Downlevel => LimitTier::Downlevel.limits(adapter),
+            Self::Least => LimitTier::Least.limits(adapter),
         }
     }
 
@@ -364,20 +371,26 @@ impl GpuConfig {
 pub enum LimitTier {
     /// wgpu's default limits (what a PC or a recent phone has).
     Default,
-    /// The "downlevel" limits (the least a GLES 3.0 or old Vulkan device offers), raised to the
+    /// The "downlevel" limits (the least an OpenGL ES 3.1 or old Vulkan device offers), raised to the
     /// adapter's own texture size.
     Downlevel,
+    /// What OpenGL ES 3.0 has, raised in the same way: no compute shaders and no storage buffers. The renderer uses neither, so
+    /// a phone (or an emulator) with no more than that is not turned away for the lack of them (T03-124).
+    Least,
 }
 
 impl LimitTier {
     /// The tiers to try, best first.
-    pub const ORDER: [LimitTier; 2] = [LimitTier::Default, LimitTier::Downlevel];
+    pub const ORDER: [LimitTier; 3] = [LimitTier::Default, LimitTier::Downlevel, LimitTier::Least];
 
     /// The limits to request from an adapter that offers `adapter`.
     pub fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
         match self {
             Self::Default => wgpu::Limits::default(),
             Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
+            Self::Least => {
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone())
+            }
         }
     }
 
@@ -386,6 +399,7 @@ impl LimitTier {
         match self {
             Self::Default => "default",
             Self::Downlevel => "downlevel",
+            Self::Least => "least",
         }
     }
 }
@@ -876,16 +890,51 @@ pub fn choose_surface_format(
         .map(|f| (f, None))
 }
 
-/// A new instance for `config`: with only the chosen backend if one was chosen.
+/// The backends to enable for a window, or `None` to leave wgpu's own default.
+///
+/// On `android` only one, unless one was chosen (T03-124): wgpu makes a surface for every enabled backend, and Android's Vulkan
+/// takes the window for itself even on a phone with no Vulkan device, so that OpenGL, which is there for just that phone, cannot
+/// have it any more ("already connected to another API").
+fn window_backends(
+    choice: BackendChoice,
+    android: bool,
+    has_vulkan: impl FnOnce() -> bool,
+) -> Option<wgpu::Backends> {
+    choice.backends().or_else(|| {
+        android.then(|| {
+            if has_vulkan() {
+                wgpu::Backends::VULKAN
+            } else {
+                wgpu::Backends::GL
+            }
+        })
+    })
+}
+
+/// Whether there is a Vulkan device wgpu can use. Needs no window.
+fn has_vulkan() -> bool {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(descriptor);
+    !pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty()
+}
+
+/// A new instance for `config`: with only the chosen backend if one was chosen. With a `display` it is one for a window.
 pub(crate) fn make_instance(
     config: &GpuConfig,
     display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
 ) -> wgpu::Instance {
-    let mut descriptor = match display {
-        Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(display),
-        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    let (backends, mut descriptor) = match display {
+        Some(display) => (
+            window_backends(config.backend, cfg!(target_os = "android"), has_vulkan),
+            wgpu::InstanceDescriptor::new_with_display_handle(display),
+        ),
+        None => (
+            config.backend.backends(),
+            wgpu::InstanceDescriptor::new_without_display_handle(),
+        ),
     };
-    if let Some(backends) = config.backend.backends() {
+    if let Some(backends) = backends {
         descriptor.backends = backends;
     }
     wgpu::Instance::new(descriptor)
@@ -922,12 +971,17 @@ pub(crate) async fn request_gpu(
         let mut device_error = String::new();
         let mut made = None;
         for tier in LimitTier::ORDER {
+            let mut features = profile.features(adapter.features());
+            if tier == LimitTier::Least {
+                // The timer of the developer overlay marks the ends of a frame with empty compute passes.
+                features.remove(wgpu::Features::TIMESTAMP_QUERY);
+            }
             let descriptor = wgpu::DeviceDescriptor {
                 label: Some("ss2 device"),
                 // Block-compressed textures (the game's DXT data) when the adapter has them.
                 // The adapter-specific format features let the multisample counts beyond the guaranteed 1 and 4 (2 and 8)
                 // be used where the adapter has them (the report lists them).
-                required_features: profile.features(adapter.features()),
+                required_features: features,
                 required_limits: profile.limits(tier, &adapter_limits),
                 memory_hints: MEMORY_BLOCKS,
                 ..Default::default()
@@ -1250,6 +1304,45 @@ mod tests {
             down.check_limits(&adapter),
             "an adapter that offers `adapter` can give these limits"
         );
+    }
+
+    #[test]
+    fn a_phone_without_vulkan_gets_its_window_for_opengl_alone() {
+        use wgpu::Backends;
+        let auto = BackendChoice::Auto;
+        assert_eq!(
+            window_backends(auto, true, || false),
+            Some(Backends::GL),
+            "with Vulkan enabled beside it OpenGL cannot have the window"
+        );
+        assert_eq!(window_backends(auto, true, || true), Some(Backends::VULKAN));
+        // A PC keeps wgpu's own choice, and what a player chose stands everywhere; neither has to look.
+        let not_asked = || panic!("nothing to look for");
+        assert_eq!(window_backends(auto, false, not_asked), None);
+        assert_eq!(
+            window_backends(BackendChoice::Gl, true, not_asked),
+            Some(Backends::GL)
+        );
+    }
+
+    #[test]
+    fn a_device_with_opengl_es_3_0_is_not_turned_away() {
+        // What Android's emulator offers with OpenGL: neither compute shaders nor storage buffers.
+        let adapter = wgpu::Limits {
+            max_texture_dimension_2d: 8192,
+            ..wgpu::Limits::downlevel_webgl2_defaults()
+        };
+        let fits = |tier: &LimitTier| tier.limits(&adapter).check_limits(&adapter);
+        assert_eq!(
+            LimitTier::ORDER.into_iter().find(fits),
+            Some(LimitTier::Least)
+        );
+        let least = LimitTier::Least.limits(&adapter);
+        assert_eq!(least.max_texture_dimension_2d, 8192);
+        assert_eq!(limit_problems(&least, &[2, 4]), Vec::<String>::new());
+        // A PC can pretend to be one.
+        let profile = LimitsProfile::parse("least").expect("a word for it");
+        assert_eq!(profile.limits(LimitTier::Default, &adapter), least);
     }
 
     #[test]

@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# apk_in_an_emulator.sh <apk> <API level> <folder for its pictures and logs> [kind of image]: starts the APK in an Android
+# emulator, as a player does who has just installed it (T03-124). The kind is `default` (Android without Google's apps), or
+# `google_apis_ps16k` for a phone with memory pages of 16 KB (API 35 and newer).
+#
+# Only one model of phone was ever tried by us, and the app says it runs from Android 8 on. There is no game data here, so this
+# covers the way to the first screen (the library loads, the renderer comes up, the Java helper is found) and what happens after a
+# crash: the dialog that offers a report (T03-122), and the report itself. It says nothing about the game or its speed.
+#
+# Needs Linux with KVM and the Android SDK (ANDROID_HOME) with its command line tools; downloads the emulator and one system
+# image (about 1 GB). Made for a throwaway machine: it makes a virtual device named `ss2rs` and replaces an old one.
+set -euo pipefail
+
+apk="$1"
+api="$2"
+out="$3"
+kind="${4:-default}"
+: "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK folder}"
+here="$(cd "$(dirname "$0")" && pwd)"
+package="io.github.ihorihorevych.ss2rs"
+tools="${ANDROID_HOME}/cmdline-tools/latest/bin"
+# Without a limit `adb` waits for ever for a phone that is not there.
+adb() { timeout 120 "${ANDROID_HOME}/platform-tools/adb" "$@"; }
+mkdir -p "${out}"
+# `avdmanager` and the emulator do not agree on where the virtual devices are kept unless they are told.
+export ANDROID_AVD_HOME="${HOME}/.android/avd"
+mkdir -p "${ANDROID_AVD_HOME}"
+
+fail() {
+  echo "::error::Android API ${api}: $1"
+  if ! booted; then exit 1; fi
+  adb exec-out screencap -p > "${out}/failed.png" || true
+  adb logcat -d > "${out}/logcat.txt" || true
+  grep -E "SS2RS|RustPanic|RustStdoutStderr|AndroidRuntime|DEBUG  |ActivityManager.*ss2rs" "${out}/logcat.txt" | tail -80 || true
+  exit 1
+}
+
+# within <seconds> <command...>: whether the command succeeds in that time.
+within() {
+  local until=$((SECONDS + $1))
+  shift
+  while ! "$@"; do
+    if [ "${SECONDS}" -ge "${until}" ]; then return 1; fi
+    sleep 1
+  done
+}
+
+booted() { [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; }
+booted_or_dead() { booted || ! kill -0 "${emulator}" 2>/dev/null; }
+installed() { adb install -r "${apk}" > /dev/null 2>&1; }
+pid() { adb shell pidof "${package}" | tr -d '\r'; }
+running() { [ -n "$(pid)" ]; }
+logged() { adb logcat -d -s SS2RS:* | grep -q "$1"; }
+start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr -d '\r' | grep -E "Status|Error" || true; }
+# What is on the screen, as Android's own test tool sees it.
+screen() {
+  adb shell uiautomator dump /sdcard/ss2rs-ui.xml > /dev/null 2>&1 || true
+  adb shell cat /sdcard/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
+}
+shows() { screen | grep -qi "text=\"$1\""; }
+# tap <text>: the middle of the button that says so.
+tap() {
+  local at
+  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE "[0-9]+,[0-9]+" | tail -2 | tr ',\n' '  ')
+  # shellcheck disable=SC2086
+  set -- ${at}
+  adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+}
+
+# What lies over the app at its first start on a newer Android: how to leave the full screen.
+offered() {
+  if shows "Got it"; then tap "Got it"; fi
+  shows "Send report"
+}
+
+echo "== a phone with Android API ${api} (${kind})"
+image="system-images;android-${api};${kind};x86_64"
+(yes || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" > /dev/null
+echo no | "${tools}/avdmanager" create avd --force --name ss2rs --package "${image}" > /dev/null
+"${ANDROID_HOME}/emulator/emulator" -avd ss2rs -no-window -no-audio -no-boot-anim -no-snapshot \
+  -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
+emulator=$!
+trap 'adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true' EXIT
+if ! within 420 booted_or_dead || ! booted; then
+  tail -30 "${out}/emulator.txt"
+  fail "the emulator does not start"
+fi
+pages=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -cd '0-9' || true)
+echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of ${pages:-4096} bytes"
+within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
+
+echo "== the first start"
+adb logcat -c || true
+start
+within 90 logged "GPU: " || fail "no picture: the renderer did not come up"
+within 30 logged "first-run" || fail "the first screen did not come up"
+sleep 10
+running || fail "the app closed by itself"
+# Our own dialog after a failure keeps the app alive.
+if offered; then fail "the app stopped with an error"; fi
+sleep 1
+adb exec-out screencap -p > "${out}/first-start.png"
+adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU: |driver: |limits requested|audio device|first-run| E " | head -20 || true
+if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
+
+echo "== a crash, and the start after it"
+adb root > /dev/null
+sleep 3
+adb wait-for-device
+# Android 10 and older show a dialog of their own over ours, and keep no record that could be read: there the app just goes.
+if [ "${api}" -ge 30 ]; then signal=SEGV; else signal=KILL; fi
+adb shell kill "-${signal}" "$(pid)"
+gone() { ! running; }
+within 30 gone || fail "the app outlived a crash"
+if [ "${api}" -lt 30 ]; then
+  # A crash report of ours says it.
+  files="/data/data/${package}/files"
+  crashes="${files}/state/SS2RS/logs/crashes"
+  adb shell "mkdir -p ${crashes} && echo 'Panic: made by the test' > ${crashes}/crash-1.txt && chmod -R 777 ${crashes}"
+  # The app may only read what carries its own mark.
+  mark=$(adb shell ls -dZ "${files}" | tr -d '\r' | awk '{ print $1 }')
+  adb shell chcon -R "${mark}" "${crashes}"
+fi
+sleep 3
+adb logcat -c || true
+start
+within 60 offered || { screen > "${out}/screen.xml"; fail "nobody offers a report after the crash"; }
+adb exec-out screencap -p > "${out}/offer.png"
+screen | grep -oE 'text="[^"]+"' | head -8
+tap "Send report"
+sleep 6
+adb exec-out screencap -p > "${out}/share.png"
+adb shell dumpsys activity permissions > "${out}/permissions.txt" || true
+adb logcat -d > "${out}/share-logcat.txt" || true
+running || fail "the app closed over the report"
+if [ "${api}" -ge 29 ]; then
+  adb shell "cat /sdcard/Download/SS2RS/ss2rs-report-*.txt" > "${out}/report.txt" || fail "the report was not saved"
+  head -12 "${out}/report.txt"
+  grep -q "^Phone: .*API ${api}" "${out}/report.txt" || fail "the report does not name the phone"
+  grep -q "first-run" "${out}/report.txt" || fail "the report has no log"
+fi
+adb shell dumpsys activity activities | tr -d '\r' | grep -iE "chooser|resolver" | head -3 || fail "no list of apps to send it to"
+
+echo "== and once more: nothing is asked twice"
+# The list of apps to send it to belongs to our task: with it open, a start would only bring it to the front.
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+adb shell am force-stop "${package}"
+sleep 2
+adb logcat -c || true
+start
+within 60 logged "first-run" || fail "the first screen did not come up again"
+sleep 5
+if offered; then fail "the same crash is told twice"; fi
+running || fail "the app closed by itself"
+adb logcat -d > "${out}/logcat.txt"
+echo "== it starts on Android API ${api}"
