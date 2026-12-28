@@ -111,7 +111,8 @@ archives of 300 MB that pass the install check) into a folder inside Download, a
 it allows the access and the game is found where it lies; and it goes through Android's folder picker, and the copy must be the same to
 the byte. It closes the app in the middle of the copy and looks that it goes on where it stopped, and closes it while the picker is open.
 The buttons of our own pages are pictures to Android's test tool, so the script taps them at fixed places: when a page is laid out
-anew, look at `tap_at` in `scripts/import_in_an_emulator.sh`.
+anew, look at `tap_at` in `scripts/import_in_an_emulator.sh`. When Android's own system process dies (the image with pages of 16 KB
+loses it now and then), the script says so and starts over, three times at most.
 
 Three faults came to light in its first runs, all of them in every version up to 0.1.2:
 

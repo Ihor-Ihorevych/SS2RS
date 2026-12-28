@@ -47,6 +47,14 @@ within() {
 }
 
 booted() { [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; }
+answers() { [ "$(adb shell echo here 2>/dev/null | tr -d '\r')" = here ]; }
+# The connection is made anew for it, and now and then the first try finds it closed.
+rooted() {
+  adb root > /dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]
+}
 booted_or_dead() { booted || ! kill -0 "${emulator}" 2>/dev/null; }
 installed() { adb install -r "${apk}" > /dev/null 2>&1; }
 pid() { adb shell pidof "${package}" | tr -d '\r'; }
@@ -103,13 +111,22 @@ system=""
 # The image with pages of 16 KB loses its own system process now and then, each time in another place of it (T03-125), and every
 # app with it. That says nothing about ours: once more from the start, three times at most.
 finish() {
-  local code=$? now
+  local code=$? now="" why=""
   trap - EXIT
-  now=$(adb shell pidof system_server 2>/dev/null | tr -d '\r' || true)
+  if [ "${code}" != 0 ] && [ -n "${system}" ]; then
+    # The connection has pauses of its own: only an answer counts.
+    if within 60 answers; then
+      # A system that is only just coming up again has no such process yet.
+      now=$(adb shell pidof system_server | tr -d '\r' || true)
+      if [ "${now}" != "${system}" ]; then why="Android's own system process died"; fi
+    else
+      why="the emulator does not answer any more"
+    fi
+  fi
+  if [ -n "${why}" ]; then timeout 30 "${ANDROID_HOME}/platform-tools/adb" logcat -d -b crash 2>/dev/null | head -20 || true; fi
   adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true
-  if [ "${code}" != 0 ] && [ -n "${system}" ] && [ "${now}" != "${system}" ] && [ "${SS2_EMULATOR_TRY:-1}" -lt 3 ]; then
-    echo "::warning::Android API ${api}: Android's own system process died; once more from the start"
-    adb logcat -d -b crash 2>/dev/null | head -20 || true
+  if [ -n "${why}" ] && [ "${SS2_EMULATOR_TRY:-1}" -lt 3 ]; then
+    echo "::warning::Android API ${api}: ${why} (${system}, now ${now:-none}); once more from the start"
     wait "${emulator}" 2>/dev/null || true
     SS2_EMULATOR_TRY=$((${SS2_EMULATOR_TRY:-1} + 1)) exec "$0" "${arguments[@]}"
   fi
@@ -212,9 +229,7 @@ done
 adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
 
 echo "== a crash, and the start after it"
-adb root > /dev/null
-sleep 3
-adb wait-for-device
+within 60 rooted || fail "the emulator gives no root"
 # Android 10 and older show a dialog of their own over ours, and keep no record that could be read: there the app just goes.
 if [ "${api}" -ge 30 ]; then signal=SEGV; else signal=KILL; fi
 adb shell kill "-${signal}" "$(pid)"
