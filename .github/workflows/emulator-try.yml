@@ -1,0 +1,34 @@
+name: emulator-try
+# Temporary, on this branch only: tries scripts/apk_in_an_emulator.sh with an APK that ci.yml has built. Goes before the pull request.
+on:
+  push:
+    branches: ["T03-124-apk-in-an-emulator"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  try:
+    name: Android API ${{ matrix.api }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [26, 30, 34]
+    steps:
+      - uses: actions/checkout@v7
+      - name: The APK of main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download 52201569355 -n ss2rs-android-76a43fb6$(git ls-remote origin refs/heads/main | cut -c9-40) -D apk || gh run download 52201569355 -D apk -p 'ss2rs-android-*'
+      - name: Let this user use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - run: scripts/apk_in_an_emulator.sh "$(find apk -name '*.apk' | head -1)" ${{ matrix.api }} seen
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: seen-${{ matrix.api }}
+          path: seen
+          retention-days: 3
