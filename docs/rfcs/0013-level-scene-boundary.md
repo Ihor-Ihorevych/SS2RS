@@ -853,9 +853,11 @@ power-of-two scratch texture. The draw uses normalized crop coordinates and clam
 samples to the scratch texture edge. Intersecting the near plane can make the crop use the
 whole viewport. Fully clipped placements skip the copy.
 
-Every placement makes its copy immediately before drawing into the color target. The opaque
-world and earlier refractors are visible to the copy. Water and blended surfaces are drawn
-after the refraction pass. Targets without copy support retain the neutral gray sample.
+Every placement makes its copy before it draws into the color target, and after every earlier
+refractor its crop shows. The opaque world and earlier refractors are visible to the copy.
+Placements in a row that do not touch on the screen, and need scratch textures of different
+sizes, make their copies first and then share a pass (T04-178); the last of them are drawn in
+the pass of the water and the blended surfaces, before these. Targets without copy support retain the neutral gray sample.
 The sizing and sampling rules are in [the material specification](../re/mtr.md#refraction-copy-and-its-edges-t04-081).
 
 ### Amendment 26: a material's later configs (T04-071)

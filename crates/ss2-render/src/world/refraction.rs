@@ -9,7 +9,7 @@
 //! [`crate::SkinnedDraw::refraction`] (what a mover carries, what is animated; T04-080), which is bent at the draw's
 //! live transform and pose.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use ss2_core::math::{Mat4, Vec3, Vec4};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
@@ -139,9 +139,32 @@ enum Surface {
     Skinned(usize),
 }
 
+#[derive(Clone, Copy)]
 struct Draw {
     surface: Surface,
     source: SourceRect,
+    /// The part of the picture the surface may colour, as the first pixels and those after the last; everything when a part of
+    /// it is before the near plane.
+    reach: [u32; 4],
+}
+
+/// How many of `draws` from the first on can take their crops of the picture before any of them is drawn, and so share a pass
+/// (T04-178): none reads what one before it in the row colours, and each has a scratch picture of its own.
+fn apart(draws: &[Draw], mip: u32) -> usize {
+    let mut row = 1;
+    while let Some(next) = draws.get(row) {
+        let r = next.source;
+        let taken = draws[..row].iter().any(|d| {
+            let [left, top, right, bottom] = d.reach;
+            let read = r.x < right && left < r.x + r.width && r.y < bottom && top < r.y + r.height;
+            read || d.source.scratch_size(mip) == r.scratch_size(mip)
+        });
+        if taken {
+            break;
+        }
+        row += 1;
+    }
+    row.min(draws.len())
 }
 
 /// The meshes and draws the refraction pass reads.
@@ -444,13 +467,14 @@ impl RefractionGpu {
                 .enumerate()
                 .flat_map(|(instance, m)| {
                     let (out, source) = placement(view_projection, *m, b.bounds, size);
-                    if let Some(source) = source {
+                    if let Some((source, reach)) = source {
                         self.draws.push(Draw {
                             surface: Surface::Batch {
                                 batch,
                                 instance: instance as u32,
                             },
                             source,
+                            reach,
                         });
                     }
                     out
@@ -464,10 +488,11 @@ impl RefractionGpu {
             };
             r.look.animate(queue, time, srgb);
             let (data, source) = placement(view_projection, d.transform, d.bounds, size);
-            if let Some(source) = source {
+            if let Some((source, reach)) = source {
                 self.draws.push(Draw {
                     surface: Surface::Skinned(index),
                     source,
+                    reach,
                 });
             }
             queue.write_buffer(&r.instance, 0, bytemuck::cast_slice(&data));
@@ -552,7 +577,10 @@ impl RefractionGpu {
         }
     }
 
-    /// Draw in batch and instance order, refreshing the scratch picture immediately before each draw.
+    /// Draw in batch and instance order, each surface over a copy of the picture as those before it left it. Surfaces that do
+    /// not touch share a pass, and the last ones are left to the pass that goes on after them, with [`RefractionGpu::encode_last`]
+    /// (T04-178): a pass over the whole picture costs a phone the way of all of it through the memory and back. Returns where
+    /// these last ones begin.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         &mut self,
@@ -562,23 +590,80 @@ impl RefractionGpu {
         pass_desc: &wgpu::RenderPassDescriptor<'_>,
         camera: &wgpu::BindGroup,
         geometry: Geometry<'_>,
-    ) {
-        let Some(source) = self
-            .source
-            .as_ref()
-            .filter(|_| target.usage().contains(wgpu::TextureUsages::COPY_SRC))
-        else {
-            if let Some(picture) = &self.none {
-                let mut pass = Drawing::new(encoder.begin_render_pass(pass_desc));
-                pass.set_bind_group(0, camera, &[]);
-                pass.set_bind_group(2, picture, &[]);
-                for draw in &self.draws {
-                    self.encode_draw(&mut pass, draw, geometry);
-                }
+    ) -> usize {
+        if !self.sees(target) {
+            return 0;
+        }
+        let mut first = 0;
+        loop {
+            let row = first..first + apart(&self.draws[first..], self.mip);
+            self.copy_behind(device, encoder, target, row.clone(), geometry);
+            if row.end >= self.draws.len() {
+                return row.start;
             }
+            let stamp = crate::gpu_timer::stamp("refraction");
+            let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
+                ..pass_desc.clone()
+            }));
+            pass.set_bind_group(0, camera, &[]);
+            first = row.end;
+            self.encode_draws(&mut pass, target, row, geometry);
+        }
+    }
+
+    /// The surfaces from `first` on, into a pass over the picture; the camera is bound.
+    pub(super) fn encode_last(
+        &self,
+        pass: &mut Drawing<'_>,
+        target: &wgpu::Texture,
+        first: usize,
+        geometry: Geometry<'_>,
+    ) {
+        self.encode_draws(pass, target, first..self.draws.len(), geometry);
+    }
+
+    /// Whether the surfaces can show `target`, or only the mid-grey picture.
+    fn sees(&self, target: &wgpu::Texture) -> bool {
+        self.source.is_some() && target.usage().contains(wgpu::TextureUsages::COPY_SRC)
+    }
+
+    fn encode_draws(
+        &self,
+        pass: &mut Drawing<'_>,
+        target: &wgpu::Texture,
+        row: Range<usize>,
+        geometry: Geometry<'_>,
+    ) {
+        let sees = self.sees(target);
+        for draw in &self.draws[row] {
+            let picture = if sees {
+                let size = draw.source.scratch_size(self.mip);
+                self.scratch.get(&size).map(|s| &s.group)
+            } else {
+                self.none.as_ref()
+            };
+            // Without one the card has no room for it: the surface is left out.
+            if let Some(picture) = picture {
+                pass.set_bind_group(2, picture, &[]);
+                self.encode_draw(pass, draw, geometry);
+            }
+        }
+    }
+
+    /// Copy the picture behind each surface of `row` into its scratch picture.
+    fn copy_behind(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::Texture,
+        row: Range<usize>,
+        geometry: Geometry<'_>,
+    ) {
+        let Some(source) = &self.source else {
             return;
         };
-        for draw in &self.draws {
+        for draw in &self.draws[row] {
             let rect = draw.source;
             let size = rect.scratch_size(self.mip);
             if let std::collections::btree_map::Entry::Vacant(slot) = self.scratch.entry(size) {
@@ -656,14 +741,6 @@ impl RefractionGpu {
                     pass.draw(0..3, instance..instance + 1);
                 }
             }
-            let stamp = crate::gpu_timer::stamp("refraction");
-            let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
-                ..pass_desc.clone()
-            }));
-            pass.set_bind_group(0, camera, &[]);
-            pass.set_bind_group(2, &scratch.group, &[]);
-            self.encode_draw(&mut pass, draw, geometry);
         }
     }
 
@@ -703,17 +780,19 @@ impl RefractionGpu {
     }
 }
 
-/// One placement's instance numbers, and the rectangle it is drawn with when it covers enough of the screen.
+/// One placement's instance numbers, and the rectangle it is drawn with and its [`Draw::reach`] when it covers enough of the
+/// screen.
 fn placement(
     view_projection: Mat4,
     model: Mat4,
     bounds: Aabb,
     size: (u32, u32),
-) -> ([f32; INSTANCE_FLOATS], Option<SourceRect>) {
+) -> ([f32; INSTANCE_FLOATS], Option<(SourceRect, [u32; 4])>) {
     let mut out = [0f32; INSTANCE_FLOATS];
     out[..16].copy_from_slice(&model.to_cols_array());
-    let source = source_rect(view_projection * model, bounds, size).filter(|s| s.strength() > 0.0);
-    if let Some(source) = source {
+    let source =
+        source_rect(view_projection * model, bounds, size).filter(|(s, _)| s.strength() > 0.0);
+    if let Some((source, _)) = source {
         out[16] = source.strength();
         out[20..24].copy_from_slice(&source.normalized(size));
     }
@@ -788,8 +867,13 @@ impl SourceRect {
 }
 
 /// Truncate each projected corner to viewport pixels. If at least two fail the near clip test,
-/// use the full viewport. A box entirely outside the near plane cannot reach the rasterizer.
-fn source_rect(clip: Mat4, bounds: Aabb, (width, height): (u32, u32)) -> Option<SourceRect> {
+/// use the full viewport. A box entirely outside the near plane cannot reach the rasterizer. The second rectangle is the
+/// [`Draw::reach`]: with one corner before the near plane the first one may leave a part of the box out.
+fn source_rect(
+    clip: Mat4,
+    bounds: Aabb,
+    (width, height): (u32, u32),
+) -> Option<(SourceRect, [u32; 4])> {
     let (w, h) = (width as f32, height as f32);
     let mut discarded = 0;
     let (mut lo, mut hi) = ([width, height], [0, 0]);
@@ -815,20 +899,28 @@ fn source_rect(clip: Mat4, bounds: Aabb, (width, height): (u32, u32)) -> Option<
     if discarded == 8 {
         return None;
     }
+    let all = [0, 0, width, height];
     if discarded >= 2 {
-        return Some(SourceRect {
+        let whole = SourceRect {
             x: 0,
             y: 0,
             width,
             height,
-        });
+        };
+        return Some((whole, all));
     }
-    Some(SourceRect {
+    let rect = SourceRect {
         x: lo[0],
         y: lo[1],
         width: hi[0] - lo[0],
         height: hi[1] - lo[1],
-    })
+    };
+    let reach = if discarded == 0 {
+        [lo[0], lo[1], hi[0] + 1, hi[1] + 1]
+    } else {
+        all
+    };
+    Some((rect, reach))
 }
 
 /// The material uniform of `b` drawn with `frame`'s colour and bump tiling, on a target that is sRGB or not.
@@ -1116,14 +1208,14 @@ mod tests {
         let size = (1280, 720);
         let vp = camera.view_projection(1280.0 / 720.0);
         let bounds = Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5));
-        let near = source_rect(vp, bounds, size).unwrap();
+        let (near, _) = source_rect(vp, bounds, size).unwrap();
         assert_eq!(
             near.strength(),
             1.0,
             "a box filling much of the screen: {near:?}"
         );
         assert!(near.width > 64 && near.width < size.0, "{near:?}");
-        let far = source_rect(
+        let (far, _) = source_rect(
             vp * Mat4::from_translation(Vec3::new(0.0, 0.0, -400.0)),
             bounds,
             size,
@@ -1139,7 +1231,8 @@ mod tests {
         let size = (1024, 512);
         let clip_corner = |x: f32, y: f32| Vec3::new(x / 512.0 - 1.0, 1.0 - y / 256.0, 0.5);
         let bounds = Aabb::new(clip_corner(100.75, 188.25), clip_corner(400.25, 60.75));
-        let crop = source_rect(Mat4::IDENTITY, bounds, size).unwrap();
+        let (crop, reach) = source_rect(Mat4::IDENTITY, bounds, size).unwrap();
+        assert_eq!(reach, [100, 60, 401, 189], "with the pixels it ends in");
         assert_eq!(
             crop,
             SourceRect {
@@ -1168,6 +1261,36 @@ mod tests {
         );
     }
 
+    /// T04-178: a row ends before the first surface that sees one of the row, or needs the scratch picture of one.
+    #[test]
+    fn surfaces_that_do_not_touch_share_a_pass() {
+        let draw = |x: u32, y: u32, width: u32, height: u32| Draw {
+            surface: Surface::Skinned(0),
+            source: SourceRect {
+                x,
+                y,
+                width,
+                height,
+            },
+            reach: [x, y, x + width + 1, y + height + 1],
+        };
+        let (left, right) = (draw(10, 10, 100, 40), draw(200, 10, 300, 40));
+        let over_both = draw(50, 0, 300, 300);
+        assert_eq!(apart(&[left], 0), 1);
+        assert_eq!(apart(&[left, right], 0), 2);
+        assert_eq!(apart(&[left, right, over_both], 0), 2);
+        assert_eq!(apart(&[over_both, left, right], 0), 1);
+        assert_eq!(apart(&[left, draw(300, 10, 101, 41)], 0), 1, "one size");
+        assert_eq!(apart(&[left, draw(110, 10, 300, 40)], 0), 1, "a pixel");
+        assert_eq!(apart(&[left, draw(111, 10, 300, 40)], 0), 2);
+        let before_the_eye = Draw {
+            reach: [0, 0, 1280, 720],
+            ..left
+        };
+        assert_eq!(apart(&[before_the_eye, right], 0), 1);
+        assert_eq!(apart(&[], 0), 0);
+    }
+
     #[test]
     fn two_corners_before_the_near_plane_use_the_whole_viewport() {
         let size = (1920, 1080);
@@ -1176,7 +1299,8 @@ mod tests {
         let model = Mat4::from_translation(Vec3::new(0.0, 0.0, -0.2))
             * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_4);
         let bounds = Aabb::new(Vec3::splat(-0.1), Vec3::splat(0.1));
-        let crop = source_rect(view_projection * model, bounds, size).unwrap();
+        let (crop, reach) = source_rect(view_projection * model, bounds, size).unwrap();
+        assert_eq!(reach, [0, 0, 1920, 1080]);
         assert_eq!(
             crop,
             SourceRect {
