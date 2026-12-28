@@ -140,9 +140,12 @@ same || fail "the copy that went on is not the same as the player's files"
 echo "== Android closes the app while the picker is open"
 fresh_start
 open_the_picker closed
+# Android 8 says no to the polite way as long as our page is just behind the picker; to Android both are the same.
+app=$(pid)
 adb shell am kill "${package}"
-sleep 2
-if running; then fail "Android did not close the app"; fi
+gone() { ! running; }
+within 5 gone || adb shell kill -9 "${app}"
+within 10 gone || fail "Android did not close the app"
 adb logcat -c || true
 pick_the_folder closed
 within 60 logged "first-run" || { see closed; fail "the app does not come back after Android closed it"; }

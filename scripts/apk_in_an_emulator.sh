@@ -53,11 +53,12 @@ running() { [ -n "$(pid)" ]; }
 logged() { adb logcat -d -s SS2RS:* | grep -q "$1"; }
 start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr -d '\r' | grep -E "Status|Error" || true; }
 # What is on the screen, as Android's own test tool sees it.
+# Not into the phone's storage: the page that chooses a folder shows that, and begins anew with every file written there.
 screen() {
   # A dump that fails must not leave the one before it to be read.
-  adb shell rm -f /sdcard/ss2rs-ui.xml
-  adb shell uiautomator dump /sdcard/ss2rs-ui.xml > /dev/null 2>&1 || true
-  adb shell cat /sdcard/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
+  adb shell rm -f /data/local/tmp/ss2rs-ui.xml
+  adb shell uiautomator dump /data/local/tmp/ss2rs-ui.xml > /dev/null 2>&1 || true
+  adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
 }
 shows() { screen | grep -qi "text=\"$1\""; }
 # tap <text>: the middle of the first thing that says so. A hint of Android's can go by itself before it is tapped: false then.

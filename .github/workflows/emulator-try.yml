@@ -5,29 +5,9 @@ on:
     branches: ["T03-125-import-in-the-emulator"]
 permissions:
   contents: read
+  actions: read
 jobs:
-  apk:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions-rust-lang/setup-rust-toolchain@v2
-        with:
-          target: aarch64-linux-android,x86_64-linux-android
-      - run: |
-          yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-          "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" >/dev/null
-      - uses: actions/cache@v6
-        with:
-          path: ~/.cargo/bin/cargo-apk
-          key: cargo-apk-0.10.0-${{ runner.os }}
-      - run: scripts/android-apk.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: try-apk
-          path: target/android/apk/ss2rs.apk
-          retention-days: 3
   try:
-    needs: apk
     name: Android API ${{ matrix.api }} ${{ matrix.kind }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -45,6 +25,8 @@ jobs:
         with:
           name: try-apk
           path: apk
+          run-id: 52225275927
+          github-token: ${{ github.token }}
       - name: Let this user use KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
