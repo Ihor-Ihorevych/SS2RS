@@ -151,6 +151,20 @@ pub(crate) fn try_render_pipeline(
         desc
     };
     crate::made::pipeline();
+    // T05-008: with what the driver learned in earlier runs, where there is such a thing. It may only save time: a
+    // pipeline that fails with it is made without.
+    if let Some(store) = crate::pipeline_cache::of(device) {
+        let with_cache = wgpu::RenderPipelineDescriptor {
+            cache: Some(store.for_a_pipeline()),
+            ..desc.clone()
+        };
+        match attempt(device, || device.create_render_pipeline(&with_cache)) {
+            Ok(pipeline) => return Some(pipeline),
+            Err(error) => {
+                tracing::debug!("the pipeline \"{label}\" with the pipeline cache: {error}");
+            }
+        }
+    }
     match attempt(device, || device.create_render_pipeline(desc)) {
         Ok(pipeline) => Some(pipeline),
         Err(error) => {

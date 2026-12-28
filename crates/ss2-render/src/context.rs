@@ -23,6 +23,7 @@ use crate::batch::Vertex;
 use crate::bc::TextureMemory;
 use crate::gpu::{self, Gpu, GpuConfig, LostSignal, RecoveryTracker, Verdict};
 use crate::images::{GpuImage, ImageStore, Recipe, Source};
+use crate::pipeline_cache::PipelineStore;
 use crate::plan::{BatchKind, Plan};
 use crate::text::TextPainter;
 use crate::ui_frame::{ImageHandle, ListAndFrame, UiFrame, UiScene, replay_order, would_loop};
@@ -268,6 +269,8 @@ pub struct Renderer {
     blit_vertices: wgpu::Buffer,
     instance: wgpu::Instance,
     config: GpuConfig,
+    /// What the driver learned about our pipelines, kept between runs where there is such a thing (T05-008).
+    pipeline_store: Option<PipelineStore>,
     lost: LostSignal,
     report: gpu::DeviceReport,
     tracker: RecoveryTracker,
@@ -293,6 +296,12 @@ fn to_wgpu_color(c: Color) -> wgpu::Color {
 }
 
 impl Renderer {
+    /// The pipeline cache of this device (T05-008).
+    #[cfg(test)]
+    pub(crate) fn pipeline_store(&self) -> Option<&PipelineStore> {
+        self.pipeline_store.as_ref()
+    }
+
     /// Whether textures can be transparent black past their edge on this device (else they hold the edge).
     #[cfg(test)]
     pub(crate) fn has_texture_borders(&self) -> bool {
@@ -340,9 +349,16 @@ impl Renderer {
     /// Create a renderer drawing into an offscreen RGBA8 texture. Tries a hardware adapter and
     /// then a software fallback; returns [`RenderError::NoAdapter`] if neither exists.
     pub fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
-        let gpu_config = GpuConfig::from_env();
-        let instance = gpu::make_instance(&gpu_config, None);
-        let gpu = pollster::block_on(gpu::request_gpu(&instance, None, None, &gpu_config))?;
+        Self::new_offscreen_with(size, &GpuConfig::from_env())
+    }
+
+    /// [`Renderer::new_offscreen`] with the configuration given instead of read from the environment.
+    pub(crate) fn new_offscreen_with(
+        size: (u32, u32),
+        gpu_config: &GpuConfig,
+    ) -> Result<Renderer, RenderError> {
+        let instance = gpu::make_instance(gpu_config, None);
+        let gpu = pollster::block_on(gpu::request_gpu(&instance, None, None, gpu_config))?;
         let texture = capture_texture(&gpu.device, gpu.format, (size.0.max(1), size.1.max(1)))?;
         Ok(Self::build(gpu, Target::Offscreen { texture }, size))
     }
@@ -360,6 +376,7 @@ impl Renderer {
             config,
             alpha_mode: _,
             surface_usage: _,
+            pipeline_store,
         } = gpu;
         let uniform = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport"),
@@ -528,6 +545,7 @@ impl Renderer {
             blit_vertices,
             instance,
             config,
+            pipeline_store,
             lost,
             report,
             tracker: RecoveryTracker::default(),
@@ -536,6 +554,9 @@ impl Renderer {
             gpu_problems: 0,
         };
         renderer.gpu_problems += scopes.end("starting the renderer").len() as u32;
+        if let Some(store) = &renderer.pipeline_store {
+            store.started();
+        }
         renderer
     }
 
@@ -1471,6 +1492,7 @@ impl Renderer {
                     config: self.config.clone(),
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     surface_usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    pipeline_store: self.pipeline_store.clone(),
                 };
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
@@ -2199,8 +2221,18 @@ impl Renderer {
     /// frame (a material pass's), or without which the same picture takes the GPU longer (a plain material's, T04-155).
     /// `false` when there is nothing left to build. For a loading screen: call it until then, as often as a frame has time
     /// for.
+    ///
+    /// When nothing is left, what the driver learned is written for the next run (T05-008).
     pub fn prepare_pipelines(&self) -> bool {
-        self.world.prepare_pipelines(&self.device)
+        let store = self.pipeline_store.as_ref();
+        if let Some(store) = store {
+            store.go_on();
+        }
+        let more = self.world.prepare_pipelines(&self.device);
+        if !more && let Some(store) = store {
+            store.all_made();
+        }
+        more
     }
 
     /// Upload a mesh for the world. The handle lasts until the world is dropped (see
