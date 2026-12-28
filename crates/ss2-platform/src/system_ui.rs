@@ -108,6 +108,12 @@ pub trait SystemUi: Send + Sync {
         false
     }
 
+    /// Ask, in the platform's own dialog, whether to open the group at `url` or to send a report of this run (Android, T03-123).
+    /// `false` when the platform has no such dialog; the link is then opened as any other.
+    fn ask_about_group(&self, _url: &str) -> bool {
+        false
+    }
+
     /// Where the page `url` leads to (its `Location`), without going there; empty when it leads nowhere, `None` without an answer
     /// (T12-029). Blocks on the network, so it is called from a thread of its own.
     fn redirect_of(&self, _url: &str) -> Option<String> {

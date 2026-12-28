@@ -122,6 +122,28 @@ fn what_is_told_at_the_end_of_a_run_is_not_told_at_the_next_start() {
     assert_eq!(last_trouble(dir.path(), None, "Phone"), None);
 }
 
+/// A black or slow picture leaves no fault behind; the player asks for the report themselves (T03-123).
+#[test]
+fn a_report_can_be_asked_for_at_any_time() {
+    let dir = logs();
+    std::fs::write(
+        dir.path().join("ss2-app.1.log"),
+        "frame time: 90 ms from 91.10.2.3",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let asked = on_request(dir.path(), "Poco X6");
+        for part in ["Poco X6", "GPU: Mali", "frame time: 90 ms from <address>"] {
+            assert!(asked.report.contains(part), "{part}: {}", asked.report);
+        }
+        assert!(asked.message.len() < 450, "{}", asked.message.len());
+    }
+    assert!(!dir.path().join(TOLD_FILE).exists(), "nothing was told");
+    std::fs::remove_file(dir.path().join("ss2-app.1.log")).unwrap();
+    let first = on_request(dir.path(), "Poco X6");
+    assert!(!first.report.contains("log before"), "{}", first.report);
+}
+
 /// Without a place for the note the question would come at every start.
 #[test]
 fn a_fault_that_cannot_be_noted_is_not_told() {

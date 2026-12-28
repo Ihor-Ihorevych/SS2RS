@@ -20,8 +20,13 @@ impl App {
         self.notice = Some((text, Instant::now() + crate::write_trouble::NOTICE_SHOWN));
     }
 
-    /// "Telegram Group" of the main menu. Where nothing opens the link the player gets the address to type.
+    /// "Telegram Group" of the main menu. Where nothing opens the link the player gets the address to type. A phone first asks
+    /// whether to send a report instead (T03-123): there its log can be had in no other way.
     pub(super) fn open_group(&mut self) {
+        if ss2_platform::system_ui::system_ui().is_some_and(|ui| ui.ask_about_group(TELEGRAM_GROUP))
+        {
+            return;
+        }
         if !ss2_platform::link::open_link(TELEGRAM_GROUP) {
             self.tell(format!(
                 "The Telegram group: {}\nThe link could not be opened from here.",

@@ -53,7 +53,7 @@ const EXPECTED_REPORTS: [(&str, &str); 5] = [
     ("lastTrace", "(Landroid/content/Context;)[B"),
     (
         "show",
-        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
     ),
     ("showing", "()Z"),
 ];

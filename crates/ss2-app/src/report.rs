@@ -146,6 +146,24 @@ pub fn this_trouble(log_dir: &Path, phone: &str) -> Trouble {
     trouble
 }
 
+/// What to say to a player who wants to write to us, and a report of this run and the one before it (T03-123): a picture that is
+/// black or slow is no crash, and the log says what the phone has and how long a frame took.
+pub fn on_request(log_dir: &Path, phone: &str) -> Trouble {
+    let mut asked = trouble("(sent from the menu)", log_dir, None, None, phone);
+    let before = read(&log_dir.join("ss2-app.1.log"));
+    if !before.trim().is_empty() {
+        let before = without_addresses(&ends_of(&before, LOG_HEAD, LOG_TAIL));
+        asked
+            .report
+            .push_str(&format!("\n--- log before that ---\n{before}"));
+    }
+    asked.message = "The Telegram group of SS2RS is the place for questions, reports and talk.\n\nDoes something look wrong, or \
+                     does the game run badly? Send a report: it says which phone you have and what the game did. IP addresses are \
+                     left out, and you choose where it goes."
+        .to_owned();
+    asked
+}
+
 fn trouble(
     said: &str,
     log_dir: &Path,

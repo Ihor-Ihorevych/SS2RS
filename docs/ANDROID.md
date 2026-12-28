@@ -217,7 +217,10 @@ A phone shows no text window, and the log lies in the app's private storage. So 
 - **says what happened after a run that failed** (the renderer could not start, the picture was lost, a panic), and waits for
   the answer. A panic used to leave the process behind, in which the game could not be opened again; it ends now as any other run.
 
-Both show the phone's own dialog, not ours, so they work without our graphics. **Send report** writes the report to
+A black, wrong or slow picture is no failure the app can see, so *Telegram Group* in the main menu asks with the same dialog
+whether to open the group or to send a report of this run and the one before it (T03-123).
+
+All of them show the phone's own dialog, not ours, so they work without our graphics. **Send report** writes the report to
 `Download/SS2RS/ss2rs-report-<time>.txt` through the media store (Android 10 and newer, no permission needed) and opens the system's
 list of apps to share it; on Android 8 and 9 a shortened text goes out as a message. **Nothing is sent by itself.** The report has the
 version, the phone's model, the crash report, the text in the system's record of the crash, and the start and the end of the last

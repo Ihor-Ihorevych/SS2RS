@@ -112,17 +112,18 @@ public final class Reports {
 
     /**
      * Ask the player with the phone's own dialog. "Send report" saves report as a file and lets the player pick the app that
-     * gets it; brief is what goes out as a message where no file can be handed over. Does not wait: see showing.
+     * gets it; brief is what goes out as a message where no file can be handed over. With an address in group a button more opens
+     * it. Does not wait: see showing.
      */
     public static void show(final Activity activity, final String message, final String close, final String report,
-            final String brief) {
+            final String brief, final String group) {
         open = true;
         try {
             activity.runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        ask(activity, message, close, report, brief);
+                        ask(activity, message, close, report, brief, group);
                     } catch (Throwable t) {
                         Log.w(TAG, "the message could not be shown", t);
                         open = false;
@@ -140,12 +141,13 @@ public final class Reports {
         return open;
     }
 
-    private static void ask(final Activity activity, String message, String close, final String report, final String brief) {
+    private static void ask(final Activity activity, String message, String close, final String report, final String brief,
+            final String group) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             open = false;
             return;
         }
-        AlertDialog dialog = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        AlertDialog.Builder builder = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("SS2RS")
                 .setMessage(message)
                 .setPositiveButton("Send report", new DialogInterface.OnClickListener() {
@@ -160,8 +162,21 @@ public final class Reports {
                     public void onDismiss(DialogInterface dialog) {
                         open = false;
                     }
-                })
-                .create();
+                });
+        if (!group.isEmpty()) {
+            builder.setNeutralButton("Open the group", new DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(DialogInterface dialog, int which) {
+                    try {
+                        activity.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(group)));
+                    } catch (Throwable t) {
+                        Log.w(TAG, "the group could not be opened", t);
+                        Toast.makeText(activity, group, Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        }
+        AlertDialog dialog = builder.create();
         // A thumb that was already on its way to the game does not answer.
         dialog.setCanceledOnTouchOutside(false);
         dialog.show();
