@@ -35,13 +35,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [34, 36]
+        api: [30, 34, 36]
         kind: [default]
-        apk: [before, after]
+        apk: [after]
         include:
-          - api: 35
-            kind: google_apis_ps16k
-            apk: before
           - api: 35
             kind: google_apis_ps16k
             apk: after
@@ -57,7 +54,7 @@ jobs:
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - run: scripts/try_picker.sh apk/ss2rs.apk ${{ matrix.api }} seen ${{ matrix.kind }}
+      - run: scripts/apk_in_an_emulator.sh apk/ss2rs.apk ${{ matrix.api }} seen ${{ matrix.kind }}
       - if: always()
         uses: actions/upload-artifact@v7
         with:

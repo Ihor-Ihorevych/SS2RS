@@ -217,6 +217,8 @@ and build-tools), as `scripts/android-apk.sh` does; it checks with `javap` that 
 calls. `SS2_NO_JAVA=1` builds without the picker (a compile check on a machine with no SDK). No permission is needed: the
 picker grants access to the one folder. On Android 8 and 9 the picker is told to show the phone's storage and to begin there;
 by itself it shows an empty page *Recent* and hides the storage in a menu.
+Before the picker opens, our window gives up lying sideways and takes it up again afterwards. Otherwise the screen turns while the picker
+loads; Android 15's then begins anew (in 6 of 12 tries, now in none), and when that meets the wrong moment it stays empty for good.
 Known limits: Android 11 and newer refuse the top of the storage and `Download` in the picker (the screen says to put the install in a
 folder of its own); when the system closes the app while the picker is open, the answer is lost: the app comes back on its first
 page and the folder is picked again (the fragment is kept out of what Android saves of the activity, because it would look for
