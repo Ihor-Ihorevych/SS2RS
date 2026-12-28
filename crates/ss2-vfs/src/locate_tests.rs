@@ -494,6 +494,7 @@ fn every_linux_steam_folder_is_searched() {
         "/home/ann/.local/share/Steam",
         "/home/ann/.var/app/com.valvesoftware.Steam/.local/share/Steam",
         "/home/ann/.wine/drive_c/Program Files (x86)/Steam",
+        "/home/ann/snap/steam/common/.local/share/Steam",
     ] {
         let d = steam_at(linux(), root);
         assert_eq!(d.candidates.len(), 1, "{root}: {d:?}");
@@ -543,6 +544,53 @@ fn the_store_places_follow_the_program_files_variables() {
             "{var}"
         );
     }
+}
+
+/// T10-177: Steam for the Mac does not install this Windows game; CrossOver keeps the Steam that does in a "bottle".
+#[test]
+fn the_bottles_of_crossover_are_searched() {
+    let mac = || {
+        let mut env = FakeEnvironment::new(Os::MacOs);
+        env.home_dir = Some(PathBuf::from("/Users/ann"));
+        env
+    };
+    let bottles = "/Users/ann/Library/Application Support/CrossOver/Bottles";
+    let mac_bottles = mac().with_dir(bottles, &["Office", "Steam"]);
+    let steam = format!("{bottles}/Steam/drive_c/Program Files (x86)/Steam");
+    let d = steam_at(mac_bottles, &steam);
+    assert_eq!(d.candidates.len(), 1, "{d:?}");
+    assert_eq!(d.candidates[0].sources, [CandidateSource::Steam]);
+
+    let linux_bottles = linux().with_dir("/home/ann/.cxoffice", &["Games"]);
+    let steam = "/home/ann/.cxoffice/Games/drive_c/Program Files (x86)/Steam";
+    assert_eq!(steam_at(linux_bottles, steam).candidates.len(), 1);
+
+    // A copy that was not installed by Steam, and Wine's own folder on a Mac.
+    for (dir, source) in [
+        (
+            format!("{bottles}/Steam/drive_c/GOG Games"),
+            CandidateSource::Gog,
+        ),
+        (
+            "/Users/ann/.wine/drive_c/Program Files (x86)".to_owned(),
+            CandidateSource::Retail,
+        ),
+    ] {
+        let env = mac()
+            .with_dir(bottles, &["Steam"])
+            .with_dir(format!("{dir}/Serious Sam 2"), &["All_PC_01.gro"]);
+        let d = discover(&env, None);
+        assert_eq!(d.candidates.len(), 1, "{dir}: {d:?}");
+        assert_eq!(d.candidates[0].sources, [source], "{dir}");
+    }
+}
+
+#[test]
+fn the_folder_of_the_heroic_launcher_is_searched() {
+    let env = linux().with_dir("/home/ann/Games/Heroic/Serious Sam 2", &["All_PC_01.gro"]);
+    let d = discover(&env, None);
+    assert_eq!(d.candidates.len(), 1, "{d:?}");
+    assert_eq!(d.candidates[0].sources, [CandidateSource::Gog]);
 }
 
 #[test]
@@ -1348,6 +1396,108 @@ fn the_two_spellings_of_the_main_storage_are_two_folders_not_a_merge() {
         .with_dir("/storage/emulated/0/SeriousSam2", &["All_PC_01.gro"])
         .with_dir("/sdcard/SeriousSam2", &["All_PC_01.gro"]);
     assert_eq!(dirs_of(&discover(&env, None)).len(), 2);
+}
+
+/// A phone whose storage at `root` holds these folders, each path from the top with its files; the folders between are made.
+fn storage(mut env: FakeEnvironment, root: &str, folders: &[(&str, &[&str])]) -> FakeEnvironment {
+    let mut inside: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (path, files) in folders {
+        let mut at = root.to_owned();
+        for part in path.split('/') {
+            let entries = inside.entry(at.clone()).or_default();
+            if !entries.iter().any(|e| e == part) {
+                entries.push(part.to_owned());
+            }
+            at = format!("{at}/{part}");
+        }
+        let entries = inside.entry(at).or_default();
+        entries.extend(files.iter().map(|f| (*f).to_owned()));
+    }
+    for (dir, entries) in &inside {
+        let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
+        env = env.with_dir(dir, &entries);
+    }
+    env
+}
+
+/// T03-121: wherever a player put the folder, up to three folders deep, it is found.
+#[test]
+fn the_game_is_found_anywhere_in_the_main_storage() {
+    const MAIN: &str = "/storage/emulated/0";
+    for path in [
+        "Serious Sam 2 (GOG)",
+        "Download",
+        "Download/Serious Sam 2",
+        "SeriousSam2/Serious Sam 2",
+        "Documents/From my PC/Sam 2",
+    ] {
+        let env = storage(
+            android(),
+            MAIN,
+            &[
+                ("DCIM/Camera", &["a.jpg"]),
+                ("Music", &["All_PC_01.ogg"]),
+                (path, &["all_pc_01.GRO", "All_PC_02.gro"]),
+            ],
+        );
+        let d = discover(&env, None);
+        assert_eq!(dirs_of(&d), [format!("{MAIN}/{path}")], "{path}");
+        assert_eq!(d.candidates[0].sources, [CandidateSource::SharedStorage]);
+    }
+    // Four deep, another app's folder and a hidden one are not looked into.
+    for path in ["a/b/c/Sam", "Android/data/x", "DCIM/Sam", ".trash/Sam"] {
+        let env = storage(android(), MAIN, &[(path, &["All_PC_01.gro"])]);
+        assert!(discover(&env, None).candidates.is_empty(), "{path}");
+    }
+}
+
+/// A memory card is `/storage/<its number>`. Android may not let an app list `/storage`; the mounts name it as well.
+#[test]
+fn the_game_is_found_on_a_memory_card() {
+    let card = |env| {
+        storage(
+            env,
+            "/storage/1A2B-3C4D",
+            &[("Games/Sam", &["All_PC_01.gro"])],
+        )
+    };
+    let mounts = "/dev/block/dm-5 /data f2fs rw 0 0\n\
+        /dev/fuse /storage/emulated fuse rw,nosuid 0 0\n\
+        /dev/fuse /storage/1A2B-3C4D fuse rw,nosuid 0 0\n\
+        tmpfs /storage/self tmpfs rw 0 0\n";
+    let by_mounts = card(android()).with_file("/proc/self/mounts", mounts);
+    let by_list = card(android()).with_dir("/storage", &["emulated", "self", "1A2B-3C4D"]);
+    let by_both = card(android())
+        .with_file("/proc/self/mounts", mounts)
+        .with_dir("/storage", &["emulated", "self", "1A2B-3C4D"]);
+    for env in [by_mounts, by_list, by_both] {
+        let d = discover(&env, None);
+        assert_eq!(dirs_of(&d), ["/storage/1A2B-3C4D/Games/Sam"]);
+        assert_eq!(d.candidates[0].sources, [CandidateSource::SharedStorage]);
+    }
+}
+
+/// The known places come first, and a phone full of folders does not hold the search up.
+#[test]
+fn the_search_comes_after_the_known_places_and_ends() {
+    const MAIN: &str = "/storage/emulated/0";
+    let env = storage(
+        android(),
+        MAIN,
+        &[
+            ("Backup/Sam", &["All_PC_01.gro"]),
+            ("SS2RS", &["All_PC_01.gro"]),
+        ],
+    );
+    assert_eq!(
+        dirs_of(&discover(&env, None)),
+        [format!("{MAIN}/SS2RS"), format!("{MAIN}/Backup/Sam")]
+    );
+    let names: Vec<String> = (0..2000).map(|i| format!("folder{i}/sub")).collect();
+    let mut many: Vec<(&str, &[&str])> = names.iter().map(|n| (n.as_str(), &[][..])).collect();
+    many.push(("Zzz", &["All_PC_01.gro"]));
+    let env = storage(android(), MAIN, &many);
+    assert!(discover(&env, None).candidates.is_empty(), "too many");
 }
 
 #[test]

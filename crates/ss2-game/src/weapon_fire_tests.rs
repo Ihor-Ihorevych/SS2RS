@@ -557,3 +557,39 @@ fn a_moving_body_between_the_eye_and_the_barrel_is_in_the_way() {
     let (_, saw) = placement_walled(eye(), barrel, &world, None, false);
     assert!(saw.is_none());
 }
+
+/// T03-109 (data-gated): with the files read as the level is loaded, no first shot and no first throw needs the archives.
+#[test]
+fn a_first_shot_of_any_weapon_needs_no_file() {
+    let dir = ss2_testkit::require_game_data!();
+    let install = ss2_vfs::mount_install(&dir).unwrap();
+    let nothing = ss2_vfs::MemoryVfs::new();
+    let mut files = ShotFiles::read_all(&install, false);
+    assert!(files.grenade.is_some());
+    for weapon in crate::weapon_data::player_weapon_indices() {
+        files.read(&nothing, weapon, false).unwrap();
+        // Without them each is an error, but for the bomb, which fires no shot.
+        let bomb = fire_kind(weapon) == Some(FireKind::SeriousBomb);
+        let cold = ShotFiles::default().read(&nothing, weapon, false);
+        assert_eq!(cold.is_ok(), bomb || fire_kind(weapon).is_none());
+    }
+}
+
+/// T03-104: a weapon's file is read for its first shot alone; what could not be read is tried again.
+#[test]
+fn a_shot_reads_its_weapons_file_once() {
+    let mut kept = BTreeMap::new();
+    let mut reads = 0;
+    let mut shot = |key: u16, file: Result<f32, String>| {
+        kept_or_read(&mut kept, key, || {
+            reads += 1;
+            file
+        })
+        .copied()
+    };
+    assert!(shot(3, Err("not there".into())).is_err());
+    assert_eq!(shot(3, Ok(10.0)), Ok(10.0));
+    assert_eq!(shot(3, Ok(99.0)), Ok(10.0), "kept from the first");
+    assert_eq!(shot(4, Ok(20.0)), Ok(20.0), "another weapon");
+    assert_eq!(reads, 3);
+}

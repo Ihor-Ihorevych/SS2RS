@@ -12,13 +12,13 @@ use std::collections::BTreeSet;
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
 use ss2_game::weapon_switch::SwitchRequest;
-use ss2_platform_api::{Binding, GamepadAxis, InputEvent};
+use ss2_platform_api::{Binding, GamepadAxis, InputEvent, TouchPhase};
 use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
-    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
-    LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, SPRINT, THIRD_PERSON,
-    USE,
+    ALT_FIRE, CHOOSE_LEFT, CROUCH, FIRE, FLY, GRENADE, InHand, JUMP, KeyMap, LOOK_DOWN, LOOK_LEFT,
+    LOOK_RIGHT, LOOK_UP, MOVE_BACKWARD, MOVE_FORWARD, MOVE_LEFT, MOVE_RIGHT, RELOAD, SPRINT,
+    THIRD_PERSON, TOGGLE_SPRINT, USE,
 };
 use crate::weapon_keys::{WeaponInput, WeaponKeys};
 
@@ -53,17 +53,29 @@ pub(crate) fn binding_of(event: &InputEvent) -> Option<(Binding, bool, bool)> {
 }
 
 /// Whether `event` shows that a pad is in use (`Some(true)`) or that the keyboard, mouse or screen is
-/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture.
+/// (`Some(false)`); `None` says nothing. The mouse moving does not count, so a nudged mouse changes no picture, and nor
+/// does a finger that has been on the screen all along.
 pub(crate) fn device_of(event: &InputEvent) -> Option<bool> {
     match *event {
         InputEvent::GamepadButton { pressed: true, .. } => Some(true),
         InputEvent::GamepadAxis { value, .. } if value.abs() >= TRIGGER_PRESS => Some(true),
-        InputEvent::GamepadDisconnected(_)
-        | InputEvent::Key { pressed: true, .. }
+        InputEvent::Key { pressed: true, .. }
         | InputEvent::MouseButton { pressed: true, .. }
-        | InputEvent::Touch { .. } => Some(false),
+        | InputEvent::Scroll { .. }
+        | InputEvent::Touch {
+            phase: TouchPhase::Started,
+            ..
+        } => Some(false),
         _ => None,
     }
+}
+
+/// Whether the first fire button fires the left hand (T09-891): with a weapon of the player's own choice in `each_hand`,
+/// as his option "Flip fire buttons" says with a mouse, and the other way round on a gamepad, where the first button is
+/// the right trigger (`docs/re/players-session-classes.md`). The buttons on a screen, which the original has not, are
+/// taken as a gamepad's.
+pub(crate) fn flips_fire(option: bool, hand: InHand, each_hand: bool) -> bool {
+    each_hand && (option == (hand == InHand::Keys))
 }
 
 /// A frame's mouse movement `current` after the smoothing: the original averages it with the frame before's `previous` when "Mouse smoothing" is on.
@@ -105,6 +117,14 @@ impl Latch {
     }
 }
 
+/// The actions that ask for one thing each (a shot, a jump) and so must not be lost to a press that is shorter than a frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Tapped {
+    fire: bool,
+    alt_fire: bool,
+    jump: bool,
+}
+
 /// What is held and what happened since the last frame.
 #[derive(Debug, Default)]
 pub(crate) struct PlayControls {
@@ -114,6 +134,13 @@ pub(crate) struct PlayControls {
     keys: KeyMap,
     /// The keys and buttons that are down.
     held: BTreeSet<Binding>,
+    /// The keys and buttons that went down since the last frame, held still or not (T03-107): one that went up again before
+    /// the frame read the keys would be lost, and with it the shot or the jump it asked for. Ages out in [`Self::frame`].
+    pressed_since_frame: BTreeSet<Binding>,
+    /// What was tapped (down and up again between two frames) and counts as held for the frame just taken.
+    tapped: Tapped,
+    /// The two fire buttons change places ([`Self::set_flip_fire`]).
+    flip_fire: bool,
     look: Vec2,
     /// Average each frame's mouse movement with the frame before's (the options' "Mouse smoothing"); [`Self::set_mouse_smoothing`].
     smoothing: bool,
@@ -126,6 +153,10 @@ pub(crate) struct PlayControls {
     use_object: bool,
     /// The hand grenade button was pressed since it was last taken (T09-206).
     throw_grenade: bool,
+    /// The reload key was pressed since it was last taken (T09-892).
+    reload: bool,
+    /// The sprint switch's key was pressed since it was last taken (T09-892).
+    sprint_switched: bool,
     /// The co-op mark key was pressed since it was last taken (T09-012).
     ping: bool,
     /// The chat key was pressed since it was last taken (T10-014b).
@@ -134,6 +165,10 @@ pub(crate) struct PlayControls {
     toggle_view: bool,
     /// The weapon keys (T09-186), which survive [`Self::release_all`].
     weapons: WeaponInput,
+    /// The touch controls' sprint switch is on (T03-105): it stays so until it is tapped again, whatever is let go meanwhile.
+    touch_sprint: bool,
+    /// The touch controls' left hand switch is on: as if the choose-left-weapon key were held.
+    touch_choose_left: bool,
 }
 
 impl PlayControls {
@@ -190,11 +225,37 @@ impl PlayControls {
         if self.keys.has(GRENADE, binding) {
             self.throw_grenade = true;
         }
+        if self.keys.has(RELOAD, binding) {
+            self.reload = true;
+        }
+        if self.keys.has(TOGGLE_SPRINT, binding) {
+            self.sprint_switched = true;
+        }
         if self.keys.has(crate::controls::PING, binding) {
             self.ping = true;
         }
         if self.keys.has(crate::controls::CHAT, binding) {
             self.chat = true;
+        }
+    }
+
+    /// Follow a stick of the pad. The app does so in menus too: a pad says where a stick is only when it moves, so one
+    /// held through a pause would stand still after it.
+    pub(crate) fn follow_stick(&mut self, event: &InputEvent) {
+        let InputEvent::GamepadAxis { axis, value, .. } = *event else {
+            return;
+        };
+        let value = if value.is_finite() {
+            value.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        match axis {
+            GamepadAxis::LeftStickX => self.left_stick.x = value,
+            GamepadAxis::LeftStickY => self.left_stick.y = value,
+            GamepadAxis::RightStickX => self.right_stick.x = value,
+            GamepadAxis::RightStickY => self.right_stick.y = value,
+            _ => {}
         }
     }
 
@@ -204,6 +265,7 @@ impl PlayControls {
             if pressed {
                 if !repeat && !self.held.contains(&binding) {
                     self.pressed_once(binding);
+                    self.pressed_since_frame.insert(binding);
                 }
                 self.held.insert(binding);
             } else {
@@ -223,11 +285,8 @@ impl PlayControls {
                 } else {
                     0.0
                 };
+                self.follow_stick(event);
                 match axis {
-                    GamepadAxis::LeftStickX => self.left_stick.x = value,
-                    GamepadAxis::LeftStickY => self.left_stick.y = value,
-                    GamepadAxis::RightStickX => self.right_stick.x = value,
-                    GamepadAxis::RightStickY => self.right_stick.y = value,
                     GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger => {
                         // T10-115: a trigger is a button that is down while it is pulled far enough
                         // (with a gap so it does not chatter at the edge).
@@ -239,6 +298,7 @@ impl PlayControls {
                         if value >= TRIGGER_PRESS || (down && value > TRIGGER_RELEASE) {
                             if !down {
                                 self.pressed_once(binding);
+                                self.pressed_since_frame.insert(binding);
                             }
                             self.held.insert(binding);
                         } else {
@@ -259,20 +319,49 @@ impl PlayControls {
         }
     }
 
-    /// The fire key, held (T09-036).
+    /// The fire key, held (T09-036); with a weapon of the player's choice in each hand, the button of the right one.
     pub(crate) fn fire_held(&self) -> bool {
-        self.action_held(FIRE)
+        self.fire_buttons()[usize::from(self.flip_fire)]
     }
 
-    /// The alternative fire key, held.
+    /// The alternative fire key, held; with a weapon of the player's choice in each hand, the button of the left one.
     pub(crate) fn alt_fire_held(&self) -> bool {
-        self.action_held(ALT_FIRE)
+        self.fire_buttons()[usize::from(!self.flip_fire)]
+    }
+
+    /// The first and the second fire button.
+    fn fire_buttons(&self) -> [bool; 2] {
+        [
+            self.action_held(FIRE) || self.tapped.fire,
+            self.action_held(ALT_FIRE) || self.tapped.alt_fire,
+        ]
+    }
+
+    /// Whether the two fire buttons change places now ([`flips_fire`]): said before each frame, so that the weapons in
+    /// hand and what a co-op host is told (which hand fires) agree.
+    pub(crate) fn set_flip_fire(&mut self, on: bool) {
+        self.flip_fire = on;
     }
 
     /// Whether the hand grenade button was pressed since the last call. One press, one throw:
     /// holding it does nothing more.
     pub(crate) fn take_throw_grenade(&mut self) -> bool {
         std::mem::take(&mut self.throw_grenade)
+    }
+
+    /// Whether the reload key was pressed since the last call (T09-892).
+    pub(crate) fn take_reload(&mut self) -> bool {
+        std::mem::take(&mut self.reload)
+    }
+
+    /// The key of the sprint switch (T09-892): when it was pressed since the last call and this game lets a player sprint
+    /// (`enabled`), the switch goes over, and this says whether Sam now sprints without the key.
+    pub(crate) fn take_sprint_switched(&mut self, enabled: bool) -> Option<bool> {
+        if !std::mem::take(&mut self.sprint_switched) || !enabled {
+            return None;
+        }
+        self.switch_touch_sprint();
+        Some(self.touch_sprint)
     }
 
     /// Whether the co-op mark key was pressed since the last call (T09-012).
@@ -290,9 +379,29 @@ impl PlayControls {
         self.action_held(crate::controls::SCOREBOARD)
     }
 
-    /// The choose-left-weapon key, held.
+    /// The choose-left-weapon key, held, or the touch controls' switch for it.
     pub(crate) fn choose_left_held(&self) -> bool {
-        self.action_held(CHOOSE_LEFT)
+        self.touch_choose_left || self.action_held(CHOOSE_LEFT)
+    }
+
+    /// The touch controls' sprint button was tapped, or the key of the same switch was pressed (T09-892).
+    pub(crate) fn switch_touch_sprint(&mut self) {
+        self.touch_sprint = !self.touch_sprint;
+    }
+
+    /// Whether the touch controls' sprint switch is on.
+    pub(crate) fn touch_sprint(&self) -> bool {
+        self.touch_sprint
+    }
+
+    /// Set the touch controls' left hand switch.
+    pub(crate) fn set_touch_choose_left(&mut self, on: bool) {
+        self.touch_choose_left = on;
+    }
+
+    /// Whether the touch controls' left hand switch is on.
+    pub(crate) fn touch_choose_left(&self) -> bool {
+        self.touch_choose_left
     }
 
     /// Whether `binding` is one of the weapon keys.
@@ -313,18 +422,22 @@ impl PlayControls {
 
     /// Forget the mouse's movement and the single presses that gathered; what is held stays held.
     pub(crate) fn forget_presses(&mut self) {
+        self.pressed_since_frame.clear();
+        self.tapped = Tapped::default();
         self.look = Vec2::ZERO;
         self.previous_look = Vec2::ZERO;
         self.toggle_fly = false;
         self.toggle_view = false;
         self.use_object = false;
         self.throw_grenade = false;
+        self.reload = false;
+        self.sprint_switched = false;
         self.ping = false;
         self.chat = false;
         self.weapons.release_all();
     }
 
-    /// Forget everything held (pausing, losing focus).
+    /// Forget everything held (pausing, losing focus). The sticks stay where they are: they are not pressed again.
     pub(crate) fn release_all(&mut self) {
         let mut weapons = std::mem::take(&mut self.weapons);
         weapons.release_all();
@@ -342,6 +455,9 @@ impl PlayControls {
             smoothing,
             crouch_latch,
             sprint_latch,
+            left_stick: self.left_stick,
+            right_stick: self.right_stick,
+            touch_sprint: self.touch_sprint,
             ..Self::default()
         };
     }
@@ -364,9 +480,23 @@ impl PlayControls {
     /// This frame's input after `dt` seconds; the look and the fly switch are used up.
     pub(crate) fn frame(&mut self, dt: f32) -> PlayInput {
         let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        // T03-107: a key that went down and up again since the last frame was down for part of it. A shot or a jump asks for
+        // one thing, so such a tap counts; walking is read as it is (a tap is a short step, as likely too short as too long).
+        let tapped = |this: &Self, action: &str| {
+            !this.action_held(action)
+                && (this.keys.bindings(action).iter()).any(|b| this.pressed_since_frame.contains(b))
+        };
+        self.tapped = Tapped {
+            fire: tapped(self, FIRE),
+            alt_fire: tapped(self, ALT_FIRE),
+            jump: tapped(self, JUMP),
+        };
+        self.pressed_since_frame.clear();
         let keys_x = self.held_axis(MOVE_RIGHT) - self.held_axis(MOVE_LEFT);
         let keys_z = self.held_axis(MOVE_FORWARD) - self.held_axis(MOVE_BACKWARD);
-        let up = self.held_axis(JUMP);
+        let up = self
+            .held_axis(JUMP)
+            .max(f32::from(u8::from(self.tapped.jump)));
         // The same "crouch or sink" key(s) serve both roles, walking or flying (T09-007 module docs).
         let down = if self.crouch_latch.update(self.action_held(CROUCH)) {
             1.0
@@ -391,6 +521,8 @@ impl PlayControls {
             self.sprint_latch.cancel();
             faster = false;
         }
+        // The switch on the touch screen shows that it is on, so it waits for the player to move again.
+        let faster = faster || self.touch_sprint;
         // Stick up (positive) looks up, which is a negative look.y.
         let stick = Vec2::new(self.right_stick.x, -self.right_stick.y) * STICK_LOOK_SPEED * dt;
         // T10-097: the look keys (right and down are positive).
@@ -411,8 +543,8 @@ impl PlayControls {
             boost: faster,
             toggle_fly: std::mem::take(&mut self.toggle_fly),
             use_object: std::mem::take(&mut self.use_object),
-            fire: self.action_held(FIRE),
-            alt_fire: self.action_held(ALT_FIRE),
+            fire: self.fire_held(),
+            alt_fire: self.alt_fire_held(),
             toggle_view: std::mem::take(&mut self.toggle_view),
         }
     }
@@ -429,6 +561,86 @@ mod tests {
             pressed,
             repeat: false,
         }
+    }
+
+    /// T09-891: which hand each button fires, and that nothing else takes them for one another.
+    #[test]
+    fn the_fire_buttons_change_places_with_a_weapon_in_each_hand() {
+        for hand in [InHand::Keys, InHand::Pad, InHand::Finger] {
+            assert!(!flips_fire(true, hand, false) && !flips_fire(false, hand, false));
+            let mouse = hand == InHand::Keys;
+            assert_eq!(flips_fire(true, hand, true), mouse, "{hand:?}");
+            assert_eq!(flips_fire(false, hand, true), !mouse, "{hand:?}");
+        }
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        let button = |button, pressed| InputEvent::MouseButton { button, pressed };
+        c.on_event(&button(MouseButton::Left, true));
+        assert_eq!((c.fire_held(), c.alt_fire_held()), (true, false));
+        c.set_flip_fire(true);
+        assert_eq!((c.fire_held(), c.alt_fire_held()), (false, true));
+        let input = c.frame(0.016);
+        assert_eq!((input.fire, input.alt_fire), (false, true));
+        // A tap shorter than a frame is of the same hand.
+        c.on_event(&button(MouseButton::Left, false));
+        assert!(!c.frame(0.016).alt_fire);
+        c.on_event(&button(MouseButton::Right, true));
+        c.on_event(&button(MouseButton::Right, false));
+        let input = c.frame(0.016);
+        assert_eq!((input.fire, input.alt_fire), (true, false));
+    }
+
+    /// T09-892: the reload key and the sprint switch, each once a press.
+    #[test]
+    fn the_reload_and_the_sprint_switch_are_taken_once_a_press() {
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        assert!(!c.take_reload() && c.take_sprint_switched(true).is_none());
+        c.on_event(&key(KeyCode::R, true));
+        assert!(c.take_reload());
+        assert!(!c.take_reload(), "held: once");
+        c.on_event(&key(KeyCode::X, true));
+        c.on_event(&key(KeyCode::X, false));
+        assert_eq!(c.take_sprint_switched(true), Some(true));
+        assert_eq!(c.take_sprint_switched(true), None);
+        assert!(c.frame(0.016).sprint, "on with the key let go");
+        c.on_event(&key(KeyCode::X, true));
+        assert_eq!(c.take_sprint_switched(true), Some(false));
+        assert!(!c.frame(0.016).sprint);
+        // In a game without sprinting the key does nothing, then or later.
+        c.on_event(&key(KeyCode::X, false));
+        c.on_event(&key(KeyCode::X, true));
+        assert_eq!(c.take_sprint_switched(false), None);
+        assert_eq!(c.take_sprint_switched(true), None);
+        assert!(!c.touch_sprint());
+        // A press in a menu is no order for the game after it.
+        c.on_event(&key(KeyCode::R, false));
+        c.on_event(&key(KeyCode::R, true));
+        c.on_event(&key(KeyCode::X, false));
+        c.on_event(&key(KeyCode::X, true));
+        c.forget_presses();
+        assert!(!c.take_reload());
+        assert_eq!(c.take_sprint_switched(true), None);
+    }
+
+    /// T03-105: the sprint switch of the touch controls stays on when the player stops, pauses or lets go of the stick, whatever the
+    /// option says of the key; the left hand's does not outlive a pause.
+    #[test]
+    fn the_touch_switches_stay_on_until_they_are_tapped_again() {
+        let mut c = PlayControls::with_keys(KeyMap::standard());
+        for mode in [HoldMode::Hold, HoldMode::Toggle] {
+            c.set_hold_modes(HoldMode::Hold, mode);
+            assert!(!c.frame(0.016).sprint);
+            c.switch_touch_sprint();
+            assert!(c.frame(0.016).sprint, "standing still too");
+            c.release_all();
+            assert!(c.frame(0.016).sprint && c.touch_sprint());
+            c.switch_touch_sprint();
+            assert!(!c.frame(0.016).sprint);
+        }
+        assert!(!c.choose_left_held());
+        c.set_touch_choose_left(true);
+        assert!(c.choose_left_held());
+        c.release_all();
+        assert!(!c.choose_left_held());
     }
 
     /// T10-104: with crouch and sprint on "toggle", a press keeps the action on after the key is released and a second press ends it; "hold" is as before.
@@ -481,6 +693,46 @@ mod tests {
         c.on_event(&motion(10.0));
         assert_eq!(c.frame(0.016).look, Vec2::new(10.0, 0.0));
         assert_eq!(c.frame(0.016).look, Vec2::ZERO);
+    }
+
+    /// T03-107: a press that is down and up again between two frames (a quick click at a low frame rate, or a tap on a key) was lost: the frame
+    /// read the keys and found none down. A shot and a jump ask for one thing each, so the frame counts them as held; and only that one frame.
+    #[test]
+    fn a_tap_shorter_than_a_frame_still_fires_and_jumps_for_one_frame() {
+        let mut c = PlayControls::default();
+        let fire = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: true,
+        };
+        let up = InputEvent::MouseButton {
+            button: MouseButton::Left,
+            pressed: false,
+        };
+        c.on_event(&fire);
+        c.on_event(&up);
+        assert!(!c.action_held(FIRE), "the key is up by the frame");
+        let input = c.frame(0.066);
+        assert!(input.fire && c.fire_held(), "the tap fires");
+        assert!(!c.alt_fire_held() && !input.alt_fire);
+        let input = c.frame(0.066);
+        assert!(!input.fire && !c.fire_held(), "and fires once");
+        // The jump key the same.
+        c.on_event(&key(KeyCode::Space, true));
+        c.on_event(&key(KeyCode::Space, false));
+        let input = c.frame(0.066);
+        assert!(input.jump && input.movement.y > 0.0, "the tap jumps");
+        assert!(!c.frame(0.066).jump);
+        // A key held through the frame is not counted twice, and its release makes no tap.
+        c.on_event(&fire);
+        assert!(c.frame(0.016).fire);
+        assert!(c.frame(0.016).fire);
+        c.on_event(&up);
+        assert!(!c.frame(0.016).fire);
+        // What gathered before the level began (a click at its loading screen) does not shoot in it.
+        c.on_event(&fire);
+        c.on_event(&up);
+        c.forget_presses();
+        assert!(!c.frame(0.016).fire);
     }
 
     /// T10-097: the arrow keys turn the view at a thousand counts a second, right and down positive, and cancel when both of a pair are held.
@@ -793,10 +1045,8 @@ next_weapon = [{ Key = \"N\" }]
             device_of(&InputEvent::MouseMotion { dx: 3.0, dy: 0.0 }),
             None
         );
-        assert_eq!(
-            device_of(&InputEvent::GamepadDisconnected(pad)),
-            Some(false)
-        );
+        let wheel = InputEvent::Scroll { dx: 0.0, dy: 1.0 };
+        assert_eq!(device_of(&wheel), Some(false));
     }
 
     #[test]

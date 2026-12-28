@@ -8,6 +8,7 @@ use super::{
     Answer, Asked, OptionsHub, OptionsPanel, PanelOutcome, Quad, QuestionView, Rect, SX, SY, Slot,
     TextAlign, TextRun, Vec2, ViewButton, theme,
 };
+use crate::finger::Stack;
 use crate::menu::UiInput;
 use crate::question::Question;
 use ss2_core::input::NavInput;
@@ -39,6 +40,8 @@ enum Action {
     Link(usize),
     /// Choose the value the host's detection suggested for the page's quality row and apply it (the original's "Auto-Detect Quality" button).
     AutoDetect,
+    /// The button the host gave the page ([`OptionsPanel::with_host_button`]).
+    Host,
     /// Put the rows of this page at their defaults and apply them.
     Defaults,
     /// Apply what waits (the display mode and the resolution, which ask before they stay).
@@ -72,6 +75,14 @@ impl OptionsPanel {
     #[must_use]
     pub fn with_auto_detect(mut self, row: &str) -> Self {
         self.auto_detect = Some(row.to_owned());
+        self
+    }
+
+    /// Give the page that has the row `row` a button `label` whose work is the host's: pressing it says so
+    /// ([`PanelOutcome::host_button`]) and changes nothing here. Without a hub, or with a `row` no page has, there is no button.
+    #[must_use]
+    pub fn with_host_button(mut self, row: &str, label: &str) -> Self {
+        self.host_button = Some((row.to_owned(), label.to_owned()));
         self
     }
 
@@ -127,26 +138,31 @@ impl OptionsPanel {
     }
 
     /// Where a link of the hub is, in canvas units.
-    pub(super) fn hub_rect(i: usize) -> Rect {
+    pub(super) fn hub_rect(i: usize, count: usize) -> Rect {
         let top = HUB_TOPS.get(i).copied().unwrap_or_else(|| {
             HUB_TOPS[HUB_TOPS.len() - 1] + HUB_STEP * (i + 1 - HUB_TOPS.len()) as f32
         });
-        Rect {
+        let rect = Rect {
             x: (320.0 - HUB_W / 2.0) * SX,
             y: (top - 16.0) * SY,
             w: HUB_W * SX,
             h: HUB_H * SY,
+        };
+        // With a finger the links are as tall as it needs, in a stack that stands where the room is (T03-106).
+        let first = (HUB_TOPS[0] - 16.0) * SY;
+        match Stack::for_finger(count, first, HUB_STEP * SY, 222.0, 822.0, 1) {
+            Some(stack) => Rect {
+                y: stack.top + i as f32 * stack.pitch,
+                h: stack.pitch,
+                ..rect
+            },
+            None => rect,
         }
     }
 
     /// The "back" of the original's button bar (the Esc key and its word), which the pointer can click.
     pub(super) fn back_rect() -> Rect {
-        Rect {
-            x: 48.5 * SX,
-            y: 408.5 * SY,
-            w: 90.0 * SX,
-            h: 32.0 * SY,
-        }
+        crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
     }
 
     /// The links of the hub's page, for [`OptionsPanel::view`].
@@ -158,7 +174,7 @@ impl OptionsPanel {
             .iter()
             .enumerate()
             .map(|(i, &page)| ViewButton {
-                rect: Self::hub_rect(i),
+                rect: Self::hub_rect(i, hub.entries.len()),
                 label: hub.pages[page].title.clone(),
                 focused: i == focus,
             })
@@ -208,6 +224,11 @@ impl OptionsPanel {
         {
             out.push(Action::AutoDetect);
         }
+        if let Some((row, _)) = &self.host_button
+            && self.screen.rows_in(page.tab).iter().any(|r| r.id == *row)
+        {
+            out.push(Action::Host);
+        }
         out.push(Action::Defaults);
         if self.screen.rows_in(page.tab).iter().any(|r| r.risky) {
             out.push(Action::Apply);
@@ -240,6 +261,11 @@ impl OptionsPanel {
         match self.actions().get(i) {
             Some(Action::Link(page)) => hub.pages[*page].title.clone(),
             Some(Action::AutoDetect) => hub.buttons.auto_detect.clone(),
+            Some(Action::Host) => self
+                .host_button
+                .as_ref()
+                .map(|(_, label)| label.clone())
+                .unwrap_or_default(),
             Some(Action::Defaults) => hub.buttons.defaults.clone(),
             Some(Action::Apply) if self.screen.has_changes() => {
                 format!("{} ({})", hub.buttons.apply, self.screen.changed().len())
@@ -261,6 +287,7 @@ impl OptionsPanel {
                 PanelOutcome::NONE
             }
             Some(Action::AutoDetect) => PanelOutcome::AUTO_DETECT,
+            Some(Action::Host) => PanelOutcome::HOST_BUTTON,
             Some(Action::Defaults) => {
                 self.ask(Asking::Defaults);
                 PanelOutcome::NONE

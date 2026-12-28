@@ -78,6 +78,7 @@ pub fn start(options: &LaunchOptions) -> Option<PlatformPaths> {
         tracing::warn!("cannot write the log file ({e}); logging to the terminal only");
     }
     install_panic_hook(diagnostics.crash);
+    crate::failure::remember_log_dir(&paths.log_dir);
     Some(paths)
 }
 

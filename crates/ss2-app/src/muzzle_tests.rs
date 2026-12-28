@@ -87,6 +87,7 @@ fn fake() -> Fake {
             missing: Vec::new(),
             barrel: None,
             beam: None,
+            pictures: Arc::default(),
         },
         at: Vec3::ZERO,
     }

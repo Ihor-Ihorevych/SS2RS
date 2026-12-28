@@ -9,7 +9,7 @@
 //! * The model's scheme is read here with `ss2-meta` (the scheme types are `ss2-format-mat`'s, whose own reader only starts from a `.scs` or `.mat`
 //!   file); an external `.scs` (a model whose scheme is a file, or a scheme's base) is read with `ss2_format_mat::SoundScheme`.
 //!
-//! The same holds for the weapon's "Reload" and "Boring" animations, and an event may be the plain sound class, the
+//! The same holds for the weapon's "Reload", "Boring" and "Idle" animations, and an event may be the plain sound class, the
 //! puppets' (the double shotgun's unloading and loading) or a stand-alone effect that names its file (the Serious Bomb).
 //!
 //! Not here: what the weapon file itself names (the minigun's and the saw's sounds) and the particle events.
@@ -48,8 +48,8 @@ pub(crate) struct Alternative {
     pub pitch: f32,
     /// Random pitch variation (see `crate::game_sound::vary_pitch`).
     pub variation: f32,
-    /// A sound that goes on until it is stopped. Only the puppets' loops
-    /// (`crate::puppet_loops`) play it as one.
+    /// A sound that goes on until it is stopped, for who asks for it that way
+    /// (`crate::world_sound::SchemeBook::draw_source`).
     pub looped: bool,
     /// The alternative's `SndFlags` bit 4: inside the hot spot it is heard from straight ahead (T06-066).
     pub front_blend: bool,
@@ -74,6 +74,8 @@ pub(crate) struct Cue {
     pub event: String,
     /// Seconds after the shot (the event's frame, counted from the animation's first frame).
     pub delay: f32,
+    /// How long that animation is, seconds.
+    pub length: f32,
     /// What may play.
     pub alternatives: Vec<Alternative>,
 }
@@ -205,6 +207,15 @@ pub(crate) fn model_scheme(bytes: &[u8]) -> Result<SchemeRef<SoundScheme>> {
             container.header.format_version
         )));
     }
+    // Most models have none: no scheme inside and no file of one named (T06-069).
+    if !container.types.iter().any(|t| t.name == "CSoundScheme")
+        && !container
+            .files
+            .iter()
+            .any(|f| f.path.to_ascii_lowercase().ends_with(".scs"))
+    {
+        return Ok(SchemeRef::None);
+    }
     let decoded = container.decode_objects()?;
     let root = decoded
         .objects
@@ -227,6 +238,36 @@ pub(crate) fn event_alternatives(
     event: &str,
 ) -> Vec<Alternative> {
     lookup(vfs, scheme, event, 0)
+}
+
+/// `scheme` with what its file and those of its base schemes hold in it: looking an event up in it reads nothing.
+pub(crate) fn whole(
+    vfs: &dyn Vfs,
+    scheme: SchemeRef<SoundScheme>,
+    depth: usize,
+) -> SchemeRef<SoundScheme> {
+    let mut scheme = match scheme {
+        SchemeRef::None => return SchemeRef::None,
+        SchemeRef::Embedded(scheme) => scheme,
+        SchemeRef::External(path) => {
+            let read = VfsPath::new(&path)
+                .and_then(|p| vfs.read(&p))
+                .and_then(|b| SoundScheme::from_bytes(&b));
+            match read {
+                Ok(scheme) => Box::new(scheme),
+                Err(e) => {
+                    tracing::warn!("sound scheme {path}: {e}");
+                    return SchemeRef::None;
+                }
+            }
+        }
+    };
+    scheme.base = if depth < MAX_BASES {
+        whole(vfs, scheme.base, depth + 1)
+    } else {
+        SchemeRef::None
+    };
+    SchemeRef::Embedded(scheme)
 }
 
 fn lookup(
@@ -321,6 +362,9 @@ fn in_scheme(vfs: &dyn Vfs, scheme: &SoundScheme, event: &str, depth: usize) -> 
 pub(crate) enum AnimCue {
     /// This event of the model's sound scheme.
     Scheme(String),
+    /// This event of the scheme, said by the puppet itself: it comes from the one source its cries come from, so either cuts
+    /// the other (T06-090; `psae_psstSoundSourceType` 0).
+    Voice(String),
     /// A foot comes down (`SAnimEventStep`, `CAnimEventStep`): the ground's step sound, at the
     /// attachment slot of the model the event names (T06-035).
     Step(Option<String>),
@@ -334,11 +378,41 @@ pub(crate) struct AnimSound {
     pub cue: AnimCue,
     /// Heard in the first pass of a looping play only (`AnimEventFlags` bit 1).
     pub first_pass_only: bool,
+    /// Heard when the clip plays forwards (not `AnimEventFlags` bit 4), and when it plays backwards, as a door's does while it
+    /// shuts (not bit 2).
+    pub forwards: bool,
+    pub backwards: bool,
+    /// How long the clip is, seconds.
+    pub length: f32,
+}
+
+/// How long `animation` is, first frame to last, seconds.
+fn length_of(animation: &Animation) -> f32 {
+    ((animation.last_frame - animation.first_frame) as f32 * animation.seconds_per_frame).max(0.0)
 }
 
 /// Seconds from the first frame of `animation` to `event`.
 fn delay_of(animation: &Animation, event: &AnimEvent) -> f32 {
     ((event.frame - animation.first_frame as f32) * animation.seconds_per_frame).max(0.0)
+}
+
+/// What `event` asks to be heard; `None` when it is no sound event.
+fn cue_of(event: &AnimEvent) -> Option<AnimCue> {
+    if event.class.ends_with("AnimEventStep") {
+        let slot = event.name_param("aes_idAttachment");
+        return Some(AnimCue::Step(slot.map(str::to_owned)));
+    }
+    let name = event
+        .name_param("ssae_idSound")
+        .filter(|_| event.class.ends_with("SoundAnimEvent"))?
+        .to_owned();
+    // T06-090: 0 is the puppet's voice, 1 the source of its moving loop, 2 any free one.
+    let own_voice = event.param("psae_psstSoundSourceType") == Some(&EventValue::Int(0));
+    Some(if own_voice {
+        AnimCue::Voice(name)
+    } else {
+        AnimCue::Scheme(name)
+    })
 }
 
 /// Every sound and footstep event in the animations of the model file `model` (T06-030,
@@ -363,21 +437,17 @@ pub(crate) fn anim_sounds(
         };
         for animation in &set.animations {
             for event in &animation.events {
-                let cue = if event.class.ends_with("AnimEventStep") {
-                    AnimCue::Step(event.name_param("aes_idAttachment").map(str::to_owned))
-                } else {
-                    match event.name_param("ssae_idSound") {
-                        Some(name) if event.class.ends_with("SoundAnimEvent") => {
-                            AnimCue::Scheme(name.to_owned())
-                        }
-                        _ => continue,
-                    }
+                let Some(cue) = cue_of(event) else {
+                    continue;
                 };
                 out.push(AnimSound {
                     clip: animation.name.clone(),
                     delay: delay_of(animation, event),
                     cue,
                     first_pass_only: event.flags & 1 != 0,
+                    forwards: event.flags & 4 == 0,
+                    backwards: event.flags & 2 == 0,
+                    length: length_of(animation),
                 });
             }
         }
@@ -391,6 +461,8 @@ pub(crate) enum WeaponClip {
     Fire,
     Reload,
     Boring,
+    /// While nothing is done with it: the bomb bird blinks (T06-069).
+    Idle,
 }
 
 /// The cues of one animation of weapon `index` (module docs): empty when the weapon has no files, no model, no such animation or no sound
@@ -431,6 +503,7 @@ fn weapon_animation(set: &AnimSet, which: WeaponClip) -> Option<&Animation> {
         WeaponClip::Fire => "fire",
         WeaponClip::Reload => "reload",
         WeaponClip::Boring => "boring",
+        WeaponClip::Idle => "idle",
     };
     let named = || {
         set.animations
@@ -526,6 +599,7 @@ fn try_weapon_cues(
             cues.push(Cue {
                 event: name,
                 delay: delay_of(animation, event),
+                length: length_of(animation),
                 alternatives,
             });
         }
@@ -537,6 +611,43 @@ fn try_weapon_cues(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T06-090: a sound event of source type 0 is the puppet's own voice, any other is not.
+    #[test]
+    fn a_sound_event_of_the_voice_source_is_the_puppet_s_voice() {
+        use ss2_format_ans::EventParam;
+        let event = |source: Option<i64>| {
+            let param = |owner: &str, name: &str, value| EventParam {
+                owner: owner.into(),
+                name: name.into(),
+                value,
+            };
+            let mut params = vec![param(
+                "CSamSoundAnimEvent",
+                "ssae_idSound",
+                EventValue::Name("Roar".into()),
+            )];
+            params.extend(source.map(|s| {
+                param(
+                    "SPuppetSoundAnimEvent",
+                    "psae_psstSoundSourceType",
+                    EventValue::Int(s),
+                )
+            }));
+            AnimEvent {
+                class: "SPuppetSoundAnimEvent".into(),
+                frame: 1.0,
+                flags: 0,
+                only_in_first_loop: false,
+                params,
+            }
+        };
+        let roar = || "Roar".to_owned();
+        assert_eq!(cue_of(&event(Some(0))), Some(AnimCue::Voice(roar())));
+        for other in [Some(1), Some(2), None] {
+            assert_eq!(cue_of(&event(other)), Some(AnimCue::Scheme(roar())));
+        }
+    }
 
     /// T06-066: an alternative's flag 4 goes into how it is played.
     #[test]

@@ -438,6 +438,8 @@ pub(crate) struct Controls {
     /// The free camera rises (the key E; Space pauses here).
     pub rise: bool,
     shift: bool,
+    /// A pad is in the player's hands: the help names its buttons.
+    pub pad: bool,
     /// The mouse button went down on the scrub bar and is still held.
     pub dragging: bool,
     /// Where the pointer is, on the canvas.
@@ -457,6 +459,7 @@ impl Controls {
             boxes: false,
             rise: false,
             shift: false,
+            pad: false,
             dragging: false,
             cursor: (0.0, 0.0),
         }
@@ -669,6 +672,10 @@ impl DemoModel {
 
 /// The key help shown at the bottom of the window.
 pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 s)  , .  Home/End  F camera  O/U/L/B/K show  drag bar  F12 shot";
+
+/// The same for a pad (T10-166).
+pub(crate) const PAD_HELP: &str =
+    "A pause  LB / RB speed  D-pad left / right scrub  Y camera (sticks move it)  B back";
 
 #[cfg(test)]
 mod tests {

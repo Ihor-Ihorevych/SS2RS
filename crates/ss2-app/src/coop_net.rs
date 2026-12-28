@@ -15,6 +15,7 @@ use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
 use ss2_game::play::coop_replication::{self, events as coop_events};
 use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
 use ss2_net::session::PeerId;
+use ss2_net::snapshots::RenderSlew;
 use ss2_transport::{
     ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Socket,
     TcpClient, TcpHost, Transport, UdpTransport,
@@ -25,16 +26,23 @@ use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
 };
 
-/// How long a client keeps trying to win its seat back after the host fell silent (T08-074).
-pub const RECONNECT_GIVE_UP_US: u64 = 25_000_000;
+/// How long a client keeps trying to win its seat back after it noticed that the host fell silent (T08-114): as long as
+/// the host holds the seat, for both notice it after the same ten seconds. T08-074 had it give up after 25 s, for the
+/// sake of a host who is gone for good; a line that breaks for half a minute is far more common, the banner counts the
+/// seconds, and whoever does not want to wait leaves through the menu.
+pub const RECONNECT_GIVE_UP_US: u64 = 60_000_000;
+/// The longest wait between two tries: a line that is back must not wait for its player.
+const RECONNECT_MAX_WAIT_US: u64 = 3_000_000;
 /// Ticks of margin an input is sent ahead of the host tick it is expected to meet.
 const INPUT_LEAD_TICKS: u64 = 3;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
 const MAX_AHEAD_TICKS: u64 = 8;
 /// The most local input ticks remembered before the first snapshot.
 const MAX_UNSENT: usize = 1024;
-/// Input ticks this far ahead of the host are counted anew.
-const RESTART_TICKS: u64 = 600;
+/// Input ticks this far ahead of the host are counted anew: it takes none further ahead (`InputConfig::max_ahead_ticks`).
+/// The labels run ahead when the host's world stands still (it loads, its list of levels is up, a long frame) while this
+/// machine's clock goes on. T08-113: at 600 the player's keys were dead for up to ten seconds after that.
+const RESTART_TICKS: u64 = 30;
 /// Players at most, the host's seat included, until the options screen says otherwise.
 const MAX_PLAYERS: u8 = 4;
 /// The most players the next hosted game takes (the Network page's row, T10-012b).
@@ -47,6 +55,18 @@ pub fn set_max_players(n: u8) {
 
 pub(crate) fn max_players() -> u8 {
     HOST_LIMIT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The most who can play on a dedicated server: the host's seat, one of the game's eight, stays empty there.
+pub(crate) const MAX_ON_DEDICATED: u8 = ss2_game::coop::MAX_PLAYERS as u8 - 1;
+
+/// The seats of a hosted game for `players`. A dedicated server's own seat is nobody's, so it has one more (T08-131).
+pub(crate) fn seats_for(players: u8, dedicated: bool) -> u8 {
+    if dedicated {
+        players.min(MAX_ON_DEDICATED) + 1
+    } else {
+        players
+    }
 }
 
 /// The parts of the wire format, each with the constant to raise when it changes. Every constant only ever grows.
@@ -87,47 +107,92 @@ pub const MOD_HASH: u64 = 0;
 /// The hash of the mods this run plays with (0: none), set once at start-up by [`set_mods`].
 static MODS_HASH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MOD_HASH);
 
-/// The `mod_hash` of the handshake and of the LAN answer (T13-001b): [`MOD_HASH`] for the plain game, else a hash of the ids of
-/// the mods in load order, so that a host and a client with other mods refuse each other ("your mods do not match the server's")
-/// instead of playing a game that differs. It names the mods, not their versions: two builds of one mod are not told apart.
+/// The `mod_hash` of the handshake and of the LAN answer (T13-001b, T13-006): [`MOD_HASH`] (0) for the plain game, else a hash of the
+/// mods in load order, each by its id **and a digest of its files** (`ss2_vfs::ActiveMod::content`: the names of its archives and
+/// the archive directories' sizes and checksums, never the contents), so that two players with the same mod id but another version,
+/// another file or another order refuse each other ("your mods do not match the server's") instead of playing different games.
 pub fn mod_hash() -> u64 {
     MODS_HASH.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The hash of a load order of mods: FNV-1a over the ids and a separator; no mod is [`MOD_HASH`], so a plain game talks to a
-/// plain game as it always did.
-pub fn hash_of_mods(ids: &[String]) -> u64 {
-    if ids.is_empty() {
+/// The hash of a load order of mods, each `(id, digest of its files)`: FNV-1a over both and a separator; no mod is [`MOD_HASH`], so a
+/// plain game talks to a plain game as it always did.
+pub fn hash_of_mods(mods: &[(&str, u64)]) -> u64 {
+    if mods.is_empty() {
         return MOD_HASH;
     }
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for id in ids {
-        for byte in id.bytes().chain(std::iter::once(b'\n')) {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
+    let mut mix = |byte: u8| {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for (id, content) in mods {
+        id.bytes().for_each(&mut mix);
+        mix(b'\n');
+        content.to_le_bytes().into_iter().for_each(&mut mix);
+        mix(b'\n');
     }
     // Never the plain game's value.
     hash.max(1)
 }
 
-/// Tell the co-op code which mods this run plays with (once, at start-up).
-pub fn set_mods(ids: &[String]) {
-    MODS_HASH.store(hash_of_mods(ids), std::sync::atomic::Ordering::Relaxed);
+/// The names of the mods this run plays with, for the sentence a refused guest reads.
+static MOD_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Tell the co-op code which mods this run plays with (at start-up, and when the player switches mods in the menu).
+pub fn set_mods(active: &[ss2_vfs::ActiveMod]) {
+    let mods: Vec<(&str, u64)> = active.iter().map(|m| (m.id.as_str(), m.content)).collect();
+    MODS_HASH.store(hash_of_mods(&mods), std::sync::atomic::Ordering::Relaxed);
+    if let Ok(mut names) = MOD_NAMES.lock() {
+        *names = active.iter().map(|m| m.name.clone()).collect();
+    }
+}
+
+/// The display names of the mods this run plays with, in load order (empty: the plain game).
+pub fn mod_names() -> Vec<String> {
+    MOD_NAMES.lock().map(|n| n.clone()).unwrap_or_default()
+}
+
+/// Whether a host whose handshake or LAN answer says `theirs` plays with other mods than we do (T13-006): the player is told
+/// before the join, not after the host's refusal.
+pub fn mods_differ(theirs: u64) -> bool {
+    theirs != mod_hash()
 }
 
 /// A monotonic microsecond clock.
-pub struct AppClock(Instant);
+pub struct AppClock {
+    start: Instant,
+    /// T08-116: a test that plays host and guest in one process keeps the time itself.
+    #[cfg(test)]
+    manual: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
+}
 
 impl AppClock {
     /// A clock starting at zero now.
     pub fn new() -> Self {
-        Self(Instant::now())
+        Self {
+            start: Instant::now(),
+            #[cfg(test)]
+            manual: None,
+        }
+    }
+
+    /// A clock that shows what the test sets.
+    #[cfg(test)]
+    pub fn manual(now_us: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
+        Self {
+            start: Instant::now(),
+            manual: Some(now_us),
+        }
     }
 
     /// Microseconds since [`AppClock::new`].
     pub fn now_us(&self) -> u64 {
-        u64::try_from(self.0.elapsed().as_micros()).unwrap_or(u64::MAX)
+        #[cfg(test)]
+        if let Some(now) = &self.manual {
+            return now.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
     }
 }
 
@@ -163,22 +228,26 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep
             .poll(now_us)
             .into_iter()
-            .filter_map(|e| match e {
-                HostEvent::Joined { slot, name } => Some(HostLinkEvent::Joined { slot, name }),
-                HostEvent::Left { slot } => Some(HostLinkEvent::Left { slot }),
-                HostEvent::Ready { slot, stamp } => Some(HostLinkEvent::Ready { slot, stamp }),
-                HostEvent::Said { slot, bytes } => Some(HostLinkEvent::Said { slot, bytes }),
+            .map(|e| match e {
+                HostEvent::Joined { slot, name } => HostLinkEvent::Joined { slot, name },
+                HostEvent::Left { slot } => HostLinkEvent::Left { slot },
+                HostEvent::Ready { slot, stamp } => HostLinkEvent::Ready { slot, stamp },
+                HostEvent::Said { slot, bytes } => HostLinkEvent::Said { slot, bytes },
                 HostEvent::Input { slot, tick, bytes } => {
-                    Some(HostLinkEvent::Input { slot, tick, bytes })
+                    HostLinkEvent::Input { slot, tick, bytes }
                 }
-                // The seat is kept and the endpoint sends the client a full snapshot by itself.
-                HostEvent::Rejoined { .. } => None,
+                // The endpoint sends the client a full snapshot by itself.
+                HostEvent::Rejoined { slot } => HostLinkEvent::Rejoined { slot },
             })
             .collect()
     }
 
     fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]) {
         self.ep.send_snapshot(slot, tick, acked_input_tick, bytes);
+    }
+
+    fn takes_snapshot(&self, slot: u8) -> bool {
+        self.ep.takes_snapshot(slot)
     }
 
     fn acked_snapshots(&self, slot: u8) -> Vec<u32> {
@@ -229,6 +298,10 @@ pub struct NetClientLink<T: Transport> {
     last_wire: u32,
     /// (runtime tick, wire tick) of the inputs not yet acknowledged.
     sent: VecDeque<(u32, u32)>,
+    /// T08-123: the render time as it runs, not as it is found afresh each frame.
+    render_clock: RenderSlew,
+    /// The render time of this frame, found at the last poll.
+    render_time: Option<u64>,
 }
 
 impl<T: Transport> NetClientLink<T> {
@@ -240,6 +313,8 @@ impl<T: Transport> NetClientLink<T> {
             last_snapshot: None,
             last_wire: 0,
             sent: VecDeque::new(),
+            render_clock: RenderSlew::default(),
+            render_time: None,
         }
     }
 
@@ -257,7 +332,24 @@ impl<T: Transport> NetClientLink<T> {
 
     /// The host time the other players are drawn at, in the tick clock of [`ss2_game::play::coop_predict::tick_time_us`]:
     /// the newest snapshot's tick plus the time since it arrived, minus the interpolation delay. `None` before the first snapshot.
+    ///
+    /// T08-123: that time, as found each frame, moves by the jitter at once (a late snapshot, a delay that rises), and a
+    /// running enemy stepped a metre in one frame; it is made to run evenly ([`RenderSlew`]), and a shot is judged
+    /// against the same time.
     pub fn render_time_us(&self) -> Option<u64> {
+        self.render_time
+    }
+
+    /// How far the even render time is from the one found afresh this frame, microseconds (positive: the clock is behind
+    /// what it would be); a diagnostic of the co-op tools.
+    #[must_use]
+    pub fn render_backlog_us(&self) -> Option<i64> {
+        let found = self.found_render_time_us()?;
+        Some(found as i64 - self.render_time? as i64)
+    }
+
+    /// The render time as found now, before it is made even.
+    fn found_render_time_us(&self) -> Option<u64> {
         let (tick, at) = self.last_snapshot?;
         let since = self.now_us.saturating_sub(at);
         let newest = ss2_game::play::coop_predict::tick_time_us(tick) + since;
@@ -268,6 +360,16 @@ impl<T: Transport> NetClientLink<T> {
     pub fn snapshot_age_us(&self) -> Option<u64> {
         let (_, at) = self.last_snapshot?;
         Some(self.now_us.saturating_sub(at))
+    }
+
+    /// While the seat is being won back: how much longer it will be tried, in microseconds.
+    pub fn reconnect_left_us(&self) -> Option<u64> {
+        self.ep.reconnect_left_us(self.now_us)
+    }
+
+    /// Microseconds since anything at all came from the host.
+    pub fn silence_us(&self) -> u64 {
+        self.ep.silence_us(self.now_us)
     }
 
     /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
@@ -293,12 +395,14 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             out.push(match e {
                 // The endpoint is winning its seat back; the loop sees Connected or Disconnected next.
                 ClientEvent::Reconnecting => continue,
+                ClientEvent::AnotherHost => ClientLinkEvent::AnotherHost,
                 ClientEvent::Connected { slot } => {
                     // A new session (first, or after a drop): input ticks are counted from the host's snapshots
                     // again, which may have started over.
                     self.last_snapshot = None;
                     self.last_wire = 0;
                     self.sent.clear();
+                    self.render_clock.reset();
                     ClientLinkEvent::Connected { slot }
                 }
                 ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
@@ -318,6 +422,9 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                 }
             });
         }
+        self.render_time = self
+            .found_render_time_us()
+            .map(|found| self.render_clock.update(now_us, found));
         out
     }
 
@@ -333,7 +440,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         };
         let target = expected + INPUT_LEAD_TICKS;
         if u64::from(self.last_wire) > target + RESTART_TICKS {
-            // Counted from a snapshot tick that was wrong: the endpoint has recovered, so does this.
+            // The host stood still, or a snapshot's tick was wrong: from what the host's tick is now.
             self.last_wire = 0;
             self.sent.clear();
         }
@@ -404,8 +511,17 @@ pub fn host_over<T: Transport>(transport: T) -> HostRuntime<NetHostLink<T>> {
 
 /// [`host_over`] that asks those who join for `password` (T08-090), unless it is empty.
 pub fn host_with<T: Transport>(transport: T, password: &str) -> HostRuntime<NetHostLink<T>> {
+    host_for(transport, password, max_players())
+}
+
+/// [`host_with`] and `seats`, the host's own included.
+pub(crate) fn host_for<T: Transport>(
+    transport: T,
+    password: &str,
+    seats: u8,
+) -> HostRuntime<NetHostLink<T>> {
     let mut cfg = HostConfig::new(handshake());
-    cfg.max_players = max_players();
+    cfg.max_players = seats;
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = mod_hash();
     cfg.password = (!password.is_empty()).then(|| password.as_bytes().to_vec());
@@ -438,13 +554,14 @@ pub fn udp_client(
     Ok(client_over(transport, server, name, now_us))
 }
 
-/// [`udp_host`] with the transport `--bad-network` asks for (T08-044), open to a TCP tunnel too (T08-086).
+/// [`udp_host`] with `seats` and the transport `--bad-network` asks for (T08-044), open to a TCP tunnel too (T08-086).
 ///
 /// # Errors
 /// The port could not be bound.
 pub fn app_host(
     port: u16,
     password: &str,
+    seats: u8,
 ) -> Result<HostRuntime<NetHostLink<AppTransport>>, String> {
     let udp = UdpTransport::bind((LISTEN, port))
         .map_err(|e| format!("--host: cannot listen on UDP port {port}: {e}"))?;
@@ -457,7 +574,7 @@ pub fn app_host(
         Ok(tcp) => Socket::Host(udp, tcp),
         Err(()) => Socket::Udp(udp),
     };
-    Ok(host_with(AppTransport::new(socket), password))
+    Ok(host_for(AppTransport::new(socket), password, seats))
 }
 
 /// [`udp_client`] with the transport `--bad-network` asks for (T08-044); a `tcp://HOST:PORT` address goes through a tunnel.
@@ -518,9 +635,10 @@ pub fn client_with<T: Transport>(
     let mut cfg = ClientConfig::new(handshake(), name);
     cfg.password = password.as_bytes().to_vec();
     cfg.mod_hash = mod_hash();
-    // T08-074: a host that is really gone is given up after about 35 s (10 s idle, then 25 s of tries), not 100 s; the seat
-    // is held for 60 s on the host's side.
     cfg.reconnect = Some(ss2_net::reconnect::BackoffPolicy {
+        max_wait_us: RECONNECT_MAX_WAIT_US,
+        // The time is the limit.
+        max_attempts: u32::MAX,
         give_up_after_us: RECONNECT_GIVE_UP_US,
         ..ss2_net::reconnect::BackoffPolicy::default()
     });
@@ -578,3 +696,7 @@ mod prediction_tests;
 #[cfg(test)]
 #[path = "coop_level_change_tests.rs"]
 mod level_change_tests;
+
+#[cfg(test)]
+#[path = "coop_multi_tests.rs"]
+mod multi_tests;

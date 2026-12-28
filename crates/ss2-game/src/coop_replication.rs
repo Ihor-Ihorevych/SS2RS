@@ -61,7 +61,7 @@ use crate::puppet_anim::AnimIntent;
 ///
 /// **Bump it with every change of the snapshot layout.** It is part of the number the connect handshake and the LAN
 /// reply carry (`ss2-app`'s `coop_net::handshake`), so builds that differ are refused (T08-080). Only ever raise it.
-pub const VERSION: u8 = 16;
+pub const VERSION: u8 = 17;
 
 /// Positions are sent in units of this many metres.
 pub const POSITION_UNIT: f32 = 1.0 / 64.0;
@@ -110,7 +110,24 @@ pub struct ReplicaState {
     camera: Option<(u64, String)>,
     /// How many shots with a missile this client has predicted (wraps; T08-067).
     pub(super) shots: u8,
+    /// Where the local player stood when the host said he was dead (T08-111), for the view of his death.
+    pub(super) died_at: Option<Vec3>,
+    /// T12-027: the connection came back to a game that was being played: what this session last knew.
+    back: Option<CameBack>,
 }
+
+/// What a session that already followed the host knew when it was seated again (T12-027).
+#[derive(Clone, Copy, Debug)]
+struct CameBack {
+    /// The host's world epoch: another one since means that its world was made again meanwhile.
+    epoch: u8,
+    /// Where the local player stood.
+    feet: Vec3,
+}
+
+/// A player who came back is taken for one put at the chapter's place when he stands this near to it (the seats
+/// stand up to 3 m around it), metres.
+const AT_THE_CHAPTER: f32 = 5.0;
 
 /// Calls of [`take_events`] (one per host tick) between two sendings of the roster of names.
 const ROSTER_EVERY: u32 = 60;
@@ -148,12 +165,14 @@ pub struct HostEvents {
     chat: Vec<(PlayerSlot, String)>,
     /// Calls of [`take_events`] until the names are sent again (T08-069); `0` sends them now.
     roster_in: u32,
-    /// T06-015b: whether the clients were told of a looping sound that the next roster turn must take back.
+    /// T06-015b: whether the clients were ever told of a looping sound, which a later roster turn must take back.
     loops_told: bool,
     /// T08-076: the music state the clients were last told (a change is told at once).
     music_told: Option<crate::music::MusicSync>,
     /// T09-775: the mission the clients were last told.
     mission_told: crate::entities::MissionSync,
+    /// T08-113: whether the clients were ever told of a mission, which a later roster turn must take back.
+    mission_ever: bool,
     /// T08-077: the script clips each entity was last told with (name and start tick).
     clips_told: BTreeMap<EntityId, Vec<(String, u64)>>,
     /// T08-077: where the next retelling of the clips begins.
@@ -253,6 +272,8 @@ pub use super::rides::{RideNet, RidePhase};
 
 #[path = "coop_events.rs"]
 pub mod events;
+#[path = "coop_parts.rs"]
+pub mod parts;
 #[path = "coop_relevancy.rs"]
 pub mod relevancy;
 pub use events::{
@@ -303,16 +324,19 @@ pub fn take_events(session: &mut PlaySession) -> Vec<Vec<u8>> {
             let music = session.gameplay.music_sync();
             session.coop_host.music_told = Some(music.clone());
             out.push(NetEvent::Music(music).encode());
-            // T09-775: and the mission, once there is one (an empty one is what a freshly loaded world has).
+            // T09-775: and the mission, once there is one (an empty one is what a freshly loaded world has). T08-113: and
+            // from then on, empty or not: who was cut off as it ended would have it for good.
             let mission = session.gameplay.mission_sync();
-            if mission != Default::default() {
+            if mission != Default::default() || session.coop_host.mission_ever {
+                session.coop_host.mission_ever = true;
                 session.coop_host.mission_told = mission.clone();
                 out.push(NetEvent::Mission(mission).encode());
             }
-            // T06-015b: and the sounds scripts left looping (an empty list once, after the last one stopped).
+            // T06-015b: and the sounds scripts left looping, also when none is left (T08-113: more than once, or who was
+            // cut off as the last one stopped would hear it to the level's end).
             let loops = session.gameplay.looping_static_sounds();
             if !loops.is_empty() || session.coop_host.loops_told {
-                session.coop_host.loops_told = !loops.is_empty();
+                session.coop_host.loops_told = true;
                 let ids = loops
                     .iter()
                     .take(events::MAX_STATIC_LOOPS)
@@ -338,52 +362,154 @@ pub fn encode_snapshot(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
     let mut net = session.gameplay().replica_capture();
     session.mark_burning(&mut net);
     let players = session_players(session);
-    write_snapshot(session, viewer, &net, &players, None)
+    write_snapshot(
+        session,
+        viewer,
+        &net,
+        &players,
+        None,
+        &mut parts::SnapshotParts::default(),
+    )
+}
+
+/// What the snapshots of one tick have in common whoever they are for (T08-119): the capture of the world, the players,
+/// the bytes of every entity and the sections that nobody's choice changes, made once for all the viewers of the tick
+/// instead of once for each (and the sections twice for each, as the budget asks what the rest takes).
+struct Shared<'a> {
+    net: &'a WorldNet,
+    players: &'a [PlayerNet],
+    fresh: relevancy::Fresh,
+    doors: Vec<u8>,
+    movers: Vec<u8>,
+    portals: Vec<u8>,
+    hands: Vec<u8>,
+    switches: Vec<u8>,
+    tools: Vec<u8>,
+    /// The projectiles and the corpses within one reach of the players: the reach they were made for, and the two blobs.
+    near: std::cell::OnceCell<(f32, Vec<u8>, Vec<u8>)>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times the work all viewers share was done on this thread (T08-119, a test counts it).
+    pub(crate) static MADE_SHARED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> Shared<'a> {
+    fn new(net: &'a WorldNet, players: &'a [PlayerNet]) -> Self {
+        #[cfg(test)]
+        MADE_SHARED.with(|n| n.set(n.get() + 1));
+        let blob = |v: Result<Vec<u8>, rmp_serde::encode::Error>| v.unwrap_or_default();
+        Self {
+            net,
+            players,
+            fresh: relevancy::Fresh::of(net),
+            doors: blob(rmp_serde::to_vec(&net.doors)),
+            movers: blob(rmp_serde::to_vec(&net.movers)),
+            portals: blob(rmp_serde::to_vec(&net.portals)),
+            hands: blob(rmp_serde::to_vec(&net.hands)),
+            switches: blob(rmp_serde::to_vec(&net.switches)),
+            tools: blob(rmp_serde::to_vec(&net.body_tools)),
+            near: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The projectiles in the air and the corpses lying within `reach` of the players, as two blobs.
+    fn near_blobs(&self, session: &PlaySession, reach: f32) -> (Vec<u8>, Vec<u8>) {
+        let centres: Vec<Vec3> = self.players.iter().map(|p| p.feet).collect();
+        let corpses: Vec<_> = self
+            .net
+            .corpses
+            .iter()
+            .filter(|c| relevancy::near_any(self.players, c.position, reach))
+            .collect();
+        (
+            session.projectiles().replicate_near(&centres, reach),
+            rmp_serde::to_vec(&corpses).unwrap_or_default(),
+        )
+    }
+}
+
+/// The snapshots of one tick for every viewer of `viewers`, in their order, each as [`encode_snapshot_budgeted`] writes
+/// it, with what they have in common made once (T08-119).
+#[must_use]
+pub fn encode_snapshots_budgeted(session: &PlaySession, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+    if viewers.is_empty() {
+        return Vec::new();
+    }
+    let mut net = session.gameplay().replica_capture();
+    session.mark_burning(&mut net);
+    let players = session_players(session);
+    let shared = Shared::new(&net, &players);
+    viewers
+        .iter()
+        .map(|viewer| encode_for(session, *viewer, &shared))
+        .collect()
 }
 
 /// The host's world as `viewer` needs it within the byte budget (T08-051, [`relevancy`]): whole
 /// for a viewer's first snapshot, partial afterwards. Per-viewer memory lives in the session.
 #[must_use]
 pub fn encode_snapshot_budgeted(session: &PlaySession, viewer: PlayerSlot) -> Vec<u8> {
-    let mut net = session.gameplay().replica_capture();
-    session.mark_burning(&mut net);
-    let players = session_players(session);
+    encode_snapshots_budgeted(session, &[viewer])
+        .pop()
+        .unwrap_or_default()
+}
+
+/// One viewer's snapshot out of what the tick's snapshots have in common.
+fn encode_for(session: &PlaySession, viewer: PlayerSlot, shared: &Shared<'_>) -> Vec<u8> {
+    let (net, players) = (shared.net, shared.players);
     let mut views = session
         .coop_views
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (cfg, st) = views.viewer(viewer.0);
     if st.lagging(&cfg) {
-        // The client stopped confirming: start it over with a whole snapshot.
+        // The client stopped confirming: start it over with a whole snapshot, and repeat that until it confirms one (T09-029b:
+        // the first whole one is often lost with the link that made the client stop, and the partial ones after it never
+        // name what was destroyed meanwhile).
         st.restart();
     }
     if st.is_new() {
-        st.begin(&net);
-        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        st.begin(net, &shared.fresh);
+        let mut parts = parts::SnapshotParts::default();
+        let bytes = write_shared(session, viewer, shared, None, &mut parts);
         st.note_bytes(bytes.len());
+        st.parts.note(&parts);
         return bytes;
     }
-    // T08-081: after the world was made again every snapshot is whole until the client confirms one. A lost first one
-    // would otherwise be followed by partial ones only, which the client drops: it stayed frozen.
+    // T08-081: every snapshot is whole until the client confirms one. A lost first one would otherwise be followed by
+    // partial ones only: after the world was made again the client drops those and stayed frozen, and one who joined
+    // kept on his screen for good whatever was gone before he came (T08-125).
     if st.unconfirmed() {
-        st.repeat_whole(&net);
-        let bytes = write_snapshot(session, viewer, &net, &players, None);
+        st.repeat_whole(net, &shared.fresh);
+        let mut parts = parts::SnapshotParts::default();
+        let bytes = write_shared(session, viewer, shared, None, &mut parts);
         st.note_bytes(bytes.len());
+        st.parts.note(&parts);
         return bytes;
     }
-    net.partial = true;
-    let destroyed = st.advance(&net);
+    let destroyed = st.advance(net);
     // What the rest of the snapshot takes, to know what is left for the entities.
     let bare = relevancy::Selected {
         destroyed: destroyed.clone(),
         reach_m: Some(cfg.reach_m),
         ..relevancy::Selected::default()
     };
-    let overhead = write_snapshot(session, viewer, &net, &players, Some(&bare)).len();
+    let overhead = write_shared(
+        session,
+        viewer,
+        shared,
+        Some(&bare),
+        &mut parts::SnapshotParts::default(),
+    )
+    .len();
     let pool = cfg.cap_bytes.saturating_sub(overhead);
-    let sel = st.select(&cfg, &net, &players, pool, destroyed);
-    let bytes = write_snapshot(session, viewer, &net, &players, Some(&sel));
+    let sel = st.select(&cfg, net, &shared.fresh, players, pool, destroyed);
+    let mut parts = parts::SnapshotParts::default();
+    let bytes = write_shared(session, viewer, shared, Some(&sel), &mut parts);
     st.note_bytes(overhead + sel.present_bytes());
+    st.parts.note(&parts);
     bytes
 }
 
@@ -395,14 +521,28 @@ fn session_players(session: &PlaySession) -> Vec<PlayerNet> {
         .collect()
 }
 
-/// Writes a snapshot; `sel` `None` is a whole one.
+/// Writes a snapshot; `sel` `None` is a whole one. `parts` is told the length of each section (T08-018b); it changes no byte.
 fn write_snapshot(
     session: &PlaySession,
     viewer: PlayerSlot,
     net: &WorldNet,
     players: &[PlayerNet],
     sel: Option<&relevancy::Selected>,
+    parts: &mut parts::SnapshotParts,
 ) -> Vec<u8> {
+    write_shared(session, viewer, &Shared::new(net, players), sel, parts)
+}
+
+/// [`write_snapshot`] with what the tick's snapshots have in common already made.
+fn write_shared(
+    session: &PlaySession,
+    viewer: PlayerSlot,
+    shared: &Shared<'_>,
+    sel: Option<&relevancy::Selected>,
+    parts: &mut parts::SnapshotParts,
+) -> Vec<u8> {
+    use parts::Part;
+    let (net, players) = (shared.net, shared.players);
     let projectiles = if sel.is_some() {
         Vec::new()
     } else {
@@ -417,6 +557,7 @@ fn write_snapshot(
     for p in players {
         w.player(p);
     }
+    parts.close(Part::Players, w.0.len());
     // Progress.
     let stats = session.stats();
     w.u32(stats.kills);
@@ -433,6 +574,7 @@ fn write_snapshot(
     let (left, total) = net.progress.timer.unwrap_or((0.0, 0.0));
     w.u32((left.max(0.0) * 1000.0) as u32);
     w.u32((total.max(0.0) * 1000.0) as u32);
+    parts.close(Part::Progress, w.0.len());
     // Fixed sections: one slot per entity, by id; a partial snapshot says which are present.
     let whole_slots = |records: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<relevancy::Slot> {
         records
@@ -451,48 +593,70 @@ fn write_snapshot(
             Some(s) => (&s.puppets, &s.items, &s.props),
             None => {
                 owned = (
-                    whole_slots(net.puppets.iter().map(relevancy::puppet_bytes).collect()),
-                    whole_slots(net.items.iter().map(relevancy::body_bytes).collect()),
-                    whole_slots(net.props.iter().map(relevancy::body_bytes).collect()),
+                    whole_slots(shared.fresh.puppets.clone()),
+                    whole_slots(shared.fresh.items.clone()),
+                    whole_slots(shared.fresh.props.clone()),
                 );
                 (&owned.0, &owned.1, &owned.2)
             }
         };
-    for slots in [pslots, islots, rslots] {
+    for (slots, part) in [
+        (pslots, Part::Puppets),
+        (islots, Part::Items),
+        (rslots, Part::Props),
+    ] {
         w.slots(slots);
+        parts.close(part, w.0.len());
     }
     w.u16(net.breakables.len().min(MAX_SECTION) as u16);
     for (id, phase) in net.breakables.iter().take(MAX_SECTION) {
         w.u64(id.to_u64());
         w.u16(*phase);
     }
+    parts.close(Part::Breakables, w.0.len());
     // Blobs.
     for slot in pslots {
         w.blob(&slot.blob);
     }
-    w.blob(&rmp_serde::to_vec(&net.doors).unwrap_or_default());
-    w.blob(&rmp_serde::to_vec(&net.movers).unwrap_or_default());
-    w.blob(&rmp_serde::to_vec(&net.portals).unwrap_or_default());
-    w.blob(&rmp_serde::to_vec(&net.hands).unwrap_or_default());
+    parts.close(Part::PuppetAnims, w.0.len());
+    w.blob(&shared.doors);
+    parts.close(Part::Doors, w.0.len());
+    w.blob(&shared.movers);
+    parts.close(Part::Movers, w.0.len());
+    w.blob(&shared.portals);
+    parts.close(Part::Portals, w.0.len());
+    w.blob(&shared.hands);
+    parts.close(Part::Hands, w.0.len());
     w.blob(&net.effects);
-    w.blob(&rmp_serde::to_vec(&net.switches).unwrap_or_default());
-    w.blob(&rmp_serde::to_vec(&net.body_tools).unwrap_or_default());
+    parts.close(Part::Effects, w.0.len());
+    w.blob(&shared.switches);
+    parts.close(Part::Switches, w.0.len());
+    w.blob(&shared.tools);
+    parts.close(Part::Tools, w.0.len());
     match sel.and_then(|s| s.reach_m) {
         Some(reach) => {
-            let centres: Vec<Vec3> = players.iter().map(|p| p.feet).collect();
-            w.blob(&session.projectiles().replicate_near(&centres, reach));
-            let corpses: Vec<_> = net
-                .corpses
-                .iter()
-                .filter(|c| relevancy::near_any(players, c.position, reach))
-                .collect();
-            w.blob(&rmp_serde::to_vec(&corpses).unwrap_or_default());
+            let owned;
+            let cached = shared.near.get_or_init(|| {
+                let (projectiles, corpses) = shared.near_blobs(session, reach);
+                (reach, projectiles, corpses)
+            });
+            let (projectiles, corpses) = if cached.0 == reach {
+                (&cached.1, &cached.2)
+            } else {
+                owned = shared.near_blobs(session, reach);
+                (&owned.0, &owned.1)
+            };
+            w.blob(projectiles);
+            parts.close(Part::Projectiles, w.0.len());
+            w.blob(corpses);
         }
         None => {
             w.blob(&projectiles);
+            parts.close(Part::Projectiles, w.0.len());
             w.blob(&rmp_serde::to_vec(&net.corpses).unwrap_or_default());
         }
     }
+    parts.close(Part::Corpses, w.0.len());
     w.string(net.progress.level_exit.as_deref().unwrap_or(""));
     // Destroyed ids (partial snapshots only), after everything else so a death moves nothing.
     let gone = sel.map_or(&[][..], |s| s.destroyed.as_slice());
@@ -500,6 +664,7 @@ fn write_snapshot(
     for id in gone.iter().take(MAX_SECTION) {
         w.u64(id.to_u64());
     }
+    parts.close(Part::Tail, w.0.len());
     w.0
 }
 
@@ -529,6 +694,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         return;
     };
     let first = replica.applied == 0;
+    let back = replica.back;
     let mut new_world = first;
     if first {
         // A client that joins late takes the host's epoch as it is: nothing to rebuild.
@@ -560,7 +726,12 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             new_world = true;
             session.replica_rebuild();
         }
-        std::cmp::Ordering::Equal => {}
+        // T12-027: one whose connection came back still has the world of the epoch he knew.
+        std::cmp::Ordering::Equal => {
+            if first && back.is_some_and(|b| b.epoch != decoded.epoch) {
+                session.replica_rebuild();
+            }
+        }
     }
     let Some(replica) = session.replica.as_mut() else {
         return;
@@ -619,6 +790,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         })
         .collect();
     session.remote_push(tick, &decoded.players, &puppets, &decoded.world);
+    let listed: Vec<PlayerSlot> = decoded.players.iter().map(|p| p.slot).collect();
+    session.keep_only_seats(&listed);
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {
@@ -667,7 +840,15 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     session.place_remote();
     // T08-098: who comes in stands at the current chapter's place, which may be a later one than his level began with, and
     // looks as it does. (The heading in the snapshot is that of an input he has not sent yet.)
-    if first && let Some(place) = session.gameplay.current_chapter_placement() {
+    // T12-027: not one whose connection came back: he stands where he stood, unless his seat was given up meanwhile.
+    if first
+        && let Some(place) = session.gameplay.current_chapter_placement()
+        && back.is_none_or(|b| {
+            let feet = replica_feet(session, local);
+            feet.distance(place.position) < AT_THE_CHAPTER
+                && feet.distance(b.feet) > super::coop_predict::TELEPORT_DISTANCE
+        })
+    {
         session.camera.set_view(place.yaw, 0.0);
     }
     if new_world {
@@ -751,7 +932,18 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         _ => {}
     }
     if replica.applied == 0 {
-        replica.events_before_join = replica.events_before_join.saturating_add(1);
+        // T08-113: what is told once, and holds whatever the world looks like, is not dropped: the end of the level and
+        // of the campaign (the host's world stands then, so no snapshot follows them), and for a player whose connection
+        // came back also what was said and where he was turned meanwhile.
+        let (local, back) = (replica.local, replica.back.is_some());
+        match event {
+            NetEvent::CampaignEnd(_) | NetEvent::LevelExit(_) => keep_for_app(session, event),
+            NetEvent::Chat { .. } if back => keep_for_app(session, event),
+            NetEvent::View { slot, yaw, pitch } if back && slot == local => {
+                session.camera.set_view(yaw, pitch);
+            }
+            _ => replica.events_before_join = replica.events_before_join.saturating_add(1),
+        }
         return;
     }
     // T08-093: the own shots and breath are shown here as they happen.
@@ -1232,6 +1424,52 @@ impl PlaySession {
             .config = budget;
     }
 
+    /// T08-018b: the bytes of each part of the snapshots sent to `slot`, averaged, before delta coding; `None` before
+    /// the first snapshot (or on a replica).
+    #[must_use]
+    pub fn coop_snapshot_parts(&self, slot: PlayerSlot) -> Option<parts::PartsAverage> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .parts(slot.0)
+    }
+
+    /// For tools (T08-116): in which snapshot `slot`'s client was last sent `id`, whether it confirmed it, and the number
+    /// of the latest snapshot made for it.
+    #[must_use]
+    pub fn coop_sent_in(&self, slot: PlayerSlot, id: EntityId) -> Option<(Option<u32>, bool, u32)> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent_in(slot.0, id)
+    }
+
+    /// For tools (T08-118): the snapshots made for `slot` from now on say what became of `id`.
+    pub fn coop_watch(&self, slot: PlayerSlot, id: Option<EntityId>) {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .watch(slot.0, id);
+    }
+
+    /// For tools (T08-118): how the host keeps the confirmations of `slot`, in a line.
+    #[must_use]
+    pub fn coop_ack_state(&self, slot: PlayerSlot) -> String {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ack_state(slot.0)
+    }
+
+    /// For tools (T08-118): what the filter made of the watched entity in the last snapshot made for `slot`.
+    #[must_use]
+    pub fn coop_verdict(&self, slot: PlayerSlot) -> Option<relevancy::Verdict> {
+        self.coop_views
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .verdict(slot.0)
+    }
+
     /// What the last snapshot for `slot` cost and left out (T08-051).
     #[must_use]
     pub fn coop_budget_stats(&self, slot: PlayerSlot) -> Option<relevancy::BudgetStats> {
@@ -1426,6 +1664,14 @@ impl PlaySession {
         }
     }
 
+    /// What is remembered of the player who sat in `slot`: the next one is another (T08-113). Without it he who took the
+    /// seat of a dead player was told to everybody as back on his feet, and hurt if he came with less health.
+    pub(super) fn coop_forget_seat(&mut self, slot: PlayerSlot) {
+        self.coop_host.players.remove(&slot.0);
+        self.coop_host.fire.remove(&slot.0);
+        self.coop_host.pinged_at.remove(&slot.0);
+    }
+
     /// Turns the copying on or off as seats come and go; on, it starts from what is now, so
     /// nothing of before is told.
     pub(super) fn coop_tap_refresh(&mut self) {
@@ -1464,7 +1710,11 @@ impl PlaySession {
         let Some(info) = self.player_info(slot) else {
             return;
         };
-        if !firing || !info.alive {
+        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
+        // throws the prop): nobody is to hear and see a gun that is not fired.
+        let gun_free = !self.seat_weapons_put_down(slot)
+            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
+        if !firing || !info.alive || !gun_free {
             self.coop_host.fire.remove(&slot.0);
             return;
         }
@@ -1663,6 +1913,7 @@ impl PlaySession {
         // T09-775: the mission, when a script changed it (the roster's turn tells it again).
         let mission = self.gameplay.mission_sync();
         if self.coop_host.mission_told != mission {
+            self.coop_host.mission_ever = true;
             self.coop_host.mission_told = mission.clone();
             made.push(NetEvent::Mission(mission));
         }
@@ -1691,8 +1942,19 @@ impl CoopReplica for PlaySession {
         }
         // T08-077: after the copy, so a rebuild starts them again.
         self.gameplay.replica_start_anims();
+        // T12-027: a lost connection that came back seats the same session again.
+        let feet = self.feet();
+        let back = self.replica.take().and_then(|r| {
+            let epoch = r.epoch;
+            if r.applied > 0 {
+                Some(CameBack { epoch, feet })
+            } else {
+                r.back
+            }
+        });
         self.replica = Some(ReplicaState {
             local,
+            back,
             ..ReplicaState::default()
         });
         if self.player_name(local).is_none() {
@@ -2075,6 +2337,7 @@ impl<'a> Reader<'a> {
             tools: Vec::new(),
             gun: 0,
             urgent: false,
+            boss: false,
         })
     }
     fn body(&mut self) -> Option<BodyNet> {
@@ -2114,3 +2377,7 @@ mod pickups_tests;
 #[cfg(test)]
 #[path = "coop_hardening_tests.rs"]
 mod hardening_tests;
+
+#[cfg(test)]
+#[path = "coop_parts_tests.rs"]
+mod parts_tests;

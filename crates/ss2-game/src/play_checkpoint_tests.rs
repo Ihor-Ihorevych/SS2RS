@@ -461,6 +461,60 @@ fn a_client_is_reset_after_the_host_restarts_the_chapter() {
     assert!(client.take_restored());
 }
 
+/// T12-027: the same for a client whose connection was down while the host restarted: he is still in the same game, and
+/// without the world made again the enemies that had died were there on the host alone, unseen by him.
+#[test]
+fn a_client_that_was_away_during_the_restart_is_reset_when_he_is_back() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot_budgeted};
+
+    let (mut host, _, enemy) = level();
+    let (mut client, _, _) = level();
+    client.become_replica(PlayerSlot(1));
+    host.update(&PlayInput::default(), DT);
+    host.set_checkpoint_carry(carry("1"));
+    assert!(host.seat_player(PlayerSlot(1), "Client"));
+    host.step_seats(&[], DT);
+    let mut tick = 0;
+    let mut show = |host: &PlaySession, client: &mut PlaySession| {
+        tick += 1;
+        apply_snapshot(
+            client,
+            tick,
+            0,
+            &encode_snapshot_budgeted(host, PlayerSlot(1)),
+        );
+    };
+    show(&host, &mut client);
+    kill(&mut host, enemy);
+    host.update(&PlayInput::default(), DT);
+    show(&host, &mut client);
+    assert!(client.gameplay.puppet(enemy).is_none());
+
+    assert!(host.restart_chapter());
+    // The seat won back: the same session is a replica again.
+    client.become_replica(PlayerSlot(1));
+    show(&host, &mut client);
+    assert!(
+        client.gameplay.puppet(enemy).is_some(),
+        "he sees the enemy that is there"
+    );
+    assert!(client.take_restored());
+
+    // Back once more with nothing changed: his world stays as it is.
+    client.become_replica(PlayerSlot(1));
+    show(&host, &mut client);
+    assert!(!client.take_restored());
+    // The host's program was started again meanwhile: its count is lower than the one he knew.
+    let (mut anew, _, _) = level();
+    anew.update(&PlayInput::default(), DT);
+    assert!(anew.seat_player(PlayerSlot(1), "Client"));
+    anew.step_seats(&[], DT);
+    client.become_replica(PlayerSlot(1));
+    show(&anew, &mut client);
+    assert!(client.take_restored());
+}
+
 /// T09-772: `macResetWorldToCurrentChapter` (the Pyramid's arena in co-op) restarts the chapter.
 #[test]
 fn a_script_can_reset_the_world_to_the_current_chapter() {
@@ -834,6 +888,23 @@ fn a_restart_before_a_teammate_is_back_keeps_his_lives() {
     assert_eq!(loaded.seat_lives(PlayerSlot(1)), (1, false));
 }
 
+/// T12-027: a loaded game still says where the level file put each thing, under the same ids.
+#[test]
+fn a_loaded_game_knows_the_level_as_it_was_made() {
+    let (mut s, _, enemy) = level();
+    assert!(s.level_world().is_none(), "nothing has run yet");
+    s.update(&PlayInput::default(), DT);
+    kill(&mut s, enemy);
+    s.update(&PlayInput::default(), DT);
+    let (mut loaded, _, _) = level();
+    loaded
+        .load_state(&s.save_state().expect("encodes"))
+        .expect("loads");
+    assert!(loaded.gameplay.puppet(enemy).is_none());
+    let made = loaded.level_world().expect("kept as the game was loaded");
+    assert!(made.puppet(enemy).is_some());
+}
+
 /// T09-855: a game saved while the player waited for his first action after a team's restart is
 /// not unhurtable for ever when loaded.
 #[test]
@@ -851,4 +922,26 @@ fn a_loaded_game_s_wait_for_the_first_action_runs_out() {
     let health = loaded.health();
     loaded.hurt_by_world(10.0);
     assert!(loaded.health() < health);
+}
+
+/// T06-032: a level with no chapter chain has nothing to go back to: a death puts the player at the level's start and the
+/// world goes on, its scripts and its music with it (only a reset to a chapter starts the music over, `boot_music`).
+#[test]
+fn a_death_in_a_level_without_chapters_does_not_start_its_music_over() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    s.update(&PlayInput::default(), DT);
+    assert!(!s.checkpoint_wants_carry(), "there is no chapter");
+    // The music has begun; what counts the starts of each slot must not move (a start over would count one).
+    let starts = |s: &PlaySession| {
+        let view = s.gameplay.music_view();
+        (view.current, view.slots.map(|slot| slot.generation))
+    };
+    let before = starts(&s);
+    assert!(before.0.is_some(), "the level's music has begun");
+    kill_player(&mut s);
+    assert_eq!(s.deaths(), 1);
+    assert!(!s.take_restored(), "no world was put back");
+    assert_eq!(starts(&s), before);
 }

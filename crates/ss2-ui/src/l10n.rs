@@ -55,10 +55,12 @@ impl StringTable {
     }
 
     /// Add the entries of one table file's text. Lines without `=` (the header and the count) are skipped, as are empty keys; `\n` in a text becomes a
-    /// line break. A key that is already there is replaced. Returns how many entries the text gave.
+    /// line break. A line ends at a CR, an LF or a pair of them (a file from a Macintosh has lone CRs), as the original's reader cuts it. A key that is
+    /// already there is replaced. Returns how many entries the text gave.
     pub fn add_table(&mut self, text: &str) -> usize {
         let mut added = 0;
-        for line in text.trim_start_matches('\u{feff}').lines() {
+        // An empty piece between a pair of breaks has no `=` and so gives nothing.
+        for line in text.trim_start_matches('\u{feff}').split(['\r', '\n']) {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
@@ -150,6 +152,17 @@ mod tests {
         // The other tags give the same key.
         assert_eq!(table.translate("DTRSHealthItem.Name=H"), "Leben\nzwei");
         assert_eq!(table.translate("TTRS:HealthItem.Name=H"), "Leben\nzwei");
+    }
+
+    #[test]
+    fn a_table_of_lone_carriage_returns_has_its_lines() {
+        let mut table = StringTable::new();
+        let given = table.add_table("2\rA.B=eins\rC.D=zwei\r");
+        assert_eq!(given, 2);
+        assert_eq!(table.translate("ETRSC.D=two"), "zwei");
+        // The two kinds of pair are one break each.
+        let mut both = StringTable::new();
+        assert_eq!(both.add_table("A.B=eins\n\rC.D=zwei\r\nE.F=drei"), 3);
     }
 
     #[test]

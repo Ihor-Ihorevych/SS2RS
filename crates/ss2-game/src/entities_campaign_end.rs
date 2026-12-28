@@ -25,8 +25,38 @@ use crate::macros::{ActionOutcome, MacroValue};
 impl GameplayWorld {
     /// A player puppet was made (the level's start or a respawn): `PlayerBorn` is owed.
     pub fn player_born(&mut self) {
-        self.campaign_end.born_pending = true;
-        self.campaign_end.born_slot = self.acting_slot;
+        // T08-117: every seat's birth is owed, not only the last one's: two players who come into a level together (the
+        // host and a guest that was seated before the scripts first ran) are each told, one to a tick, so that a script
+        // that mounts "the born player" mounts both.
+        let slot = self.acting_slot;
+        if !self.campaign_end.born_queue.contains(&slot) {
+            self.campaign_end.born_queue.push(slot);
+        }
+    }
+
+    /// T08-126: a player who came into a running level is counted by the scripts that make vehicles for the players
+    /// of a chapter ([`crate::macros::MacroRuntime::count_players_again`]), so that he has one too.
+    pub(super) fn count_players_for_the_scripts(&mut self) {
+        let players = self.players.len();
+        let running: Vec<EntityId> = self.chapters.current.into_iter().collect();
+        let running: Vec<EntityId> = running
+            .into_iter()
+            .filter(|c| self.chapter_is_running(*c))
+            .collect();
+        self.macros
+            .count_players_again(players, &|c| running.contains(&c));
+    }
+
+    /// T08-121: the seats whose birth the world info has not told yet, the oldest first (for the tools that follow a fight).
+    #[must_use]
+    pub fn births_owed(&self) -> Vec<u32> {
+        self.campaign_end.born_queue.clone()
+    }
+
+    /// T08-121: the seat `slot` is given up (a player left, or a dedicated server's own seat): the birth it owes is
+    /// not told, or a script that mounts "the born player" makes a craft for a player who is not there.
+    pub(super) fn forget_owed_birth(&mut self, slot: u32) {
+        self.campaign_end.born_queue.retain(|owed| *owed != slot);
     }
 
     /// The player `macGetBornPlayer` names: the last one born, `None` before any.
@@ -36,15 +66,23 @@ impl GameplayWorld {
             .then(|| player_entity_id(self.campaign_end.born_slot))
     }
 
-    /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run).
+    /// Send the world info `PlayerBorn` when a birth is owed (once the scripts run): the oldest one, one to a tick.
     pub(super) fn announce_born_player(&mut self) {
-        if !self.campaign_end.born_pending {
+        // A save of before T08-117 owes one birth by the old flag: it goes first.
+        if self.campaign_end.born_pending {
+            self.campaign_end.born_pending = false;
+            let slot = self.campaign_end.born_slot;
+            if !self.campaign_end.born_queue.contains(&slot) {
+                self.campaign_end.born_queue.insert(0, slot);
+            }
+        }
+        if self.campaign_end.born_queue.is_empty() {
             return;
         }
         let Some(world_info) = self.music.world_info else {
             return;
         };
-        self.campaign_end.born_pending = false;
+        self.campaign_end.born_slot = self.campaign_end.born_queue.remove(0);
         self.campaign_end.born = true;
         self.raise_spawner_event("PlayerBorn", world_info);
     }
@@ -96,11 +134,14 @@ impl GameplayWorld {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub(super) struct CampaignEnd {
-    /// A player was born and the world info has not told it yet.
+    /// A player was born and the world info has not told it yet (only saves of before T08-117 have it set: now the
+    /// seats owed are in `born_queue`, and this flag is folded into it at the next tick).
     born_pending: bool,
+    /// T08-117: the seats born and not told yet by the world info, the oldest first.
+    born_queue: Vec<u32>,
     /// A player was born and told (`macGetBornPlayer` names him).
     born: bool,
-    /// T08-055: the seat of the last birth.
+    /// T08-055: the seat of the birth being told.
     born_slot: u32,
     /// `macTheEndSequence` calls not taken yet, by movie.
     end_sequences: Vec<String>,
@@ -138,6 +179,77 @@ mod tests {
             None,
             "T09-270: named for that tick only"
         );
+    }
+
+    /// T08-117: two players who come into a level before its scripts run are each born to the scripts, one to a tick:
+    /// before, only the last one was, and the Pyramid's fighter went to him alone.
+    #[test]
+    fn every_seat_born_before_the_scripts_ran_is_told_in_turn() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.player_born();
+        world.set_acting_slot(1);
+        world.player_born();
+        world.player_born();
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(0)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(1)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "no third birth");
+        assert_eq!(world.born_player(), None);
+    }
+
+    /// T08-121: a dedicated server gives up its own seat 0, which was born with the level: the scripts are told of the
+    /// players who sit down, not of the empty seat (the Pyramid's script made a fighter for it that nobody rode).
+    #[test]
+    fn a_seat_given_up_is_not_born_to_the_scripts() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.player_born();
+        world.set_acting_slot(2);
+        world.player_born();
+        world.remove_player(0);
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(2)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(
+            world.take_event_log().is_empty(),
+            "only the one who sat down"
+        );
+    }
+
+    /// T08-117: a save of before the queue owes its one birth by the old flag, and it is still told.
+    #[test]
+    fn a_birth_owed_by_the_old_flag_of_a_save_is_still_told() {
+        let (mut world, info) = world_with_info();
+        world.set_event_log(true);
+        world.campaign_end.born_pending = true;
+        world.campaign_end.born_slot = 1;
+        world.announce_born_player();
+        assert_eq!(world.born_player(), Some(player_entity_id(1)));
+        assert_eq!(
+            world.take_event_log(),
+            [("PlayerBorn".to_string(), Some(info))]
+        );
+        world.forget_born_player();
+        world.announce_born_player();
+        assert!(world.take_event_log().is_empty(), "told once");
     }
 
     #[test]

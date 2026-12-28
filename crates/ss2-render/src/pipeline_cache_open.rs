@@ -22,8 +22,8 @@ pub(crate) fn create(device: &wgpu::Device, data: Option<Checked<'_>>) -> wgpu::
     // bytes are an unmodified `get_data` result of this adapter class and driver, except if somebody edits the file
     // and its checksum on purpose, which wgpu itself says it does not protect against (the cache folder is the
     // player's own, like the settings). With no data nothing is read at all. `fallback: true` makes wgpu start an
-    // empty cache when its own header checks refuse the bytes (for example after a driver update), and the call
-    // stays inside the renderer's error scopes, so a refusal is logged and not a panic.
+    // empty cache when its own header checks refuse the bytes (for example after a driver update), and the caller
+    // has error scopes around the call, so a refusal is logged and not a panic.
     unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("ss2 pipeline cache"),

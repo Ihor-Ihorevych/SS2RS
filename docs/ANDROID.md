@@ -2,7 +2,7 @@
 
 Status: **the build pipeline works (T03-006, T03-048) and the app runs on a real phone** (a POCO X6 Pro, 2026-12-19): it reads the game
 from `/sdcard/SeriousSam2`, shows the touch controls and plays a level; see "Phone play notes" below for what was measured and what is still
-untried. The APK is debug-signed, a stand-in for a store product.
+untried. Releases and nightly builds are signed with the project's release key (T03-103); an APK you build yourself is debug-signed.
 
 ## How it is built
 
@@ -33,9 +33,28 @@ scripts/android-apk.sh          # -> target/android/apk/ss2rs.apk
 adb install -r target/android/apk/ss2rs.apk
 ```
 
-The APK is signed with a **debug key** (`~/.android/debug.keystore`, created on first use, the one Android Studio
-uses). No key is in the repository. A store release needs a real key, supplied by the owner as a CI secret (T03-048,
-T03-024).
+An APK built this way, and the one the `ci.yml` workflow keeps, is signed with a **debug key** (`~/.android/debug.keystore`,
+created on first use, the one Android Studio uses). No key is in the repository.
+
+### The release key
+
+Android installs an update only over an app that was signed with the same key. The APK of a release and of the nightly build is
+therefore signed with one key that never changes (T03-103): the job `sign-android` of `release.yml` runs
+`scripts/android-sign.sh` with the key from two repository secrets, which the owner has set:
+
+| Secret | What it is |
+|---|---|
+| `ANDROID_KEYSTORE` | the keystore file with the one key in it, base64 |
+| `ANDROID_KEYSTORE_PASSWORD` | its password |
+
+- The job compiles nothing, and it does not run for pull requests: no code of a dependency or of a stranger runs where the key is.
+- **The key cannot be replaced.** If the file or its password is lost, nobody who has the app can update it: it has to be removed
+  (which deletes its saves) and installed again. The owner keeps both, with copies, outside the repository.
+- The certificate's SHA-256 fingerprint is `7230cfd443259c4397578017fa6d652fec2929b2d6e4ff8814a9c2d9bfb79ff1`.
+  The job refuses any other key. To check a download: `apksigner verify --print-certs ss2rs-<version>-android.apk`.
+- Without the secrets (a fork) a nightly build keeps its throwaway debug signature, with a warning, and a tagged release fails.
+- An APK from before 2026-12-25, or one you built or signed yourself, has another key: remove it once before you install
+  a release or a nightly build.
 
 CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days as the workflow artifact
 `ss2rs-android-<commit>`; the release workflow attaches it to releases and nightly builds as
@@ -44,7 +63,8 @@ CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days
 ## Trying it in the emulator on a PC (T03-048)
 
 The x86_64 library in the APK runs in the Android Studio emulator at close to native speed, so the app can be tried
-without a phone. **Not run by anyone yet**: this is the recipe, and the first run may show what is wrong with it.
+without a phone. GitHub does it for every release and nightly build, without the game's data (next section); with the data **nobody has
+done it yet**: this is the recipe, and the first run may show what is wrong with it.
 
 1. **Make a virtual device.** Android Studio, Device Manager, *Create Virtual Device*: a phone (a Pixel 8 will do) with a recent
    **Google APIs x86_64** system image (Android 14, API 34, or 15, API 35; Android 8 is the oldest the app supports). Under
@@ -74,10 +94,31 @@ without a phone. **Not run by anyone yet**: this is the recipe, and the first ru
 The emulator's Vulkan is a translation layer over the host GPU; if the renderer does not start, the log shows the error
 `wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). Report it with the log.
 
-**Store release (a plan, nothing built).** `cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
-upload key that **the owner makes and keeps** (supplied to CI as a repository secret, never committed; the workflows would
-read it from the secret and write it to a temporary file). The likely route is a second job that packs the same libraries with
-`bundletool` once the app has a `GameActivity` and Java parts (T03-021); until then the debug-signed APK is for testing only.
+## What GitHub tries before a release (T03-124)
+
+`scripts/apk_in_an_emulator.sh` installs the finished APK in an emulator and does what a player does: opens it and looks for the
+first screen, kills it, opens it again, takes the offer to send a report, looks whether the report is there and names the phone,
+and opens it once more to see that nothing is asked twice. The job `start-android` of `release.yml` runs it on Android 8 (only
+OpenGL ES 3.0 there), Android 14 (Vulkan) and Android 15 with memory pages of 16 KB; a tagged release is not put together when it
+fails. The pictures and logs of a run are kept for a week (`seen-on-android-…`). There is no game data on GitHub, so **no level is drawn**
+and it says nothing about speed: the emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That
+is the emulator's own OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives
+as 127), and a PC's OpenGL draws the same page like Vulkan.
+
+Three faults came to light in its first runs, all of them in every version up to 0.1.2:
+
+- **Pages of 16 KB**: the library was laid out for 4 KB, and Android's loader crashed on it before any code of ours ran. The linker is
+  now told (`crates/ss2-android/build.rs`), and `scripts/android-apk.sh` refuses a library that is laid out otherwise.
+- **No Vulkan**: `wgpu` makes a surface for every backend it is given, and Android's Vulkan takes the window for itself even where
+  there is no Vulkan device, so OpenGL could not have it. On Android only one of the two is enabled now (`window_backends` in
+  `ss2-render/src/gpu.rs`).
+- **OpenGL ES 3.0**: the renderer asked for compute shaders and storage buffers, which it never uses (`LimitTier::Least`).
+
+## Store release (a plan, nothing built)
+
+`cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
+upload key (the release key above, or one of its own). The likely route is a second job that packs the same libraries with
+`bundletool` once the app has a `GameActivity` and Java parts (T03-021).
 
 ## Playing from a folder in the main storage (T03-080)
 
@@ -85,9 +126,12 @@ Android hides `Android/data/<package>` from file managers and the folder picker 
 storage, so the plainest way for a player is a folder **in the root of the phone's storage, next to `DCIM` and `Download`**,
 read **in place** (no 3 GB copy):
 
-1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone as
+1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone, best as
    **`SeriousSam2`**. Looked for, in this order, in `/storage/emulated/0` and `/sdcard`: `SeriousSam2`, `Serious Sam 2`,
-   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`.
+   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`; then
+   (T03-121, after 0.1.2) **any folder that holds `All_PC_01.gro`**, up to three folders deep, in the main storage and on the
+   memory cards (`/storage/<number>`, named by the listing of `/storage` or by the mounts). Not looked into: `Android`,
+   `DCIM`, hidden folders, and more than 800 folders of one storage. Of several finds the one with the most archives is used.
 2. **At the very first start the app asks for "all files access" first**, before it reads anything or shows any other
    screen: a screen with a big *Allow access to all files* button (it opens the system's page for the app,
    `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, through the Java helper; switch it on and come back). The app checks the
@@ -124,14 +168,22 @@ that passes the check and remembers it), `ss2_import::Backend::{all_files_access
 two movie archives (the story movies need them). That is all the engine mounts (`ss2_vfs::mount_install`), about 3 GB for
 the full game, so **the phone needs that much free**; the import checks the free space first and says so. **Left behind** (and
 named on the progress screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor
-files and profiles, about 680 MB; mods are not loaded by this engine yet), `Help`, `Temp` and the logs. If the picked
+files and profiles, about 680 MB; the import does not bring mods over yet, T03-061), `Help`, `Temp` and the logs. If the picked
 folder is one or two levels above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
 
 **Resuming.** A file is written as `name.gro.part` and renamed when whole, so a stop at any moment (cancel, an error, a
 killed app, a full storage) leaves only whole files and at most one unfinished piece. The next import skips every finished
-file whose size equals the source's and writes the others again. It resumes **by file, not inside a file**: a half-copied
-650 MB archive starts over (T03-060). A file that fails is tried twice before the import stops with the reason and a *Try
-again* button.
+file whose size equals the source's and **goes on with the piece** where it ends (T03-060): the piece's first 1 MB and its
+last 40 MB are compared with the source first, which is more than a phone that lost its power can have failed to store (the
+copy has every 32 MB stored). A piece that differs, or a source that cannot be read from the middle, means that this one file starts
+over. When writing failed (a full storage) the piece is thrown away. A file that fails is tried twice, the second time from
+where the first stopped, before the import stops with the reason and a *Try again* button. *Untried on a device:* whether
+the providers' streams can jump to the middle of a file; one that cannot is read up to there instead.
+
+**Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
+seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The
+screen stays on while the app is in front. A copy goes on in the background only as long as the system lets the app live;
+there is no foreground service yet, and what was copied until then is kept.
 
 **The pure logic** is the crate `ss2-import` (no platform code, unit-tested on in-memory fake trees and temporary folders):
 the plan, the resume decision, the chunked copy with progress, cancel and the free-space check, the worker job, and the
@@ -173,7 +225,32 @@ by unit tests on a PC and a compile for `aarch64-linux-android`.
 | Back | The Back key and gesture arrive as `BrowserBack`; `ss2_platform::input::back_button_event` turns them into the **Escape key**: the pause menu in play, one step back in the menus. |
 | Full screen | `ss2-android/src/system_ui.rs` hides the status and navigation bars (sticky immersive: a swipe shows them for a moment) and asks for the picture to run under the display cut-out (`layoutInDisplayCutoutMode` short edges). Both are JNI calls posted to the Java UI thread (`AndroidApp::run_on_java_main_thread`), repeated whenever the focus returns, since the system shows its bars again after a dialog. A refused call is logged (`adb logcat -s SS2RS`) and ignored. |
 | Safe insets | The cut-out's safe insets are read through `WindowInsets.getDisplayCutout()` (cached for half a second) and reach the window as `PlatformWindow::safe_insets()`. The HUD is laid out inside them (`HudMetrics::with_insets`); the touch controls are too (T03-009). The menus' 16:9 canvas keeps clear of them too (T03-071): it stays centred in the window where that is clear, moves aside only as far as a covered edge asks, and shrinks only when the safe area cannot hold it (`ScreenMetrics::scaled_in`, the one map of the renderer and the pointer); backgrounds still fill the window. On a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) pretends a cut-out, for a look at the HUD and the menus. |
+| Language and clock (T10-175) | `SystemUi::language` asks Java's default locale for its tag (`ru-RU`), once at the start, for the automatic choice of the game's language; `SystemUi::utc_offset_seconds` asks the default time zone for the dates of the save list. Without an answer: English, and dates in UTC. |
 | Landscape | The manifest locks `sensorLandscape` (unchanged). |
+
+## When the game fails (T03-122)
+
+A phone shows no text window, and the log lies in the app's private storage. So the entry point (`ss2-android/src/lib.rs`):
+
+- **looks back before the game starts.** On Android 11 and newer the system keeps how an app's last process ended
+  (`ActivityManager.getHistoricalProcessExitReasons`); a crash (ours, or inside the graphics driver, which leaves no other trace),
+  "isn't responding", or a process taken for its memory while it was in front is a fault. On every version a crash report of
+  ours (`logs/crashes/crash-*.txt`) newer than the last one told is one too. Each fault is told once (`logs/report-told` has the
+  time). Closing the game kills its process (T03-097), which the system records as a signal: signals are not counted.
+- **says what happened after a run that failed** (the renderer could not start, the picture was lost, a panic), and waits for
+  the answer. A panic used to leave the process behind, in which the game could not be opened again; it ends now as any other run.
+
+A black, wrong or slow picture is no failure the app can see, so *Telegram Group* in the main menu asks with the same dialog
+whether to open the group or to send a report of this run and the one before it (T03-123).
+
+All of them show the phone's own dialog, not ours, so they work without our graphics. **Send report** writes the report to
+`Download/SS2RS/ss2rs-report-<time>.txt` through the media store (Android 10 and newer, no permission needed) and opens the system's
+list of apps to share it; on Android 8 and 9 a shortened text goes out as a message. **Nothing is sent by itself.** The report has the
+version, the phone's model, the crash report, the text in the system's record of the crash, and the start and the end of the last
+log. IP addresses and `tcp://` addresses are blanked; the names co-op players chose for themselves are not.
+
+The words and the report are `ss2_app::report` (tested on a PC), the dialog and the sharing `Reports.java`, `src/report.rs` joins
+them. **Untried on a device**: the dialog over the starting game, the record's contents on real phones, the share list.
 
 ## Touch (T03-004, T03-009)
 
@@ -183,11 +260,20 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 | What | How |
 |---|---|
 | Fingers | `winit` touches become `InputEvent::Touch`; `TouchTracker` follows each finger by id (slop, tap and long-press timing) and says who owns it. |
-| Menus | The first finger is the mouse: landing presses the left button, moving drags (sliders), lifting releases (a tap is a click). On a screen with a list (levels, profiles, saves) a finger that drags up or down scrolls it instead, and a quick flick coasts on (`ss2_platform::touch_menu`, T03-051); a finger on the level list's scroll bar still drags the bar. Netricsa's page in a level scrolls by a finger anywhere off its button. A long press is a right click where a screen uses one (the Controls tab waiting for a button to bind). A tap that just misses a row of the level, profile or save list counts for it (within a third of a row or 4 mm), never at the cost of "back"; the rows are still small for a thumb (T03-072). |
+| Menus | The first finger is the mouse: landing presses the left button, moving drags (sliders), lifting releases (a tap is a click). On a screen with a list (levels, profiles, saves) a finger that drags up or down scrolls it instead, and a quick flick coasts on (`ss2_platform::touch_menu`, T03-051); a finger on the level list's scroll bar still drags the bar. Netricsa's page in a level scrolls by a finger anywhere off its button. The words name no keys (T03-112): what can be pressed at the bottom stands on a plate, a tap while the Controls tab waits for a key ends the wait and changes nothing. A cutscene is skipped by two taps anywhere (the first one says so). A tap that just misses a row of the level, profile or save list counts for it (within a third of a row or 4 mm), never at the cost of "back"; with the touch controls on the menus are laid out for a thumb (T03-106): nothing pressed is under 7 mm (the density is the system's scale factor, or `SS2_PPI` says what it is), lists show fewer rows and scroll by a drag (the title shows five lines with `^` and `v`; a page of options four rows; the set-up its boxes above two buttons), the pause and game-over menus use two columns, and the drag along an options page waits for the lift so it moves no slider. The touch keyboard's keys are 6.1 mm. `SS2_TOUCH=1 SS2_PPI=395 ss2-app --screenshot ...` renders the phone's menus on a PC. |
 | In a level | The left half is a floating move stick (it appears where the finger lands, fed in as the left stick of a pad), the right half a look pad (fed in as mouse motion, so the look-sensitivity and invert options apply), plus buttons for fire, alt-fire, jump, duck, use, grenade, run, previous and next weapon, Netricsa and pause. A button sends the first binding the player has for its action; pause is Escape. The controls sit inside the display cut-out insets. |
+| Second fire (T03-105) | It does something only with the sniper rifle (its scope), with a combo weapon in each hand (the left one), in a vehicle with a second gun, and for a dead co-op player (the next teammate's view). Only then is there a button, with a scope on it for the rifle; otherwise there is none. RUN has the place under the thumb beside FIRE. |
+| Switches (T03-105) | Three buttons stay on after a tap and are lit while they are: **RUN** (until the next tap, also through a stop or a pause; whatever "Sprint" says on the Accessibility page, which is for keys), **the combo weapons' button** between the weapon arrows (a weapon in each hand, or back to one) and, while that is on, **the left hand's button**: the weapon arrows then choose the left hand's weapon, until it is tapped again or a shot is fired. Taking the second weapon turns it on by itself. RUN is there only when the game allows sprinting ("Enable sprinting"), the combo button only with "Combo weapons" on: both are off unless the player turns them on, as in the original. |
+| Places (T03-105) | Options, Game options, Controls, **MOVE TOUCH BUTTONS**: every button and the stick can be dragged anywhere (`ss2_platform::touch_edit`, `app_touch_edit.rs`), over the HUD of the paused game when there is one. DONE keeps the places, RESET puts all back to the usual ones, CANCEL or Back changes nothing. The half of the screen the stick rests in is the one it steers from. The places are the table `[layout]` of `touch.toml` (`fire = [0.9, 0.7]`: the centre in shares of the usable screen, of the right-handed layout). To see the screen without a phone: `SS2_SHOT_TOUCH=edit`. |
 | Pictures (T03-094) | Each button and both parts of the stick are their own drawing, `crates/ss2-app/assets/touch/*.svg`, with an idle and a pressed look in the same file (the groups of class `idle` and `pressed`; the view box is 256 wide and the finger's circle has radius 96 in it). `ss2-app/src/touch_art.rs` turns them into textures of exactly the pixels they cover and does it again only when a control's size changes. Shapes only: no text elements, the rasteriser is built without fonts. A picture that cannot be made leaves the plain disc with its word. To see them all without a phone: `SS2_SHOT_TOUCH=1 ss2-app --screenshot main out.png --size 2400x1080` (`SS2_SHOT_TOUCH=held` for the pressed look; the `SS2_TOUCH_*` settings apply). In the left-handed layout the two weapon buttons at the top keep their sides, because their arrows point left and right. |
 | Switch on | Always on Android. On a PC set `SS2_TOUCH=1`: the mouse then stands in for one finger in a level and the cursor is not captured. |
-| Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity` (0.1 to 1, 0.75 unless set), `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets, an edit mode and a haptic tick are T03-073. |
+| Look | `touch.toml` beside the settings file: `enabled`, `scale` (0.6 to 1.4), `opacity` (0.1 to 1, 0.75 unless set), `left_handed`, `look_gain`; the environment (`SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`) wins over the file. The same four values are rows (size, opacity, left-handed layout, look speed) on the **Controls** page of the options screen, shown only while the touch controls are on; a change applies at once and is written to `touch.toml`. Layout presets and a haptic tick are T03-073. |
+
+### A gamepad (T03-111)
+
+An attached gamepad (Bluetooth or cable) works the menus and the game with the buttons of `docs/PLAYING.md`; how it is read is in
+[GAMEPADS.md](GAMEPADS.md). While it is used the touch controls are not shown; a finger brings them back. The screen no longer goes dark
+while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
 
 ### Typing (T10-153)
 
@@ -223,7 +309,7 @@ give the same level screenshot on the desktop byte for byte, so the brightness w
 limit the renderer uses and a `GPU limits:` warning for anything below what it needs: nine sampled textures in one pass (the layered
 ground; the Mali has 16), 16 KiB of uniform binding (the 256 skin matrices; the Mali has 64 KiB, even the downlevel 16 KiB is enough),
 a 2048 texture side, and 2x multisampling (the Mali offers 4x and 8x only: a 2x option falls back to no multisampling, never an error).
-To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only) or `downlevel`;
+To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only), `downlevel` (OpenGL ES 3.1) or `least` (OpenGL ES 3.0);
 `SS2_NO_BC=1` and `SS2_SURFACE_FORMAT` combine with it. A whole run of `1_1_jungle` and `1_2_ApproachingVillage` under both profiles gives no
 validation error and the same picture.
 

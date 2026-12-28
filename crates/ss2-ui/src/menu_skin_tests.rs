@@ -295,6 +295,48 @@ fn a_saved_game_adds_load_game_on_the_single_player_screen() {
     );
 }
 
+/// T10-186: a game with mods has four lines under its picture, and the fourth names them. All are drawn, one under the other,
+/// and end over the button bar.
+#[test]
+fn a_save_with_mods_shows_all_its_lines() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    // Where the lines under the date begin, and the lowest end of a letter.
+    let rows = |details: &[&str]| {
+        let mut entry = SlotEntry::new("a.ss2save", "SAVE 0001", "1_1_jungle", "Jungle");
+        entry.details = details.iter().map(|l| (*l).to_owned()).collect();
+        let screen = SlotScreen::new(SlotMode::Load, vec![entry]);
+        let mut frame = HudFrame::default();
+        skin().draw_slots(&screen.view(), 0.25, &mut frame);
+        let mut tops: Vec<f32> = Vec::new();
+        let mut end = 0.0_f32;
+        for cmd in &frame.cmds {
+            if let HudCmd::Image { image, rect, .. } = cmd
+                && *image == HudImage::Menu(MenuImage::VerdanaFont)
+                && rect.x > 380.0 * SX
+                && (320.0 * SY..380.0 * SY).contains(&rect.y)
+            {
+                tops.push(rect.y);
+                end = end.max(rect.y + rect.h);
+            }
+        }
+        // Each letter has its shadow a little lower.
+        tops.sort_by(f32::total_cmp);
+        tops.dedup_by(|b, a| *b - *a < 6.0 * SY);
+        (tops, end)
+    };
+    let lines = [
+        "NORMAL   played 0:12:34",
+        "score 9",
+        "kills 3/40",
+        "mods: X",
+    ];
+    let (three, _) = rows(&lines[..3]);
+    let (four, end) = rows(&lines);
+    assert_eq!((three.len(), four.len()), (3, 4));
+    // The button bar begins there.
+    assert!(end < 400.0 * SY, "{end}");
+}
+
 #[test]
 fn the_save_and_load_screens_draw_the_list_the_picture_and_the_question() {
     use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
@@ -376,6 +418,59 @@ fn the_profile_list_draws_its_rows_and_each_popup_adds_to_the_frame() {
     assert!(screen.view().question.is_some());
     let asked = draw(&screen);
     assert!(asked.cmds.len() > plain.cmds.len(), "the question");
+}
+
+/// T10-185: the popup that tells a player his mods differ from the host's is far longer than any message of the original's;
+/// it stays inside its box and over the OK button, also with bigger letters.
+#[test]
+fn a_long_message_stays_between_the_top_of_its_box_and_the_button() {
+    const SY: f32 = crate::geometry::CANVAS_H / 480.0;
+    let mods: Vec<String> = ["Renovation", "Classic Weapons", "Large Crowds", "One more"]
+        .map(str::to_owned)
+        .to_vec();
+    // Letters as wide and as high as those of the install's font, near enough.
+    let glyph = GlyphRect {
+        x: 0,
+        y: 0,
+        w: 60,
+        h: 90,
+        x_offset: 0,
+        advance: 65,
+    };
+    let zurich = MenuImage::ZurichFont;
+    let wide = BitmapFont::new(
+        HudImage::Menu(zurich),
+        (256, 256),
+        vec![glyph],
+        vec![0; 256],
+        100,
+    )
+    .expect("a font");
+    let skin = MenuSkin::new(wide, font(MenuImage::VerdanaFont));
+    let extent = |text: &str, text_scale: f32| {
+        let mut frame = HudFrame {
+            text_scale,
+            ..HudFrame::default()
+        };
+        skin.draw_popup_message(text, &mut frame);
+        let rects = frame.cmds.iter().filter_map(|c| match c {
+            HudCmd::Image { image, rect, .. } if *image == HudImage::Menu(zurich) => Some(*rect),
+            _ => None,
+        });
+        rects.fold((f32::MAX, f32::MIN, 0.0_f32), |(top, bottom, h), r| {
+            (top.min(r.y), bottom.max(r.y + r.h), h.max(r.h))
+        })
+    };
+    let many: Vec<String> = mods.iter().cycle().take(9).cloned().collect();
+    for (mods, text_scale) in [(&mods, 0.0), (&mods, 1.25), (&many, 0.0), (&many, 1.25)] {
+        let text = crate::coop_addr::mods_differ_text(mods);
+        let (top, bottom, _) = extent(&text, text_scale);
+        assert!(top >= 112.0 * SY, "{top} at {text_scale}");
+        assert!(bottom <= 322.0 * SY, "{bottom} at {text_scale}");
+    }
+    let (_, _, long) = extent(&crate::coop_addr::mods_differ_text(&many), 0.0);
+    let (_, _, short) = extent("Too short.", 0.0);
+    assert!(long < short, "only a long message is drawn smaller");
 }
 
 /// The extent of the picture of `wanted` in `frame`.
@@ -491,6 +586,41 @@ fn the_statistics_have_their_logo_medal_and_button_bar() {
     ));
 }
 
+/// T03-112: with a finger the bar has no pictures of keys: "back" stands on a plate that lies inside what is pressed, and
+/// what a tap does by itself is not written at all. A pad in the hands comes before the finger.
+#[test]
+fn a_finger_sees_a_plate_in_the_bar_and_no_keys() {
+    let mut menu = original();
+    menu.open_single();
+    let drawn = |finger: bool, pad: bool| {
+        crate::finger::with_press(finger.then_some(117.0), || {
+            let (skin, mut frame) = (skin(), HudFrame::default());
+            skin.set_pad(pad);
+            assert!(skin.draw(&menu, 0.0, &mut frame));
+            let back = back_rect(menu.screen()).unwrap();
+            let inside = |r: &Rect| {
+                r.x >= back.x
+                    && r.x + r.w <= back.x + back.w
+                    && r.y >= back.y
+                    && r.y + r.h <= back.y + back.h
+            };
+            let plates = (frame.cmds.iter())
+                .filter(|c| matches!(c, HudCmd::Quad { rect, .. } if inside(rect)))
+                .count();
+            (frame, plates)
+        })
+    };
+    let (keys, plates) = drawn(false, false);
+    assert!(draws(&keys, MenuImage::Enter) && draws(&keys, MenuImage::Esc));
+    assert_eq!(plates, 0);
+    let (finger, plates) = drawn(true, false);
+    assert!(!draws(&finger, MenuImage::Enter) && !draws(&finger, MenuImage::Esc));
+    assert_eq!(plates, 2, "the plate and the light line on it");
+    let (pad, plates) = drawn(true, true);
+    assert!(draws(&pad, MenuImage::Pad(PadPicture::B)));
+    assert_eq!(plates, 0);
+}
+
 /// Focus the last row of the main menu (Quit) and press it.
 fn press_quit(menu: &mut Menu) {
     nav(menu, NavInput::Up);
@@ -564,6 +694,24 @@ fn the_question_is_drawn_over_the_screen_and_the_pointer_answers_it() {
 }
 
 #[test]
+fn the_main_menu_leads_to_the_telegram_group_and_stays_open() {
+    let mut menu = original();
+    let row = items(ScreenId::Title)
+        .iter()
+        .position(|i| i.label() == "TELEGRAM GROUP")
+        .expect("the row");
+    for _ in 0..row {
+        nav(&mut menu, NavInput::Down);
+    }
+    assert_eq!(
+        nav(&mut menu, NavInput::Activate),
+        vec![MenuCommand::OpenGroup]
+    );
+    assert_eq!(menu.screen(), ScreenId::Title);
+    assert!(menu.question().is_none());
+}
+
+#[test]
 fn the_original_main_menu_has_profile_settings_below_options() {
     let mut menu = original();
     let labels: Vec<_> = items(ScreenId::Title)
@@ -593,7 +741,7 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 170 (the original's from 185): our own two rows must stay above the button bar.
+    // The rows stand 25 units apart from 145 (the original's from 185): our own rows must stay above the button bar.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
     assert!((quit.y / SY - (395.0 - 16.0)).abs() < 1e-3);
@@ -878,4 +1026,65 @@ fn a_long_page_caption_ends_before_the_logo() {
         .fold(0.0, f32::max);
     assert!(end > 54.5 * SX, "the caption is drawn");
     assert!(end <= logo.x, "{end} runs into the logo at {}", logo.x);
+}
+
+/// T10-166: with a pad in hand the button bar shows its buttons and the hints name them; with the keyboard the keys.
+#[test]
+fn the_button_bar_shows_the_device_in_hand() {
+    let skin = skin();
+    let mut menu = original();
+    menu.open_single();
+    nav(&mut menu, NavInput::Activate);
+    assert_eq!(menu.screen(), ScreenId::Difficulty);
+    let bar = |skin: &MenuSkin, menu: &Menu| {
+        let mut frame = HudFrame::default();
+        assert!(skin.draw(menu, 0.0, &mut frame));
+        [
+            MenuImage::Enter,
+            MenuImage::Esc,
+            MenuImage::Pad(PadPicture::A),
+            MenuImage::Pad(PadPicture::B),
+            MenuImage::Pad(PadPicture::X),
+        ]
+        .map(|image| draws(&frame, image))
+    };
+    assert_eq!(bar(&skin, &menu), [true, true, false, false, false]);
+    skin.set_pad(true);
+    assert_eq!(bar(&skin, &menu), [false, false, true, true, true]);
+    assert_eq!(
+        skin.say("Panel", "Enter keeps them, Esc goes back to the old ones."),
+        "A keeps them, B goes back to the old ones."
+    );
+    skin.set_pad(false);
+    assert_eq!(bar(&skin, &menu), [true, true, false, false, false]);
+}
+
+/// T10-166: the mouse reaches the set-up from the bar, and the boxes of the in-game menu have a Back to click; a fire
+/// button let go over it as the menu opens is not a click.
+#[test]
+fn the_mouse_presses_the_side_action_and_the_pause_menus_back() {
+    let middle = |r: Rect| Vec2 {
+        x: r.x + r.w / 2.0,
+        y: r.y + r.h / 2.0,
+    };
+    let mut menu = original();
+    menu.open_single();
+    nav(&mut menu, NavInput::Activate);
+    let at = middle(Side::First.rect());
+    menu.handle(UiInput::PointerPressed(at));
+    assert!(menu.press_activates(at));
+    assert_eq!(
+        menu.handle(UiInput::PointerReleased(at)),
+        vec![MenuCommand::OpenSetup]
+    );
+    assert_eq!(menu.side(Side::First), vec![MenuCommand::OpenSetup]);
+    menu.open_pause();
+    let at = middle(back_rect(ScreenId::PauseOriginal).unwrap());
+    assert!(menu.handle(UiInput::PointerReleased(at)).is_empty());
+    menu.handle(UiInput::PointerPressed(at));
+    assert_eq!(
+        menu.handle(UiInput::PointerReleased(at)),
+        vec![MenuCommand::Resume]
+    );
+    assert!(menu.side(Side::First).is_empty());
 }

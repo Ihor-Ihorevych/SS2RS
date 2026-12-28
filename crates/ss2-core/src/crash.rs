@@ -20,6 +20,10 @@ use crate::{Error, Result};
 /// How much of the end of the log file is read for the tail.
 const LOG_TAIL_WINDOW: u64 = 64 * 1024;
 
+/// How many reports the folder keeps (T03-108): a panic that is caught and happens again, a bad file met at every level, would
+/// otherwise write a report each time for as long as the game runs. The newest are kept.
+pub const KEEP_REPORTS: usize = 50;
+
 /// Where crash reports go and what goes into them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CrashConfig {
@@ -154,6 +158,8 @@ pub fn write_report(dir: &Path, text: &str) -> Result<PathBuf> {
             Ok(mut file) => {
                 file.write_all(text.as_bytes())
                     .map_err(|e| Error::io(&path, e))?;
+                drop(file);
+                prune_reports(dir, KEEP_REPORTS);
                 return Ok(path);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => {
@@ -161,6 +167,41 @@ pub fn write_report(dir: &Path, text: &str) -> Result<PathBuf> {
             }
             Err(e) => return Err(Error::io(&path, e)),
         }
+    }
+}
+
+/// The time and the number of a report's name (`crash-<time>.txt`, `crash-<time>-<n>.txt`), to put them in the order they were written.
+fn report_order(name: &str) -> Option<(u64, u32)> {
+    let stem = name.strip_prefix("crash-")?.strip_suffix(".txt")?;
+    match stem.split_once('-') {
+        None => Some((stem.parse().ok()?, 0)),
+        Some((secs, n)) => Some((secs.parse().ok()?, n.parse().ok()?)),
+    }
+}
+
+/// Delete the oldest crash reports of `dir` beyond the newest `keep`. Only files named like a report are touched; what cannot be
+/// deleted is left.
+pub fn prune_reports(dir: &Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    // The time each was written first: a name that a pruned report left free is used again, so the name alone does not say which is
+    // the newest.
+    let mut reports: Vec<(std::time::SystemTime, (u64, u32), PathBuf)> = entries
+        .filter_map(std::result::Result::ok)
+        .filter_map(|e| {
+            let order = report_order(&e.file_name().to_string_lossy())?;
+            let written = e.metadata().and_then(|m| m.modified()).ok()?;
+            Some((written, order, e.path()))
+        })
+        .collect();
+    if reports.len() <= keep {
+        return;
+    }
+    reports.sort();
+    let excess = reports.len() - keep;
+    for (_, _, path) in reports.into_iter().take(excess) {
+        let _ = std::fs::remove_file(path);
     }
 }
 
@@ -307,6 +348,51 @@ mod tests {
         }
         assert_eq!(std::fs::read_to_string(&a).unwrap(), "first");
         assert_eq!(std::fs::read_to_string(&b).unwrap(), "second");
+    }
+
+    /// T03-108: a game that panics and goes on does not fill the folder: the newest [`KEEP_REPORTS`] reports stay, the oldest go, and
+    /// nothing that is not a report is touched.
+    #[test]
+    fn a_folder_of_reports_keeps_only_the_newest_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("crashes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let note = write(&dir, "notes.txt", b"mine");
+        let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(100_000);
+        // 80 old reports written one second apart (the 81st, the new one, makes 31 too many).
+        for i in 0..80_u64 {
+            let name = format!("crash-{}.txt", (i * 37) % 80 + 5);
+            let path = write(&dir, &name, b"old");
+            let at = long_ago + std::time::Duration::from_secs((i * 37) % 80);
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(at)
+                .unwrap();
+        }
+        let newest = write_report(&dir, "new").unwrap();
+        let mut left: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("crash-"))
+            .collect();
+        assert_eq!(left.len(), KEEP_REPORTS, "{left:?}");
+        assert!(newest.exists() && note.exists());
+        // The 31 oldest of the old ones are gone.
+        left.sort();
+        for gone in (0..31_u64).map(|s| format!("crash-{}.txt", s + 5)) {
+            assert!(!left.contains(&gone), "{gone} should be gone: {left:?}");
+        }
+    }
+
+    #[test]
+    fn reports_are_put_in_the_order_they_were_written() {
+        assert!(report_order("crash-9.txt") < report_order("crash-10.txt"));
+        assert!(report_order("crash-10.txt") < report_order("crash-10-1.txt"));
+        assert!(report_order("crash-10-2.txt") < report_order("crash-10-10.txt"));
+        assert_eq!(report_order("notes.txt"), None);
+        assert_eq!(report_order("crash-x.txt"), None);
     }
 
     #[test]

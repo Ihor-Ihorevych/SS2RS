@@ -49,7 +49,10 @@
 //! world its walker collides with ([`BarrierSet::around`], used by [`crate::play::PlaySession`]):
 //! walls, floors and steps alike. The AI-moved puppets are kept out by [`BarrierSet::constrain`]
 //! (a capsule sweep against the hull's triangles, then a slide along the wall) and stand on a
-//! sloped field by [`BarrierSet::floor_under`], both from `GameplayWorld::think_ai`. A disabled
+//! sloped field by [`BarrierSet::floor_under`], both from `GameplayWorld::think_ai`. To one that
+//! walks a face it can stand on is the floor alone, as the level's are ([`Body::on_feet`], T09-870):
+//! the round side of a wide body meets the ramp or the roof ahead of its feet and would be held by
+//! it (the big spider of `7_6_city_part_iii`, 24.7 m in radius, on the ramp behind a house). A disabled
 //! field is simply not in the set.
 //! The three barrier models stored in an external `.mdl` are read through the file system by
 //! [`GameplayWorld::resolve_barrier_models`] (T09-093) and block like the embedded ones.
@@ -200,9 +203,21 @@ pub struct Body {
     pub bottom: f32,
     /// Height of the upper end of the capsule's axis above the position that is moved.
     pub top: f32,
+    /// It walks up what is no steeper than the walkable slope ([`BarrierSet::floor_under`]): such a
+    /// face is its floor and not a wall (T09-870).
+    pub on_feet: bool,
 }
 
 impl Body {
+    /// This body as one that walks ([`Body::on_feet`]).
+    #[must_use]
+    pub fn walking(self) -> Self {
+        Self {
+            on_feet: true,
+            ..self
+        }
+    }
+
     /// A player walking with `radius` and `height` above the feet.
     #[must_use]
     pub fn walker(radius: f32, height: f32) -> Self {
@@ -212,6 +227,7 @@ impl Body {
             radius,
             bottom: radius,
             top,
+            on_feet: false,
         }
     }
 
@@ -224,6 +240,7 @@ impl Body {
             radius,
             bottom: radius,
             top: (height - radius).max(radius),
+            on_feet: false,
         }
     }
 
@@ -235,8 +252,15 @@ impl Body {
             radius: 0.5,
             bottom: 0.5,
             top: 1.0,
+            on_feet: false,
         }
     }
+}
+
+/// Whether a character on its feet stands on `face`: it is no steeper than the walkable slope.
+fn walkable(face: &Triangle) -> bool {
+    let normal = (face.b - face.a).cross(face.c - face.a);
+    normal.y >= crate::ground::CLIMBABLE_COS * normal.length()
 }
 
 /// One field of a [`BarrierSet`].
@@ -391,6 +415,32 @@ impl BarrierSet {
         self.items.len()
     }
 
+    /// Every face, in world space, of the fields whose box meets the box `lo`..`hi`, and whether the field is a custom
+    /// barrier: what a tool draws or replays (T07-098).
+    #[must_use]
+    pub fn faces_near(&self, lo: Vec3, hi: Vec3) -> Vec<(bool, [Vec3; 3])> {
+        let mut out = Vec::new();
+        for field in &self.items {
+            if field.hi.cmplt(lo).any() || field.lo.cmpgt(hi).any() {
+                continue;
+            }
+            for t in field.triangles.iter() {
+                out.push((field.custom, t.map(|v| field.matrix.transform_point3(v))));
+            }
+        }
+        out
+    }
+
+    /// For each field: whether it is a custom one, how many faces it has and the corners of its box in the world.
+    /// For tools that compare two worlds.
+    #[must_use]
+    pub fn outline(&self) -> Vec<(bool, usize, Vec3, Vec3)> {
+        self.items
+            .iter()
+            .map(|f| (f.custom, f.triangles.len(), f.lo, f.hi))
+            .collect()
+    }
+
     /// The height of the highest walkable face, no higher than `ceiling`, that a field stopping
     /// `body` has under (or over) the point `at` seen from above: what such a body stands on
     /// when it has walked up a sloped field.
@@ -476,6 +526,9 @@ impl BarrierSet {
                     continue;
                 }
                 for triangle in field.faces_towards(position + middle) {
+                    if body.on_feet && walkable(&triangle) {
+                        continue;
+                    }
                     if let Some(hit) = triangle.sweep_capsule(a, b, body.radius, rest)
                         // A face the body is already in and is leaving does not stop it.
                         && !(hit.overlapping_at_start && rest.dot(hit.normal) >= 0.0)

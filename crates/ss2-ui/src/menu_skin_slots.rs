@@ -4,8 +4,12 @@
 
 use super::*;
 use crate::data_wizard::field_view;
+use crate::menu_strings::detail_text;
 use crate::name_entry::NameView;
 use crate::slot_screen::{SlotMode, SlotView, picture_rect};
+
+/// The most lines about a save that stand under its picture.
+const MAX_DETAILS: usize = 4;
 
 impl MenuSkin {
     /// Draw the save or load screen `view` into `out` (canvas units, appended).
@@ -53,7 +57,7 @@ impl MenuSkin {
             Self::line(
                 out,
                 zurich,
-                &row.label,
+                &self.say(page, &row.label),
                 at,
                 text_height,
                 HAlign::Left,
@@ -64,7 +68,8 @@ impl MenuSkin {
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
                 let end = HAlign::Right;
-                Self::text(out, verdana, small, &row.right, x, y, end, PALE_BLUE);
+                let right = self.say(page, &row.right);
+                Self::text(out, verdana, small, &right, x, y, end, PALE_BLUE);
             }
         }
         if view.rows.is_empty() {
@@ -80,14 +85,20 @@ impl MenuSkin {
                 PALE_BLUE,
             );
         }
-        let (arrow_x, last) = (370.0, 112.0 + 24.0 * (view.rows.len().max(1) - 1) as f32);
+        let (arrow_x, last) = (
+            370.0,
+            view.rows
+                .last()
+                .map_or(112.0 * SY, |r| finger::mark_top(r.rect, 10.0 * SY))
+                / SY,
+        );
         if view.more_above {
             let up = HAlign::Left;
-            Self::text(out, verdana, small, "^", arrow_x, 112.0, up, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", arrow_x, 112.0, up);
         }
         if view.more_below {
             let down = HAlign::Left;
-            Self::text(out, verdana, small, "v", arrow_x, last, down, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", arrow_x, last, down);
         }
 
         // The mod under the focus: its name and what its files say, in place of a picture (T13-007).
@@ -114,11 +125,17 @@ impl MenuSkin {
                 let height = font.line_height() as f32 * scale * SY;
                 Self::line(out, font, text, at, height, HAlign::Center, color, room);
             };
-            put(zurich, ZURICH_SCALE * 0.85, &entry.level, 274.0, WHITE);
-            put(verdana, small, &entry.name, 298.0, PALE_BLUE);
+            let level = self.say(page, &entry.level);
+            put(zurich, ZURICH_SCALE * 0.85, &level, 274.0, WHITE);
+            let name = self.say(page, &entry.name);
+            put(verdana, small, &name, 298.0, PALE_BLUE);
             put(verdana, small, &entry.date, 312.0, PALE_BLUE);
-            for (y, line) in [326.0, 340.0, 354.0].into_iter().zip(&entry.details) {
-                put(verdana, small, line, y, WHITE);
+            // The fourth line is that of a game with mods (T10-186): the lines stand closer then.
+            let lines = entry.details.len().min(MAX_DETAILS);
+            let step = if lines > 3 { 12.0 } else { 14.0 };
+            for (i, line) in entry.details.iter().take(lines).enumerate() {
+                let line = detail_text(&self.strings, line);
+                put(verdana, small, &line, 326.0 + step * i as f32, WHITE);
             }
         }
 
@@ -128,7 +145,7 @@ impl MenuSkin {
                 out,
                 verdana,
                 small,
-                message,
+                &self.say(page, message),
                 320.0,
                 372.0,
                 middle,
@@ -137,14 +154,6 @@ impl MenuSkin {
         }
 
         // The button bar.
-        let (bar_y, key, right) = (414.0, 20.0, 591.5);
-        let (end, start) = (HAlign::Right, HAlign::Left);
-        image(
-            out,
-            MenuImage::Enter,
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
         let select = match view.mode {
             SlotMode::Save => "save",
             SlotMode::Load => "load",
@@ -152,29 +161,8 @@ impl MenuSkin {
             SlotMode::Mods => "on / off, left / right: order",
             SlotMode::Players => "throw out",
         };
-        let at = right - key - 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say(page, select),
-            at,
-            bar_y + 2.0,
-            end,
-            PALE_BLUE,
-        );
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say(page, "back"),
-            at,
-            bar_y + 2.0,
-            start,
-            PALE_BLUE,
-        );
+        self.draw_choose(page, select, 591.5, out);
+        self.draw_back(page, "back", 54.5, out);
 
         if let Some(ask) = &view.confirm {
             out.quad(self.area.get(), Color([0.0, 0.0, 0.0, 0.6]));
@@ -204,7 +192,8 @@ impl MenuSkin {
             };
             let height = verdana.line_height() as f32 * small * SY;
             let room = 320.0 * SX;
-            Self::line(out, verdana, &ask.name, at, height, middle, PALE_BLUE, room);
+            let name = self.say("Slots", &ask.name);
+            Self::line(out, verdana, &name, at, height, middle, PALE_BLUE, room);
             for (rect, label, focused) in [
                 (ask.yes, self.say("Popup", "YES"), ask.yes_focused),
                 (ask.no, self.say("Popup", "NO"), !ask.yes_focused),

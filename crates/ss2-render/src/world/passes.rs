@@ -11,19 +11,25 @@
 //! config as its first pass, [`PassLook::replaces_base`]: the draw itself is not drawn and the pass takes its place,
 //! among the opaque surfaces (depth tested and written as the draw would be) or, blended, among the blended ones.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
-use ss2_render_api::material_animation::ShadeFrame;
+use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
 use ss2_render_api::particles::ParticleBlend;
-use ss2_render_api::scene_data::{NormalMappedMaterial, ReflectionMaterial, SpecularMaterial};
+use ss2_render_api::scene_data::{
+    NormalMappedMaterial, ReflectionMaterial, ShadeMaterial, SpecularMaterial, TiledTexture,
+};
 use ss2_render_api::skinning::SkinnedVertex;
 use wgpu::util::DeviceExt;
 
+use super::pipelines::{OneSidePipelines, Side};
+use super::pool::Uniform;
 use super::{
     AnimatedMaterial, AnimatedUniform, DEPTH_FORMAT, GpuTexture, INSTANCE_FLOATS, ShadeLook,
     TextureHandle, WorldGpu, fog_neutral,
 };
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use crate::particles::blend_state;
 use ss2_render_api::scene_data::MeshVertex;
 
@@ -72,6 +78,23 @@ impl PassLookProgram {
         }
     }
 
+    /// Whether a map of the specular, reflection or normal-mapped program is on the mesh's second coordinates (RFC 0013
+    /// amendment 62); a shade look says so itself ([`ShadeLook::second_uv`]).
+    pub fn reads_second_uvs(&self) -> bool {
+        self.second_maps() != [false; 2]
+    }
+
+    /// Which of the program's two tiled maps are: the detail, bump or normal map and the shade map.
+    fn second_maps(&self) -> [bool; 2] {
+        let on = |t: &Option<TiledTexture<TextureHandle>>| t.is_some_and(|t| t.second_uv);
+        match self {
+            Self::Shade(_) => [false; 2],
+            Self::Specular(s) => [on(&s.detail), on(&s.shade)],
+            Self::Reflection(r) => [on(&r.bump), on(&r.shade)],
+            Self::NormalMapped(n) => [on(&n.normal), false],
+        }
+    }
+
     /// Lay the pass over what is behind it with `blend` instead.
     pub fn set_blend(&mut self, blend: ParticleBlend) {
         match self {
@@ -94,6 +117,13 @@ pub(crate) enum PassShader {
     LitProgram,
 }
 
+/// Every one of them.
+const SHADERS: [PassShader; 3] = [
+    PassShader::World,
+    PassShader::Program,
+    PassShader::LitProgram,
+];
+
 /// A [`PassLook`] on the GPU.
 pub(crate) struct GpuPass {
     pub(crate) shader: PassShader,
@@ -104,6 +134,11 @@ pub(crate) struct GpuPass {
     pub(crate) animated: Option<AnimatedMaterial>,
     /// Drawn in place of its draw ([`PassLook::replaces_base`]).
     pub(crate) replaces_base: bool,
+    /// It has two sides and blends with alpha: the far one is drawn first ([`OneSidePipelines`]).
+    pub(crate) far_side_first: bool,
+    /// A map of its program is on the mesh's second coordinates (RFC 0013 amendment 62): a static draw binds them in
+    /// the tangents' place.
+    pub(crate) second_uvs: bool,
 }
 
 /// How a draw whose passes are `passes` is placed among the surfaces: `Some(None)` among the opaque ones and
@@ -124,21 +159,56 @@ pub(crate) fn over_what_is_behind(passes: &[GpuPass]) -> bool {
 /// The floats of a program pass's uniform (`Pass` in `passes.wgsl`).
 pub(super) const PASS_FLOATS: usize = 40;
 
-/// Write what a normal-mapped pass's modifiers change into its uniform: the colour, the diffuse map's mapping and the
-/// normal map's tiling (its look's first shade texture).
-pub(super) fn write_normal_mapped_frame(u: &mut [f32; PASS_FLOATS], frame: &ShadeFrame) {
+/// Write what a program pass's modifiers change into its uniform: the colour, the diffuse map's mapping, the tiling of
+/// the detail, bump or normal map (its look's first shade texture) and that of the shade map (the second).
+pub(super) fn write_program_frame(u: &mut [f32; PASS_FLOATS], frame: &ShadeFrame) {
     u[4..8].copy_from_slice(&frame.colour);
     u[20..23].copy_from_slice(&frame.base_uv[..3]);
     u[24..27].copy_from_slice(&frame.base_uv[3..]);
     u[28..32].copy_from_slice(&frame.layer_uv[0]);
+    u[32..36].copy_from_slice(&frame.layer_uv[1]);
+}
+
+/// The modifiers of a program pass and its look before they run; `None` for a still one.
+fn program_animation(program: &PassLookProgram) -> Option<(Arc<ShadeAnimation>, ShadeFrame)> {
+    let tiling = |t: &Option<TiledTexture<TextureHandle>>| t.map_or([1.0, 1.0, 0.0, 0.0], |t| t.uv);
+    let (animation, colour, base_uv, first, second) = match program {
+        PassLookProgram::Shade(_) => return None,
+        PassLookProgram::Specular(s) => (
+            &s.animation,
+            s.colour,
+            s.base_uv,
+            tiling(&s.detail),
+            tiling(&s.shade),
+        ),
+        PassLookProgram::Reflection(r) => (
+            &r.animation,
+            r.colour,
+            ShadeMaterial::IDENTITY_UV,
+            tiling(&r.bump),
+            tiling(&r.shade),
+        ),
+        PassLookProgram::NormalMapped(n) => (
+            &n.animation,
+            n.colour,
+            n.base_uv,
+            tiling(&n.normal),
+            tiling(&None),
+        ),
+    };
+    let frame = ShadeFrame {
+        colour,
+        base_uv,
+        layer_uv: [first, second, second, second],
+        add_colour: [0.0; 3],
+    };
+    animation.clone().map(|a| (a, frame))
 }
 
 /// The pipelines and layouts of the passes.
 pub(crate) struct PassesGpu {
     format: wgpu::TextureFormat,
     samples: u32,
-    /// The pipeline cache every pipeline built here goes through, when there is one (T05-008).
-    cache: Option<wgpu::PipelineCache>,
     world_shader: wgpu::ShaderModule,
     pass_shader: wgpu::ShaderModule,
     world_layout: wgpu::PipelineLayout,
@@ -151,13 +221,14 @@ pub(crate) struct PassesGpu {
     world: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
     lit_program: [OnceLock<(wgpu::RenderPipeline, wgpu::RenderPipeline)>; 8],
+    /// Those of each shader that draw one side of a surface blended with alpha, in the order of [`SHADERS`].
+    one_side: [OneSidePipelines; 3],
     /// A white cube, for a reflection without a cube map.
     white_cube: wgpu::TextureView,
     cube_sampler: wgpu::Sampler,
 }
 
 impl PassesGpu {
-    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -166,16 +237,15 @@ impl PassesGpu {
         camera_layout: &wgpu::BindGroupLayout,
         world_material_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let world_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("world passes"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world.wgsl",
                 include_str!("../world.wgsl"),
             )),
         });
-        let pass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let pass_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("material passes"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/passes.wgsl",
@@ -287,7 +357,6 @@ impl PassesGpu {
         Self {
             format,
             samples,
-            cache: cache.cloned(),
             world_shader,
             pass_shader,
             world_layout,
@@ -298,6 +367,7 @@ impl PassesGpu {
             world: Default::default(),
             program: Default::default(),
             lit_program: Default::default(),
+            one_side: Default::default(),
             white_cube,
             cube_sampler,
         }
@@ -317,8 +387,8 @@ impl PassesGpu {
         };
         slot.get_or_init(|| {
             (
-                self.build(device, shader, mode, false),
-                self.build(device, shader, mode, true),
+                self.build(device, shader, mode, false, None),
+                self.build(device, shader, mode, true, None),
             )
         })
     }
@@ -336,7 +406,30 @@ impl PassesGpu {
                 return true;
             }
         }
-        false
+        let alpha = ParticleBlend::ALL
+            .iter()
+            .position(|m| *m == ParticleBlend::Alpha);
+        alpha.is_some_and(|alpha| {
+            SHADERS.iter().zip(&self.one_side).any(|(shader, sides)| {
+                sides.build_next(|skinned, left_out| {
+                    self.build(device, *shader, alpha, skinned, Some(left_out))
+                })
+            })
+        })
+    }
+
+    /// What the two sides of the pass `p` are drawn with on a placement whose front is `side`, the far one first; `None`
+    /// when it is drawn once ([`OneSidePipelines::far_side_first`]).
+    pub(super) fn far_side_first(
+        &self,
+        p: &GpuPass,
+        side: Option<Side>,
+        skinned: bool,
+    ) -> Option<[&wgpu::RenderPipeline; 2]> {
+        let shader = SHADERS.iter().position(|s| *s == p.shader)?;
+        p.far_side_first
+            .then(|| self.one_side[shader].far_side_first(side, skinned))
+            .flatten()
     }
 
     /// The pipelines of a pass already built by [`PassesGpu::pipelines`].
@@ -357,6 +450,7 @@ impl PassesGpu {
         shader: PassShader,
         mode: usize,
         skinned: bool,
+        cull_mode: Option<wgpu::Face>,
     ) -> wgpu::RenderPipeline {
         let blend_mode = ParticleBlend::ALL[mode];
         let vertex = std::mem::size_of::<MeshVertex>() as u64;
@@ -393,6 +487,7 @@ impl PassesGpu {
         // sixteen inputs are taken; its bump map then turns by the screen's derivatives), a skinned one beside it.
         let program_lightmap = wgpu::vertex_attr_array![2 => Float32x2];
         let program_skinned_lightmap = wgpu::vertex_attr_array![11 => Float32x2];
+        let program_skinned_second_uv = wgpu::vertex_attr_array![12 => Float32x4];
         // The world shader's second coordinates (RFC 0013 amendment 29): bound with the draw, never read by a pass.
         let second_uv = wgpu::vertex_attr_array![15 => Float32x4];
         let skinned_lightmap = wgpu::vertex_attr_array![10 => Float32x2];
@@ -434,6 +529,7 @@ impl PassesGpu {
                 buffer(skinned_vertex, Vertex, &program_skinned_attributes),
                 buffer(64, Instance, &model_attributes),
                 buffer(8, Vertex, &program_skinned_lightmap),
+                buffer(super::WIDE_UV_STRIDE, Vertex, &program_skinned_second_uv),
             ],
         };
         let (module, layout) = match (shader, skinned) {
@@ -442,7 +538,7 @@ impl PassesGpu {
             (_, false) => (&self.pass_shader, &self.pass_layout),
             (_, true) => (&self.pass_shader, &self.pass_skinned_layout),
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
             label: Some("material pass"),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -466,7 +562,10 @@ impl PassesGpu {
                     write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
-            primitive: wgpu::PrimitiveState::default(),
+            primitive: wgpu::PrimitiveState {
+                cull_mode,
+                ..Default::default()
+            },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 // The original's "less or equal" in reverse-Z: the pass lands where its first config drew.
@@ -477,12 +576,13 @@ impl PassesGpu {
             }),
             multisample: super::multisample(self.samples, false),
             multiview_mask: None,
-            cache: self.cache.as_ref(),
+            cache: None,
         })
     }
 }
 
-/// The vertex buffer slot of a static mesh's tangents; those before it are the world pipeline's.
+/// The vertex buffer slot of a static mesh's tangents, or of its second coordinates for a pass that reads them (as many
+/// bytes a vertex); those before it are the world pipeline's.
 pub(super) const TANGENT_SLOT: u32 = 4;
 
 /// A program pass's uniform (`Pass` in `passes.wgsl`).
@@ -556,6 +656,8 @@ fn pass_uniform(
             }
         }
     }
+    let [detail, shade] = program.second_maps();
+    u[39] = flag(detail) + 2.0 * flag(shade);
     u
 }
 
@@ -632,7 +734,8 @@ impl WorldGpu {
                             .chain(&s.base_uv)
                             .chain([&s.power, &s.gloss])
                             .chain(s.detail.iter().chain(&s.shade).flat_map(|t| &t.uv))
-                            .all(|c| c.is_finite());
+                            .all(|c| c.is_finite())
+                            && s.animation.as_ref().is_none_or(|a| a.is_valid());
                         if !finite {
                             return Err(RenderError::World(format!(
                                 "a specular pass with a non-finite number: {s:?}"
@@ -648,7 +751,8 @@ impl WorldGpu {
                             .chain([&r.bump_power, &r.shade_strength])
                             .chain(r.height.iter().flat_map(|h| [&h.scale, &h.bias]))
                             .chain(r.bump.iter().chain(&r.shade).flat_map(|t| &t.uv))
-                            .all(|c| c.is_finite());
+                            .all(|c| c.is_finite())
+                            && r.animation.as_ref().is_none_or(|a| a.is_valid());
                         if !finite {
                             return Err(RenderError::World(format!(
                                 "a reflection pass with a non-finite number: {r:?}"
@@ -709,11 +813,8 @@ impl WorldGpu {
                         height.is_some(),
                     ],
                 );
-                let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("material pass"),
-                    contents: bytemuck::cast_slice(&uniform),
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                });
+                let animation = program_animation(program);
+                let params = Uniform::new(&self.pool, device, &uniform, animation.is_some());
                 let (base_view, base_sampler) = self.sampled(base);
                 let view = |t: Option<&'a GpuTexture>| t.map_or(&self.white, |t| &t.view);
                 let material = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -722,7 +823,7 @@ impl WorldGpu {
                     entries: &[
                         wgpu::BindGroupEntry {
                             binding: 0,
-                            resource: params.as_entire_binding(),
+                            resource: params.binding(),
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
@@ -768,25 +869,19 @@ impl WorldGpu {
                         },
                     ],
                 });
-                let animated = match program {
-                    PassLookProgram::NormalMapped(n) => {
-                        n.animation.clone().map(|animation| AnimatedMaterial {
-                            buffer: params,
-                            uniform: AnimatedUniform::NormalMapped(uniform),
-                            frame: ShadeFrame {
-                                colour: n.colour,
-                                base_uv: n.base_uv,
-                                layer_uv: [n.normal.map_or([1.0, 1.0, 0.0, 0.0], |t| t.uv); 4],
-                                add_colour: [0.0; 3],
-                            },
+                let animated =
+                    animation
+                        .zip(params.pooled())
+                        .map(|((animation, frame), region)| AnimatedMaterial {
+                            region,
+                            uniform: AnimatedUniform::Program(uniform),
+                            frame,
                             animation,
-                        })
-                    }
-                    _ => None,
-                };
+                        });
+                // The lightmap's coordinates come with the second ones.
                 let shader = match lightmap {
-                    Some(_) => PassShader::LitProgram,
-                    None => PassShader::Program,
+                    Some(_) if !program.reads_second_uvs() => PassShader::LitProgram,
+                    _ => PassShader::Program,
                 };
                 (shader, material, animated)
             }
@@ -798,14 +893,39 @@ impl WorldGpu {
             material,
             animated,
             replaces_base: look.replaces_base,
+            far_side_first: !look.one_sided && blend == ParticleBlend::Alpha,
+            second_uvs: look.program.reads_second_uvs(),
         })
     }
+}
+
+/// An error when one of the `passes` reads coordinates that a mesh does not have as they need: the `second` ones, or
+/// with a `lightmap` the lightmap's beside them, where a mesh with `third` ones has those.
+pub(super) fn check_second_uvs(
+    passes: &[PassLook],
+    lightmap: bool,
+    second: bool,
+    third: bool,
+) -> Result<(), RenderError> {
+    for p in passes.iter().filter(|p| p.program.reads_second_uvs()) {
+        if !second {
+            return Err(RenderError::World(
+                "a pass reads second coordinates its mesh does not have".into(),
+            ));
+        }
+        if third && lightmap && p.lightmapped {
+            return Err(RenderError::World(
+                "a lightmapped pass reads the second coordinates of a mesh with third ones".into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_render_api::scene_data::{HeightMap, TiledTexture};
+    use ss2_render_api::scene_data::HeightMap;
 
     #[test]
     fn a_reflection_fills_the_pass_uniform() {
@@ -820,6 +940,7 @@ mod tests {
             height: None,
             full_bright: false,
             blend: ParticleBlend::AdditiveAlpha,
+            animation: None,
         };
         let u = pass_uniform(
             &PassLookProgram::Reflection(r),
@@ -856,6 +977,7 @@ mod tests {
                     generation: 0,
                 },
                 uv: [2.0, 2.0, 0.0, 0.0],
+                second_uv: false,
             }),
             bump_power: 1.0,
             shade: None,
@@ -870,6 +992,7 @@ mod tests {
             }),
             full_bright: false,
             blend: ParticleBlend::Opaque,
+            animation: None,
         };
         let u = pass_uniform(
             &PassLookProgram::Reflection(r),

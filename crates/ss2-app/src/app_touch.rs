@@ -11,13 +11,23 @@
 //! mouse would have sent (the stick is a left stick, looking is mouse motion, a button is the key the player has bound to
 //! its action), so that everything downstream (sensitivity, weapon switching, Netricsa, pause) is the code that serves them.
 //!
+//! Three buttons are **switches** (T03-105) and no key's stand-in, so that one thumb is enough: sprinting stays on until it is
+//! tapped again; the combo weapons' button takes a weapon in each hand or puts the second one away; and the left hand's button makes
+//! the weapon buttons choose that hand's weapon (as the choose-left-weapon key does while it is held) until it is tapped again
+//! or a shot is fired. Where each control is, is the player's to say (`app_touch_edit.rs`).
+//!
 //! The controls are on for Android, or on a PC with `SS2_TOUCH=1` (or `enabled = true` in `touch.toml`); then the **mouse
 //! stands in for a finger** in a level: the left button is a finger down, the cursor moves it, so the controls can be tried
-//! with a mouse (the cursor is not captured then).
+//! with a mouse (the cursor is not captured then). While a gamepad is used they are not shown, and the first finger that lands
+//! brings them back.
 
+use ss2_game::rules::GameMode as _;
+use ss2_game::weapon_switch::PlayerWeapons;
 use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::touch::Point;
-use ss2_platform::touch_controls::{TouchButton, TouchControls, TouchMode, TouchOutput};
+use ss2_platform::touch_controls::{
+    SecondFire, TouchButton, TouchControls, TouchMode, TouchOutput,
+};
 use ss2_platform::touch_menu::{MenuAction, MenuContext};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, GamepadAxis, GamepadId, InputEvent, KeyCode, MouseButton,
@@ -25,9 +35,8 @@ use ss2_platform_api::{
 };
 
 use super::{App, Phase, Scene};
-use crate::controls::{
-    ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, SPRINT, USE,
-};
+use crate::controls::{ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, USE};
+use ss2_ui::finger;
 use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
@@ -36,7 +45,8 @@ const MOUSE_FINGER: u64 = u64::MAX;
 /// The pad the touch stick pretends to be.
 const TOUCH_PAD: GamepadId = GamepadId(u32::MAX);
 
-/// The action a button stands for, `None` for the pause button (which is the Escape key, always).
+/// The action a button stands for, `None` for the pause button (which is the Escape key, always) and for the switches,
+/// which [`App::touch_switch`] takes.
 fn action_of(button: TouchButton) -> Option<&'static str> {
     Some(match button {
         TouchButton::Fire => FIRE,
@@ -45,13 +55,14 @@ fn action_of(button: TouchButton) -> Option<&'static str> {
         TouchButton::Crouch => CROUCH,
         TouchButton::Use => USE,
         TouchButton::Grenade => GRENADE,
-        TouchButton::Sprint => SPRINT,
         TouchButton::PreviousWeapon => "previous_weapon",
         TouchButton::NextWeapon => "next_weapon",
         TouchButton::Netricsa => DISPLAY_NETRICSA,
         TouchButton::Mark => PING,
         TouchButton::Chat => CHAT,
-        TouchButton::Pause => return None,
+        TouchButton::Pause | TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand => {
+            return None;
+        }
     })
 }
 
@@ -93,11 +104,12 @@ pub(crate) fn events_for(
         ],
         TouchOutput::Look { dx, dy } => vec![InputEvent::MouseMotion { dx, dy }],
         TouchOutput::Button { button, pressed } => match action_of(button) {
-            None => vec![InputEvent::Key {
+            None if button == TouchButton::Pause => vec![InputEvent::Key {
                 key: KeyCode::Escape,
                 pressed,
                 repeat: false,
             }],
+            None => Vec::new(),
             Some(action) => bound(action)
                 .and_then(|binding| event_of(binding, pressed))
                 .into_iter()
@@ -109,6 +121,9 @@ pub(crate) fn events_for(
 /// Where the cursor is sent to take back a press: far outside every screen, so that the release that follows is over
 /// nothing and clicks nothing.
 const NOWHERE: f32 = -1.0e5;
+
+/// How far a finger may slide in the tap that skips a scene, as a share of the window's height.
+const TAP_SLOP: f32 = 0.04;
 
 /// The mouse events an action of a menu finger comes to (a scroll is none: the list takes it). Pure, so that the sequence of
 /// a drag can be tested without an app.
@@ -135,15 +150,22 @@ pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
     }
 }
 
-/// How far a tap may miss a row: 4 mm in canvas units, on a display with the system scale factor `scale_factor` and
-/// a canvas of `canvas_scale` pixels a unit. A factor of 1 is 160 pixels an inch on Android and 96 elsewhere.
-fn tap_reach(scale_factor: f32, canvas_scale: f32) -> f32 {
-    let per_inch = if cfg!(target_os = "android") {
+/// Pixels to the inch of a display with the system scale factor `scale_factor`: a factor of 1 is 160 pixels an inch on
+/// Android and 96 elsewhere. `said` (`SS2_PPI`) is what the player says it is, for a look at a phone's menus on a PC.
+fn pixels_per_inch(scale_factor: f32, said: Option<f32>) -> f32 {
+    let per_factor = if cfg!(target_os = "android") {
         160.0
     } else {
         96.0
     };
-    4.0 / 25.4 * per_inch * scale_factor / canvas_scale
+    said.filter(|p| p.is_finite() && *p > 0.0)
+        .unwrap_or(per_factor * scale_factor)
+}
+
+/// How far a tap may miss a row: 4 mm in canvas units, on a display of `per_inch` pixels to the inch and a canvas of
+/// `canvas_scale` pixels a unit.
+fn tap_reach(per_inch: f32, canvas_scale: f32) -> f32 {
+    finger::units_of_mm(4.0, per_inch, canvas_scale)
 }
 
 /// A line of Netricsa's page in window heights: the page's text is about this tall, so a finger that travels this far moves
@@ -173,6 +195,22 @@ impl PageScroll {
 }
 
 impl App {
+    /// Tell the menus how tall a thumb needs a pressed thing to be (T03-106, `ss2_ui::finger`): with the touch controls
+    /// on, `AIM_MM` millimetres of the display; without them nothing, and every menu is the PC's, to the pixel. Called
+    /// wherever the layout is used: before an event and a frame.
+    pub(super) fn sync_finger(&self) {
+        let press = if self.touch_prefs.enabled {
+            self.canvas().map(|canvas| {
+                let scale_factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+                let per_inch = pixels_per_inch(scale_factor, self.ppi);
+                finger::units_of_mm(finger::AIM_MM, per_inch, canvas.scale)
+            })
+        } else {
+            None
+        };
+        finger::set_press(press);
+    }
+
     /// One finger report. Returns what the app answers to the loop.
     pub(super) fn touch_event(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         if self.keyboard_finger(id, phase, x, y) {
@@ -214,14 +252,31 @@ impl App {
                 || self
                     .coop_screen
                     .as_ref()
-                    .is_some_and(ss2_ui::coop_menu::CoopMenu::scrollable),
+                    .is_some_and(ss2_ui::coop_menu::CoopMenu::scrollable)
+                || self.setup.as_ref().is_some_and(|s| s.screen.scrollable())
+                || self.menu_on_top() && self.menu.scrollable(),
+            // The options' sliders and rows are pressed where the finger lands: a press waits until it is known not to be a
+            // drag along the page (T03-106).
+            defer_press: self.menu_on_top() && self.menu.shows_options_panel(),
             // Only the level list has a scroll bar to grab (the others are scrolled by dragging alone).
             bar_grabbed: self.profile_screen.is_none()
                 && self.slots.is_none()
                 && picker.is_some_and(LevelPicker::scrollbar_grabbed),
-            // The Controls tab waiting for a button takes a right click as a button to bind.
-            right_click: self.menu.options_capturing(),
+            // No screen takes a right click from a finger: the Controls tab, which waits for a button to bind, gives up when it
+            // is tapped (T03-112).
+            right_click: false,
         }
+    }
+
+    /// Whether the menu itself is what shows: no other screen is over it.
+    fn menu_on_top(&self) -> bool {
+        matches!(self.state.scene, Scene::Menu)
+            && self.wizard.is_none()
+            && self.movie.is_none()
+            && self.coop_screen.is_none()
+            && self.setup.is_none()
+            && self.profile_screen.is_none()
+            && self.slots.is_none()
     }
 
     /// The level list when it is what the wheel would scroll (the same test as the wheel's).
@@ -264,11 +319,16 @@ impl App {
             return p;
         };
         let at = canvas.to_canvas(ss2_ui::Vec2 { x: p.x, y: p.y });
-        let reach = tap_reach(window.scale_factor(), canvas.scale);
+        let reach = tap_reach(
+            pixels_per_inch(window.scale_factor(), self.ppi),
+            canvas.scale,
+        );
         let to = if let Some(profiles) = &self.profile_screen {
             profiles.snap_tap(at, reach)
         } else if let Some(slots) = &self.slots {
             slots.snap_tap(at, reach)
+        } else if let Some(coop) = &self.coop_screen {
+            coop.snap_tap(at, reach)
         } else if let Some(picker) = self.picker_shown() {
             picker.snap_tap(at, reach)
         } else {
@@ -283,7 +343,7 @@ impl App {
 
     /// Drag the list on screen `dy` window pixels down (negative: up), the profile and save lists first, then the level list:
     /// the order the wheel has.
-    fn pan_menu_list(&mut self, dy: f32) {
+    pub(super) fn pan_menu_list(&mut self, dy: f32) {
         // (Without a window, as in a test, a pixel is a canvas unit.)
         let dy = dy / self.canvas().map_or(1.0, |canvas| canvas.scale);
         if let Some(wizard) = &mut self.wizard {
@@ -294,12 +354,16 @@ impl App {
             slots.pan(dy);
         } else if let Some(coop) = &mut self.coop_screen {
             coop.pan(dy);
+        } else if let Some(setup) = &mut self.setup {
+            setup.screen.pan(dy);
         } else if self.wizard.is_none()
             && self.setup.is_none()
             && matches!(self.state.scene, Scene::Playing)
             && let Some(Phase::Picking(picker)) = &mut self.phase
         {
             picker.pan(dy);
+        } else if self.menu_on_top() {
+            self.menu.pan(dy);
         }
     }
 
@@ -378,32 +442,130 @@ impl App {
             return self.control();
         };
         let now = self.clock.as_secs_f32();
-        let mode = if self.netricsa_open() {
+        let page = self.netricsa_open();
+        let scene = !page && self.cutscene_is_view();
+        if scene
+            && let Some(Phase::Playing(playing)) = &mut self.phase
+            && playing
+                .skip_hint
+                .finger(id, phase, Point::new(x, y), now, height as f32 * TAP_SLOP)
+        {
+            self.skip_cutscene();
+        }
+        let controls = self.touch_controls_now((width, height), insets, page);
+        // A finger that lands on a button of a scene presses nothing: the buttons are not drawn (T03-112). One on the stick's or the
+        // view's part is followed, so that a thumb put down early walks when the scene is over.
+        let unseen = scene && phase == TouchPhase::Started && controls.on_button(Point::new(x, y));
+        // With Netricsa's page open a finger off its button scrolls the page.
+        if page && phase == TouchPhase::Started && !controls.claims(Point::new(x, y)) {
+            return self.page_finger(id, phase, x, y);
+        }
+        if !unseen {
+            controls.event(id, phase, Point::new(x, y), now);
+        }
+        self.feed_touch_outputs()
+    }
+
+    /// The touch controls as they are this moment: the player's settings and places, the window, and what the game allows and
+    /// has switched on.
+    fn touch_controls_now(
+        &mut self,
+        window: (u32, u32),
+        insets: SafeInsets,
+        netricsa_open: bool,
+    ) -> &mut TouchControls {
+        let (sprint, combo) = match &self.phase {
+            Some(Phase::Playing(playing)) => (
+                playing.session.game_mode().rules().sprint_enabled(),
+                playing
+                    .weapons
+                    .as_ref()
+                    .filter(|weapons| weapons.combo_weapons())
+                    .map(PlayerWeapons::fires_separately),
+            ),
+            _ => (true, None),
+        };
+        let second_fire = self.second_fire();
+        let prefs = &self.touch_prefs;
+        let controls = self
+            .touch_controls
+            .get_or_insert_with(|| TouchControls::new(prefs.settings, window.0, window.1));
+        controls.set_layout(&prefs.layout);
+        controls.set_team(self.coop.is_some());
+        controls.set_sprint(sprint);
+        controls.set_second_fire(second_fire);
+        controls.set_combo(combo);
+        controls.set_lit(TouchButton::Sprint, self.controls.touch_sprint());
+        controls.set_lit(TouchButton::LeftHand, self.controls.touch_choose_left());
+        controls.set_screen(
+            window.0,
+            window.1,
+            (insets.left, insets.top, insets.right, insets.bottom),
+        );
+        controls.set_mode(if netricsa_open {
             TouchMode::NetricsaOpen
         } else {
             TouchMode::Play
+        });
+        controls
+    }
+
+    /// What the second fire key would do now. Most of the time that is nothing, and then there is no button for it (T03-105).
+    fn second_fire(&self) -> Option<SecondFire> {
+        let Some(Phase::Playing(playing)) = &self.phase else {
+            return None;
         };
-        let settings = self.touch_prefs.settings;
-        let team = self.coop.is_some();
-        let controls = self
-            .touch_controls
-            .get_or_insert_with(|| TouchControls::new(settings, width, height));
-        controls.set_team(team);
-        controls.set_screen(
-            width,
-            height,
-            (insets.left, insets.top, insets.right, insets.bottom),
-        );
-        controls.set_mode(mode);
-        // With Netricsa's page open a finger off its button scrolls the page.
-        if mode == TouchMode::NetricsaOpen
-            && phase == TouchPhase::Started
-            && !controls.claims(Point::new(x, y))
-        {
-            return self.page_finger(id, phase, x, y);
+        let session = &playing.session;
+        // A vehicle's second gun; a dead player of a team looks at the next teammate with it.
+        if session.ride_has_second_gun() || session.spectated_slot().is_some() {
+            return Some(SecondFire::Gun);
         }
-        controls.event(id, phase, Point::new(x, y), now);
-        self.feed_touch_outputs()
+        let weapons = playing.weapons.as_ref()?;
+        if session.weapons_put_down() {
+            None
+        } else if weapons.fires_separately() {
+            Some(SecondFire::Gun)
+        } else {
+            weapons.may_zoom().then_some(SecondFire::Scope)
+        }
+    }
+
+    /// A button that is a switch went down or up: `true` when it was one, and nothing else is to come of it.
+    fn touch_switch(&mut self, button: TouchButton, pressed: bool) -> bool {
+        match button {
+            TouchButton::Sprint if pressed => self.controls.switch_touch_sprint(),
+            TouchButton::Combo if pressed => self.touch_combo(),
+            TouchButton::LeftHand if pressed => {
+                let on = !self.controls.touch_choose_left();
+                self.controls.set_touch_choose_left(on);
+            }
+            // Whoever shoots has chosen.
+            TouchButton::Fire | TouchButton::AltFire if pressed => {
+                self.controls.set_touch_choose_left(false);
+            }
+            _ => {}
+        }
+        matches!(
+            button,
+            TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+        )
+    }
+
+    /// Whether the player holds a weapon of their own choice in each hand.
+    fn combo_wielding(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Playing(playing))
+            if playing.weapons.as_ref().is_some_and(PlayerWeapons::fires_separately))
+    }
+
+    /// The combo weapons' button: a second weapon, and the weapon buttons choose it at once; or away with it.
+    fn touch_combo(&mut self) {
+        let before = self.combo_wielding();
+        self.toggle_dual_wielding();
+        let now = self.combo_wielding();
+        // (A busy weapon refuses, as it does the key.)
+        if now != before {
+            self.controls.set_touch_choose_left(now);
+        }
     }
 
     /// Feed what the touch controls have asked as the events of a pad, a mouse and the keys.
@@ -412,6 +574,13 @@ impl App {
             Some(controls) => controls.take_outputs(),
             None => return self.control(),
         };
+        let outputs: Vec<TouchOutput> = outputs
+            .into_iter()
+            .filter(|output| match *output {
+                TouchOutput::Button { button, pressed } => !self.touch_switch(button, pressed),
+                _ => true,
+            })
+            .collect();
         let mut events = Vec::new();
         {
             let keys = self.controls.keys();
@@ -438,28 +607,22 @@ impl App {
         answer
     }
 
-    /// Put the touch controls over this frame's HUD: in a level in play (a cutscene has none).
+    /// Whether the touch controls are on the screen: in a level in play, but not over a cutscene, nor while the player has a
+    /// gamepad in the hands (T03-111).
+    pub(super) fn shows_touch_controls(&self) -> bool {
+        self.touch_prefs.enabled
+            && self.is_playing()
+            && !self.cutscene_is_view()
+            && !self.pad_in_use
+    }
+
+    /// Put the touch controls over this frame's HUD, where they show.
     pub(super) fn draw_touch_controls(&mut self, window: (u32, u32), insets: SafeInsets) {
-        if !self.touch_prefs.enabled || !self.is_playing() || self.cutscene_is_view() {
+        if !self.shows_touch_controls() {
             return;
         }
-        let settings = self.touch_prefs.settings;
-        let team = self.coop.is_some();
-        let controls = self
-            .touch_controls
-            .get_or_insert_with(|| TouchControls::new(settings, window.0, window.1));
-        controls.set_team(team);
-        controls.set_screen(
-            window.0,
-            window.1,
-            (insets.left, insets.top, insets.right, insets.bottom),
-        );
-        controls.set_mode(if self.hud.netricsa_open() {
-            TouchMode::NetricsaOpen
-        } else {
-            TouchMode::Play
-        });
-        let shapes = controls.overlay();
+        let page = self.hud.netricsa_open();
+        let shapes = self.touch_controls_now(window, insets, page).overlay();
         if let Some(renderer) = self.renderer.as_mut() {
             self.touch_art.prepare(renderer, &shapes);
         }
@@ -545,6 +708,33 @@ mod tests {
         }
     }
 
+    /// T03-105: only the pause button is the Escape key; a switch is nobody's key.
+    #[test]
+    fn a_switch_comes_to_no_key() {
+        for button in TouchButton::ALL {
+            let output = TouchOutput::Button {
+                button,
+                pressed: true,
+            };
+            let events = events_for(&output, &|_| Some(Binding::Key(KeyCode::Space)));
+            let escape = events.iter().any(|e| {
+                matches!(
+                    e,
+                    InputEvent::Key {
+                        key: KeyCode::Escape,
+                        ..
+                    }
+                )
+            });
+            assert_eq!(escape, button == TouchButton::Pause, "{button:?}");
+            let switch = matches!(
+                button,
+                TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+            );
+            assert_eq!(events.is_empty(), switch, "{button:?}");
+        }
+    }
+
     #[test]
     fn the_stick_is_a_left_stick_and_a_swipe_is_mouse_motion() {
         let events = events_for(&TouchOutput::Move { x: 0.5, y: -1.0 }, &bound_to_keys);
@@ -613,7 +803,7 @@ mod tests {
     }
 
     #[test]
-    fn every_button_but_pause_has_an_action_of_the_binding_table() {
+    fn every_button_but_pause_and_the_switches_has_an_action_of_the_binding_table() {
         for button in [
             TouchButton::Fire,
             TouchButton::AltFire,
@@ -621,7 +811,6 @@ mod tests {
             TouchButton::Crouch,
             TouchButton::Use,
             TouchButton::Grenade,
-            TouchButton::Sprint,
             TouchButton::PreviousWeapon,
             TouchButton::NextWeapon,
             TouchButton::Netricsa,
@@ -641,22 +830,32 @@ mod tests {
 
     #[test]
     fn a_tap_reaches_four_millimetres_of_the_display() {
-        let one = super::tap_reach(1.0, 1.0);
         let inch = if cfg!(target_os = "android") {
             160.0
         } else {
             96.0
         };
+        let one = super::tap_reach(super::pixels_per_inch(1.0, None), 1.0);
         assert!((one - inch * 4.0 / 25.4).abs() < 1e-3);
         // A denser display takes more pixels, a larger canvas fewer units.
-        assert!((super::tap_reach(2.5, 1.0) - 2.5 * one).abs() < 1e-3);
-        assert!((super::tap_reach(1.0, 2.0) - one / 2.0).abs() < 1e-3);
+        let dense = super::tap_reach(super::pixels_per_inch(2.5, None), 1.0);
+        assert!((dense - 2.5 * one).abs() < 1e-3);
+        assert!(
+            (super::tap_reach(super::pixels_per_inch(1.0, None), 2.0) - one / 2.0).abs() < 1e-3
+        );
+        // The player can say what the display is: 395 pixels to the inch is 15.55 units to the millimetre.
+        let said = super::pixels_per_inch(1.0, Some(395.0));
+        assert!((super::tap_reach(said, 1.0) / 4.0 - 15.55).abs() < 0.01);
+        for bad in [0.0, -1.0, f32::NAN] {
+            assert_eq!(super::pixels_per_inch(1.0, Some(bad)), inch);
+        }
     }
 
     const LIST: MenuContext = MenuContext {
         scrollable: true,
         bar_grabbed: false,
         right_click: false,
+        defer_press: false,
     };
 
     fn feed(t: &mut MenuTouch, id: u64, phase: TouchPhase, x: f32, y: f32) -> Vec<InputEvent> {

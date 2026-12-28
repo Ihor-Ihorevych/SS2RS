@@ -130,6 +130,10 @@ macro_rules! exchange_fields {
     };
 }
 
+/// How far above or below the place a player is put from a second player's spot may be, metres: the step
+/// he walks without a fall (T07-097).
+const SPOT_STEP: f32 = 0.6;
+
 /// The original's offset (right, back) in metres of a player from the chapter's start place, by
 /// slot: two rings around it, and (2, 2) for the slots past the table (`docs/re/door-mover-rules.md`
 /// section 10). The table's slot 0 is the first player; here that is the host, who stands on the
@@ -287,13 +291,18 @@ impl PlaySession {
     }
 
     /// Turn the local view by a frame's mouse `look` (the zoom slows it as in [`Self::update`]) and say where it
-    /// points now, `(yaw, pitch)` in radians. A co-op frame sends that absolute view with its input (T08-040).
+    /// points now, `(yaw, pitch)` in radians. A co-op frame sends that absolute view with its input (T08-040). Who gets on
+    /// or off a ride is turned by the climb alone (T09-897).
     pub fn turn_view(&mut self, look: ss2_core::math::Vec2) -> (f32, f32) {
+        if self.climbing() {
+            return (self.camera.yaw(), self.camera.pitch());
+        }
         let turn = crate::freefly::FreeFlyInput {
             look: look * self.zoom_fov_multiplier,
             ..crate::freefly::FreeFlyInput::default()
         };
         self.camera.update(0.0, &turn);
+        self.limit_the_look();
         (self.camera.yaw(), self.camera.pitch())
     }
 
@@ -325,9 +334,10 @@ impl PlaySession {
     }
 
     /// Whether a team plays (the death rules of a team, not of a lone player): more than one seat
-    /// has been taken, or the game is a server's, whose first player waits for others (T08-004).
+    /// has been taken, or the game is a server's, whose first player waits for others (T08-004), or a guest's, who may be
+    /// alone there (T08-127).
     pub(super) fn is_coop(&self) -> bool {
-        self.host_only || self.seat_count() > 1
+        self.host_only || self.replica.is_some() || self.seat_count() > 1
     }
 
     /// Whether a player of another machine sits in this session.
@@ -571,6 +581,9 @@ impl PlaySession {
         self.parked[slot.index()] = Some(Box::new(PlayerState::new(self.scene.start().position)));
         // Lives given while this was a lone player's session are not a team's to share.
         self.game_mode.take_shared_lives();
+        // T08-113: nor do the statistics he froze as he went on alone without lives (also in a loaded game) stand still
+        // for a team: its score is one for all.
+        self.game_mode.count_again();
         self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
         // T09-055: the enemies' strength follows the seats connected right now, on every hit
         // (`push_session_rules`), not a factor frozen into the enemies' health at spawn.
@@ -610,14 +623,31 @@ impl PlaySession {
         let right = Vec3::new(cos, 0.0, -sin);
         let back = Vec3::new(sin, 0.0, cos);
         let offset = right * a + back * b;
-        // A spot inside a wall: half the way, else where the chapter puts the body.
+        // A spot inside a wall or over nothing: half the way, else where the chapter puts the body.
+        // (A chapter that starts in the air, as one that drops him in does, has no floor to ask for.)
+        let on_floor = self.floor_near(self.walker.position);
         for scale in [1.0, 0.5] {
             let to = self.walker.position + offset * scale;
-            if self.physics_free_at(to) {
+            if self.physics_free_at(to) && (!on_floor || self.floor_near(to)) {
                 self.teleport(to);
                 break;
             }
         }
+    }
+
+    /// Whether there is a floor to stand on at `feet`, the height of the place he is put from
+    /// give or take [`SPOT_STEP`]: not over a drop or a pit (T07-097).
+    fn floor_near(&self, feet: Vec3) -> bool {
+        let from = self.walker.position.y;
+        let up = Vec3::new(feet.x, from + SPOT_STEP, feet.z);
+        let hit = ss2_physics::ballistics::ray_hit(
+            &self.physics,
+            up,
+            Vec3::NEG_Y,
+            2.0 * SPOT_STEP,
+            &ss2_physics::query::QueryFilter::default(),
+        );
+        hit.is_some_and(|h| !h.started_overlapping && h.normal.y > 0.5)
     }
 
     /// A teammate of the player who put the level back to the chapter: he starts it again where
@@ -658,16 +688,42 @@ impl PlaySession {
             .is_none()
     }
 
+    /// A guest's game: the seats the host does not list are nobody's here either (T08-127). That is the seat every session
+    /// begins with, on a server nobody plays on, and the seat of one who left.
+    pub(super) fn keep_only_seats(&mut self, listed: &[PlayerSlot]) {
+        for slot in self.seated() {
+            if slot == self.local || slot == self.active || listed.contains(&slot) {
+                continue;
+            }
+            let id = u32::from(slot.0);
+            // The host says what becomes of the ride he sat in.
+            self.gameplay
+                .replica_seat(crate::entities::player_entity_id(id), None);
+            self.gameplay.remove_player(id);
+            self.seat_info[slot.index()] = None;
+            self.parked[slot.index()] = None;
+            self.player_count = u8::try_from(self.seat_count()).unwrap_or(1).max(1);
+            self.push_session_rules();
+        }
+    }
+
     /// Take a seat away with its body. The local player cannot be removed.
     pub fn unseat_player(&mut self, slot: PlayerSlot) {
         if slot == self.local || slot.index() >= coop::MAX_PLAYERS {
             return;
         }
         let was_over = self.game_over();
+        self.keep_seat_of_leaver(slot);
+        // T08-114: he gets out of what he rides as with the key: a craft is not left on its side, its gun does not
+        // go on turning.
+        if self.seat_rides(slot) {
+            self.as_player(slot, Self::dismount);
+        }
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
         self.coop_resync(slot);
+        self.coop_forget_seat(slot);
         let was_active = self.active == slot;
         if was_active {
             self.switch_active(self.local);
@@ -813,7 +869,8 @@ impl PlaySession {
         self.fire_taken = self.fire_before;
     }
 
-    /// The seated players that can be hunted now: living and not invisible, with their eyes.
+    /// The seated players that can be hunted now: living and not invisible, with the point the
+    /// puppets look at ([`PlaySession::view_target`]).
     pub(super) fn huntable_players(&mut self) -> Vec<(PlayerSlot, Vec3)> {
         let mut out = Vec::new();
         for slot in self.seated() {
@@ -823,10 +880,10 @@ impl PlaySession {
                 ((s.vitals.is_alive() || !team)
                     && !s.cheat_notarget
                     && !s.is_power_up_active(crate::items::PowerUpIndex::Invisibility))
-                .then(|| s.camera.position())
+                .then(|| s.view_target())
             });
-            if let Some(Some(eye)) = seen {
-                out.push((slot, eye));
+            if let Some(Some(at)) = seen {
+                out.push((slot, at));
             }
         }
         out
@@ -1029,6 +1086,10 @@ impl coop::CoopHost for PlaySession {
         self.set_player_look(slot, "");
     }
 
+    fn set_host_tick(&mut self, tick: u32) {
+        self.set_net_tick(tick);
+    }
+
     fn set_client_ack(&mut self, slot: u8, send_tick: u32, acked_ticks: &[u32]) {
         self.coop_set_client_ack(slot, send_tick, acked_ticks);
     }
@@ -1044,6 +1105,19 @@ impl coop::CoopHost for PlaySession {
     fn protect_joiner(&mut self, slot: u8) {
         self.as_player(PlayerSlot(slot), |s| {
             s.protect_boot();
+        });
+    }
+
+    fn let_go(&mut self, slot: PlayerSlot) {
+        self.as_player(slot, |s| {
+            if s.gameplay.carried_prop().is_some() && s.gameplay.carrier_slot() == u32::from(slot.0)
+            {
+                s.gameplay.release_prop(Vec3::ZERO);
+            }
+            // Out of a craft in the air he would fall, maybe to his death: it hovers where he left it.
+            if s.riding().is_some_and(|ride| !s.gameplay.ride_flies(ride)) {
+                s.dismount();
+            }
         });
     }
 
@@ -1077,6 +1151,10 @@ impl coop::CoopHost for PlaySession {
         super::coop_replication::encode_snapshot_budgeted(self, viewer)
     }
 
+    fn snapshots(&self, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+        super::coop_replication::encode_snapshots_budgeted(self, viewers)
+    }
+
     fn take_events(&mut self) -> Vec<Vec<u8>> {
         super::coop_replication::take_events(self)
     }
@@ -1085,3 +1163,8 @@ impl coop::CoopHost for PlaySession {
 #[cfg(test)]
 #[path = "play_coop_rules_tests.rs"]
 mod rules_tests;
+
+/// T08-119: a team of four.
+#[cfg(test)]
+#[path = "play_four_tests.rs"]
+mod four_tests;

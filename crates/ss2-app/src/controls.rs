@@ -6,7 +6,7 @@
 //! 2. The player's own profile in the install (`Content/SeriousSam2/PlayerProfiles/<profile>/Profile.dat`, the one `plp_strActiveProfile` of `Sam2.ini` names):
 //!    for every action the profile gives a keyboard or mouse key, that key replaces the standard one ([`import_profile`]). The gamepad buttons stay.
 //! 3. `bindings.toml` beside the settings file: what the player rebound on the Controls tab. An action it names replaces everything of that action; an
-//!    empty list unbinds it.
+//!    empty list unbinds it. A file saved before a standard binding was added is given it as it is read ([`ADDED`], T10-167).
 //!
 //! The keys of the **Controls** tab are rows of `ss2_ui::settings_model::RowKind::Key`: the text of a row is the names of its keyboard and mouse keys joined
 //! by ` / ` (at most two). The pad's buttons are rows of their own on the **Controller** page (T10-054), as the original has a screen for each; their names
@@ -24,6 +24,66 @@ use ss2_ui::settings_model::{RowKind, RowSpec};
 use ss2_vfs::{EntryKind, Vfs, VfsPath};
 
 use crate::weapon_keys::SLOT_ACTIONS;
+
+/// What the player plays with, for the lines that name the way to do something (T10-166, T03-112).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InHand {
+    /// The keyboard and the mouse.
+    #[default]
+    Keys,
+    /// A gamepad.
+    Pad,
+    /// The buttons on the screen.
+    Finger,
+}
+
+impl InHand {
+    /// `pad` while a gamepad is in use, else `touch` when the touch controls are on: a pad attached to a phone comes first.
+    pub(crate) fn of(touch: bool, pad: bool) -> Self {
+        match (pad, touch) {
+            (true, _) => Self::Pad,
+            (false, true) => Self::Finger,
+            (false, false) => Self::Keys,
+        }
+    }
+}
+
+/// What a saved `bindings.toml` knows of the standard bindings: raise it with every line added to [`ADDED`].
+const REVISION: i64 = 2;
+
+/// The standard bindings that came after players could save theirs, and the revision they came with. A file names every action,
+/// so without this list whoever had ever changed a key would never get a button that is new (T10-167).
+const ADDED: [(i64, &str, Binding); 9] = [
+    (1, FIRE, Binding::Key(KeyCode::ControlRight)),
+    (1, ALT_FIRE, Binding::Key(KeyCode::Slash)),
+    (1, GRENADE, Binding::Key(KeyCode::Period)),
+    (
+        1,
+        THIRD_PERSON,
+        Binding::GamepadButton(GamepadButton::North),
+    ),
+    (
+        1,
+        TOGGLE_DUAL,
+        Binding::GamepadButton(GamepadButton::DPadLeft),
+    ),
+    (
+        1,
+        SCOREBOARD,
+        Binding::GamepadButton(GamepadButton::RightStick),
+    ),
+    (1, CHAT, Binding::GamepadButton(GamepadButton::DPadRight)),
+    (2, RELOAD, Binding::Key(KeyCode::R)),
+    (2, TOGGLE_SPRINT, Binding::Key(KeyCode::X)),
+];
+
+/// Whether `binding` is a pad's.
+fn is_pads(binding: &Binding) -> bool {
+    matches!(
+        binding,
+        Binding::GamepadButton(_) | Binding::GamepadAxis { .. }
+    )
+}
 
 /// One action of the Controls tab.
 pub(crate) struct ActionInfo {
@@ -54,7 +114,9 @@ pub(crate) const LOOK_DOWN: &str = "look_down";
 pub(crate) const JUMP: &str = "jump";
 pub(crate) const CROUCH: &str = "crouch";
 pub(crate) const SPRINT: &str = "sprint";
+pub(crate) const TOGGLE_SPRINT: &str = "toggle_sprint";
 pub(crate) const USE: &str = "use";
+pub(crate) const RELOAD: &str = "reload";
 pub(crate) const FIRE: &str = "fire";
 pub(crate) const ALT_FIRE: &str = "alt_fire";
 pub(crate) const GRENADE: &str = "grenade";
@@ -70,7 +132,7 @@ pub(crate) const CHAT: &str = "chat";
 pub(crate) const DISPLAY_NETRICSA: &str = "display_netricsa";
 
 /// Every action of the Controls tab, in the order of its rows.
-pub(crate) const ACTIONS: [ActionInfo; 37] = [
+pub(crate) const ACTIONS: [ActionInfo; 39] = [
     action(MOVE_FORWARD, "Move forward", Some("MoveForward")),
     action(MOVE_BACKWARD, "Move backward", Some("MoveBackward")),
     action(MOVE_LEFT, "Strafe left", Some("StrafeLeft")),
@@ -82,10 +144,16 @@ pub(crate) const ACTIONS: [ActionInfo; 37] = [
     action(JUMP, "Jump / up", Some("UpJump")),
     action(CROUCH, "Crouch / down", Some("DownDuck")),
     action(SPRINT, "Sprint", Some("Sprint")),
+    action(
+        TOGGLE_SPRINT,
+        "Toggle sprint (when enabled)",
+        Some("ToggleSprint"),
+    ),
     action(USE, "Use", Some("Use")),
     action(FIRE, "Primary fire", Some("PrimaryFire")),
     action(ALT_FIRE, "Secondary fire", Some("SecondaryFire")),
     action(GRENADE, "Throw hand grenade", Some("TertiaryFire")),
+    action(RELOAD, "Reload weapon(s)", Some("ReloadWeapon")),
     action("next_weapon", "Next weapon", Some("NextWeapon")),
     action("previous_weapon", "Previous weapon", Some("PreviousWeapon")),
     action(
@@ -142,8 +210,9 @@ pub(crate) fn pad_row_id(action: &str) -> String {
 
 // ------------------------------------------------------------------------ names
 
-/// The names of the keys, as the original's controls screen and profiles spell them.
-const KEY_NAMES: [(KeyCode, &str); 80] = [
+/// The names of the keys, as the original's controls screen and profiles spell them (a slash is written out, because it parts the
+/// keys of a row; the original has no name for the key by the left Shift).
+const KEY_NAMES: [(KeyCode, &str); 102] = [
     (KeyCode::A, "A"),
     (KeyCode::B, "B"),
     (KeyCode::C, "C"),
@@ -224,13 +293,36 @@ const KEY_NAMES: [(KeyCode, &str); 80] = [
     (KeyCode::Quote, "'"),
     (KeyCode::BracketLeft, "["),
     (KeyCode::BracketRight, "]"),
+    (KeyCode::IntlBackslash, "Key by Left Shift"),
+    (KeyCode::Numpad0, "Num 0"),
+    (KeyCode::Numpad1, "Num 1"),
+    (KeyCode::Numpad2, "Num 2"),
+    (KeyCode::Numpad3, "Num 3"),
+    (KeyCode::Numpad4, "Num 4"),
+    (KeyCode::Numpad5, "Num 5"),
+    (KeyCode::Numpad6, "Num 6"),
+    (KeyCode::Numpad7, "Num 7"),
+    (KeyCode::Numpad8, "Num 8"),
+    (KeyCode::Numpad9, "Num 9"),
+    (KeyCode::NumpadEnter, "Num Enter"),
+    (KeyCode::NumpadAdd, "Num +"),
+    (KeyCode::NumpadSubtract, "Num -"),
+    (KeyCode::NumpadMultiply, "Num *"),
+    (KeyCode::NumpadDivide, "Num Slash"),
+    (KeyCode::NumpadDecimal, "Num ."),
+    (KeyCode::CapsLock, "Caps Lock"),
+    (KeyCode::NumLock, "Num Lock"),
+    (KeyCode::ScrollLock, "Scroll Lock"),
+    (KeyCode::Pause, "Pause"),
+    (KeyCode::ContextMenu, "Right App"),
 ];
 
 /// Other spellings the profile files or an edited `bindings.toml` may use.
-const KEY_ALIASES: [(&str, KeyCode); 4] = [
+const KEY_ALIASES: [(&str, KeyCode); 5] = [
     ("Left Control", KeyCode::ControlLeft),
     ("Right Control", KeyCode::ControlRight),
     ("/", KeyCode::Slash),
+    ("Num /", KeyCode::NumpadDivide),
     ("Return", KeyCode::Enter),
 ];
 
@@ -279,6 +371,12 @@ pub(crate) fn pad_name_of(binding: Binding) -> Option<String> {
     Some(name.to_owned())
 }
 
+/// Whether the game keeps `binding` for itself, so that it never reaches an action (T10-168): F12 takes a screenshot wherever the player is, in a level
+/// too, where everything else goes to the controls. A key bound to an action would do nothing when pressed.
+pub(crate) fn is_reserved(binding: Binding) -> bool {
+    matches!(binding, Binding::Key(KeyCode::F12))
+}
+
 /// What an input means to a key row that waits for something to bind.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Capture {
@@ -297,6 +395,10 @@ pub(crate) enum Capture {
 pub(crate) fn capture_of(input: &InputEvent, pad: bool) -> Capture {
     let named = |name: Option<String>| name.map_or(Capture::Wait, |n| Capture::Take(Some(n)));
     match *input {
+        // The key of the screenshot stays the game's: the row goes on waiting and the screenshot is taken (T10-168).
+        InputEvent::Key {
+            key, pressed: true, ..
+        } if is_reserved(Binding::Key(key)) => Capture::Pass,
         InputEvent::Key {
             key: KeyCode::Escape,
             pressed: true,
@@ -406,6 +508,36 @@ fn is_pad(binding: Binding) -> bool {
 
 // ------------------------------------------------------------------------ the map
 
+/// The actions of the text of a `bindings.toml`. An action whose line is not understood (a key of a newer build, a typing mistake) is left out and keeps its
+/// standard keys, the others are read as they stand (T10-168); only text that is no TOML at all, or has no `actions`, is refused.
+fn read_bindings(text: &str) -> Result<ActionMap, String> {
+    let whole = toml::from_str::<ActionMap>(text);
+    let Err(first) = whole else {
+        return whole.map_err(|e| e.to_string());
+    };
+    let table: toml::Table = text.parse().map_err(|_| first.to_string())?;
+    let Some(toml::Value::Table(actions)) = table.get("actions") else {
+        return Err(first.to_string());
+    };
+    let mut kept = toml::Table::new();
+    for (name, value) in actions {
+        let mut one = toml::Table::new();
+        one.insert(name.clone(), value.clone());
+        let mut file = toml::Table::new();
+        file.insert("actions".to_owned(), toml::Value::Table(one));
+        if file.try_into::<ActionMap>().is_ok() {
+            kept.insert(name.clone(), value.clone());
+        } else {
+            tracing::warn!(
+                "the bindings of {name:?} are not understood; it keeps its standard keys"
+            );
+        }
+    }
+    let mut file = toml::Table::new();
+    file.insert("actions".to_owned(), toml::Value::Table(kept));
+    file.try_into::<ActionMap>().map_err(|e| e.to_string())
+}
+
 /// The bindings of every action.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeyMap {
@@ -460,27 +592,53 @@ impl KeyMap {
                 USE,
                 vec![key(KeyCode::E), key(KeyCode::F), pad(GamepadButton::West)],
             ),
+            // T10-166: the keys by the arrow keys, which look, are for a player without a mouse, who could not fire (or
+            // come back to life, or skip a cutscene) at all. The original has none.
             (
                 FIRE,
-                vec![mouse(MouseButton::Left), trigger(GamepadAxis::RightTrigger)],
+                vec![
+                    mouse(MouseButton::Left),
+                    key(KeyCode::ControlRight),
+                    trigger(GamepadAxis::RightTrigger),
+                ],
             ),
             (
                 ALT_FIRE,
-                vec![mouse(MouseButton::Right), trigger(GamepadAxis::LeftTrigger)],
+                vec![
+                    mouse(MouseButton::Right),
+                    key(KeyCode::Slash),
+                    trigger(GamepadAxis::LeftTrigger),
+                ],
             ),
             (
                 GRENADE,
-                vec![mouse(MouseButton::Middle), pad(GamepadButton::DPadUp)],
+                vec![
+                    mouse(MouseButton::Middle),
+                    key(KeyCode::Period),
+                    pad(GamepadButton::DPadUp),
+                ],
             ),
-            (THIRD_PERSON, vec![key(KeyCode::H)]),
-            (TOGGLE_DUAL, vec![key(KeyCode::Z)]),
+            // T10-166: what a pad could not do at all has one of its free buttons. The combo weapons' is the original's.
+            (
+                THIRD_PERSON,
+                vec![key(KeyCode::H), pad(GamepadButton::North)],
+            ),
+            (
+                TOGGLE_DUAL,
+                vec![key(KeyCode::Z), pad(GamepadButton::DPadLeft)],
+            ),
+            (RELOAD, vec![key(KeyCode::R)]),
+            (TOGGLE_SPRINT, vec![key(KeyCode::X)]),
             (CHOOSE_LEFT, vec![key(KeyCode::AltLeft)]),
             (QUICK_SAVE, vec![key(KeyCode::F6)]),
             (QUICK_LOAD, vec![key(KeyCode::F9)]),
             (FLY, vec![key(KeyCode::L)]),
-            (SCOREBOARD, vec![key(KeyCode::F2)]),
+            (
+                SCOREBOARD,
+                vec![key(KeyCode::F2), pad(GamepadButton::RightStick)],
+            ),
             (PING, vec![key(KeyCode::G), pad(GamepadButton::DPadDown)]),
-            (CHAT, vec![key(KeyCode::T)]),
+            (CHAT, vec![key(KeyCode::T), pad(GamepadButton::DPadRight)]),
             (
                 DISPLAY_NETRICSA,
                 vec![key(KeyCode::Tab), pad(GamepadButton::Select)],
@@ -506,6 +664,11 @@ impl KeyMap {
     /// Whether `binding` is one of the bindings of `action`.
     pub(crate) fn has(&self, action: &str, binding: Binding) -> bool {
         self.map.bindings(action).contains(&binding)
+    }
+
+    /// Whether `binding` is bound to anything.
+    pub(crate) fn in_use(&self, binding: Binding) -> bool {
+        !self.map.actions_using(binding).is_empty()
     }
 
     /// The names of the keyboard and mouse bindings of `action`.
@@ -535,6 +698,24 @@ impl KeyMap {
             .unwrap_or_else(|| fallback.to_owned())
     }
 
+    /// What a prompt calls the way to `action`: the button on the screen or that of the pad when that is what the player has
+    /// in the hands and there is one for it, else the key or mouse button.
+    pub(crate) fn prompt_name(&self, action: &str, hand: InHand, fallback: &str) -> String {
+        let button = match hand {
+            InHand::Keys => None,
+            InHand::Pad => self.pad_names(action).into_iter().next(),
+            InHand::Finger => match action {
+                FIRE => Some("FIRE"),
+                ALT_FIRE => Some("ALT FIRE"),
+                USE => Some("USE"),
+                JUMP => Some("JUMP"),
+                _ => None,
+            }
+            .map(str::to_owned),
+        };
+        button.unwrap_or_else(|| self.first_name(action, fallback))
+    }
+
     /// Replace the keyboard and mouse bindings of `action` by `keys`; the gamepad buttons stay.
     fn set_keys(&mut self, action: &str, keys: &[Binding]) {
         let pads: Vec<Binding> = self
@@ -545,7 +726,12 @@ impl KeyMap {
             .filter(|b| is_pad(*b))
             .collect();
         self.map.clear(action);
-        for b in keys.iter().copied().chain(pads) {
+        for b in keys
+            .iter()
+            .copied()
+            .filter(|b| !is_reserved(*b))
+            .chain(pads)
+        {
             self.map.bind(action, b);
         }
     }
@@ -573,19 +759,56 @@ impl KeyMap {
                 self.set_keys(info.id, keys);
             }
         }
+        // T03-120: a standard key that came later is not taken from what the player's own profile does with it.
+        let given = |action: &str| profile.get(action).is_some_and(|k| !k.is_empty());
+        for (_, action, binding) in ADDED.iter().filter(|(_, action, _)| !given(action)) {
+            if self.is_used_by(*binding, given) {
+                self.map.unbind(action, *binding);
+            }
+        }
         self
     }
 
-    /// The actions `file` names replace what these have, gamepad buttons included.
+    /// Whether one of the actions `chosen` says yes to uses `binding`.
+    fn is_used_by(&self, binding: Binding, chosen: impl Fn(&str) -> bool) -> bool {
+        let using = self.map.actions_using(binding);
+        using.iter().any(|a| chosen(a.as_str()))
+    }
+
+    /// The actions `file` names replace what these have, gamepad buttons included. An action it says nothing of is newer than
+    /// the file, or its line was not understood: it keeps what it has but for the inputs that do something the file names
+    /// (T03-120).
     #[must_use]
     pub(crate) fn with_file(mut self, file: &ActionMap) -> Self {
         let named: Vec<String> = file.actions().map(|a| a.as_str().to_owned()).collect();
-        for name in named {
+        for name in &named {
             if ACTIONS.iter().any(|a| a.id == name) {
-                self.map.clear(&name);
-                for &b in file.bindings(&name) {
+                self.map.clear(name);
+                for &b in file.bindings(name).iter().filter(|b| !is_reserved(**b)) {
                     self.map.bind(name.as_str(), b);
                 }
+            }
+        }
+        let own = |action: &str| named.iter().any(|n| n == action);
+        for info in ACTIONS.iter().filter(|a| !own(a.id)) {
+            for binding in self.map.bindings(info.id).to_vec() {
+                if self.is_used_by(binding, own) {
+                    self.map.unbind(info.id, binding);
+                }
+            }
+        }
+        self
+    }
+
+    /// These bindings, just read from a file of `revision`, with the standard ones it could not know. The player's own choices
+    /// come first: nothing is added to an action they unbound, no input that already does something is taken for another action,
+    /// and an action has at most two keys and two buttons, as its row has room for.
+    fn with_added(mut self, revision: i64) -> Self {
+        for (_, action, binding) in ADDED.iter().filter(|(since, _, _)| *since > revision) {
+            let has = self.map.bindings(action);
+            let alike = has.iter().filter(|b| is_pads(b) == is_pads(binding));
+            if !has.is_empty() && alike.count() < 2 && !self.in_use(*binding) {
+                self.map.bind(*action, *binding);
             }
         }
         self
@@ -597,16 +820,25 @@ impl KeyMap {
         let Some(path) = path else {
             return self;
         };
-        let text = match std::fs::read_to_string(path) {
-            Ok(text) => text,
+        let text = match std::fs::read(path) {
+            Ok(bytes) => ss2_core::text::decode_text(&bytes),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self,
             Err(e) => {
                 tracing::warn!("cannot read the bindings {}: {e}", path.display());
                 return self;
             }
         };
-        match toml::from_str::<ActionMap>(&text) {
-            Ok(file) => self.with_file(&file),
+        // One without a number is of a build that wrote none, or was written by hand.
+        let revision = |text: &str| {
+            text.parse::<toml::Table>()
+                .ok()?
+                .get("revision")?
+                .as_integer()
+        };
+        match read_bindings(&text) {
+            Ok(file) => self
+                .with_file(&file)
+                .with_added(revision(&text).unwrap_or(0)),
             Err(e) => {
                 tracing::warn!(
                     "the bindings {} are not understood ({e}); using the defaults",
@@ -633,6 +865,7 @@ impl KeyMap {
             actions.insert(info.id.to_owned(), toml::Value::Array(list));
         }
         let mut file = toml::Table::new();
+        file.insert("revision".to_owned(), toml::Value::Integer(REVISION));
         file.insert("actions".to_owned(), toml::Value::Table(actions));
         let text = toml::to_string(&file).map_err(|e| format!("cannot write the bindings: {e}"))?;
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -750,7 +983,7 @@ pub(crate) fn import_profile(vfs: &dyn Vfs) -> Imported {
     else {
         return out;
     };
-    let ini_text = String::from_utf8_lossy(&ini).into_owned();
+    let ini_text = ss2_vfs::decode_text(&ini);
     out.sensitivity = ini_value(&ini_text, "inp_fMouseSensitivity")
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|v| v.is_finite() && *v > 0.0);

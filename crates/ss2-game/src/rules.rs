@@ -43,8 +43,8 @@
 //!
 //! `docs/re/game-modes.md`'s own "what the data does not give" list names win conditions as not
 //! in the data for every mode; for single player the only one the specs *do* describe is finishing
-//! the campaign's last level, which `crate::campaign::Campaign`/`Progress` already models in full
-//! (T09-025) — this module adds no second copy of it.
+//! the campaign's last level, which the chapter's end sequence already does (T09-020g) — this
+//! module adds no second copy of it.
 
 use crate::difficulty::{Difficulty, DifficultyTable, Modifiers};
 
@@ -421,6 +421,11 @@ impl SinglePlayerCampaign {
     #[must_use]
     pub const fn frozen_at(&self) -> Option<f32> {
         self.frozen
+    }
+
+    /// Frozen statistics count again from now on (T08-113). The playing time takes in what passed meanwhile.
+    pub fn count_again(&mut self) {
+        self.frozen = None;
     }
 
     /// A chapter's saved statistics took the place of frozen ones: they stay frozen

@@ -103,8 +103,7 @@ impl Rig {
 
     /// One step of the simulation (a sixtieth of a second) and the same time of the device.
     fn step(&mut self) {
-        // The first frame of a script has no delta, the second has 1/60 s.
-        run_script(&mut self.app, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(&mut self.app, [ScriptStep::Frame]);
         self.steps += 1;
         if self.current() != self.last {
             self.last = self.current();
@@ -734,7 +733,8 @@ fn the_level_s_music_on_the_real_device_reports_its_underruns() {
     let play = |r: &mut Rig, seconds: f32| {
         let end = Instant::now() + Duration::from_secs_f32(seconds);
         while Instant::now() < end {
-            run_script(&mut r.app, std::iter::repeat_n(ScriptStep::Frame, 4));
+            // Three frames of 1/60 s are 50 ms of the clock, in 48 ms of real time.
+            run_script(&mut r.app, std::iter::repeat_n(ScriptStep::Frame, 3));
             std::thread::sleep(Duration::from_millis(48));
         }
     };

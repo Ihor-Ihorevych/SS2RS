@@ -74,6 +74,24 @@ impl GameplayWorld {
             })
     }
 
+    /// The names of the script clips `id` shows now: all of a static model's, and of a character those that are not
+    /// over (a once clip that has ended lingers in the list but shows nothing). For tools that compare two worlds.
+    #[must_use]
+    pub fn script_clips_showing(&self, id: EntityId) -> Vec<String> {
+        let character = self.puppets.contains_key(&id);
+        self.macro_animations(id)
+            .iter()
+            .filter(|a| {
+                let age = self.macro_clock_seconds() - Self::macro_tick_seconds(a.started_tick);
+                !character
+                    || a.mode != MacroAnimMode::Once
+                    || a.seconds
+                        .is_none_or(|s| age * a.speed.max(0.01) + a.offset <= s)
+            })
+            .map(|a| a.clip.clone())
+            .collect()
+    }
+
     /// The clips of `id` for a client.
     pub(crate) fn net_clips(&self, id: EntityId) -> NetClips {
         let now = self.anims.clock;

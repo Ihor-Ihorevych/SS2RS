@@ -132,6 +132,43 @@ from its one-bone skeleton. The role of those unmatched names remains open. A fu
 424 embedded-mesh palette surfaces belong to models with no embedded skeleton. Across
 all embedded meshes, 36 skinned surfaces have an empty palette.
 
+## Morph shapes in models
+
+A surface can carry **shapes** some of its vertices move towards: closed eyes, a mouth, a hand closed around a
+weapon. The layout is `CSurfaceMorphMap` of `bmf.md`, "Morph maps", the same in a `.bmf` file and in a mesh embedded in a
+model. T02-050 counted them over every file of the install:
+
+| | |
+|---|---:|
+| Files with shapes | 95 (88 `.mdl`, 7 `.bmf`) |
+| Shapes | 648 (608 in `.mdl`, 40 in `.bmf`) |
+| Relative (offsets from the vertex) / absolute (its place itself) | 634 / 14 |
+| Different names | 61, all beginning with `morph.` |
+| Names a weight track of some animation has (`ans.md`, "Morph weights") | 54 |
+
+**What drives them.** A shape has no weight of its own in the file. While a model is animated, the weight of a shape is
+the value of the animation's float track **of the same name**; without such a track it is 0 and the shape does nothing.
+In no model do the two spellings differ in case, so an exact comparison is right.
+
+**How they are applied** (read in full in the original's model code, described in our own words). The original does it
+on the processor, for the surfaces it is about to draw, before the bones move the vertices:
+
+1. Every shape starts at weight 0. The playing animations then give their weights by the same rules by which they move
+   a bone's translation: linear between two keys (round the end in a loop), scaled in by the strength of each clip over
+   the ones below it, and faded over from the previous list of animations. A clip that has no track for the shape leaves
+   what the clips below it gave.
+2. A shape whose weight is next to nothing is skipped.
+3. A relative shape adds weight times its offset to the position, and the same to the normal and the tangent. Several
+   shapes of one vertex add up.
+4. Absolute shapes are blended by another rule. All 14 (debris, projectiles, `skull.mdl`) are named by no animation
+   of the retail data, so they never show.
+
+**What moves in the game.** Prince Chan's face while he sings and at the gong (mouth, blinks, eyebrows), the villagers'
+eyes in their ordinary idle clips, the hands of `SamInGame.bmf` (held around a weapon, a handle or open) and the same few
+shapes of two co-op characters, and Klodovik's eyes in the player's hand. Most of the rest are Sam's faces for the cut
+sequences, which the retail game shows as pictures made beforehand. The shapes `Small`, `ForAmmo`, `Morph`, `Talk` and
+`Blink` have no track.
+
 ## External references (`RFIL` entries of all models)
 
 `.tex` 11,155 · `.mat` 4,009 · `.module` 3,514 (shader modules, one per model with a material) · `.mdl` 1,505 · `.wav` 1,497 · `.pfx` 1,256 · `.ans` 681 · `.mtr` 145 · `.bmf` 127 · `.scs` 116 · `.mas` 79 · `.scp` 78 · `.skl` 60 · `.mch` 40 · `.sca` 40 · `.rsc` 10. Entries are counted per model, not per distinct file. Models therefore pull in textures, physical materials (`.mat`), shader modules, other models, sounds and particle effects through `RFIL`.

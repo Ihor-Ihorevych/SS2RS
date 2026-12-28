@@ -148,3 +148,60 @@ fn a_floor_slows_who_stands_on_it_and_some_floors_players_only() {
         assert_eq!(world.material_slow.get(&id).copied(), factor, "{ground}");
     }
 }
+
+/// T03-100: a level whose floors do nothing to a character does not have the floor under each of them looked at (a
+/// ray each, every frame); one that does is looked at, once for each.
+#[test]
+fn the_floor_under_a_character_is_looked_at_only_when_a_floor_can_matter() {
+    use std::cell::Cell;
+    let looked = Cell::new(0);
+    let ground = |_: Vec3| {
+        looked.set(looked.get() + 1);
+        Some(PhysMaterialId(2))
+    };
+    let mut world = world_with_materials([500.0, 0.0, 0.0]);
+    let plain = SurfaceTable::new(vec![Surface::DEFAULT; 3]);
+    let slow = |multiplier, players_only| MaterialSpeed {
+        multiplier,
+        players_only,
+    };
+    let burn = |amount, players_only| {
+        Some(MaterialDamage {
+            amount,
+            period: 1.0,
+            players_only,
+        })
+    };
+    // Nothing: no rule, rules that change nothing, and rules for players alone.
+    for table in [
+        plain.clone(),
+        plain.clone().with_speeds(vec![MaterialSpeed::NONE; 3]),
+        plain
+            .clone()
+            .with_speeds(vec![MaterialSpeed::NONE, slow(0.5, true), slow(0.5, true)])
+            .with_damages(vec![None, burn(5.0, true), burn(0.0, false)]),
+    ] {
+        world.surfaces = table;
+        assert!(!world.surfaces.acts_on_puppets());
+        world.step_material_damage(&[], 0.01, &ground);
+        assert_eq!(looked.get(), 0);
+        assert!(world.material_slow.is_empty());
+    }
+    // A floor that slows or hurts a character.
+    for table in [
+        plain.clone().with_speeds(vec![
+            MaterialSpeed::NONE,
+            slow(0.7, false),
+            MaterialSpeed::NONE,
+        ]),
+        plain
+            .clone()
+            .with_damages(vec![None, burn(5.0, false), None]),
+    ] {
+        world.surfaces = table;
+        assert!(world.surfaces.acts_on_puppets());
+        let before = looked.get();
+        world.step_material_damage(&[], 0.01, &ground);
+        assert_eq!(looked.get(), before + 1);
+    }
+}

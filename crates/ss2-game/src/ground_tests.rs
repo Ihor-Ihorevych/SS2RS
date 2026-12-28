@@ -100,6 +100,7 @@ const LIMITS: Limits = Limits {
     jump_slope_cos: 0.5,
     brake: DEFAULT_BRAKE,
     drive: DEFAULT_DRIVE,
+    huge: false,
 };
 
 /// What a walk along +x left behind.
@@ -582,42 +583,90 @@ fn a_puppet_walks_off_a_ledge_within_its_fall_height_falls_lands_and_walks_on() 
     );
 }
 
+/// T09-870: the dogs of `1_5_city_suburbs` stand on a balcony 9 m up, where the mesh has no node.
+/// They stopped at its edge for good; the original's walk knows no edge.
 #[test]
-fn a_ledge_deeper_than_the_puppet_walks_off_is_an_edge_it_stops_at() {
+fn a_puppet_whose_way_leads_over_a_deep_ledge_falls_and_walks_on() {
     let mut level = Level::default();
     level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
     level.floor(-20.0, (10.0, 60.0), (-50.0, 50.0));
-    let (ground, trace) = walk(
-        &level.world(),
-        None,
-        &LIMITS,
-        Vec3::new(0.0, 0.0, 0.0),
-        8.0,
-        3.0,
-    );
-    assert!(trace.end().x <= 10.0, "{:?}", trace.end());
-    assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 4.0);
+    assert!((trace.end().y + 20.0).abs() < 1e-4, "{:?}", trace.end());
+    assert!(trace.end().x > 25.0, "{:?}", trace.end());
+    assert_eq!(ground.refused(), 0);
+    let fell = ground.last_fall().expect("it fell");
+    assert!((fell - 20.0).abs() < 1e-3, "{fell}");
+}
+
+/// T09-876: a clown of `3_3_chaolin_chambers` that a blast had thrown onto the roof of the hall, outside the level,
+/// ran along its rim for ever, and the script waited for its death. The original's falls out of the level.
+#[test]
+fn a_puppet_falls_out_of_the_level_where_that_has_no_floor_at_all() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
+    let (ground, trace) = walk(&level.world(), None, &LIMITS, Vec3::ZERO, 8.0, 5.0);
+    assert!(trace.end().x > 10.0, "{:?}", trace.end());
+    assert!(trace.end().y < -100.0, "{:?}", trace.end());
     assert!(
-        trace
-            .footings
-            .iter()
-            .all(|f| matches!(f, Footing::Standing(_)))
+        matches!(ground.footing(), Footing::Falling { .. }),
+        "{ground:?}"
     );
-    assert!(ground.refused() > 0);
-    // A puppet whose record lets it fall that far (the records' 10,000) steps off.
-    let bold = Limits {
-        fall: 10_000.0,
+    assert_eq!(ground.refused(), 0);
+    // A boss as big as a house does not drop through where the ray under its middle finds nothing.
+    let huge = Limits {
+        huge: true,
         ..LIMITS
     };
-    let (_, trace) = walk(
-        &level.world(),
-        None,
-        &bold,
-        Vec3::new(0.0, 0.0, 0.0),
-        8.0,
-        4.0,
-    );
-    assert!((trace.end().y + 20.0).abs() < 1e-4, "{:?}", trace.end());
+    let (ground, trace) = walk(&level.world(), None, &huge, Vec3::ZERO, 8.0, 5.0);
+    assert!(trace.end().x <= 10.0, "{:?}", trace.end());
+    assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+    assert_eq!(ground.last_refusal(), Some(Refusal::Hole));
+}
+
+/// The giants of `1_8_bossarena` wade in under the open edge of the arena's floor, where the ground outside ends:
+/// they come up through that floor and are not lost under it.
+#[test]
+fn a_puppet_that_waded_under_a_floor_comes_up_on_it_where_the_ground_below_ends() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 3.0), (-50.0, 50.0));
+    level.floor(1.4, (1.0, 50.0), (-50.0, 50.0));
+    let world = level.world();
+    let env = GroundEnv {
+        physics: &world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+        doors: &[],
+        owned: &[],
+    };
+    let mut ground = Ground::default();
+    let mut at = Vec3::new(-2.0, 0.0, 0.0);
+    for _ in 0..(2.0 / DT) as usize {
+        // No walls: a wide body's lower band lets it in under the edge.
+        at = ground.resolve_with(&env, &LIMITS, None, at, at + Vec3::X * 4.0 * DT, DT);
+        assert!(at.x > 2.9 || at.y.abs() < 1e-4, "{at:?}");
+    }
+    assert!(at.x > 5.0 && (at.y - 1.4).abs() < 1e-4, "{at:?}");
+}
+
+/// A crack between two pieces of the floor holds up nobody and drops nobody.
+#[test]
+fn a_puppet_walks_over_a_crack_in_the_floor() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 10.0), (-50.0, 50.0));
+    level.floor(0.0, (10.3, 60.0), (-50.0, 50.0));
+    let world = level.world();
+    for speed in [1.0, 8.0] {
+        let start = Vec3::new(9.0, 0.0, 0.0);
+        let (ground, trace) = walk(&world, None, &LIMITS, start, speed, 2.0);
+        assert!(
+            trace.end().distance(start + Vec3::X * 2.0 * speed) < 0.01,
+            "{:?}",
+            trace.end()
+        );
+        assert!(trace.positions.iter().all(|p| p.y.abs() < 1e-4));
+        assert_eq!(ground.refused(), 0);
+    }
 }
 
 #[test]
@@ -673,7 +722,8 @@ fn a_puppet_that_leaps_up_a_slope_lands_on_it_and_does_not_sink_through_it() {
         let mut ground = Ground::default();
         let mut at = Vec3::new(2.0, 2.0 * tan + 0.02, 0.0);
         ground.leap(at, 2.0);
-        for _ in 0..(4.0 / DT) as usize {
+        // To the end of the sheet at the most: there it falls off it (T09-876).
+        for _ in 0..(3.4 / DT) as usize {
             let to = at + Vec3::X * speed * DT;
             at = ground.resolve(&env, &LIMITS, at, to, DT);
             let sheet = at.x.clamp(0.0, 30.0) * tan;
@@ -699,6 +749,56 @@ fn a_puppet_below_the_floor_by_a_step_is_put_on_it_and_one_inside_a_wall_is_not_
         0.1,
     );
     assert!(trace.end().y.abs() < 1e-4, "{:?}", trace.end());
+}
+
+/// T09-870: the clowns of `3_2_chifang_city` appear inside closed tents, whose faces look outwards.
+/// The original's body meets a model's face from its front only: they walk out through the wall,
+/// and what is outside does not get in. They stood at the canvas for good.
+#[test]
+fn a_puppet_made_inside_a_closed_hut_walks_out_and_not_back_in() {
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    level.block(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 4.0, 3.0));
+    let hull = Hull {
+        radius: 0.5,
+        bottom: 0.0,
+        top: 2.0,
+        reach: 0.5,
+    };
+    for one_sided in [true, false] {
+        let mut mesh = TriMesh::new(&level.vertices, &level.indices).unwrap();
+        let count = mesh.triangle_count();
+        mesh.set_one_sided(vec![one_sided; count]);
+        let mut world = QueryWorld::new();
+        world
+            .set_static(mesh, vec![PhysMaterialId(0); count])
+            .unwrap();
+        let env = GroundEnv {
+            physics: &world,
+            nav: None,
+            gravity: DEFAULT_GRAVITY,
+            platforms: false,
+            doors: &[],
+            owned: &[],
+        };
+        let mut ground = Ground::default();
+        let mut go = |mut at: Vec3, speed: f32| {
+            for _ in 0..120 {
+                let to = at + Vec3::X * speed * DT;
+                at = ground.resolve_with(&env, &LIMITS, Some(Walls::of(&hull)), at, to, DT);
+            }
+            at
+        };
+        let out = go(Vec3::ZERO, 5.0);
+        assert!(out.y.abs() < 1e-3, "{out}");
+        if one_sided {
+            assert!((out.x - 10.0).abs() < 0.1, "{out}");
+            let back = go(out, -5.0);
+            assert!((back.x - 3.5).abs() < 0.05, "{back}");
+        } else {
+            assert!((out.x - 2.5).abs() < 0.05, "{out}");
+        }
+    }
 }
 
 #[test]
@@ -780,6 +880,89 @@ fn a_puppet_walking_at_a_low_block_never_has_its_hull_in_it() {
             INSIDE_SHRINK,
         );
         assert_eq!(inside, Some(false), "{at:?}");
+    }
+}
+
+/// The middles of three stumps 0.1 m wide round the origin, each `near` it.
+fn stumps(near: f32) -> impl Iterator<Item = Vec3> {
+    (0..3).map(move |turn| {
+        let angle = turn as f32 * std::f32::consts::TAU / 3.0;
+        Vec3::new(angle.cos(), 0.0, angle.sin()) * (near + 0.05)
+    })
+}
+
+/// Push a body 0.9 m wide that stands at `start` in `world` along `way` for a second; where it is at each tick.
+fn push_on(world: &QueryWorld, start: Vec3, way: Vec3) -> Vec<Vec3> {
+    let env = GroundEnv {
+        physics: world,
+        nav: None,
+        gravity: DEFAULT_GRAVITY,
+        platforms: false,
+        doors: &[],
+        owned: &[],
+    };
+    let walls = Walls {
+        hull: &Hull::STAND_IN,
+        statics: true,
+    };
+    let mut ground = Ground::default();
+    let mut at = start;
+    (0..60)
+        .map(|_| {
+            at = ground.resolve_with(&env, &LIMITS, Some(walls), at, at + way * 4.0 * DT, DT);
+            at
+        })
+        .collect()
+}
+
+/// T09-878: Kleers of `7_3_arenas_desertstadium` that had jumped in among the columns and the stumps of its ruins
+/// stood there for good: the body was in stone on every side, and whichever way it went, it went into one.
+#[test]
+fn a_puppet_that_came_down_between_things_closer_than_it_is_wide_walks_out() {
+    // Stumps in the lower part of the body, and columns that only its skin is in.
+    for (near, high) in [(0.3, 0.8), (0.44, 5.0)] {
+        let mut level = Level::default();
+        level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+        for at in stumps(near) {
+            let half = Vec3::new(0.05, 0.0, 0.05);
+            level.block(at - half, at + half + Vec3::Y * high);
+        }
+        let world = level.world();
+        for turn in 0..6 {
+            let angle = turn as f32 * std::f32::consts::TAU / 6.0;
+            let way = Vec3::new(angle.cos(), 0.0, angle.sin());
+            let trace = push_on(&world, Vec3::ZERO, way);
+            // Its middle goes through nothing that is over its knees, however it pushes, and between two it goes out.
+            for at in &trace {
+                let through =
+                    stumps(near).any(|s| (at.x - s.x).abs() < 0.049 && (at.z - s.z).abs() < 0.049);
+                assert!(!through || at.y + 0.6 >= high, "{near} {turn}: {at:?}");
+            }
+            let end = trace[59];
+            assert!(
+                turn % 2 == 0 || end.dot(way) > 3.0,
+                "{near} {turn}: {end:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_puppet_shut_in_by_walls_without_a_gap_does_not_get_out_through_them() {
+    // Four walls, 5 m high, that only its skin is in.
+    let mut level = Level::default();
+    level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
+    let p = Vec3::new;
+    level.block(p(0.44, 0.0, -2.0), p(0.5, 5.0, 2.0));
+    level.block(p(-0.5, 0.0, -2.0), p(-0.44, 5.0, 2.0));
+    level.block(p(-2.0, 0.0, 0.44), p(2.0, 5.0, 0.5));
+    level.block(p(-2.0, 0.0, -0.5), p(2.0, 5.0, -0.44));
+    let world = level.world();
+    for turn in 0..12 {
+        let angle = turn as f32 * std::f32::consts::TAU / 12.0;
+        let trace = push_on(&world, Vec3::ZERO, p(angle.cos(), 0.0, angle.sin()));
+        let held = |at: &Vec3| at.x.abs() < 0.44 && at.z.abs() < 0.44;
+        assert!(trace.iter().all(held), "{turn}: {:?}", trace[59]);
     }
 }
 
@@ -2128,19 +2311,30 @@ fn a_diver_on_its_way_to_a_foe_above_the_water_comes_up() {
     assert!(p.position.y > 0.3, "{:?}", p.position);
 }
 
-/// A patrol to its only marker, 20 m on, with a wall `short` metres before it; the walker brakes
-/// by 8 m/s², so from 8 m/s within 4 m. Returns whether it still patrols.
+/// A patrol to its only marker, 20 m on, through a narrow passage that ends at a wall `short` metres before it,
+/// with a pit before the wall too deep to jump out of and hardly wider than the walker; it brakes by 8 m/s², so
+/// from 8 m/s within 4 m. Returns whether it still patrols.
 fn patrol_at_a_wall(short: f32) -> (bool, Vec3) {
     let mut level = Level::default();
-    level.floor(0.0, (-10.0, 40.0), (-10.0, 10.0));
     let p = Vec3::new;
     let x = 20.0 - short;
-    level.quad(
-        p(x, 0.0, -10.0),
-        p(x, 0.0, 10.0),
-        p(x, 4.0, 10.0),
-        p(x, 4.0, -10.0),
-    );
+    let (edge, half) = (x - 1.1, 0.6);
+    level.floor(0.0, (-10.0, edge), (-half, half));
+    level.floor(-2.5, (edge, x), (-half, half));
+    for (from, to, top) in [
+        ((x, -half), (x, half), 4.0),
+        ((x, half), (-10.0, half), 4.0),
+        ((-10.0, half), (-10.0, -half), 4.0),
+        ((-10.0, -half), (x, -half), 4.0),
+        ((edge, half), (edge, -half), 0.0),
+    ] {
+        level.quad(
+            p(from.0, -2.5, from.1),
+            p(to.0, -2.5, to.1),
+            p(to.0, top, to.1),
+            p(from.0, top, from.1),
+        );
+    }
     let physics = level.world();
     let mut world = GameplayWorld::new();
     let report = world.spawn_records(&[puppet_record(1, Vec3::ZERO)]);

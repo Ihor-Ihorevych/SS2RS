@@ -25,7 +25,6 @@ pub mod chapter_maxes;
 pub mod chapter_start;
 pub mod charge;
 pub mod cheats;
-mod checksum;
 pub mod circular_saw;
 pub mod combat_fx;
 pub mod combat_fx_data;
@@ -60,6 +59,7 @@ pub mod hull;
 mod inertia;
 pub mod items;
 pub mod kill_score;
+pub mod level_files;
 pub mod level_statistics;
 pub mod limp_body;
 pub mod macros;
@@ -79,6 +79,7 @@ pub mod player;
 pub mod player_hull;
 pub mod player_look;
 pub mod player_view;
+pub mod power_up_looks;
 pub mod power_ups;
 pub mod projectile;
 pub mod projectile_data;
@@ -92,6 +93,7 @@ pub mod puppet_anim;
 pub mod puppet_body;
 pub mod puppet_tools;
 pub mod radar;
+pub mod ride_cameras;
 pub mod ride_flight;
 pub mod rides;
 pub mod rules;
@@ -127,3 +129,12 @@ pub mod weapon_state;
 pub mod weapon_switch;
 pub mod weights;
 pub mod world_sounds;
+
+#[cfg(test)]
+mod every_enemy_tests;
+
+#[cfg(test)]
+mod what_weapons_do_tests;
+
+#[cfg(test)]
+mod every_ride_tests;

@@ -29,7 +29,9 @@
 //! grouped into square tiles here so it can skip far ones quickly.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::Vec3;
 use ss2_format_wld::{CrumbKind, Crumbs};
 use ss2_render_api::Aabb;
@@ -40,6 +42,9 @@ use crate::scene::{Crumb, CrumbField, CrumbLight};
 
 /// Where the original keeps the player's settings (the install's own `Sam2.ini`).
 const SETTINGS_FILE: &str = "Content/SeriousSam2/Sam2.ini";
+
+/// How many rows of a field's grid are scattered at a time.
+const ROWS: usize = 16;
 
 /// What the player's settings say about crumbs: the original's console variables, which its video options write
 /// from the crumbs level (the highest level is a distance bias of 3 and a density bias of 1.25).
@@ -236,9 +241,14 @@ pub(super) fn scatter(
 
     let x_range = (min.x / gap).floor() as i64 - 1..=(max.x / gap).ceil() as i64;
     let z_range = (min.z / gap).floor() as i64 - 1..=(max.z / gap).ceil() as i64;
-    let mut crumbs: Vec<(i64, i64, Crumb)> = Vec::new();
-    for kz in z_range {
-        for kx in x_range.clone() {
+    // Every grid point is on its own, so the threads of the load share the rows (T02-048); a large field took longer
+    // than all the level's textures.
+    let grow = |rows: &Range<i64>| {
+        let mut crumbs: Vec<(i64, i64, Crumb)> = Vec::new();
+        for (kz, kx) in rows
+            .clone()
+            .flat_map(|kz| x_range.clone().map(move |kx| (kz, kx)))
+        {
             let [r0, r1, r2] = random3(kx, kz);
             let x = kx as f32 * gap + (2.0 * r0 - 1.0) * jitter;
             let z = kz as f32 * gap + (2.0 * r2 - 1.0) * jitter;
@@ -324,7 +334,15 @@ pub(super) fn scatter(
                 },
             ));
         }
-    }
+        crumbs
+    };
+    let end = *z_range.end() + 1;
+    let rows: Vec<Range<i64>> = z_range
+        .step_by(ROWS)
+        .map(|first| first..end.min(first + ROWS as i64))
+        .collect();
+    let mut crumbs = Vec::new();
+    in_order(&rows, KEPT, grow, |_, mut grown| crumbs.append(&mut grown));
     crumbs.sort_by_key(|a| (a.0, a.1, a.2.model));
     let mut tile_ids: BTreeMap<(i64, i64), u32> = BTreeMap::new();
     let mut tiles: Vec<Aabb> = Vec::new();

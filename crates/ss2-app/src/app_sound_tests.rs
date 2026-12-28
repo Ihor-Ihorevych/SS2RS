@@ -49,8 +49,8 @@ impl Rig {
     fn play(&mut self, seconds: f32) {
         let end = Instant::now() + Duration::from_secs_f32(seconds);
         while Instant::now() < end {
-            // The first frame of a script has no delta: four frames make three steps of 1/60 s, in 48 ms.
-            run_script(&mut self.app, std::iter::repeat_n(ScriptStep::Frame, 4));
+            // Three frames of 1/60 s are 50 ms of the clock, in 48 ms of real time.
+            run_script(&mut self.app, std::iter::repeat_n(ScriptStep::Frame, 3));
             std::thread::sleep(Duration::from_millis(48));
         }
     }

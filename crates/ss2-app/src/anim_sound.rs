@@ -10,23 +10,30 @@
 //!   water (T07-065) it is the water's own step instead, as for the player: `Step` of the shallow-water
 //!   material at the surface, with its splash grown by the puppet's `pfx_fStepEffectStretch`
 //!   ([`CombatFx::Wade`], handed back to be drawn); deeper than 0.6 of the body there is none.
+//! * A puppet's sounds have their **sources** on it and move with it (T06-090): an event of its voice ([`AnimCue::Voice`]) is
+//!   handed to its cries ([`AnimAudio::take_spoken`]), so that the two cut each other; every other event takes the next of
+//!   four in turn ([`SOURCES`]), so that the fifth cuts the first. The original's second source, that of the moving loop,
+//!   plays the footfalls of a few big puppets; here they take one of the four (a **stand-in**).
 //! * A sound whose scheme alternative **loops** (the machine gun turret's `Fire`) goes on while
 //!   the animation that started it plays, and stops when the puppet plays something else
 //!   (T09-233).
-//! * A **static model** a script animates (the switches) plays the sound events of that clip, as far
-//!   as its record says. Clips a static model plays by itself are not heard.
+//! * A **static model** plays the sound events of the clip a script gave it (the switches) or its record starts it with (an
+//!   advertisement, a mechanic's arm), as far as its record says; one that loops goes on until the clip is over (the turning
+//!   walls of the jungle arena, T06-069).
 //!
 //! Presentation only: it follows what is drawn (`crate::puppet_render::playing`) and the clips the
 //! scripts started.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use std::time::Duration;
 
 use ss2_audio_api::{Audio, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_game::combat_fx::{CombatFx, Surface, SurfaceImpact};
-use ss2_game::combat_fx_data::{PuppetSoundOverrides, puppet_sound_overrides, puppet_step_stretch};
+use ss2_game::combat_fx_data::{
+    PuppetSoundOverrides, SoundRange, puppet_sound_overrides, puppet_step_stretch,
+};
 use ss2_game::entities::{GameplayWorld, MacroAnimMode};
 use ss2_game::fluids::{StepIn, step_in};
 use ss2_game::weapon_contact::WeaponContact;
@@ -39,16 +46,19 @@ use crate::game_sound::SoundRng;
 use crate::model_sounds::{AnimCue, anim_sounds};
 use crate::puppet_render::{Playing, resolve_model_path};
 use crate::weapon_loops::ContactAudio;
-use crate::world_sound::{SchemeBook, Voices, choose, placed};
+use crate::world_sound::{SchemeBook, Voices, placed};
 
 /// The event of a material's scheme played for a footstep.
 const STEP_EVENT: &str = "Step";
-/// The most animation sounds at once. **Chosen.**
-const VOICES: usize = 16;
+/// The most animation sounds at once. Only a bound: which of them are heard is the mixer's choice, by loudness (T06-069; it was
+/// 16, taken in turn, so that the swings of a horde far away cut the shot of the enemy beside the player). **Chosen.**
+const VOICES: usize = 64;
 /// The most static models' animation sounds at once. **Chosen.**
-const STATIC_VOICES: usize = 8;
+const STATIC_VOICES: usize = 32;
 /// How far into a newly started animation an event still counts, seconds.
-const LATE: f32 = 0.1;
+pub(crate) const LATE: f32 = 0.1;
+/// The sound sources a puppet's animations take in turn.
+const SOURCES: usize = 4;
 /// How long a looping animation sound fades out when its animation ends.
 const LOOP_CUT: Duration = Duration::from_millis(15);
 
@@ -62,6 +72,26 @@ struct Table {
     step_stretch: f32,
 }
 
+/// One clip a static model plays, as it is now.
+struct StaticClip<'a> {
+    model: &'a str,
+    position: Vec3,
+    range: SoundRange,
+    /// The tick it started at.
+    started: u64,
+    /// Seconds into it, not wrapped.
+    at: f32,
+    length: Option<f32>,
+    looped: bool,
+}
+
+impl StaticClip<'_> {
+    /// Whether it has run to its end.
+    fn over(&self) -> bool {
+        !self.looped && self.length.is_some_and(|length| self.at >= length)
+    }
+}
+
 /// The animation sounds of the level being played.
 pub(crate) struct AnimAudio {
     book: SchemeBook,
@@ -72,6 +102,10 @@ pub(crate) struct AnimAudio {
     voices: Voices,
     /// The looping sound each puppet's animation started, by the animation (T09-233).
     loops: BTreeMap<EntityId, (String, VoiceId)>,
+    /// The sound sources of each puppet's animations, and which is next (T06-090).
+    sources: BTreeMap<EntityId, ([Option<VoiceId>; SOURCES], usize)>,
+    /// The voices [`Self::hear`] started on the puppets' own voice sources, by puppet.
+    spoken: Vec<(EntityId, VoiceId)>,
     /// The puppets' footsteps, on their own sources so they cut nothing else off.
     steps: ContactAudio,
     /// The static models' tables, by model file.
@@ -79,12 +113,25 @@ pub(crate) struct AnimAudio {
     /// How far each static model's script clip (and when it started) was heard.
     static_heard: BTreeMap<(EntityId, String), (u64, f32)>,
     static_voices: Voices,
+    /// The looping sound each static model's clip started.
+    static_loops: BTreeMap<(EntityId, String), VoiceId>,
     rng: SoundRng,
     /// `GameplayWorld::roster_serial` last prepared for.
     roster: Option<u64>,
 }
 
 impl AnimAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nothing sounds.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            book: self.book,
+            tables: self.tables,
+            static_tables: self.static_tables,
+            steps: self.steps.begun_anew(),
+            ..Self::new(Vec::new())
+        }
+    }
+
     /// For a level whose static materials are `materials`.
     pub(crate) fn new(materials: Vec<String>) -> Self {
         Self {
@@ -93,10 +140,13 @@ impl AnimAudio {
             heard: BTreeMap::new(),
             voices: Voices::new(VOICES),
             loops: BTreeMap::new(),
+            sources: BTreeMap::new(),
+            spoken: Vec::new(),
             steps: ContactAudio::new(materials),
             static_tables: BTreeMap::new(),
             static_heard: BTreeMap::new(),
             static_voices: Voices::new(STATIC_VOICES),
+            static_loops: BTreeMap::new(),
             rng: SoundRng::new(0xA71_0030),
             roster: None,
         }
@@ -111,6 +161,8 @@ impl AnimAudio {
         gameplay: &GameplayWorld,
     ) {
         self.steps.prepare(audio, vfs, STEP_EVENT);
+        self.steps
+            .prepare_material(audio, vfs, SHALLOW_WATER_MATERIAL, STEP_EVENT);
         // T06-009: the plants that sway by themselves among them, or each one's model is read when it first plays.
         for model in gameplay.animated_static_models() {
             self.static_table(audio, vfs, model);
@@ -197,18 +249,29 @@ impl AnimAudio {
                     continue;
                 }
                 match cue {
-                    AnimCue::Scheme(event) => {
-                        let drawn = self
-                            .book
-                            .draw(audio, vfs, &table.model, event, &mut self.rng);
+                    AnimCue::Scheme(event) | AnimCue::Voice(event) => {
+                        let drawn =
+                            self.book
+                                .draw_source(audio, vfs, &table.model, event, &mut self.rng);
                         let Some((sound, params)) = drawn else {
                             continue;
                         };
-                        let choices = self.book.choices(audio, vfs, &table.model, event);
-                        let looped = choices.iter().any(|(id, alt)| *id == sound && alt.looped);
                         let params = placed(params, now.position, ranges.puppet);
-                        if !looped {
-                            self.voices.play(audio, sound, &params);
+                        let own_voice = matches!(cue, AnimCue::Voice(_));
+                        if !params.looped {
+                            let started = self.voices.play(audio, sound, &params);
+                            let Some(voice) = started else {
+                                continue;
+                            };
+                            if own_voice {
+                                self.spoken.push((now.id, voice));
+                                continue;
+                            }
+                            let (sources, next) = self.sources.entry(now.id).or_default();
+                            if let Some(old) = sources[*next].replace(voice) {
+                                audio.stop(old, LOOP_CUT);
+                            }
+                            *next = (*next + 1) % SOURCES;
                             continue;
                         }
                         // T09-233: a looping sound (the machine gun turret's `Fire`) goes on
@@ -223,13 +286,12 @@ impl AnimAudio {
                         if let Some((_, old)) = self.loops.remove(&now.id) {
                             audio.stop(old, LOOP_CUT);
                         }
-                        let params = ss2_audio_api::PlayParams {
-                            looped: true,
-                            ..params
-                        };
                         match audio.play(sound, &params) {
                             Ok(voice) => {
                                 self.loops.insert(now.id, (now.clip.to_owned(), voice));
+                                if own_voice {
+                                    self.spoken.push((now.id, voice));
+                                }
                             }
                             Err(why) => tracing::warn!("sound not played: {why}"),
                         }
@@ -303,28 +365,47 @@ impl AnimAudio {
                 audio.stop(voice, LOOP_CUT);
             }
         }
-        for (id, (_, voice)) in &self.loops {
-            if let Some(position) = places.get(id).filter(|p| p.is_finite()) {
+        // The one-shots do too (T06-090): the shots of a craft at full speed do not fall behind it.
+        self.sources.retain(|_, (sources, _)| {
+            for source in sources.iter_mut() {
+                *source = source.filter(|voice| audio.is_playing(*voice));
+            }
+            sources.iter().any(Option::is_some)
+        });
+        let looping = self.loops.iter().map(|(id, (_, voice))| (*id, *voice));
+        let sounding = self
+            .sources
+            .iter()
+            .flat_map(|(id, (sources, _))| sources.iter().flatten().map(|voice| (*id, *voice)));
+        for (id, voice) in looping.chain(sounding) {
+            if let Some(position) = places.get(&id).filter(|p| p.is_finite()) {
                 let update = VoiceUpdate {
                     position: Some(*position),
                     ..VoiceUpdate::default()
                 };
                 // A voice the mixer dropped is not an error worth a line.
-                let _ = audio.update_voice(*voice, &update);
+                let _ = audio.update_voice(voice, &update);
             }
         }
         self.heard = seen;
         splashes
     }
 
-    /// Play the events the static models' script clips have passed since the last frame.
+    /// The voices the last [`Self::hear`] started on the puppets' own voice sources, by puppet, in order (T06-090).
+    pub(crate) fn take_spoken(&mut self) -> Vec<(EntityId, VoiceId)> {
+        std::mem::take(&mut self.spoken)
+    }
+
+    /// Play the events the static models' clips have passed since the last frame.
     pub(crate) fn statics(
         &mut self,
         audio: &mut dyn Audio,
         vfs: &dyn Vfs,
         gameplay: &GameplayWorld,
     ) {
-        let mut seen = BTreeMap::new();
+        let before = std::mem::take(&mut self.static_heard);
+        // The clips that are not over.
+        let mut running = BTreeSet::new();
         for id in gameplay.script_animated() {
             let Some((model, range)) = gameplay.static_model_sound(id) else {
                 continue;
@@ -334,45 +415,88 @@ impl AnimAudio {
             };
             self.static_table(audio, vfs, model);
             for clip in gameplay.macro_animations(id) {
-                let key = (id, clip.clip.to_ascii_lowercase());
                 let since = (gameplay.macro_clock_seconds()
                     - GameplayWorld::macro_tick_seconds(clip.started_tick))
                     * crate::script_anim::pace(clip);
-                let looped = clip.mode == MacroAnimMode::Loop;
-                let at = (since + clip.offset).max(0.0);
-                let phase = match clip.seconds.filter(|s| *s > 0.0) {
-                    Some(length) if looped => at.rem_euclid(length),
-                    Some(length) => at.min(length),
-                    None => at,
+                let now = StaticClip {
+                    model,
+                    position,
+                    range,
+                    started: clip.started_tick,
+                    at: (since + clip.offset).max(0.0),
+                    length: clip.seconds.filter(|s| *s > 0.0),
+                    looped: clip.mode == MacroAnimMode::Loop,
                 };
-                let before = self
-                    .static_heard
-                    .get(&key)
-                    .filter(|(tick, _)| *tick == clip.started_tick);
-                let (from, mark) = passed(before.map(|b| b.1), phase, looped);
-                seen.insert(key.clone(), (clip.started_tick, mark));
-                let Some(Some(table)) = self.static_tables.get(model) else {
-                    continue;
-                };
-                let pass = crate::puppet_render::pass_of(at, clip.seconds.unwrap_or(0.0), looped);
-                for (delay, cue, first_only) in table.clips.get(&key.1).into_iter().flatten() {
-                    let AnimCue::Scheme(event) = cue else {
-                        continue;
-                    };
-                    if !crossed(*delay, from, mark)
-                        || (*first_only && !in_first_pass(*delay, from, mark, pass))
-                    {
-                        continue;
+                let key = (id, clip.clip.to_ascii_lowercase());
+                if !now.over() {
+                    running.insert(key.clone());
+                }
+                let heard = before.get(&key).filter(|(tick, _)| *tick == now.started);
+                let mark = self.static_clip(audio, vfs, &key, &now, heard.map(|b| b.1));
+                self.static_heard.insert(key, (now.started, mark));
+            }
+        }
+        self.end_static_loops(audio, &running);
+    }
+
+    /// The events of one clip of a static model since it was heard as far as `before`. Gives back how far it is heard now.
+    fn static_clip(
+        &mut self,
+        audio: &mut dyn Audio,
+        vfs: &dyn Vfs,
+        key: &(EntityId, String),
+        now: &StaticClip<'_>,
+        before: Option<f32>,
+    ) -> f32 {
+        let phase = match now.length {
+            Some(length) if now.looped => now.at.rem_euclid(length),
+            Some(length) => now.at.min(length),
+            None => now.at,
+        };
+        let (from, mark) = passed(before, phase, now.looped);
+        let Some(Some(table)) = self.static_tables.get(now.model) else {
+            return mark;
+        };
+        let pass = crate::puppet_render::pass_of(now.at, now.length.unwrap_or(0.0), now.looped);
+        for (delay, cue, first_only) in table.clips.get(&key.1).into_iter().flatten() {
+            let (AnimCue::Scheme(event) | AnimCue::Voice(event)) = cue else {
+                continue;
+            };
+            if !crossed(*delay, from, mark)
+                || (*first_only && !in_first_pass(*delay, from, mark, pass))
+            {
+                continue;
+            }
+            let drawn = self
+                .book
+                .draw_source(audio, vfs, &table.model, event, &mut self.rng);
+            let Some((sound, params)) = drawn else {
+                continue;
+            };
+            let params = placed(params, now.position, now.range);
+            if !params.looped {
+                self.static_voices.play(audio, sound, &params);
+            } else if !self.static_loops.contains_key(key) {
+                match audio.play(sound, &params) {
+                    Ok(voice) => {
+                        self.static_loops.insert(key.clone(), voice);
                     }
-                    let choices = self.book.choices(audio, vfs, &table.model, event);
-                    if let Some((sound, params)) = choose(choices, &mut self.rng) {
-                        let params = placed(params, position, range);
-                        self.static_voices.play(audio, sound, &params);
-                    }
+                    Err(why) => tracing::warn!("sound not played: {why}"),
                 }
             }
         }
-        self.static_heard = seen;
+        mark
+    }
+
+    /// A looping sound ends with the clip that started it: only those of `running` go on.
+    fn end_static_loops(&mut self, audio: &mut dyn Audio, running: &BTreeSet<(EntityId, String)>) {
+        self.static_loops.retain(|key, voice| {
+            let on = running.contains(key);
+            if !on {
+                audio.stop(*voice, LOOP_CUT);
+            }
+            on
+        });
     }
 
     /// How many animation sounds are playing.
@@ -393,8 +517,9 @@ fn read_table(
         .map_err(|why| tracing::warn!("no animation sounds: {why}"))
         .ok()?;
     let mut clips = BTreeMap::<String, Vec<(f32, AnimCue, bool)>>::new();
-    for e in events {
-        if let AnimCue::Scheme(event) = &e.cue {
+    // A character's and a static model's clips play forwards.
+    for e in events.into_iter().filter(|e| e.forwards) {
+        if let AnimCue::Scheme(event) | AnimCue::Voice(event) = &e.cue {
             book.choices(audio, vfs, &model, event);
         }
         clips.entry(e.clip.to_ascii_lowercase()).or_default().push((

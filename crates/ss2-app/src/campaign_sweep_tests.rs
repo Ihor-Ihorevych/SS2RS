@@ -18,35 +18,35 @@ const WEAPONS: u16 = 17;
 const LONG_FALL: f32 = 30.0;
 
 /// A xorshift: the same stream for the same level, chapter and seed.
-struct Stream(u64);
+pub(super) struct Stream(u64);
 
 impl Stream {
-    fn new(name: &str, seed: u64) -> Self {
+    pub(super) fn new(name: &str, seed: u64) -> Self {
         let hash = name.bytes().fold(seed ^ 0xcbf2_9ce4_8422_2325, |h, b| {
             (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
         });
         Self(hash | 1)
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0 % n
     }
 
-    fn one_in(&mut self, n: u64) -> bool {
+    pub(super) fn one_in(&mut self, n: u64) -> bool {
         self.below(n) == 0
     }
 }
 
 /// What a level showed.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     /// Broken: a number that is not finite. The test fails on these.
-    broken: BTreeSet<String>,
+    pub(super) broken: BTreeSet<String>,
     /// To be looked at, once per thing.
-    odd: BTreeMap<String, String>,
+    pub(super) odd: BTreeMap<String, String>,
     /// The slowest ticks: milliseconds and when.
     slowest: Vec<(f32, String)>,
     slow_ticks: u32,
@@ -55,7 +55,7 @@ struct Seen {
     compared: bool,
 }
 
-fn hold(d: &mut Driver, action: &str, pressed: bool) {
+pub(super) fn hold(d: &mut Driver, action: &str, pressed: bool) {
     let binding = d.a.controls.keys().bindings(action).iter().find_map(|b| {
         use ss2_platform_api::Binding;
         match b {
@@ -76,11 +76,15 @@ fn hold(d: &mut Driver, action: &str, pressed: bool) {
     }
 }
 
+/// Give the player [`every_weapon`].
+pub(super) fn give_everything(d: &mut Driver) {
+    if let Some(weapons) = d.playing_mut().weapons.as_mut() {
+        every_weapon(weapons);
+    }
+}
+
 /// Every weapon, and ammunition of every kind to its cap.
-fn give_everything(d: &mut Driver) {
-    let Some(weapons) = d.playing_mut().weapons.as_mut() else {
-        return;
-    };
+pub(super) fn every_weapon(weapons: &mut PlayerWeapons) {
     for index in 1..WEAPONS {
         weapons.receive_weapon(index);
     }
@@ -123,7 +127,7 @@ fn counts(d: &Driver) -> [(&'static str, usize); 6] {
     ]
 }
 
-fn check(d: &Driver, at: &str, seen: &mut Seen) {
+pub(super) fn check(d: &Driver, at: &str, seen: &mut Seen) {
     let Some(p) = d.playing() else {
         return;
     };
@@ -421,6 +425,28 @@ fn run(
     chapters
 }
 
+/// The levels `asked` names (commas, or `all` for the campaign), every n-th of them when the
+/// variable `part` says `i/n`.
+pub(in crate::app) fn asked_levels(dir: &std::path::Path, asked: &str, part: &str) -> Vec<String> {
+    let mut levels: Vec<String> = asked.split(',').map(str::to_owned).collect();
+    if asked == "all" {
+        let game = crate::level_session::GameData::open(dir).expect("the real install mounts");
+        levels = game
+            .levels()
+            .iter()
+            .filter(|l| l.id.starts_with(|c: char| c.is_ascii_digit()))
+            .map(|l| l.id.clone())
+            .collect();
+    }
+    if let Ok(part) = std::env::var(part)
+        && let Some((i, n)) = part.split_once('/')
+        && let (Ok(i), Ok(n)) = (i.parse::<usize>(), n.parse::<usize>())
+    {
+        levels = levels.into_iter().skip(i).step_by(n.max(1)).collect();
+    }
+    levels
+}
+
 /// `SS2_SWEEP_LEVEL` names levels (commas) or `all`; `SS2_SWEEP_PART=i/n` takes every n-th of them;
 /// `SS2_SWEEP_SECONDS` and `SS2_SWEEP_CHAPTER_SECONDS` say how long (0 leaves the chapters out).
 #[test]
@@ -439,22 +465,7 @@ fn the_campaign_sweep() {
     let chapter_seconds: f32 = number("SS2_SWEEP_CHAPTER_SECONDS", 0.0);
     let seed = number("SS2_SWEEP_SEED", 1.0) as u64;
     let asked = std::env::var("SS2_SWEEP_LEVEL").unwrap_or_else(|_| "1_1_jungle".into());
-    let mut levels: Vec<String> = asked.split(',').map(str::to_owned).collect();
-    if asked == "all" {
-        let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
-        levels = game
-            .levels()
-            .iter()
-            .filter(|l| l.id.starts_with(|c: char| c.is_ascii_digit()))
-            .map(|l| l.id.clone())
-            .collect();
-    }
-    if let Ok(part) = std::env::var("SS2_SWEEP_PART")
-        && let Some((i, n)) = part.split_once('/')
-        && let (Ok(i), Ok(n)) = (i.parse::<usize>(), n.parse::<usize>())
-    {
-        levels = levels.into_iter().skip(i).step_by(n.max(1)).collect();
-    }
+    let levels = asked_levels(&dir, &asked, "SS2_SWEEP_PART");
     let mut failed = Vec::new();
     for level in &levels {
         let began = Instant::now();

@@ -77,6 +77,7 @@ fn ball_and_foe(health: i64) -> (GameplayWorld, EntityId, EntityId) {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(ball_kick()),
@@ -246,6 +247,7 @@ fn a_ball_nobody_drives_rolling_into_the_player_kicks_him() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(enemy_ball_kick()),
@@ -296,6 +298,7 @@ fn a_ball_stops_against_the_player_and_goes_on_kicking_him() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(enemy_ball_kick()),
@@ -443,6 +446,7 @@ fn a_ball_that_can_be_sat_in_lies_on_the_floor_until_the_player_drives_it() {
                 flags: 0,
                 at: Vec3::ZERO,
                 enter: None,
+                enter_yaw: 0.0,
                 sitting: String::new(),
                 moving: String::new(),
                 entering: Vec::new(),
@@ -556,6 +560,7 @@ fn kicking_body(kick: Kick) -> PuppetBody {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(kick),
@@ -876,4 +881,144 @@ fn a_wide_boss_kicks_a_character_only_where_a_part_reaches() {
     .into();
     walk(&mut world, boss, 6.0);
     assert_eq!(world.puppet(victim).unwrap().health, 450.0);
+}
+
+/// T09-877: an aircraft the wide boss flies past is touched where its own parts are. The player's helicopter has
+/// a model hull 8.5 m in radius round a boom of a few metres; the Transformer's flyover kicked it dead (300 points
+/// of the kind that kills it) from 8 m off, with nothing of either touching.
+#[test]
+fn a_wide_boss_kicks_an_aircraft_only_where_its_parts_touch() {
+    use crate::hull::Primitive;
+    use crate::motion::tests::walker;
+    use crate::motion::{MA_FLY, Motion};
+    let (mut world, boss, victim) = walker_and_victim(walker_kick(), 500);
+    let part = |at: Vec3| {
+        vec![Primitive {
+            kind: 1,
+            centre: at,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [2.0, 2.0, 2.0],
+            part: 1,
+        }]
+        .into()
+    };
+    {
+        let puppet = world.puppets.get_mut(&boss).unwrap();
+        puppet.script.boss = true;
+        puppet.hull = Hull {
+            radius: 10.0,
+            bottom: 0.0,
+            top: 10.0,
+            reach: 10.0,
+        };
+        puppet.solids = part(Vec3::new(0.0, 1.0, 5.0));
+    }
+    {
+        let craft = world.puppets.get_mut(&victim).unwrap();
+        craft.motion = Some(Motion {
+            abilities: MA_FLY,
+            ..walker()
+        });
+        assert!(craft.flies());
+        craft.hull = Hull {
+            radius: 8.5,
+            bottom: -3.7,
+            top: 1.3,
+            reach: 12.0,
+        };
+        craft.solids = vec![Primitive {
+            kind: 0,
+            centre: Vec3::new(0.0, -1.0, 0.0),
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [1.0, 1.0, 1.0],
+            part: 1,
+        }]
+        .into();
+    }
+    walk(&mut world, boss, 6.0);
+    assert_eq!(
+        world.puppet(victim).unwrap().health,
+        500.0,
+        "its model hull reaches the boss's part, its body does not"
+    );
+    // A part that reaches its body.
+    world.puppets.get_mut(&boss).unwrap().solids = part(Vec3::new(0.0, -1.0, -0.8));
+    walk(&mut world, boss, 6.0);
+    assert_eq!(world.puppet(victim).unwrap().health, 450.0);
+}
+
+/// Two rolling balls, each with a foe in front of it (the first tough, the second weak), a third foe nobody touches,
+/// and a prop-free field: what a pass of kicks over both balls does.
+fn two_balls(weak: i64) -> (GameplayWorld, [EntityId; 2], [EntityId; 3]) {
+    let (mut world, first, tough) = ball_and_foe(5000);
+    let report = world.spawn_records(&[
+        record(
+            3,
+            "SRollingBallCharacterEntity",
+            Vec3::new(30.0, 1.44, 0.0),
+            500,
+        ),
+        record(
+            4,
+            "SLeggedCharacterEntity",
+            Vec3::new(30.0, 0.0, -1.9),
+            weak,
+        ),
+        record(5, "SLeggedCharacterEntity", Vec3::new(60.0, 0.0, 0.0), 100),
+    ]);
+    let second = report.entities[0].1.unwrap();
+    let (weak, bystander) = (report.entities[1].1.unwrap(), report.entities[2].1.unwrap());
+    let body = world.puppets[&first].body;
+    let puppet = world.puppets.get_mut(&second).unwrap();
+    puppet.hull = BALL;
+    puppet.body = body;
+    for foe in [weak, bystander] {
+        world.puppets.get_mut(&foe).unwrap().alignment = Alignment::Evil;
+    }
+    (world, [first, second], [tough, weak, bystander])
+}
+
+/// T03-100: the kickers of a pass share what is worked out about who is there; what one kicks changes it for the
+/// next. The pass gives what each kicker's own look at the world gives, in what is kicked, who dies and how the
+/// bodies stand.
+#[test]
+fn a_pass_of_kicks_with_one_scan_is_the_pass_with_a_scan_each() {
+    let v = Vec3::new(0.0, 0.0, -10.0);
+    for weak in [100, 5000] {
+        let (mut shared, balls, foes) = two_balls(weak);
+        let (mut own, ..) = two_balls(weak);
+        let mut scan = KickScan::default();
+        for ball in balls {
+            let a = shared.kick_around_in(
+                &mut scan,
+                ball,
+                [v, v],
+                TOP,
+                crate::play::PLAYER_TARGET,
+                Kicker::Puppet,
+            );
+            let b = own.kick_around(
+                ball,
+                [v, v],
+                TOP,
+                crate::play::PLAYER_TARGET,
+                Kicker::Puppet,
+            );
+            assert_eq!(a, b);
+        }
+        for id in balls.into_iter().chain(foes) {
+            let (a, b) = (shared.puppet(id), own.puppet(id));
+            assert_eq!(
+                a.map(|p| (p.alive, p.health.to_bits())),
+                b.map(|p| (p.alive, p.health.to_bits()))
+            );
+            assert_eq!(a.map(|p| p.position), b.map(|p| p.position));
+        }
+        assert_eq!(
+            shared.flights.keys().collect::<Vec<_>>(),
+            own.flights.keys().collect::<Vec<_>>()
+        );
+        // Both kicks landed: the tough foe and the second ball's foe.
+        assert_eq!(shared.puppet(foes[0]).unwrap().health, 5000.0 - 700.0);
+    }
 }

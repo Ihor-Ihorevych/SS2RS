@@ -3,6 +3,24 @@
 use super::*;
 use ss2_core::math::Quat;
 
+/// The shadow of a caster that was not there before.
+fn blob(
+    caster: &Caster,
+    light: Light,
+    ground: &Ground<'_>,
+    camera: &Camera,
+    aspect: f32,
+) -> Option<Blob> {
+    super::blob(
+        caster,
+        light,
+        &mut Landing::default(),
+        ground,
+        camera,
+        aspect,
+    )
+}
+
 /// A person-sized box standing on the origin.
 fn person() -> Caster {
     Caster {
@@ -282,6 +300,47 @@ fn a_big_prop_gets_a_disc_as_wide_as_the_mean_width_of_its_stretched_box_and_not
     let shadow = blob(&log(), light, &floor(0.0), &eye, ASPECT).unwrap();
     let side = (shadow.corners[0] - shadow.corners[1]).length();
     assert!((side - 6.93).abs() < 0.05, "{side}");
+}
+
+/// T03-104: rays are cast for a thing that moved, or whose ground changed, and for no other; the shadow is the one a
+/// new thing in its place has.
+#[test]
+fn the_rays_under_a_still_thing_are_cast_once() {
+    let mut landings = Landings::default();
+    let rays = std::cell::Cell::new(0);
+    let mut shadow = |state: u64, x: f32, eye: &Camera, height: f32| {
+        let floor = floor(height);
+        let ground = |a, b, c| {
+            rays.set(rays.get() + 1);
+            floor(a, b, c)
+        };
+        let mut caster = person();
+        caster.transform = Mat4::from_translation(Vec3::X * x);
+        landings.on(state);
+        let landing = landings.of(&caster, Vec3::Y);
+        let kept = super::blob(&caster, sun(0.8), landing, &ground, eye, ASPECT);
+        landings.forget_unused();
+        assert_eq!(kept, blob(&caster, sun(0.8), &floor, eye, ASPECT));
+        assert!(kept.is_some());
+        rays.take()
+    };
+    assert_eq!(shadow(1, 0.0, &camera(), 0.0), 5);
+    let farther = Camera {
+        position: Vec3::new(0.0, 1.7, 13.0),
+        ..Camera::default()
+    };
+    assert_eq!(
+        shadow(1, 0.0, &farther, 0.0),
+        0,
+        "another eye, the same place"
+    );
+    assert_eq!(shadow(2, 0.0, &camera(), -0.5), 5, "the floor broke");
+    assert_eq!(shadow(2, 0.1, &camera(), -0.5), 5, "it moved");
+    assert_eq!(
+        shadow(2, 0.0, &camera(), -0.5),
+        5,
+        "the old place is forgotten"
+    );
 }
 
 #[test]

@@ -7,18 +7,24 @@
 //! end to its crumb shader). As the original does, both lengths are multiplied by the view's
 //! `1 / tan(horizontal fov / 2)`: a narrower view, such as a zoom, draws farther. The light is the
 //! field's own directional light with its ambient term, not the world pass's headlight.
+//!
+//! The tiles are drawn nearest first (T04-156): a crumb is cut out by its alpha, so its pixels cannot be spared by the
+//! depth the near ones wrote unless those come first, and the grass is most of what a weak chip does in a meadow.
 
+use std::cell::RefCell;
 use std::ops::Range;
 
 use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::{Aabb, Frustum, Projection, Visibility};
-use wgpu::util::DeviceExt;
 
 use super::{
     DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, coverage_options,
     coverage_write_mask, multisample,
 };
 use crate::context::RenderError;
+use crate::drawing::Drawing;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One part of a crumb model: a mesh with its look (like a [`super::WorldBatch`] without instances).
 #[derive(Clone, Debug, PartialEq)]
@@ -102,16 +108,28 @@ struct GpuField {
     max_distance: f32,
     uniform: wgpu::BindGroup,
     instances: wgpu::Buffer,
-    /// Per model, per part: the mesh and its material.
-    models: Vec<Vec<(u32, wgpu::BindGroup)>>,
+    /// Per model, its parts.
+    models: Vec<Vec<GpuPart>>,
     tiles: Vec<CrumbTile>,
 }
 
-/// The crumb pipeline and the fields it draws.
+/// A [`CrumbPart`] on the GPU.
+struct GpuPart {
+    mesh: u32,
+    material: wgpu::BindGroup,
+    /// Whether the field's light falls on it.
+    lit: bool,
+}
+
+/// The crumb pipelines and the fields they draw.
 pub(super) struct CrumbsGpu {
     pipeline: wgpu::RenderPipeline,
+    /// For the parts that are not lit, whose pixels need not work out a light (T04-155).
+    unlit_pipeline: wgpu::RenderPipeline,
     field_layout: wgpu::BindGroupLayout,
     fields: Vec<GpuField>,
+    /// The tiles drawn this frame (field, tile, squared distance of the box's nearest point), kept to spare an allocation.
+    visible: RefCell<Vec<(u32, u32, f32)>>,
 }
 
 /// Bytes of one instance: a matrix and an RGBA colour.
@@ -124,9 +142,8 @@ impl CrumbsGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         material_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("crumbs"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/crumbs.wgsl",
@@ -172,42 +189,53 @@ impl CrumbsGpu {
                 attributes: &instance_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("crumbs"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_crumb"),
-                compilation_options: Default::default(),
-                buffers: &buffers,
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_crumb"),
-                compilation_options: coverage_options(samples),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: None,
-                    write_mask: coverage_write_mask(samples),
-                })],
-            }),
-            // Two-sided like the world pass: a tuft's blades are single quads.
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Greater),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: multisample(samples, true),
-            multiview_mask: None,
-            cache,
-        });
+        let mut constants = coverage_options(samples).constants.to_vec();
+        let make = |constants: &[(&str, f64)]| {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
+                label: Some("crumbs"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_crumb"),
+                    compilation_options: Default::default(),
+                    buffers: &buffers,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_crumb"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: None,
+                        write_mask: coverage_write_mask(samples),
+                    })],
+                }),
+                // Two-sided like the world pass: a tuft's blades are single quads.
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Greater),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: multisample(samples, true),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = make(&constants);
+        constants.push(("UNLIT", 1.0));
+        let unlit_pipeline = make(&constants);
         Self {
             pipeline,
+            unlit_pipeline,
             field_layout,
             fields: Vec::new(),
+            visible: RefCell::default(),
         }
     }
 
@@ -219,7 +247,7 @@ impl CrumbsGpu {
     /// The camera bind group must be set on `pass` already.
     pub(super) fn encode(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut Drawing<'_>,
         meshes: &[GpuMesh],
         eye: Vec3,
         frustum: &Frustum,
@@ -229,22 +257,49 @@ impl CrumbsGpu {
         if self.fields.is_empty() {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
-        for field in self.fields.iter().filter(|f| drawn(f.vis_box)) {
-            pass.set_bind_group(2, &field.uniform, &[]);
-            pass.set_vertex_buffer(1, field.instances.slice(..));
-            for tile in &field.tiles {
-                if !tile_visible(tile.bounds, eye, field.max_distance * scale, frustum) {
-                    continue;
+        let mut visible = self.visible.borrow_mut();
+        visible.clear();
+        for (f, field) in (0u32..).zip(&self.fields) {
+            if !drawn(field.vis_box) {
+                continue;
+            }
+            for (t, tile) in (0u32..).zip(&field.tiles) {
+                if tile_visible(tile.bounds, eye, field.max_distance * scale, frustum) {
+                    visible.push((
+                        f,
+                        t,
+                        eye.distance_squared(eye.clamp(tile.bounds.min, tile.bounds.max)),
+                    ));
                 }
-                for run in &tile.runs {
-                    for (mesh, material) in &field.models[run.model as usize] {
-                        let mesh = &meshes[*mesh as usize];
-                        pass.set_bind_group(1, material, &[]);
-                        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..mesh.index_count, 0, run.instances.clone());
+            }
+        }
+        // Stable: tiles as far from the eye as each other keep their order, and so does the picture where they overlap.
+        visible.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let mut set = None;
+        let mut bound = u32::MAX;
+        for &(f, t, _) in visible.iter() {
+            let field = &self.fields[f as usize];
+            if bound != f {
+                bound = f;
+                pass.set_bind_group(2, &field.uniform, &[]);
+                pass.set_vertex_buffer(1, field.instances.slice(..));
+            }
+            let tile = &field.tiles[t as usize];
+            for run in &tile.runs {
+                for part in &field.models[run.model as usize] {
+                    if set != Some(part.lit) {
+                        set = Some(part.lit);
+                        pass.set_pipeline(if part.lit {
+                            &self.pipeline
+                        } else {
+                            &self.unlit_pipeline
+                        });
                     }
+                    let mesh = &meshes[part.mesh as usize];
+                    pass.set_bind_group(1, &part.material, &[]);
+                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                    pass.set_index_buffer(mesh.indices.slice(..));
+                    pass.draw_indexed(0..mesh.index_count, run.instances.clone());
                 }
             }
         }
@@ -341,7 +396,11 @@ impl WorldGpu {
                     };
                     let material =
                         self.material(device, view, sampler, p.tint, cutoff, p.full_bright, None);
-                    gpu_parts.push((mesh, material));
+                    gpu_parts.push(GpuPart {
+                        mesh,
+                        material,
+                        lit: field.light.is_some() && !p.full_bright,
+                    });
                 }
                 models.push(gpu_parts);
             }
@@ -360,7 +419,7 @@ impl WorldGpu {
                 data.extend_from_slice(&colour);
                 data.push(1.0);
             }
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("crumb instances"),
                 contents: bytemuck::cast_slice(&data),
                 usage: wgpu::BufferUsages::VERTEX,
@@ -375,7 +434,7 @@ impl WorldGpu {
             }
             uniform[12] = field.max_distance;
             uniform[13] = field.fade_length.min(field.max_distance);
-            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("crumb field"),
                 contents: bytemuck::cast_slice(&uniform),
                 usage: wgpu::BufferUsages::UNIFORM,

@@ -20,9 +20,19 @@
 //! it ([`crate::tactics::GOAL_REACHED_RADIUS`]): this engine's step ends exactly on a point it
 //! stops at.
 //!
+//! **How often a goal is given** (T09-877, [`HeldGoal`]): the brain asks its mover once in a move
+//! period ([`crate::navigation::move_period_of`]) and when an action begins or ends; in between the
+//! puppet goes on to the goal it has, and past a goal it has run through it goes on the same way.
+//! This engine asks in every tick (**stand-in**), which for periods of a tenth of a second beside the
+//! foe differs little. It does not for a mover with a long period of its own: the Transformer in the
+//! air goes for the place where his foe was, for five seconds, so that one who flies on is not there
+//! when he comes. Those goals are held.
+//!
 //! Sim-safe: no clock, no hash maps.
 
 use ss2_core::math::Vec3;
+
+use crate::ai::BandId;
 
 /// The cosine of the widest angle between the way to the point and the way the puppet has come.
 const CONE: f32 = 0.866_025_4;
@@ -68,9 +78,185 @@ impl RunThrough {
     }
 }
 
+/// How far ahead the point lies that a puppet goes for once it has run through its goal, metres.
+const ONWARDS: f32 = 1000.0;
+
+/// What a brain knows in the tick it looks at its [`HeldGoal`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Asking {
+    /// The AI clock.
+    pub now: f32,
+    /// Where the puppet is.
+    pub at: Vec3,
+    /// Where its mover would send it now: to its foe, or to where it saw him last.
+    pub goal: Vec3,
+    /// It sees its foe, and so runs through the goal instead of stopping there.
+    pub through: bool,
+    /// An action is running.
+    pub busy: bool,
+    /// The distance band whose mover it is.
+    pub band: Option<BandId>,
+    /// The size class's step, metres ([`RunThrough::look`]).
+    pub reach: f32,
+}
+
+/// Where a puppet with a [`HeldGoal`] goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Way {
+    /// The point to go to.
+    pub point: Vec3,
+    /// It goes on through it.
+    pub through: bool,
+}
+
+/// The goal a brain gave its puppet when it last asked its mover (module docs).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct HeldGoal {
+    goal: Vec3,
+    through: bool,
+    /// The AI-clock time the mover is asked again.
+    until: f32,
+    /// Whether an action was running then.
+    busy: bool,
+    /// The band whose mover gave the goal.
+    band: Option<BandId>,
+    run: Option<RunThrough>,
+    /// The way it goes.
+    way: Vec3,
+    /// It has run through the goal and goes on.
+    past: bool,
+}
+
+impl HeldGoal {
+    /// Where the puppet goes in this tick. The mover is asked for a new goal when there is none, the
+    /// time is up, or an action began or ended; `period` says how long it holds: the seconds of the
+    /// mover of the given band, which is the one that ran up to now (the brain reads its period
+    /// before it chooses a mover anew).
+    pub fn look(
+        held: &mut Option<Self>,
+        a: &Asking,
+        period: impl FnOnce(Option<BandId>) -> f32,
+    ) -> Way {
+        let last = held.filter(|h| a.now < h.until && h.busy == a.busy);
+        let mut h = last.unwrap_or_else(|| Self {
+            goal: a.goal,
+            through: a.through,
+            until: a.now + period(held.map_or(a.band, |h| h.band)),
+            busy: a.busy,
+            band: a.band,
+            run: None,
+            way: Vec3::ZERO,
+            past: false,
+        });
+        if h.through && !h.past {
+            h.past =
+                RunThrough::look(&mut h.run, h.goal, a.at, true, a.reach) && h.way != Vec3::ZERO;
+            if !h.past {
+                h.way = (h.goal - a.at).normalize_or_zero();
+            }
+        }
+        *held = Some(h);
+        Way {
+            point: if h.past {
+                a.at + h.way * ONWARDS
+            } else {
+                h.goal
+            },
+            through: h.through,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asking(now: f32, at: Vec3, goal: Vec3) -> Asking {
+        Asking {
+            now,
+            at,
+            goal,
+            through: true,
+            busy: false,
+            band: None,
+            reach: 0.0,
+        }
+    }
+
+    #[test]
+    fn a_held_goal_is_where_the_foe_was_until_the_period_is_over() {
+        let mut held = None;
+        let first = Vec3::X * 100.0;
+        let look = |held: &mut _, a: Asking| HeldGoal::look(held, &a, |_| 5.0).point;
+        assert_eq!(look(&mut held, asking(0.0, Vec3::ZERO, first)), first);
+        // The foe is somewhere else: not looked at.
+        let moved = Vec3::Z * 50.0;
+        assert_eq!(look(&mut held, asking(4.9, Vec3::X * 10.0, moved)), first);
+        assert_eq!(look(&mut held, asking(5.0, Vec3::X * 11.0, moved)), moved);
+        // An action that begins or ends asks at once.
+        let begins = Asking {
+            busy: true,
+            ..asking(5.5, Vec3::X * 12.0, first)
+        };
+        assert_eq!(look(&mut held, begins), first);
+        assert_eq!(look(&mut held, asking(6.0, Vec3::X * 13.0, moved)), moved);
+    }
+
+    #[test]
+    fn past_its_goal_it_goes_on_the_same_way() {
+        let mut held = None;
+        let goal = Vec3::X * 10.0;
+        let mut at = Vec3::ZERO;
+        for tick in 0..40 {
+            let way = HeldGoal::look(&mut held, &asking(tick as f32 * 0.1, at, goal), |_| 5.0);
+            assert!(way.through);
+            at += (way.point - at).normalize() * 0.5;
+        }
+        assert!((at - Vec3::X * 20.0).length() < 1e-3, "{at}");
+        // One that lost its foe from sight stops where it saw him last.
+        let blind = Asking {
+            through: false,
+            ..asking(9.0, at, goal)
+        };
+        let way = HeldGoal::look(&mut held, &blind, |_| 5.0);
+        assert_eq!((way.point, way.through), (goal, false));
+        let there = HeldGoal::look(&mut held, &Asking { at: goal, ..blind }, |_| 5.0);
+        assert_eq!(there.point, goal);
+    }
+
+    #[test]
+    fn a_goal_holds_as_long_as_the_mover_before_it_says() {
+        // The brain reads its period before it takes the mover of another band.
+        let mut held = None;
+        let seconds = |band: Option<BandId>| {
+            if band == Some(BandId::Area(1)) {
+                5.0
+            } else {
+                1.0
+            }
+        };
+        let mut goal_at = |now: f32, band: u16, x: f32| {
+            let a = Asking {
+                band: Some(BandId::Area(band)),
+                ..asking(now, Vec3::ZERO, Vec3::X * x)
+            };
+            HeldGoal::look(&mut held, &a, seconds).point.x
+        };
+        assert_eq!(goal_at(0.0, 2, 100.0), 100.0);
+        assert_eq!(
+            goal_at(1.0, 1, 200.0),
+            200.0,
+            "the far mover's second is over"
+        );
+        assert_eq!(
+            goal_at(2.0, 1, 300.0),
+            300.0,
+            "and it was the last one's period"
+        );
+        assert_eq!(goal_at(6.9, 1, 400.0), 300.0);
+        assert_eq!(goal_at(7.0, 2, 500.0), 500.0);
+        assert_eq!(goal_at(11.9, 2, 600.0), 500.0, "the near mover's five");
+    }
 
     /// Walk a puppet through `steps` and say after which of them the point is reached.
     fn reached_at(goal: Vec3, steps: &[Vec3], in_3d: bool) -> Option<usize> {

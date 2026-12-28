@@ -338,6 +338,26 @@ public final class Importer {
         }
     }
 
+    /**
+     * Jump over at most count bytes of an open document: how many it jumped over, 0 when the stream cannot jump (one that
+     * comes through a pipe) or when it failed; the caller then reads instead.
+     */
+    public static long skip(long handle, long count) {
+        InputStream stream;
+        synchronized (LOCK) {
+            stream = OPEN.get(handle);
+        }
+        if (stream == null || count <= 0) {
+            return 0;
+        }
+        try {
+            return Math.max(0, stream.skip(count));
+        } catch (Throwable t) {
+            Log.i(TAG, "a file cannot be jumped in, it is read instead: " + describe(t));
+            return 0;
+        }
+    }
+
     /** Close a handle from open. */
     public static void close(long handle) {
         InputStream stream;

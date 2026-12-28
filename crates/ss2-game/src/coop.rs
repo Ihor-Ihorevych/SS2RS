@@ -132,12 +132,23 @@ pub trait CoopHost {
     /// Removes a player and their body.
     fn remove_player(&mut self, slot: PlayerSlot);
 
+    /// The host tick the coming [`Self::step`] is (T12-027): the one its snapshots are sent under, and the one clients
+    /// name with a shot as what they saw. It goes on over a level change, unlike the steps of a game, which is a new
+    /// one for each level. A game that ignores it (the default) must not judge shots by the named tick.
+    fn set_host_tick(&mut self, _tick: u32) {}
+
     /// Steps the whole game one tick with every seated player's input. A seated player with no
     /// entry repeats their last input.
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32);
 
     /// The state of the world as `viewer` needs it, whole (not a delta).
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8>;
+
+    /// The snapshots of one tick for each of `viewers`, in their order (T08-119). The default asks [`Self::snapshot`] for
+    /// each; a game that can make what the snapshots have in common once for all of them does.
+    fn snapshots(&self, viewers: &[PlayerSlot]) -> Vec<Vec<u8>> {
+        viewers.iter().map(|v| self.snapshot(*v)).collect()
+    }
 
     /// Tells the host game, before each [`Self::snapshot`] of `slot`, which snapshots that client
     /// confirmed (T08-056): `send_tick` is the host tick the coming snapshot is sent under, and
@@ -153,6 +164,10 @@ pub trait CoopHost {
     /// Called every tick for a seat whose client is still loading the level (T08-013b): its body stands in the world
     /// and must not be hurt before the player can even see it.
     fn protect_joiner(&mut self, _slot: u8) {}
+
+    /// Nothing has been heard of the client in `slot` for ten seconds (T08-114): what he holds and rides is for the
+    /// others to use; his body stays until his seat is given up. May be called again while he is silent.
+    fn let_go(&mut self, _slot: PlayerSlot) {}
 
     /// The player in `slot` said `text` (T10-014b): everybody is told.
     fn say(&mut self, _slot: PlayerSlot, _text: &str) {}

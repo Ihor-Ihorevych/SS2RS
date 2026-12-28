@@ -7,7 +7,7 @@ An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious 
   <img src="docs/images/screenshots/village-approach.jpg" alt="Approaching the village" width="48%">
 </p>
 
-> **Status: beta (0.1.0).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](docs/COOP.md)).
+> **Status: beta (0.1.2).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md)).
 
 ## Screenshots
 
@@ -30,10 +30,26 @@ Level starts rendered by SS2RS from a Serious Sam 2 install: the 1_1 jungle and 
 
 You need your own, legally obtained copy of *Serious Sam 2*.
 
-1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it anywhere.
-2. Start `ss2-app`. It looks for your Serious Sam 2 folder and asks for it when it finds none.
+**On a PC:**
 
-The packages are not signed, so Windows or macOS may show a warning. To build it yourself with a recent [Rust](https://rustup.rs) toolchain:
+1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it (on Windows: right-click the zip, "Extract All") anywhere you can write, for example your Documents folder.
+2. Start `ss2-app` (on Windows `ss2-app.exe`, with a second window of text beside the game: it shows the log, and closing it closes the game). It looks for your Serious Sam 2 folder and, when it finds none, asks for it: type or paste the folder's path, or drop the folder on the window.
+
+**On an Android phone** (experimental; Android 8 or newer, about 3 GB of free space):
+
+1. Download the `.apk` file from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) on the phone and open it. Android asks whether you allow installs from there.
+2. Make a folder named `SeriousSam2` in the phone's main storage, next to `DCIM` and `Download`, and copy all `.gro` files of your Serious Sam 2 folder into it.
+3. Start the game, tap "Allow access to all files" and switch it on. The game finds the folder by itself.
+
+On Linux, if a double click on `ss2-app` does nothing (some file managers start no programs), open a terminal in the unpacked folder and type `./ss2-app`. You need a system with glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12. **The Linux package of 0.1.0 is the exception: it needs glibc 2.43 (Ubuntu 26.04) and does not start on anything older;** take 0.1.1 or newer. If the game says that `libxkbcommon-x11` is missing (some of the lighter desktops do not have it), install it: on Debian, Ubuntu and Mint `sudo apt install libxkbcommon-x11-0`, on Fedora and Arch the package is called `libxkbcommon-x11`.
+
+The packages are not signed, so Windows may say "Windows protected your PC": click "More info", then "Run anyway". macOS asks you to confirm in its security settings. Your settings, saves and logs are kept in your user folders, not in the unpacked folder.
+
+When a newer version is out the game says so in the main menu and, if you say yes, downloads it and restarts. To switch this off: Options, Network, "Look for new versions".
+
+If the game does not start or stops, the window of text says why and where the log is (on Windows `%LOCALAPPDATA%\SS2RS\logs`, in the file `ss2-app.log`). Update your graphics driver first; more help is in the [troubleshooting page](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/user/troubleshooting.md).
+
+To build it yourself with a recent [Rust](https://rustup.rs) toolchain:
 
 ```
 # Windows (PowerShell):  $env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
@@ -52,10 +68,11 @@ What works today:
 
 The engine is a behaviour port: it is made to act like the original, but some places still do not.
 
-- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. A test bot has not finished `1_6`, `3_3` and `5_6`; no engine fault is proven there, but a player still has to confirm that they can be finished.
-- **Look.** The original's shaders are not translated: glass and some special surfaces look different.
-- **Options that do nothing yet:** model detail, maximum decals.
-- **Not done:** mods. **Android** is experimental: tried on one phone, with small menus. Co-op over the network works but is young: see the [co-op guide](docs/COOP.md).
+- **Scripts and special moments.** A few scripted sequences, one-shot events and rarely used script commands are missing or not exact, so a chapter can stall, or an event can fire late. Test bots have played the ends of `1_6`, `3_3` and `5_6`, the hardest levels for them, and no fault is known there; that a person gets through is still to be confirmed.
+- **Look.** The original's shaders are rewritten, not translated, and every kind of material the game's levels, models and weapons use is drawn by a program of its own (glass, water, mirrors and shiny metal, ground, normal-mapped weapons and enemies). What still differs is small: the numbers of a randomly flickering light, and the oldest graphics-card tiers, which are not ported.
+- **Options that do nothing yet:** maximum decals (the original leaves no marks, so there is nothing for it to limit).
+- **Mods:** data mods such as Sam 2 Renovation run (the MODS page of the main menu); a mod with program code of its own, such as InSamnity 2, is named and not started.
+- **Android** is experimental: tried on one phone. Co-op over the network works but is young: see the [co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md).
 - **Departure from the original on purpose:** your own weapons cannot destroy houses, towers and walls (one switch in `crates/ss2-game/src/entities_breakables.rs`).
 
 Found something wrong? Open an issue and say the level, the chapter and what you did.

@@ -28,6 +28,10 @@ const MAX_BACKLOG: usize = 64 * 1024;
 const MAX_READ: usize = 64 * 1024;
 /// A connection the host heard nothing from for this long is closed.
 const SILENT_US: u64 = 30_000_000;
+/// A client that heard nothing from its host for this long connects anew (T08-137). A host in a game sends all the time and says
+/// a word every 2 s when it has nothing to send, but the system calls a connection up for many minutes after its line has gone (a
+/// phone on another network, a router that forgot it).
+const HUNG_US: u64 = 5_000_000;
 /// How long a client waits before it connects again.
 const RETRY_US: u64 = 2_000_000;
 /// How long one try to connect may take.
@@ -225,6 +229,10 @@ impl Transport for TcpHost {
     fn advance(&mut self, now_us: u64) {
         self.now_us = now_us;
     }
+
+    fn tracked_peers(&self) -> usize {
+        self.peers.len()
+    }
 }
 
 /// Where a client's connection stands.
@@ -338,6 +346,12 @@ impl Transport for TcpClient {
             {
                 self.drop_link();
             }
+            // What had arrived is read by now, so a game that stood still does not take its own pause for the host's.
+            if let Link::Up(framed) = &self.link
+                && now.saturating_sub(framed.heard_us) >= HUNG_US
+            {
+                self.link = Link::Down { retry_us: now };
+            }
         }
         self.ready.pop_front().map(|bytes| (Self::SERVER, bytes))
     }
@@ -408,6 +422,14 @@ impl Transport for Socket {
             Self::Tunnel(tcp) => tcp.advance(now_us),
         }
     }
+
+    fn tracked_peers(&self) -> usize {
+        match self {
+            Self::Udp(udp) => udp.tracked_peers(),
+            Self::Host(udp, tcp) => udp.tracked_peers() + tcp.tracked_peers(),
+            Self::Tunnel(tcp) => tcp.tracked_peers(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -463,6 +485,41 @@ mod tests {
             host.send(peer, &[0; MAX_DATAGRAM + 1]),
             Err(TransportError::TooLarge(_))
         ));
+    }
+
+    /// T08-137: a connection that hangs (a phone that went to another network, a router that forgot it) still looks up to the
+    /// system for many minutes. A host is never silent for long, so the client connects anew.
+    #[test]
+    fn a_client_that_hears_nothing_for_a_while_connects_anew() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let mut client = TcpClient::connect(&listener.local_addr().unwrap().to_string());
+        let mut now = 0;
+        // The connections that came until `seconds` of the client's time have passed; the other end says `answer` on each step.
+        let mut run = |client: &mut TcpClient, kept: &mut Vec<TcpStream>, seconds: u64, answer| {
+            for _ in 0..seconds * 10 {
+                now += 100_000;
+                client.advance(now);
+                client.send(TcpClient::SERVER, b"input").unwrap();
+                while client.recv().is_some() {}
+                std::thread::sleep(Duration::from_millis(2));
+                if let Ok((stream, _)) = listener.accept() {
+                    kept.push(stream);
+                }
+                if answer && let Some(stream) = kept.last_mut() {
+                    stream.write_all(&[1, 0, 7]).unwrap();
+                }
+            }
+        };
+        let mut kept = Vec::new();
+        run(&mut client, &mut kept, 60, true);
+        assert_eq!(kept.len(), 1, "a line that works is kept");
+        run(&mut client, &mut kept, 4, false);
+        assert_eq!(kept.len(), 1, "a short pause is one");
+        run(&mut client, &mut kept, 4, false);
+        assert_eq!(kept.len(), 2, "a dead one is given up");
+        run(&mut client, &mut kept, 60, true);
+        assert_eq!(kept.len(), 2, "and the new one is kept");
     }
 
     #[test]

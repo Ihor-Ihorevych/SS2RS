@@ -88,6 +88,27 @@ pub(crate) fn read_texture(vfs: &dyn Vfs, path: &str) -> Result<ImageRgba8, Stri
     to_image(&tex)
 }
 
+/// Set (to anything) to have the renderer keep the pixels of the interface's pictures, as it did before T03-110 (a diagnostic, to
+/// measure what that saves).
+pub(crate) const KEEP_IMAGE_PIXELS_ENV: &str = "SS2_KEEP_IMAGE_PIXELS";
+
+/// The name under which a texture file's picture is made, so that the renderer can ask for it again ([`reread_image`]).
+pub(crate) fn texture_name(path: &str) -> String {
+    format!("tex:{path}")
+}
+
+/// The picture a name made by [`texture_name`] (or by [`load_font`]) stands for, read from the install again (T03-110): a
+/// new device is filled from this, so that the renderer keeps no copy of the pixels of the interface's pictures.
+pub(crate) fn reread_image(vfs: &dyn Vfs, name: &str) -> Option<ImageRgba8> {
+    if let Some(path) = name.strip_prefix("tex:") {
+        return read_texture(vfs, path).ok();
+    }
+    let path = name.strip_prefix("font:")?;
+    let vpath = VfsPath::new(path).ok()?;
+    let font = Font::from_bytes(&vfs.read(&vpath).ok()?).ok()?;
+    to_image(&font.atlas).ok()
+}
+
 fn to_image(tex: &Texture) -> Result<ImageRgba8, String> {
     let rgba = tex.decode_level(0).map_err(|e| e.to_string())?;
     Ok(ImageRgba8 {
@@ -127,7 +148,9 @@ pub(crate) fn load_font(
     let font = Font::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?;
     let atlas = to_image(&font.atlas)?;
     let size = (atlas.width, atlas.height);
-    let handle = renderer.create_image(&atlas).map_err(|e| e.to_string())?;
+    let handle = renderer
+        .create_image_named(&atlas, &format!("font:{path}"))
+        .map_err(|e| e.to_string())?;
     let glyphs = font
         .glyphs
         .iter()
@@ -440,13 +463,28 @@ impl HudAssets {
 
     fn add_texture(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, role: HudImage, path: &str) {
         match read_texture(vfs, path) {
-            Ok(image) => self.add_image(renderer, role, &image),
+            Ok(image) => self.add_image_named(renderer, role, &image, Some(&texture_name(path))),
             Err(e) => tracing::warn!("HUD picture not loaded: {e}"),
         }
     }
 
     fn add_image(&mut self, renderer: &mut Renderer, role: HudImage, image: &ImageRgba8) {
-        match renderer.create_image(image) {
+        self.add_image_named(renderer, role, image, None);
+    }
+
+    /// `image`, which `name` (a [`texture_name`]) can read again, as `role`.
+    fn add_image_named(
+        &mut self,
+        renderer: &mut Renderer,
+        role: HudImage,
+        image: &ImageRgba8,
+        name: Option<&str>,
+    ) {
+        let made = match name {
+            Some(name) => renderer.create_image_named(image, name),
+            None => renderer.create_image(image),
+        };
+        match made {
             Ok(handle) => {
                 self.images
                     .insert(role, (handle, (image.width, image.height)));
@@ -467,7 +505,9 @@ impl HudAssets {
         // Insert a placeholder-less marker by trying once: on failure the key stays absent and the next frame
         // would try again, so remember the failure by an empty path.
         match read_texture(vfs, &path) {
-            Ok(image) => self.add_image(renderer, role, &image),
+            Ok(image) => {
+                self.add_image_named(renderer, role, &image, Some(&texture_name(&path)));
+            }
             Err(e) => {
                 tracing::warn!("crosshair {index} not loaded: {e}");
                 self.crosshair_files[usize::from(index)].clear();

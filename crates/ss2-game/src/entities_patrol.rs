@@ -262,11 +262,14 @@ impl GameplayWorld {
     }
 
     /// The patrols a script started that have ended since the last call: the latent calls to wake
-    /// (the macro host's `advance` returns them).
+    /// (the macro host's `advance` returns them). **Stand-in:** a character that a script or a
+    /// marker made disappear wakes its script too, as nothing walks it on; the original leaves that
+    /// script waiting (no campaign script waits for such a patrol).
     pub(super) fn take_patrol_latent_ends(&mut self) -> Vec<EntityId> {
         let mut ended = std::mem::take(&mut self.dead_patrol_ends);
         for puppet in self.puppets.values_mut() {
-            if puppet.patrol.take_latent_end() {
+            if puppet.patrol.take_latent_end() || (puppet.hidden && puppet.patrol.release_script())
+            {
                 ended.push(puppet.entity);
             }
         }
@@ -355,6 +358,9 @@ impl GameplayWorld {
                 _ => unreachable!("checked by PATROL_COMMANDS above"),
             }
             puppet.sync_patrol_abilities();
+            if outcome == ActionOutcome::Latent(t) {
+                self.anims.forget_wait(t);
+            }
         }
         Some(outcome)
     }

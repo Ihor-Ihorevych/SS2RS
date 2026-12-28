@@ -178,13 +178,13 @@ For a reimplementation: a **console with history and tab completion** is needed 
 | Sensitivity (slider), dead zone of the controller (slider) | numbers |
 | Invert look | yes / no |
 | Mouse smoothing | yes / no |
-| Auto aiming; controller auto aim | yes / no |
+| Auto aiming; controller auto aim | yes / no (a new profile: no) |
 | Auto-centre view | yes / no |
-| Auto weapon change | yes / no / **only if stronger** |
-| Use auto jump | yes / no (`player-rules.md`: on in single player, off in multiplayer) |
-| View bobbing | yes / no |
+| Auto weapon change | yes / no / **only if stronger** (a new profile: yes) |
+| Use auto jump | yes / no (`player-rules.md`: on in single player, off in multiplayer; a new profile: yes) |
+| View bobbing | yes / no (a new profile: yes; it is the lean of the view only) |
 | Prefer 3rd-person view | no / yes |
-| Flip fire buttons | yes / no |
+| Flip fire buttons | yes / no (a new profile: yes, so that the left mouse button fires the left hand) |
 | Weapons list | horizontal / vertical (the names `sam_aiWeaponsMenuDirAndOrder`, `samGetWeaponsMenuDir/Order` probably belong to it) |
 | Crosshair colour | white, red, green, blue, yellow, cyan, magenta, black |
 | Crosshair texture | 18 choices (0 to 17); crosshair size (slider) |

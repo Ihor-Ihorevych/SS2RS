@@ -10,13 +10,14 @@ use std::borrow::Cow;
 use crate::l10n::StringTable;
 
 /// `(page, our English text, key)`. The pages are the original's screens.
-const KEYS: &[(&str, &str, &str)] = &[
+pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("MainMenu", "SINGLE PLAYER", "MainMenu.lnkSinglePlayer.Name"),
     ("MainMenu", "MULTIPLAYER", "MainMenu.btnMultiplayer.Name"),
     ("MainMenu", "OPTIONS", "MainMenu.lnkOptions.Name"),
     ("MainMenu", "PLAY DEMOS", "MainMenu.lnkPlayDemos.Name"),
     ("MainMenu", "EXTRAS", "MainMenu.lnkExtras.Name"),
     ("MainMenu", "CHOOSE GAME FOLDER", "SS2RSMenu.ChooseFolder"),
+    ("MainMenu", "TELEGRAM GROUP", "SS2RSMenu.Group"),
     ("MainMenu", "ABOUT", "SS2RSMenu.About"),
     ("MainMenu", "QUIT", "MainMenu.btnQuit.Name"),
     ("MainMenu", "select", "MainMenu.bbrButtonBar.Right00"),
@@ -490,6 +491,26 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
+        "A weapon you pick up comes to your hand at once.",
+        "SS2RSPanel.RowWeaponChange",
+    ),
+    (
+        "Panel",
+        "The view leans as you go sideways.",
+        "SS2RSPanel.RowViewBobbing",
+    ),
+    (
+        "Panel",
+        "Sam jumps onto low things by himself. In a friend's game he always does.",
+        "SS2RSPanel.RowAutoJump",
+    ),
+    (
+        "Panel",
+        "Combo weapons: the first fire button is the left hand's. On a gamepad it is the reverse.",
+        "SS2RSPanel.RowFlipFire",
+    ),
+    (
+        "Panel",
         "Keep these settings? Reverting in {n} s",
         "SS2RSPanel.Keep",
     ),
@@ -499,10 +520,105 @@ const KEYS: &[(&str, &str, &str)] = &[
         "Enter keeps them, Esc goes back to the old ones.",
         "SS2RSPanel.KeepHelp",
     ),
+    (
+        "Panel",
+        "Type the text. Start keeps it, B leaves it as it was.",
+        "SS2RSPanel.TypingPad",
+    ),
+    (
+        "Panel",
+        "Press the pad button to use. Start keeps the old one.",
+        "SS2RSPanel.PadCapturePad",
+    ),
+    (
+        "Panel",
+        "Press the key or mouse button to use. B keeps the old ones.",
+        "SS2RSPanel.KeyCapturePad",
+    ),
+    (
+        "Panel",
+        "A, then type; Start keeps the text.",
+        "SS2RSPanel.TextRowPad",
+    ),
+    (
+        "Panel",
+        "A, then a pad button rebinds it: the new one goes first, the one before stays second, and no other action keeps it. X clears it.",
+        "SS2RSPanel.PadRowPad",
+    ),
+    (
+        "Panel",
+        "A, then a key rebinds it: the new key goes first, the one before stays second, and no other action keeps it. X clears it.",
+        "SS2RSPanel.KeyRowPad",
+    ),
+    (
+        "Panel",
+        "A keeps them, B goes back to the old ones.",
+        "SS2RSPanel.KeepHelpPad",
+    ),
+    (
+        "Panel",
+        "Type the text. ENTER keeps it, cancel leaves it as it was.",
+        "SS2RSPanel.TypingTouch",
+    ),
+    (
+        "Panel",
+        "Press the pad button to use. A tap keeps the old one.",
+        "SS2RSPanel.PadCaptureTouch",
+    ),
+    (
+        "Panel",
+        "Press the key or mouse button to use. A tap keeps the old ones.",
+        "SS2RSPanel.KeyCaptureTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then type; ENTER keeps the text.",
+        "SS2RSPanel.TextRowTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then press a pad button: the new one goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.PadRowTouch",
+    ),
+    (
+        "Panel",
+        "Tap it, then press a key: the new key goes first, the one before stays second, and no other action keeps it.",
+        "SS2RSPanel.KeyRowTouch",
+    ),
+    (
+        "Panel",
+        "YES keeps them, NO goes back to the old ones.",
+        "SS2RSPanel.KeepHelpTouch",
+    ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. Most take effect at once; the display mode and the resolution wait for Apply; anti-aliasing applies on the next level load.",
+        "SS2RSPanel.VideoTouch",
+    ),
+    (
+        "Panel",
+        "Tap its bar or drag along it to set it. It takes effect at once.",
+        "SS2RSPanel.SliderTouch",
+    ),
+    (
+        "Panel",
+        "Tap a value to change it, or the arrows beside it. It takes effect at once.",
+        "SS2RSPanel.ChoiceTouch",
+    ),
     ("Panel", "Apply", "SS2RSPanel.Apply"),
     ("Panel", "Defaults", "SS2RSPanel.Defaults"),
     ("Panel", "Back", "SS2RSPanel.Back"),
     ("Popup", "Leave the game?", "SS2RSMenu.LeaveCoop"),
+    (
+        "Popup",
+        "A new version of SS2RS is out.\nDownload it now?",
+        "SS2RSMenu.UpdateGame",
+    ),
+    (
+        "Popup",
+        "The new version is ready.\nRestart the game now?",
+        "SS2RSMenu.RestartProgram",
+    ),
     (
         "Popup",
         "Leave? This ends the game for everybody.",
@@ -632,20 +748,160 @@ const KEYS: &[(&str, &str, &str)] = &[
     ),
     ("Coop", "F2 specify IP", "SS2RSMenu.KeySpecifyIp"),
     ("Coop", "INS create match", "SS2RSMenu.KeyCreateMatch"),
+    ("ProfileSelection", "INS new", "SS2RSMenu.KeyNewProfile"),
+    (
+        "ProfileSelection",
+        "DEL delete",
+        "SS2RSMenu.KeyDeleteProfile",
+    ),
+    (
+        "ProfileSelection",
+        "DELETE WHICH PROFILE?",
+        "SS2RSMenu.DeleteWhich",
+    ),
+    ("SelectDifficulty", "F1 settings", "SS2RSMenu.KeySetup"),
+    (
+        "Panel",
+        "Co-op only: every player can take each ammunition pack once.",
+        "SS2RSPanel.Hint.ammo_stays",
+    ),
+    (
+        "Panel",
+        "Co-op only: nobody finds or gets a Serious Bomb.",
+        "SS2RSPanel.Hint.disable_serious_bombs",
+    ),
+    (
+        "Panel",
+        "How many times each spawner makes its enemies. From the next level.",
+        "SS2RSPanel.Hint.enemy_multiplier",
+    ),
+    (
+        "Panel",
+        "Co-op only: per cent of one more enemy for each player in the game.",
+        "SS2RSPanel.Hint.enemy_multiplier_per_player",
+    ),
+    (
+        "Panel",
+        "Co-op only: per cent of extra enemy toughness for each extra player.",
+        "SS2RSPanel.Hint.enemy_strength_per_player",
+    ),
+    (
+        "Panel",
+        "Per cent of extra toughness of every enemy. From the next level.",
+        "SS2RSPanel.Hint.extra_enemy_strength",
+    ),
+    (
+        "Panel",
+        "Co-op only: players can hurt each other.",
+        "SS2RSPanel.Hint.friendly_fire",
+    ),
+    (
+        "Panel",
+        "Co-op only: every player can take each health and armor item once.",
+        "SS2RSPanel.Hint.health_armor_stay",
+    ),
+    (
+        "Panel",
+        "The port a game you host listens on. Friends need it open on your router.",
+        "SS2RSPanel.Hint.host_port",
+    ),
+    (
+        "Panel",
+        "Shooting costs no ammunition. Applies at once.",
+        "SS2RSPanel.Hint.infinite_ammo",
+    ),
+    (
+        "Panel",
+        "When the game starts it asks GitHub for a newer version. It downloads one only if you say yes.",
+        "SS2RSPanel.Hint.look_for_updates",
+    ),
+    (
+        "Panel",
+        "How many lives a new game starts with (only when lives are used).",
+        "SS2RSPanel.Hint.max_lives",
+    ),
+    (
+        "Panel",
+        "How many players a game you host takes, you included. From the next game.",
+        "SS2RSPanel.Hint.max_players",
+    ),
+    (
+        "Panel",
+        "Shows ping, loss and traffic in a corner during a co-op game.",
+        "SS2RSPanel.Hint.net_graph",
+    ),
+    (
+        "Panel",
+        "Host only: asks your router (UPnP) to forward the host port while you host. From the next game.",
+        "SS2RSPanel.Hint.open_router_port",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. Enter, then type; Enter keeps it.",
+        "SS2RSPanel.Hint.player_name",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. A, then type; Start keeps it.",
+        "SS2RSPanel.Hint.player_name_pad",
+    ),
+    (
+        "Panel",
+        "Your name in a co-op game. Tap it, then type; ENTER keeps it.",
+        "SS2RSPanel.Hint.player_name_touch",
+    ),
+    (
+        "Panel",
+        "Co-op only: you come back where you died, not where the chapter starts.",
+        "SS2RSPanel.Hint.respawn_in_place",
+    ),
+    (
+        "Panel",
+        "Your own rockets throw you into the air. Applies at once.",
+        "SS2RSPanel.Hint.rocket_jumping",
+    ),
+    (
+        "Panel",
+        "The scoreboard (held in a co-op game) lists each player's ping and loss.",
+        "SS2RSPanel.Hint.scoreboard_ping",
+    ),
+    (
+        "Panel",
+        "Off: you come back after every death without losing anything but time.",
+        "SS2RSPanel.Hint.use_lives",
+    ),
+    (
+        "Panel",
+        "Co-op only: every player can take each weapon once. Off: the first one takes it.",
+        "SS2RSPanel.Hint.weapons_stay",
+    ),
+    ("Panel", "MOVE TOUCH BUTTONS", "SS2RSPanel.Arrange"),
     ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
     ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];
 
-/// `text`, a text of ours on the screen `page`, in the language of `strings`; as it is without a key or a translation.
-pub(crate) fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a, str> {
+/// `text`, a text of ours on the screen `page` ("Panel", "Coop", ...), in the language of `strings`; as it is without a key or a translation.
+pub fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a, str> {
     let key = KEYS
         .iter()
         .find(|(p, t, _)| *p == page && *t == text)
         .map(|(_, _, key)| *key);
     match key {
         Some(key) => Cow::Owned(strings.translate(&format!("{key}={text}")).into_owned()),
-        None => Cow::Borrowed(text),
+        // A message of ours that is built in parts (`crate::own_text`).
+        None => crate::own_text::say(strings, text),
     }
+}
+
+/// What the parts of a line about a save stand apart by ("NORMAL   played 1:02:03").
+const PART_GAP: &str = "   ";
+
+/// A line about a save in the language of `strings`, part by part (T10-186): the difficulty by the original's own word, the
+/// others by ours.
+pub fn detail_text(strings: &StringTable, line: &str) -> String {
+    let said = |part| menu_text(strings, "Statistics", part);
+    let parts: Vec<_> = line.split(PART_GAP).map(said).collect();
+    parts.join(PART_GAP)
 }
 
 #[cfg(test)]
@@ -681,6 +937,22 @@ mod tests {
                 assert!(german.lines().any(|l| l.starts_with(&start)), "{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_line_about_a_save_is_said_part_by_part() {
+        let mut table = crate::l10n::own_table("deu");
+        table.add_table("PlayerProfile.Difficulty.Easy=LEICHT\n");
+        let said = |line| detail_text(&table, line);
+        assert_eq!(said("EASY   played 1:02:03"), "LEICHT   gespielt 1:02:03");
+        assert_eq!(said("score 12500"), "Punkte 12500");
+        assert_eq!(
+            said("kills 3/40   secrets 1/4"),
+            "Abschüsse 3/40   Geheimnisse 1/4"
+        );
+        assert_eq!(said("mods: Renovation, Extra"), "Mods: Renovation, Extra");
+        let english = "NORMAL   played 0:00:05";
+        assert_eq!(detail_text(&StringTable::new(), english), english);
     }
 
     #[test]

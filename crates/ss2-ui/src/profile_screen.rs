@@ -26,12 +26,14 @@ use ss2_core::input::NavInput;
 
 use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::notice::{Notice, NoticeView};
 use crate::profile_hub::{self, HubLink, HubRow};
 use crate::question::{Answer, Asked, Question, QuestionView};
+use crate::side_actions::Side;
 use crate::slot_screen::RowView;
 use crate::theme;
 
@@ -183,6 +185,7 @@ enum Popup {
 enum Pressed {
     Back,
     Row(usize),
+    Side(Side),
 }
 
 /// A rectangle of the original's screen, stretched to the canvas.
@@ -197,12 +200,23 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
 
 /// Where visible row `slot` is (the list gadget of `cmsprofileselection` starts at 47, 113 and is 546 wide).
 fn row_rect(slot: usize) -> Rect {
-    stretched(47.0, 113.0 + 24.0 * slot as f32, 546.0, 23.0)
+    let first = stretched(47.0, 113.0, 546.0, 23.0);
+    // With a finger the rows are as tall as it needs (T03-106).
+    Rect {
+        y: first.y + slot as f32 * finger::pitch(24.0 * SY),
+        h: finger::row_height(24.0 * SY, 23.0 * SY),
+        ..first
+    }
+}
+
+/// How many rows are in view: fewer for a finger, whose rows are taller.
+fn visible() -> usize {
+    finger::rows(VISIBLE_ROWS, 24.0 * SY, 3)
 }
 
 /// The "back" entry of the button bar, for the pointer.
 pub fn back_rect() -> Rect {
-    stretched(48.5, 408.5, 90.0, 32.0)
+    crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
 }
 
 /// The state of the profile list.
@@ -224,6 +238,8 @@ pub struct ProfileScreen {
     hub: Option<usize>,
     /// The page of settings was opened by itself (from the in-game menu): Back leaves the screen.
     hub_only: bool,
+    /// "Delete" was clicked in the bar: the next profile clicked is the one to delete.
+    deleting: bool,
 }
 
 /// Everything a skin needs to draw the screen.
@@ -243,6 +259,8 @@ pub struct ProfileView {
     pub notice: Option<NoticeView>,
     /// The page of the player's settings (T10-095): when there is one it is drawn in place of the list.
     pub hub: Option<Vec<HubRow>>,
+    /// The screen waits for a click on the profile to delete, which its caption asks for.
+    pub deleting: bool,
 }
 
 impl ProfileScreen {
@@ -260,6 +278,7 @@ impl ProfileScreen {
             for_settings: false,
             hub: None,
             hub_only: false,
+            deleting: false,
         };
         screen.set_focus(active);
         screen
@@ -280,6 +299,7 @@ impl ProfileScreen {
 
     /// Show the page of the player's settings over the list, the focus on its first link.
     pub fn open_settings(&mut self) {
+        self.deleting = false;
         self.pressed = None;
         self.hub = Some(0);
     }
@@ -323,6 +343,7 @@ impl ProfileScreen {
         self.names = names;
         self.active = active;
         self.popup = None;
+        self.deleting = false;
         self.set_focus(focus);
     }
 
@@ -351,15 +372,15 @@ impl ProfileScreen {
     }
 
     fn max_scroll(&self) -> usize {
-        self.rows().saturating_sub(VISIBLE_ROWS)
+        self.rows().saturating_sub(visible())
     }
 
     fn set_focus(&mut self, row: usize) {
         self.focus = row.min(self.rows() - 1);
         if self.focus < self.scroll {
             self.scroll = self.focus;
-        } else if self.focus >= self.scroll + VISIBLE_ROWS {
-            self.scroll = self.focus + 1 - VISIBLE_ROWS;
+        } else if self.focus >= self.scroll + visible() {
+            self.scroll = self.focus + 1 - visible();
         }
     }
 
@@ -392,13 +413,13 @@ impl ProfileScreen {
         if self.popup.is_some() || self.hub.is_some() {
             return p;
         }
-        let shown = self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS);
+        let shown = self.scroll..self.rows().min(self.scroll + visible());
         let rows = shown.map(|r| row_rect(r - self.scroll));
         crate::tap_snap::snap(p, reach, rows, &[back_rect()])
     }
 
     fn row_at(&self, p: Vec2) -> Option<usize> {
-        (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        (self.scroll..self.rows().min(self.scroll + visible()))
             .find(|&r| row_rect(r - self.scroll).contains(p))
     }
 
@@ -408,6 +429,23 @@ impl ProfileScreen {
             notice: Notice::new(problem.message()),
             retry: None,
         });
+    }
+
+    /// A side action of the list's button bar by the pad's button: new, or delete the focused profile.
+    pub fn side(&mut self, side: Side) {
+        match side {
+            Side::First => self.begin_new(),
+            Side::Second => self.begin_delete(),
+        }
+    }
+
+    /// The same by a click in the bar. On its way there the pointer has crossed other rows and moved the focus, so
+    /// "delete" asks for the profile to click next.
+    fn click_side(&mut self, side: Side) {
+        match side {
+            Side::First => self.begin_new(),
+            Side::Second => self.deleting = !self.deleting,
+        }
     }
 
     /// Ask for the name of a new profile (the "new profile" key and row).
@@ -465,6 +503,11 @@ impl ProfileScreen {
     }
 
     fn activate(&mut self, row: usize) -> Option<ProfileCommand> {
+        if std::mem::take(&mut self.deleting) && row < self.names.len() {
+            self.set_focus(row);
+            self.begin_delete();
+            return None;
+        }
         if row < self.names.len() {
             Some(ProfileCommand::Choose(row))
         } else {
@@ -591,12 +634,13 @@ impl ProfileScreen {
             return self.handle_settings(focus, input);
         }
         match input {
+            UiInput::Nav(NavInput::Back) if self.deleting => self.deleting = false,
             UiInput::Nav(NavInput::Back) => return Some(ProfileCommand::Back),
             UiInput::Nav(NavInput::Activate) => return self.activate(self.focus),
             UiInput::Nav(NavInput::Down) => self.step(1),
             UiInput::Nav(NavInput::Up) => self.step(-1),
-            UiInput::Nav(NavInput::Right) => self.step(VISIBLE_ROWS as isize - 1),
-            UiInput::Nav(NavInput::Left) => self.step(1 - VISIBLE_ROWS as isize),
+            UiInput::Nav(NavInput::Right) => self.step(visible() as isize - 1),
+            UiInput::Nav(NavInput::Left) => self.step(1 - visible() as isize),
             UiInput::PointerMoved(p) => {
                 if let Some(row) = self.row_at(p) {
                     self.focus = row;
@@ -606,7 +650,7 @@ impl ProfileScreen {
                 self.pressed = if back_rect().contains(p) {
                     Some(Pressed::Back)
                 } else {
-                    self.row_at(p).map(Pressed::Row)
+                    (self.row_at(p).map(Pressed::Row)).or(Side::at(p).map(Pressed::Side))
                 };
                 if let Some(Pressed::Row(row)) = self.pressed {
                     self.focus = row;
@@ -619,6 +663,7 @@ impl ProfileScreen {
                 Some(Pressed::Back) if back_rect().contains(p) => {
                     return Some(ProfileCommand::Back);
                 }
+                Some(Pressed::Side(side)) if Side::at(p) == Some(side) => self.click_side(side),
                 _ => {}
             },
         }
@@ -627,7 +672,7 @@ impl ProfileScreen {
 
     /// What to draw.
     pub fn view(&self) -> ProfileView {
-        let rows = (self.scroll..self.rows().min(self.scroll + VISIBLE_ROWS))
+        let rows = (self.scroll..self.rows().min(self.scroll + visible()))
             .map(|row| {
                 let (label, right) = match self.names.get(row) {
                     Some(name) if row == self.active => (name.clone(), "IN USE".to_string()),
@@ -652,11 +697,12 @@ impl ProfileScreen {
         ProfileView {
             rows: if self.hub.is_some() { Vec::new() } else { rows },
             more_above: self.hub.is_none() && self.scroll > 0,
-            more_below: self.hub.is_none() && self.scroll + VISIBLE_ROWS < self.rows(),
+            more_below: self.hub.is_none() && self.scroll + visible() < self.rows(),
             naming,
             question,
             notice,
             hub: self.hub.map(profile_hub::rows),
+            deleting: self.deleting,
         }
     }
 

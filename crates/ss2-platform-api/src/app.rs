@@ -48,7 +48,10 @@ pub trait AppHandler {
 pub enum ScriptStep {
     /// Deliver this event.
     Event(PlatformEvent),
-    /// Run one frame of 1/60 s.
+    /// Run one frame of 1/60 s. Every frame of [`run_script`] has this delta, also the first one of a
+    /// call: a script is a stretch of a game that is already running. A test that calls `run_script`
+    /// once per frame therefore still lets time pass (see [`run_script_from_start`] for the window's
+    /// own first frame, whose delta is zero).
     Frame,
 }
 
@@ -69,8 +72,19 @@ pub struct ScriptReport {
     pub exited: bool,
 }
 
-/// Drive `handler` through `steps` exactly like the real loop would, with a fixed 1/60 s frame
-/// delta so tests are deterministic. Stops at the first [`AppControl::Exit`].
+/// The delta of every scripted frame: 1/60 s.
+const SCRIPT_DELTA: Duration = Duration::from_nanos(16_666_667);
+
+/// Drive `handler` through `steps` like the real loop would, with a fixed 1/60 s frame delta so
+/// tests are deterministic. Stops at the first [`AppControl::Exit`].
+///
+/// **Time passes in every frame, also the first frame of each call.** (Until T12-024 the first
+/// frame of a call had a delta of zero, as a real window's first frame has; a test that called
+/// `run_script(app, [ScriptStep::Frame])` once per frame, in a loop, then played a game in which
+/// nothing moved and no timer ended, and it passed.) `FrameInfo::index` counts the frames of this
+/// call only. To drive many frames, pass them in one call (`std::iter::repeat_n(ScriptStep::Frame,
+/// n)`) or use [`run_frames`]. For the zero-delta first frame of a window use
+/// [`run_script_from_start`].
 ///
 /// ```
 /// use ss2_platform_api::{
@@ -100,7 +114,29 @@ pub fn run_script(
     handler: &mut dyn AppHandler,
     steps: impl IntoIterator<Item = ScriptStep>,
 ) -> ScriptReport {
-    const DELTA: Duration = Duration::from_nanos(16_666_667);
+    drive(handler, steps, false)
+}
+
+/// [`run_script`] for the start of a game: the first frame has a delta of zero, as the first frame
+/// of a real window has, and every later frame 1/60 s. Use it only to test what the app does on
+/// its very first frame; calling it once per frame would give every frame a delta of zero.
+pub fn run_script_from_start(
+    handler: &mut dyn AppHandler,
+    steps: impl IntoIterator<Item = ScriptStep>,
+) -> ScriptReport {
+    drive(handler, steps, true)
+}
+
+/// Run `n` frames of 1/60 s (see [`run_script`]): the plain way for a test to let time pass.
+pub fn run_frames(handler: &mut dyn AppHandler, n: usize) -> ScriptReport {
+    run_script(handler, std::iter::repeat_n(ScriptStep::Frame, n))
+}
+
+fn drive(
+    handler: &mut dyn AppHandler,
+    steps: impl IntoIterator<Item = ScriptStep>,
+    first_frame_is_a_window_start: bool,
+) -> ScriptReport {
     let mut report = ScriptReport::default();
     for step in steps {
         let control = match step {
@@ -111,10 +147,10 @@ pub fn run_script(
             ScriptStep::Frame => {
                 let info = FrameInfo {
                     index: report.frames,
-                    delta: if report.frames == 0 {
+                    delta: if first_frame_is_a_window_start && report.frames == 0 {
                         Duration::ZERO
                     } else {
-                        DELTA
+                        SCRIPT_DELTA
                     },
                 };
                 report.frames += 1;
@@ -226,9 +262,37 @@ mod tests {
             [ScriptStep::Frame, ScriptStep::Frame, ScriptStep::Frame],
         );
         assert_eq!(app.frame_indices, [0, 1, 2]);
-        assert_eq!(app.deltas[0], Duration::ZERO);
+        assert_eq!(app.deltas[0], app.deltas[1]);
         assert_eq!(app.deltas[1], app.deltas[2]);
         assert!((app.deltas[1].as_secs_f64() - 1.0 / 60.0).abs() < 1e-6);
+    }
+
+    /// The trap of T12-024: a test that calls `run_script` once per frame must still let time pass.
+    #[test]
+    fn a_script_of_one_frame_called_in_a_loop_lets_time_pass() {
+        let mut app = TestApp::default();
+        for _ in 0..60 {
+            run_script(&mut app, [ScriptStep::Frame]);
+        }
+        let total: Duration = app.deltas.iter().sum();
+        assert!(app.deltas.iter().all(|d| *d > Duration::ZERO));
+        assert!((total.as_secs_f64() - 1.0).abs() < 1e-3, "{total:?}");
+    }
+
+    #[test]
+    fn run_frames_runs_the_frames_with_a_real_delta() {
+        let mut app = TestApp::default();
+        let report = run_frames(&mut app, 3);
+        assert_eq!(report.frames, 3);
+        assert!(app.deltas.iter().all(|d| *d > Duration::ZERO));
+    }
+
+    #[test]
+    fn a_window_start_has_a_first_frame_of_zero_delta() {
+        let mut app = TestApp::default();
+        run_script_from_start(&mut app, [ScriptStep::Frame, ScriptStep::Frame]);
+        assert_eq!(app.deltas[0], Duration::ZERO);
+        assert!(app.deltas[1] > Duration::ZERO);
     }
 
     #[test]

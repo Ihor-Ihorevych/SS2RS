@@ -1,5 +1,6 @@
 //! Progress of a copy: counters the worker updates and the window reads, without locks on the hot path.
 
+use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -30,6 +31,8 @@ pub struct Snapshot {
     pub bytes_done: u64,
     /// Bytes in the plan.
     pub bytes_total: u64,
+    /// Bytes copied by this job alone: not what an earlier try had left, and never taken back.
+    pub bytes_copied: u64,
     /// Files that were already complete from an earlier try and were not copied again.
     pub files_resumed: u64,
     /// The file being copied now.
@@ -57,6 +60,7 @@ pub struct Progress {
     files_total: AtomicU64,
     bytes_done: AtomicU64,
     bytes_total: AtomicU64,
+    bytes_copied: AtomicU64,
     files_resumed: AtomicU64,
     current: Mutex<String>,
 }
@@ -83,6 +87,12 @@ impl Progress {
 
     /// Bytes were copied.
     pub fn add_bytes(&self, n: u64) {
+        self.bytes_copied.fetch_add(n, Ordering::Relaxed);
+        self.add_kept(n);
+    }
+
+    /// Bytes are there from an earlier try.
+    pub fn add_kept(&self, n: u64) {
         self.bytes_done.fetch_add(n, Ordering::Relaxed);
     }
 
@@ -103,7 +113,7 @@ impl Progress {
     /// A file was already complete: count it and its bytes at once.
     pub fn file_resumed(&self, bytes: u64) {
         self.files_resumed.fetch_add(1, Ordering::Relaxed);
-        self.add_bytes(bytes);
+        self.add_kept(bytes);
         self.file_done();
     }
 
@@ -114,9 +124,73 @@ impl Progress {
             files_total: self.files_total.load(Ordering::Relaxed),
             bytes_done: self.bytes_done.load(Ordering::Relaxed),
             bytes_total: self.bytes_total.load(Ordering::Relaxed),
+            bytes_copied: self.bytes_copied.load(Ordering::Relaxed),
             files_resumed: self.files_resumed.load(Ordering::Relaxed),
             current: self.current.lock().map(|c| c.clone()).unwrap_or_default(),
         }
+    }
+}
+
+/// How far back a [`Pace`] looks, in seconds: long enough that one slow moment of a card does not show.
+const PACE_WINDOW: f64 = 20.0;
+
+/// The time between two looks a [`Pace`] keeps, in seconds.
+const PACE_STEP: f64 = 0.5;
+
+/// A [`Pace`] says nothing before it has seen this many seconds.
+const PACE_SOONEST: f64 = 4.0;
+
+/// How fast a copy goes and how long it still takes (T03-064), from looking at its numbers once a frame.
+#[derive(Clone, Debug, Default)]
+pub struct Pace {
+    /// When, in seconds, and what [`Snapshot::bytes_copied`] was.
+    looks: VecDeque<(f64, u64)>,
+}
+
+impl Pace {
+    /// The numbers `snap` as they are at the time `now`, in seconds on any clock that goes on.
+    pub fn look(&mut self, now: f64, snap: &Snapshot) {
+        if let Some((last, _)) = self.looks.back()
+            && now - last < PACE_STEP
+        {
+            return;
+        }
+        self.looks.push_back((now, snap.bytes_copied));
+        while let Some((first, _)) = self.looks.front()
+            && now - first > PACE_WINDOW
+        {
+            self.looks.pop_front();
+        }
+    }
+
+    /// The bytes copied in a second, `None` while that cannot be said or nothing moves.
+    pub fn per_second(&self) -> Option<u64> {
+        let (first, last) = (self.looks.front()?, self.looks.back()?);
+        let seconds = last.0 - first.0;
+        let rate = last.1.saturating_sub(first.1) as f64 / seconds;
+        (seconds >= PACE_SOONEST && rate >= 1.0).then_some(rate as u64)
+    }
+
+    /// `45 MB a second, about 2 minutes left`, empty while nothing can be said. Without the whole size only the first half.
+    pub fn line(&self, snap: &Snapshot) -> String {
+        let Some(rate) = self.per_second() else {
+            return String::new();
+        };
+        let speed = format!("{} a second", format_bytes(rate));
+        match snap.bytes_total.checked_sub(snap.bytes_done) {
+            Some(left) if left > 0 => format!("{speed}, {}", time_left(left / rate)),
+            _ => speed,
+        }
+    }
+}
+
+/// `about 2 minutes left`: no more exact than a card's speed is steady.
+fn time_left(seconds: u64) -> String {
+    match seconds {
+        0..45 => "less than a minute left".into(),
+        45..90 => "about a minute left".into(),
+        90..3570 => format!("about {} minutes left", (seconds + 30) / 60),
+        _ => "about an hour or more left".into(),
     }
 }
 
@@ -182,6 +256,89 @@ mod tests {
         p.file_resumed(100);
         let s = p.snapshot();
         assert_eq!((s.files_done, s.files_resumed, s.bytes_done), (1, 1, 100));
+    }
+
+    /// What was there before is no speed, and what a failed try takes back does not make it negative.
+    #[test]
+    fn only_what_is_copied_now_counts_for_the_pace() {
+        let p = Progress::new();
+        p.set_total(3, 1000);
+        p.file_resumed(400);
+        p.add_kept(100);
+        p.add_bytes(50);
+        p.sub_bytes(150);
+        let s = p.snapshot();
+        assert_eq!((s.bytes_done, s.bytes_copied), (400, 50));
+    }
+
+    fn at(done: u64, copied: u64) -> Snapshot {
+        Snapshot {
+            files_total: 5,
+            bytes_done: done,
+            bytes_total: 3_000_000_000,
+            bytes_copied: copied,
+            ..Snapshot::default()
+        }
+    }
+
+    #[test]
+    fn the_pace_is_said_after_some_seconds_and_follows_the_copy() {
+        const MB: u64 = 1_000_000;
+        let mut pace = Pace::default();
+        let mut line = String::new();
+        // 1 GB was there; 20 MB a second, looked at 60 times a second.
+        for frame in 0..=600 {
+            let now = 100.0 + f64::from(frame) / 60.0;
+            let copied = u64::from(frame as u32) * 20 * MB / 60;
+            let snap = at(1000 * MB + copied, copied);
+            pace.look(now, &snap);
+            line = pace.line(&snap);
+            assert_eq!(line.is_empty(), now < 104.0, "{now}: {line}");
+        }
+        assert_eq!(line, "20 MB a second, about 2 minutes left");
+        assert!(pace.looks.len() < 50, "{} looks", pace.looks.len());
+        // It gets twice as fast: after the window only that counts.
+        for second in 1..=25 {
+            let copied = 200 * MB + second * 40 * MB;
+            let snap = at(1000 * MB + copied, copied);
+            pace.look(110.0 + second as f64, &snap);
+            line = pace.line(&snap);
+        }
+        assert_eq!(line, "40 MB a second, less than a minute left");
+    }
+
+    #[test]
+    fn nothing_is_said_while_nothing_moves_or_after_a_break() {
+        let mut pace = Pace::default();
+        for second in 0..30 {
+            pace.look(f64::from(second), &at(500, 500));
+        }
+        assert_eq!(pace.line(&at(500, 500)), "");
+        // The app was asleep for an hour: the old looks are gone, the pace is found again.
+        pace.look(4000.0, &at(10_000_500, 10_000_500));
+        assert_eq!(pace.line(&at(10_000_500, 10_000_500)), "");
+        // A source that does not say its sizes.
+        pace.look(4010.0, &at(20_000_500, 20_000_500));
+        let unknown = Snapshot {
+            bytes_total: 0,
+            ..at(20_000_500, 20_000_500)
+        };
+        assert_eq!(pace.line(&unknown), "1 MB a second");
+    }
+
+    #[test]
+    fn the_time_left_reads_like_a_guess() {
+        for (seconds, text) in [
+            (0, "less than a minute left"),
+            (44, "less than a minute left"),
+            (60, "about a minute left"),
+            (90, "about 2 minutes left"),
+            (600, "about 10 minutes left"),
+            (3569, "about 59 minutes left"),
+            (3600, "about an hour or more left"),
+        ] {
+            assert_eq!(time_left(seconds), text, "{seconds}");
+        }
     }
 
     #[test]

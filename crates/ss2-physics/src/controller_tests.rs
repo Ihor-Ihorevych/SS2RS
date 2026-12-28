@@ -3,6 +3,7 @@
 use super::*;
 use crate::query::QueryWorld;
 use crate::spatial::TriMesh;
+use ss2_core::math::Quat;
 
 const GRAVITY: Vec3 = Vec3::new(0.0, -30.0, 0.0);
 const DT: f32 = 1.0 / 60.0;
@@ -569,6 +570,144 @@ fn the_same_inputs_give_the_same_trace_and_frame_splits_do_not_matter() {
         c.position.to_array().map(f32::to_bits),
         a.position.to_array().map(f32::to_bits)
     );
+}
+
+/// The feet drawn where [`Walker::lead`] says, frame after frame at `fps`: how far each frame moved them along -z.
+fn drawn_steps(w: &QueryWorld, input: &WalkInput, fps: f32, seconds: f32, lead: bool) -> Vec<f32> {
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    // Up to speed first.
+    for _ in 0..120 {
+        p.step(w, &cfg, GRAVITY, input, DT);
+    }
+    let drawn = |p: &Walker| {
+        let at = if lead {
+            p.position + p.lead()
+        } else {
+            p.position
+        };
+        -at.z
+    };
+    let mut last = drawn(&p);
+    let mut steps = Vec::new();
+    for _ in 0..(seconds * fps) as usize {
+        p.step(w, &cfg, GRAVITY, input, 1.0 / fps);
+        steps.push(drawn(&p) - last);
+        last = drawn(&p);
+    }
+    steps
+}
+
+/// T03-107: a jump wish of one frame is a jump at any frame rate. Above 120 frames a second a frame can hold no substep (the body
+/// moves in steps of 1/120 s), and the press of that frame was gone with it: a tap of 8 ms at 500 frames a second jumped one time
+/// in four.
+#[test]
+fn a_tap_of_the_jump_key_in_a_frame_without_a_substep_still_jumps() {
+    let w = world(&[floor()]);
+    let cfg = WalkConfig::PROVISIONAL;
+    for fps in [60.0f32, 144.0, 240.0, 500.0, 1000.0] {
+        // Every phase of the frames against the substeps.
+        for offset in 0..12 {
+            let mut p = Walker::new(Vec3::ZERO);
+            for _ in 0..24 {
+                p.step(&w, &cfg, GRAVITY, &idle(), DT);
+            }
+            // Frames of a rate that does not divide a substep, to come to a phase.
+            for _ in 0..offset {
+                p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+            }
+            let jump = WalkInput {
+                jump: true,
+                ..idle()
+            };
+            p.step(&w, &cfg, GRAVITY, &jump, 1.0 / fps);
+            // The key is up again.
+            for _ in 0..(fps * 0.25) as usize {
+                p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+            }
+            // A quarter second: the jump (apex 1.2 m or so at 0.4 s) is on its way up or at its top, not on the floor.
+            assert!(
+                p.position.y > 0.2,
+                "{fps} fps, phase {offset}: the tap made no jump (feet at {})",
+                p.position.y
+            );
+        }
+    }
+    // A key held after the jump does not hop once more when it is let go, in any frame rate.
+    for fps in [144.0f32, 500.0] {
+        let mut p = Walker::new(Vec3::ZERO);
+        run(&w, &mut p, &idle(), 0.2);
+        let jump = WalkInput {
+            jump: true,
+            ..idle()
+        };
+        for _ in 0..(fps * 3.0) as usize {
+            p.step(&w, &cfg, GRAVITY, &jump, 1.0 / fps);
+        }
+        assert!(p.grounded, "{fps} fps: down again");
+        for _ in 0..4 {
+            p.step(&w, &cfg, GRAVITY, &idle(), 1.0 / fps);
+        }
+        assert!(
+            p.grounded && p.position.y.abs() < 0.02,
+            "{fps} fps: no second jump"
+        );
+    }
+}
+
+/// T03-107: the substeps are 1/120 s, so at 144 frames a second one frame in six runs none and stands still, and at 75 the frames
+/// alternate between one and two. The drawn feet (`position` plus [`Walker::lead`]) move evenly instead; a frame of 1/60 s, which
+/// is two whole substeps, is not changed at all.
+#[test]
+fn the_feet_drawn_between_two_substeps_move_evenly_at_any_frame_rate() {
+    let w = world(&[floor()]);
+    let input = forward();
+    let spread = |steps: &[f32]| {
+        let mean = steps.iter().sum::<f32>() / steps.len() as f32;
+        steps.iter().map(|s| (s - mean).abs()).fold(0.0, f32::max) / mean
+    };
+    for fps in [75.0, 144.0, 90.0, 100.0, 240.0, 500.0, 37.0] {
+        let plain = drawn_steps(&w, &input, fps, 2.0, false);
+        let led = drawn_steps(&w, &input, fps, 2.0, true);
+        assert!(
+            spread(&led) < 0.02,
+            "{fps} fps: the frames move by {:.3} of the mean at most",
+            spread(&led)
+        );
+        if fps == 144.0 || fps == 75.0 || fps == 240.0 {
+            assert!(
+                spread(&plain) > 0.25,
+                "{fps} fps: without it a frame stands still or doubles ({:.3})",
+                spread(&plain)
+            );
+        }
+    }
+    // At 60 the frame ends on a substep: nothing is added.
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    for _ in 0..100 {
+        p.step(&w, &cfg, GRAVITY, &input, DT);
+        assert_eq!(p.lead(), Vec3::ZERO);
+    }
+}
+
+/// T03-107: what stopped the body makes no lead: against a wall the drawn feet do not go into it.
+#[test]
+fn the_lead_stops_where_the_body_is_stopped() {
+    let wall = (Vec3::new(-5.0, 0.0, -3.2), Vec3::new(5.0, 3.0, -3.0));
+    let w = world(&[floor(), wall]);
+    let cfg = WalkConfig::PROVISIONAL;
+    let mut p = Walker::new(Vec3::ZERO);
+    let mut deepest = 0.0f32;
+    for _ in 0..(4.0 * 144.0) as usize {
+        p.step(&w, &cfg, GRAVITY, &forward(), 1.0 / 144.0);
+        deepest = deepest.max(-(p.position + p.lead()).z);
+    }
+    assert!(
+        deepest < 3.2 - cfg.radius + 0.02,
+        "the drawn feet went {deepest} into the wall"
+    );
+    assert_eq!(p.lead().z, 0.0, "standing against the wall");
 }
 
 /// A floor, a 0.1 m slab at chest height whose edge faces the walker at z = -3, and a low
@@ -2141,4 +2280,316 @@ fn the_floor_s_grip_scales_starting_and_stopping() {
     assert!((left - 5.29).abs() < 0.1, "{left}");
     assert_eq!(ramps(f32::NAN), ramps(1.0));
     assert_eq!(ramps(-1.0), ramps(1.0));
+}
+
+fn rotated_boxes(boxes: &[(Vec3, Vec3, Quat)]) -> QueryWorld {
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for (center, half, rot) in boxes {
+        let base = u32::try_from(vertices.len()).unwrap();
+        for i in 0..8u32 {
+            let local = Vec3::new(
+                if i & 1 == 0 { -half.x } else { half.x },
+                if i & 2 == 0 { -half.y } else { half.y },
+                if i & 4 == 0 { -half.z } else { half.z },
+            );
+            vertices.push(*center + *rot * local);
+        }
+        let faces: [[u32; 4]; 6] = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ];
+        for [a, b, c, d] in faces {
+            indices.extend([a, b, c, a, c, d].map(|i| base + i));
+        }
+    }
+    let mesh = TriMesh::new(&vertices, &indices).unwrap();
+    let mut w = QueryWorld::new();
+    let n = mesh.triangle_count();
+    w.set_static(mesh, vec![crate::query::PhysMaterialId(0); n])
+        .unwrap();
+    w
+}
+
+/// T07-098: a body that falls while it presses into an inside corner of two walls falls as fast as one beside it. A trace of
+/// two live hangs blamed the crease logic of the slide; on plain geometry it holds, so this keeps it so: every heading of the
+/// wish, the corner turned to four headings, four frame rates. (The two live hangs are bodies pressed between a one-sided
+/// field hull and a wall closer than their own width: no crease, and `docs/SCENARIOS.md` says what they are.)
+#[test]
+fn a_body_that_presses_into_a_corner_falls_as_fast_as_one_beside_it() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let fall = |corner: Option<f32>, heading: f32, rate: f32| {
+        // Two walls whose faces stand at x = 0 and z = 0 (solid over x > 0 and z > 0 apart), turned about the upright axis by
+        // `corner`: an inside corner whose crease is the vertical line through the origin. None: no wall at all.
+        let w = if let Some(corner) = corner {
+            let turn = Quat::from_rotation_y(corner);
+            rotated_boxes(&[
+                (
+                    turn * Vec3::new(5.0, 0.0, -5.0),
+                    Vec3::new(5.0, 200.0, 10.0),
+                    turn,
+                ),
+                (
+                    turn * Vec3::new(-5.0, 0.0, 5.0),
+                    Vec3::new(10.0, 200.0, 5.0),
+                    turn,
+                ),
+            ])
+        } else {
+            rotated_boxes(&[(Vec3::new(1000.0, 0.0, 0.0), Vec3::ONE, Quat::IDENTITY)])
+        };
+        let start = Vec3::new(-0.6, 50.0, -0.6);
+        let mut walker = Walker::new(corner.map_or(start, |c| Quat::from_rotation_y(c) * start));
+        let input = WalkInput {
+            wish: Vec2::Y,
+            yaw: heading,
+            ..WalkInput::default()
+        };
+        let dt = 1.0 / rate;
+        for _ in 0..(1.0 * rate) as usize {
+            walker.step(&w, &cfg, GRAVITY, &input, dt);
+        }
+        walker.position.y
+    };
+    for rate in [30.0f32, 60.0, 144.0, 240.0] {
+        for k in 0..16 {
+            let heading = k as f32 * std::f32::consts::TAU / 16.0;
+            let free = fall(None, heading, rate);
+            for c in 0..4 {
+                let corner = c as f32 * std::f32::consts::FRAC_PI_2;
+                let pressed = fall(Some(corner), heading, rate);
+                assert!(
+                    (pressed - free).abs() < 0.3,
+                    "corner {corner} heading {heading} at {rate} Hz: {pressed} against {free}"
+                );
+            }
+        }
+    }
+}
+
+/// T07-100: a slab that goes at `velocity`, stepped as a game steps a lift: the slab moves, then the walker is carried
+/// and told how fast the ground goes, then he walks.
+struct Ride {
+    world: QueryWorld,
+    slab: crate::query::DynamicCollider,
+    velocity: Vec3,
+    /// How far the slab has gone.
+    gone: Vec3,
+}
+
+impl Ride {
+    fn new(top: f32, velocity: Vec3) -> Self {
+        let mut world = world(&[floor()]);
+        let slab = slab(top);
+        world.set_dynamic(vec![slab]);
+        Self {
+            world,
+            slab,
+            velocity,
+            gone: Vec3::ZERO,
+        }
+    }
+
+    fn step(&mut self, walker: &mut Walker, input: &WalkInput) {
+        let cfg = WalkConfig::PROVISIONAL;
+        let moved = self.velocity * DT;
+        self.gone += moved;
+        self.slab.position += moved;
+        self.world.set_dynamic(vec![self.slab]);
+        let on_it = |c| c == self.slab.id;
+        let mut ground = Vec3::ZERO;
+        if walker.grounded && walker.ground_collider().is_some_and(on_it) {
+            walker.ride(&self.world, &cfg, moved);
+            ground = self.velocity;
+        } else if walker.picked_up(&self.world, &cfg, moved.y, on_it) {
+            ground = self.velocity;
+        }
+        walker.set_ground_velocity(ground);
+        walker.step(&self.world, &cfg, GRAVITY, input, DT);
+    }
+
+    /// Where on the slab he is, against where he stood on it at the start.
+    fn off(&self, walker: &Walker, from: Vec3) -> Vec3 {
+        walker.position - self.gone - from
+    }
+}
+
+fn stands_on_a_slab(top: f32, velocity: Vec3) -> (Ride, Walker) {
+    let ride = Ride::new(top, velocity);
+    let mut p = Walker::new(Vec3::new(0.0, top + 0.1, 0.0));
+    run(&ride.world, &mut p, &WalkInput::default(), 0.5);
+    assert!(p.grounded && p.ground_collider().is_some());
+    (ride, p)
+}
+
+fn jumps() -> WalkInput {
+    WalkInput {
+        jump: true,
+        ..WalkInput::default()
+    }
+}
+
+#[test]
+fn a_jump_on_moving_ground_lands_where_it_began_on_it() {
+    let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(6.0, 0.0, -3.0));
+    let from = p.position;
+    for hop in 0..4 {
+        let mut air = 0;
+        for i in 0..60 {
+            ride.step(
+                &mut p,
+                &if i == 0 {
+                    jumps()
+                } else {
+                    WalkInput::default()
+                },
+            );
+            air += u32::from(!p.grounded);
+        }
+        assert!(air > 30, "he did jump: {air} frames");
+        assert!(p.grounded && p.ground_collider().is_some(), "hop {hop}");
+        let off = ride.off(&p, from);
+        // The slab would have gone 4.5 m from under him in each.
+        assert!(off.length() < 0.1, "hop {hop}: {off}");
+        assert!(
+            p.velocity.length() < 0.01,
+            "he slides on it: {}",
+            p.velocity
+        );
+    }
+}
+
+#[test]
+fn a_body_that_leaves_moving_ground_takes_its_speed_along_and_loses_it_where_it_lands() {
+    let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(5.0, 0.0, 0.0));
+    // He walks off its side, away from the way it goes.
+    for _ in 0..60 {
+        ride.step(&mut p, &forward());
+        if !p.grounded {
+            break;
+        }
+    }
+    assert!(!p.grounded);
+    assert!((p.velocity.x - 5.0).abs() < 0.01, "{}", p.velocity);
+    // On the floor its friction stops him.
+    for _ in 0..90 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!(p.grounded && p.ground_collider().is_none());
+    assert!(p.velocity.length() < 0.01, "{}", p.velocity);
+}
+
+#[test]
+fn a_jump_onto_moving_ground_is_not_carried_twice() {
+    // He comes down on the slab at rest in the world: it goes away under him, and he goes with it once its friction
+    // has brought him to its speed.
+    let mut ride = Ride::new(1.0, Vec3::new(3.0, 0.0, 0.0));
+    let mut p = Walker::new(Vec3::new(1.0, 1.6, 0.0));
+    for _ in 0..40 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!(p.grounded && p.ground_collider().is_some());
+    let at = ride.off(&p, Vec3::ZERO).x;
+    for _ in 0..40 {
+        ride.step(&mut p, &WalkInput::default());
+    }
+    assert!((ride.off(&p, Vec3::ZERO).x - at).abs() < 0.01);
+    assert!(at < 0.7, "the slab slid on under him as he landed: {at}");
+}
+
+#[test]
+fn ground_that_rises_as_fast_as_he_jumps_does_not_go_through_him() {
+    for speed in [4.0, 6.0, 9.0, 16.0, 19.0] {
+        let (mut ride, mut p) = stands_on_a_slab(1.0, Vec3::new(0.0, speed, 0.0));
+        // The floor of a lift is a plate he is through in a frame.
+        ride.slab.shape = Shape::Box {
+            half_extents: Vec3::new(2.0, 0.02, 2.0),
+        };
+        ride.slab.position.y = 1.0 - 0.02;
+        let from = p.position;
+        for i in 0..120 {
+            ride.step(
+                &mut p,
+                &if i % 30 == 5 {
+                    jumps()
+                } else {
+                    WalkInput::default()
+                },
+            );
+            let off = ride.off(&p, from).y;
+            assert!(off > -0.02, "{speed} m/s: {off} m in it after {i} frames");
+        }
+        for _ in 0..60 {
+            ride.step(&mut p, &WalkInput::default());
+        }
+        assert!(p.grounded && p.ground_collider().is_some(), "{speed} m/s");
+        assert!(ride.off(&p, from).length() < 0.02, "{speed} m/s");
+    }
+}
+
+#[test]
+fn rising_planks_with_a_gap_under_him_pick_him_up() {
+    let mut w = world(&[]);
+    let plank = |id, x| crate::query::DynamicCollider {
+        id: crate::query::ColliderId(id),
+        shape: Shape::Box {
+            half_extents: Vec3::new(1.0, 0.02, 2.0),
+        },
+        position: Vec3::new(x, 0.98, 0.0),
+        ..slab(1.0)
+    };
+    w.set_dynamic(vec![plank(7, -1.05), plank(8, 1.05)]);
+    // The planks have come up by 0.3 m, past his feet.
+    let mut p = Walker::new(Vec3::new(0.0, 0.8, 0.0));
+    p.launch(Vec3::new(0.0, -5.0, 0.0), AirControl::default());
+    assert!(p.picked_up(&w, &WalkConfig::PROVISIONAL, 0.3, |_| true));
+    assert!(
+        p.grounded && (p.position.y - 1.0).abs() < 0.02,
+        "{}",
+        p.position
+    );
+}
+
+#[test]
+fn a_body_that_was_put_on_a_floor_finds_it() {
+    let (ride, stood) = stands_on_a_slab(1.0, Vec3::ZERO);
+    let cfg = WalkConfig::PROVISIONAL;
+    // As far off as the rounding of a snapshot puts him, over the floor and in it.
+    for off in [-1.0 / 128.0, 1.0 / 128.0] {
+        let mut p = Walker::new(stood.position + Vec3::Y * off);
+        assert!(
+            !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+            "he does not stand"
+        );
+        p.grounded = true;
+        assert!(p.find_floor(&ride.world, &cfg, 1.0 / 64.0));
+        assert_eq!(p.ground_collider(), stood.ground_collider());
+        assert!((p.position - stood.position).length() < 2.0e-3, "{off}");
+    }
+    let mut p = Walker::new(stood.position + Vec3::Y);
+    p.grounded = true;
+    assert!(
+        !p.find_floor(&ride.world, &cfg, 1.0 / 64.0),
+        "too far under him"
+    );
+}
+
+#[test]
+fn ground_that_was_put_elsewhere_or_a_pad_throws_nobody() {
+    let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
+    p.set_ground_velocity(Vec3::new(FASTEST_GROUND * 1.1, 0.0, 0.0));
+    let w = world(&[]);
+    p.step(&w, &WalkConfig::PROVISIONAL, GRAVITY, &jumps(), DT);
+    assert!(!p.grounded && p.velocity.x == 0.0, "{}", p.velocity);
+    // A pad's throw is its own speed, whatever the ground did.
+    let (_, mut p) = stands_on_a_slab(1.0, Vec3::ZERO);
+    p.set_ground_velocity(Vec3::new(5.0, 0.0, 0.0));
+    let up = Vec3::new(0.0, 12.0, 0.0);
+    p.launch(up, AirControl::default());
+    p.set_ground_velocity(Vec3::ZERO);
+    assert_eq!(p.velocity, up);
 }

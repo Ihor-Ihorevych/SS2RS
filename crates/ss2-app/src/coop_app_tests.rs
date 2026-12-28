@@ -102,6 +102,32 @@ fn a_banner_covers_the_screen_or_a_strip() {
     assert!(strip.quads[0].rect.h < ss2_ui::CANVAS_H);
 }
 
+/// T10-185: the renderer draws two rows of a line at most, about 52 of the big letters or 74 of the small ones each, and
+/// the second row of a line lies over the line below it.
+#[test]
+fn a_long_reason_stands_in_the_banner_whole() {
+    let rows = |text: &str| {
+        let mut list = ss2_ui::DrawList::default();
+        super::draw_banner(&mut list, text, true);
+        list.texts
+    };
+    let mods = ["Renovation".to_owned(), "Extra".to_owned()];
+    let sentence = ss2_ui::coop_addr::mods_differ_text(&mods);
+    let drawn = rows(&sentence);
+    assert!(
+        drawn.iter().all(|r| r.text.chars().count() <= 74),
+        "{drawn:?}"
+    );
+    let whole: Vec<&str> = drawn.iter().map(|r| r.text.as_ref()).collect();
+    assert_eq!(whole.join(" "), sentence, "no word is lost");
+    assert!(drawn.windows(2).all(|p| p[1].pos.y >= p[0].pos.y + 40.0));
+    // A short reason is as it was, and the lines of a list keep their spaces.
+    assert_eq!(rows("Lost the host").len(), 1);
+    let list = rows("Waiting for players\n\n10.0.0.1:25600   10.0.0.2:25600");
+    assert_eq!(list.len(), 3);
+    assert_eq!(list[2].text, "10.0.0.1:25600   10.0.0.2:25600");
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // T08-058: `CoopApp` over real UDP sockets on 127.0.0.1, with the follow logic the app runs around it.
 // ---------------------------------------------------------------------------------------------------------------
@@ -124,9 +150,29 @@ fn host_app_on(port: u16, level: &str) -> CoopApp {
         role: CoopRole::Host { port },
         name: "Host".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     CoopApp::start(&args, level).unwrap()
+}
+
+/// A host on a port that UDP and TCP both have free, so that a tunnel program can reach him.
+///
+/// The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without. The system says which
+/// TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP. It hands them out one after another and Windows
+/// closes UDP ranges of 100 to 200 ports, so the tries pass over two such.
+fn host_app_with_tunnel(level: &str) -> CoopApp {
+    (0..500)
+        .filter_map(|_| {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .ok()?
+                .local_addr()
+                .ok()
+        })
+        .filter(|at| std::net::UdpSocket::bind(at).is_ok())
+        .map(|at| host_app_on(at.port(), level))
+        .find(takes_tunnels)
+        .expect("a port that is free for UDP and TCP")
 }
 
 fn host_port(app: &CoopApp) -> u16 {
@@ -136,6 +182,7 @@ fn host_port(app: &CoopApp) -> u16 {
     match rt.link().endpoint().transport() {
         crate::coop_impair::AppTransport::Plain(t) => t.local_addr().unwrap().port(),
         crate::coop_impair::AppTransport::Impaired(_) => panic!("impaired"),
+        crate::coop_impair::AppTransport::Test(_) => panic!("a test's own link"),
     }
 }
 
@@ -157,6 +204,7 @@ fn client_app(port: u16) -> CoopApp {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     CoopApp::start(&args, "").unwrap()
@@ -165,20 +213,7 @@ fn client_app(port: u16) -> CoopApp {
 /// T08-086: a player who comes in through the TCP port (as a tunnel program connects) gets a seat like one on UDP.
 #[test]
 fn a_client_joins_through_a_tcp_tunnel_address() {
-    // The host takes the TCP port of its UDP port's number, which another program may hold: then it plays without.
-    // The system says which TCP port is free: UDP ports it picks itself can all lie in a range closed to TCP. It hands
-    // them out one after another and Windows closes UDP ranges of 100 to 200 ports, so the tries pass over two such.
-    let mut app = (0..500)
-        .filter_map(|_| {
-            std::net::TcpListener::bind("127.0.0.1:0")
-                .ok()?
-                .local_addr()
-                .ok()
-        })
-        .filter(|at| std::net::UdpSocket::bind(at).is_ok())
-        .map(|at| host_app_on(at.port(), "room"))
-        .find(takes_tunnels)
-        .expect("a port that is free for UDP and TCP");
+    let mut app = host_app_with_tunnel("room");
     let mut game = session();
     app.level_started(&mut game, "room");
     let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
@@ -188,6 +223,7 @@ fn a_client_joins_through_a_tcp_tunnel_address() {
         },
         name: "Phone".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     client.app = Some(CoopApp::start(&args, "").unwrap());
@@ -207,6 +243,7 @@ fn a_client_joins_a_server_nobody_plays_on() {
         role: CoopRole::Host { port: 0 },
         name: "Server".into(),
         dedicated: true,
+        max_players: None,
         password: String::new(),
     };
     let mut app = CoopApp::start(&args, "room").unwrap();
@@ -223,6 +260,22 @@ fn a_client_joins_a_server_nobody_plays_on() {
     let seen = client.session.as_ref().unwrap();
     assert_eq!(seen.replica_players()[0].slot, PlayerSlot(1));
     assert_eq!(seen.local_player(), PlayerSlot(1));
+}
+
+/// T08-114: a host who stops and hosts again in the same run gets his port again, on UDP and on TCP.
+#[test]
+fn the_port_of_a_hosted_game_is_free_as_soon_as_the_game_is_over() {
+    // The first host has to have the TCP port as well, or the second cannot get it back. Between the two another test of this run may
+    // be handed the port by the system, so one lost try says nothing: a port that stays taken loses them all.
+    let again = (0..5).any(|_| {
+        let first = host_app_with_tunnel("room");
+        let port = host_port(&first);
+        drop(first);
+        let again = host_app_on(port, "room");
+        assert_eq!(host_port(&again), port);
+        takes_tunnels(&again)
+    });
+    assert!(again, "the TCP port stays taken after the game is over");
 }
 
 /// T09-009: each machine learns who the other looks like, and still knows after a change of level.
@@ -249,6 +302,43 @@ fn the_characters_of_both_players_are_known_on_both_machines() {
     assert!(run_until(&mut host, &mut client, 20, |h, c| {
         c.loaded.last().is_some_and(|l| l == "hall") && both(h, c)
     }));
+}
+
+/// T09-783: the characters are changed while the game runs (what `App::wear_chosen_character` does on each side): the host
+/// puts his into his own seat, the guest keeps his for the ask, and both machines end up knowing both changes, with no
+/// message but those that already told them at joining.
+#[test]
+fn a_character_chosen_in_the_running_game_reaches_the_other_machine() {
+    let mut app = host_app("room");
+    app.set_look(Some("billiebob"));
+    let mut game = session();
+    app.level_started(&mut game, "room");
+    let mut client = ClientSide::new(host_port(&app), Duration::ZERO);
+    client.app.as_mut().unwrap().set_look(Some("yollanda"));
+    let mut host = Some((app, game));
+    let looks = |s: &PlaySession, h: &str, c: &str| {
+        s.player_look(PlayerSlot::HOST) == h && s.player_look(PlayerSlot(1)) == c
+    };
+    let both = |h: &Option<(CoopApp, PlaySession)>, c: &ClientSide, hl: &str, cl: &str| {
+        h.as_ref().is_some_and(|(_, s)| looks(s, hl, cl))
+            && c.session.as_ref().is_some_and(|s| looks(s, hl, cl))
+    };
+    assert!(run_until(&mut host, &mut client, 20, |h, c| both(
+        h,
+        c,
+        "billiebob",
+        "yollanda"
+    )));
+    // The page of characters is left with other choices: the host's own seat changes at once, the guest's choice is asked.
+    {
+        let (app, game) = host.as_mut().unwrap();
+        app.set_look(Some("zed"));
+        game.set_player_look(PlayerSlot::HOST, "zed");
+    }
+    client.app.as_mut().unwrap().set_look(Some("amy"));
+    assert!(run_until(&mut host, &mut client, 20, |h, c| both(
+        h, c, "zed", "amy"
+    )));
 }
 
 /// What `App` does around a client's `CoopApp`: waits without a level, loads the level it is told (taking `load` of
@@ -421,6 +511,33 @@ fn a_slow_client_follows_a_host_that_changes_level_and_restarts() {
         && c.session.as_ref().is_some_and(PlaySession::is_replica)));
     assert!(run_until(&mut host, &mut client, 20, in_sync));
     assert_eq!(client.loaded.last().unwrap(), "1_3_next");
+}
+
+/// T08-113: a host who loads (a restart, a saved game, the list of levels) sends no world but answers: nothing is wrong
+/// with the connection, and the player is not told so. One who is gone is another thing.
+#[test]
+fn a_host_who_loads_is_waited_for_and_one_who_is_gone_is_not() {
+    let mut host_app0 = host_app("1_1_jungle");
+    let port = host_port(&host_app0);
+    let mut hs = session();
+    host_app0.level_started(&mut hs, "1_1_jungle");
+    let mut host = Some((host_app0, hs));
+    let mut client = ClientSide::new(port, Duration::from_millis(10));
+    assert!(run_until(&mut host, &mut client, 20, in_sync));
+    assert_eq!(client.app().banner(), None);
+    let mut busy = |client: &mut ClientSide, answers: bool| {
+        let end = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < end {
+            if answers {
+                host.as_mut().unwrap().0.idle();
+            }
+            client.step();
+            pace();
+        }
+        client.app().banner().unwrap().0
+    };
+    assert_eq!(busy(&mut client, true), "Waiting for the host...");
+    assert_eq!(busy(&mut client, false), "Reconnecting to the host...");
 }
 
 /// (g) The host quits to the menu: the client learns it at once (not after a timeout) and ends its run after the grace

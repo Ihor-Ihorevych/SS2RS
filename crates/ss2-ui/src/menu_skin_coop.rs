@@ -21,7 +21,10 @@ impl MenuSkin {
         let small = DESCRIPTION_SCALE * 0.8;
         let color_of = |focused: bool| if focused { pulse } else { IDLE_TEXT };
         for link in &view.links {
-            let (x, y) = ((link.rect.x + link.rect.w / 2.0) / SX, link.rect.y / SY);
+            let (x, y) = (
+                (link.rect.x + link.rect.w / 2.0) / SX,
+                (link.rect.y + link.lift) / SY,
+            );
             let color = color_of(link.focused);
             let label = &self.say("Coop", link.label.as_str());
             Self::text(out, zurich, ZURICH_SCALE, label, x, y, middle, color);
@@ -77,16 +80,17 @@ impl MenuSkin {
             };
             Self::line(out, zurich, &row.label, at, text_height, left, color, room);
             if !row.right.is_empty() {
+                let right_text = self.say("Coop", &row.right);
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
-                Self::text(out, verdana, small, &row.right, x, y, right, PALE_BLUE);
+                Self::text(out, verdana, small, &right_text, x, y, right, PALE_BLUE);
             }
         }
         if view.more_above {
-            Self::text(out, verdana, small, "^", 320.0, 97.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, middle);
         }
         if view.more_below {
-            Self::text(out, verdana, small, "v", 320.0, 384.0, middle, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, middle);
         }
         let height = verdana.line_height() as f32 * small * SY;
         for (i, line) in view.hints.iter().enumerate() {
@@ -100,36 +104,10 @@ impl MenuSkin {
         }
 
         // The button bar: back at the left, the choice at the right, the server list's two actions beside them.
-        let (bar_y, key, edge) = (414.0, 20.0, 591.5);
-        let enter = shaped(edge - key, bar_y, key, key);
-        image(out, MenuImage::Enter, enter, WHITE);
-        let (y, at) = (bar_y + 2.0, edge - key - 4.0);
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Coop", "select"),
-            at,
-            y,
-            right,
-            PALE_BLUE,
-        );
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Coop", "back"),
-            at,
-            y,
-            left,
-            PALE_BLUE,
-        );
-        for action in &view.actions {
-            let x = (action.rect.x + action.rect.w / 2.0) / SX;
-            let label = &self.say("Coop", action.label.as_str());
-            Self::text(out, verdana, small, label, x, y, middle, PALE_BLUE);
+        self.draw_choose("Coop", "select", 591.5, out);
+        self.draw_back("Coop", "back", 54.5, out);
+        for (side, action) in Side::ALL.into_iter().zip(&view.actions) {
+            self.draw_side("Coop", side, &action.label, out);
         }
 
         if let Some(name) = &view.naming {

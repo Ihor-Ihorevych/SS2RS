@@ -1,8 +1,8 @@
 //! Outline shadows (roadmap T04-011): the outlines of skinned draws, each seen from the light, as small white pictures
 //! on black in one shared texture. The producer lays them on the ground as blended triangles of the particle pass.
 //!
-//! [`WorldGpu::draw_outlines`] draws them at once, in a submission of its own before the frame's, posed as the draws
-//! are posed now. A tile's rim is left black, so a triangle that ends at the rim shows no edge. Blended and refracting
+//! [`WorldGpu::draw_outlines`] writes their pass down, and the next picture's commands start with it (T03-104: a
+//! submission of its own cost as much as the pass did); they are posed as that picture shows them. A tile's rim is left black, so a triangle that ends at the rim shows no edge. Blended and refracting
 //! parts (glows, glass) are left out.
 
 use std::ops::Range;
@@ -12,6 +12,8 @@ use ss2_render_api::skinning::SkinnedVertex;
 
 use super::{GpuTexture, TextureHandle, WorldGpu};
 use crate::context::RenderError;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One outline to draw.
 #[derive(Clone, Debug, PartialEq)]
@@ -37,21 +39,25 @@ const MAX_OUTLINES: u32 = 64;
 const STRIDE: u32 = 256;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
+/// Tiles in a row of the small picture (T04-159).
+const SMALL: u32 = 2;
+
 pub(super) struct OutlinesGpu {
     pipeline: wgpu::RenderPipeline,
     matrices: wgpu::Buffer,
     matrices_group: wgpu::BindGroup,
-    /// The picture, its place in the world's textures, the generation it lives in and its side in pixels.
-    atlas: Option<(wgpu::TextureView, TextureHandle, u32)>,
+    /// The pictures made so far, by their side in pixels: each with its place in the world's textures (T04-159: a small one
+    /// for a few outlines, a full one for more, as the shadows in view change).
+    atlases: Vec<(u32, wgpu::TextureView, TextureHandle)>,
+    /// The commands that draw the outlines last asked for, until a picture takes them.
+    waiting: Option<wgpu::CommandEncoder>,
+    /// The pipeline was made (T04-153): otherwise there are no outlines, as for a texture that cannot be made.
+    ok: bool,
 }
 
 impl OutlinesGpu {
-    pub(super) fn new(
-        device: &wgpu::Device,
-        palette_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub(super) fn new(device: &wgpu::Device, palette_layout: &wgpu::BindGroupLayout) -> Self {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("outlines"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/outlines.wgsl",
@@ -71,7 +77,7 @@ impl OutlinesGpu {
                 count: None,
             }],
         });
-        let matrices = device.create_buffer(&wgpu::BufferDescriptor {
+        let matrices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("outline matrices"),
             size: u64::from(MAX_OUTLINES * STRIDE),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -98,7 +104,7 @@ impl OutlinesGpu {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
         ];
         let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (pipeline, ok) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("outlines"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -128,23 +134,31 @@ impl OutlinesGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache,
+            cache: None,
         });
         Self {
             pipeline,
             matrices,
             matrices_group,
-            atlas: None,
+            atlases: Vec::new(),
+            waiting: None,
+            ok,
         }
     }
 
     /// The world's textures are gone.
     pub(super) fn clear(&mut self) {
-        self.atlas = None;
+        self.atlases.clear();
+        self.waiting = None;
     }
 }
 
 impl WorldGpu {
+    /// The commands of the outlines nothing has drawn yet: what comes after them goes into the same encoder.
+    pub(crate) fn take_outlines(&mut self) -> Option<wgpu::CommandEncoder> {
+        self.outlines.waiting.take()
+    }
+
     /// Draw `outlines`, each into a tile of `side` pixels (as many as fit; the rest are left out), and say where they
     /// are. `None` when there are none or the texture cannot be made.
     pub(crate) fn draw_outlines(
@@ -153,6 +167,7 @@ impl WorldGpu {
         queue: &wgpu::Queue,
         side: u32,
         outlines: &[Outline],
+        stamp: Option<&crate::gpu_timer::PassStamp>,
     ) -> Result<Option<OutlineAtlas>, RenderError> {
         for o in outlines {
             if !o.view_projection.is_finite() || o.instances.end > self.skinned.len() {
@@ -160,27 +175,42 @@ impl WorldGpu {
             }
         }
         let limit = device.limits().max_texture_dimension_2d;
-        let tiles = (limit / side.max(1)).min(MAX_OUTLINES.isqrt());
-        if outlines.is_empty() || side < 4 || tiles == 0 {
+        let most = (limit / side.max(1)).min(MAX_OUTLINES.isqrt());
+        if outlines.is_empty() || side < 4 || most == 0 || !self.outlines.ok {
             return Ok(None);
         }
+        // Tiles in a row: two sizes, a small picture for a few shadows (one picture of 4,096 pixels a side was cleared and
+        // stored for a single shadow) and the full one for more. Both are kept, so that the memory is at most a sixteenth
+        // more than the full one alone.
+        let held = outlines.len().min((most * most) as usize);
+        let tiles = if held <= (SMALL * SMALL) as usize {
+            SMALL.min(most)
+        } else {
+            most
+        };
         let wanted = side * tiles;
-        if self.outlines.atlas.as_ref().is_none_or(|a| a.2 != wanted) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("outlines"),
-                size: wgpu::Extent3d {
-                    width: wanted,
-                    height: wanted,
-                    depth_or_array_layers: 1,
+        let at = self.outlines.atlases.iter().position(|a| a.0 == wanted);
+        if at.is_none() {
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("outlines"),
+                    size: wgpu::Extent3d {
+                        width: wanted,
+                        height: wanted,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
+            ) else {
+                return Ok(None);
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let index = u32::try_from(self.textures.len())
                 .map_err(|_| RenderError::World("too many textures".into()))?;
@@ -195,22 +225,25 @@ impl WorldGpu {
                 index,
                 generation: self.generation,
             };
-            self.outlines.atlas = Some((view, handle, wanted));
+            self.outlines.atlases.push((wanted, view, handle));
+        }
+        let at = self
+            .outlines
+            .atlases
+            .iter()
+            .position(|a| a.0 == wanted)
+            .unwrap_or(0);
+        // Asked for twice with no picture in between: the earlier ones are drawn before their matrices are written over.
+        if let Some(earlier) = self.outlines.waiting.take() {
+            queue.submit([earlier.finish()]);
         }
         let outlines = &outlines[..outlines.len().min((tiles * tiles) as usize)];
-        // A pose kept back until its draw is seen is needed now.
+        // A pose and a place kept back until their draw is seen are needed now.
+        let pool = self.pool.get_mut();
         for i in outlines.iter().flat_map(|o| o.instances.clone()) {
-            let Some(palette) = self.skinned[i].pending.take() else {
-                continue;
-            };
-            let draw = &self.skinned[i];
-            let mesh = &self.skinned_meshes[draw.mesh as usize];
-            queue.write_buffer(
-                &draw.palette,
-                0,
-                bytemuck::cast_slice(&Self::skin_bytes(mesh, &palette)?),
-            );
+            Self::write_pending(device, pool, &self.skinned_meshes, &mut self.skinned[i]);
         }
+        pool.flush(queue);
         let mut matrices = vec![0f32; outlines.len() * (STRIDE / 4) as usize];
         for (slot, o) in matrices
             .as_chunks_mut::<{ (STRIDE / 4) as usize }>()
@@ -221,7 +254,7 @@ impl WorldGpu {
             slot[..16].copy_from_slice(&o.view_projection.to_cols_array());
         }
         queue.write_buffer(&self.outlines.matrices, 0, bytemuck::cast_slice(&matrices));
-        let Some((view, texture, _)) = &self.outlines.atlas else {
+        let Some((_, view, texture)) = self.outlines.atlases.get(at) else {
             return Ok(None);
         };
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -239,6 +272,7 @@ impl WorldGpu {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                timestamp_writes: stamp.map(crate::gpu_timer::PassStamp::writes),
                 ..Default::default()
             });
             pass.set_pipeline(&self.outlines.pipeline);
@@ -254,17 +288,15 @@ impl WorldGpu {
                     }
                     let mesh = &self.skinned_meshes[d.mesh as usize];
                     pass.set_bind_group(1, &d.palette_group, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_vertex_buffer(1, d.instance.slice(..));
+                    pass.set_vertex_buffer(0, d.vertices(mesh));
+                    pass.set_vertex_buffer(1, d.region.slice(super::MATRIX_AT, 64));
                     pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..mesh.index_count, 0, 0..1);
                 }
             }
         }
-        queue.submit([encoder.finish()]);
-        Ok(Some(OutlineAtlas {
-            texture: *texture,
-            tiles,
-        }))
+        let texture = *texture;
+        self.outlines.waiting = Some(encoder);
+        Ok(Some(OutlineAtlas { texture, tiles }))
     }
 }

@@ -20,6 +20,8 @@
 //! [`PlaySession::update`] hands the AI each tick. [`PlaySession::active_power_ups`] is the HUD's
 //! own read.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec2, Vec3};
@@ -44,7 +46,7 @@ use crate::debug_viz::ImpactMarks;
 use crate::difficulty::{CoopScaling, Difficulty, DifficultyTable, Effective, Modifiers};
 use crate::enemy_bullets::{self, BulletShot, DrawnPairs, PlayerBody, RayContext, RayEnd};
 use crate::entities::{
-    AttackTarget, BarrierMover, EffectEvent, GameplayError, GameplayWorld, ResetKind,
+    AttackTarget, BarrierMover, EffectEvent, EnemyFiles, GameplayError, GameplayWorld, ResetKind,
     USAGE_DISTANCE, UsageTarget,
 };
 use crate::flames::Flames;
@@ -206,7 +208,9 @@ const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
 /// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
 /// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
-/// on that part. T07-069: the same for a door's hull it stood on.
+/// on that part. T07-069: the same for a door's hull it stood on. T07-100: the walker is told how
+/// fast that ground goes, which it takes along when it jumps or walks off; the part it left is kept in
+/// `rider` while it is in the air, and picks it up again if it rises faster than the walker.
 fn carry_walker(
     walker: &mut Walker,
     rider: &mut Option<crate::entities::Riding>,
@@ -214,15 +218,24 @@ fn carry_walker(
     gameplay: &GameplayWorld,
     walk: &WalkConfig,
     world: &dyn SpatialQuery,
+    dt: f32,
 ) {
-    if let Some(riding) = rider.take() {
-        let stands = walker.grounded
-            && gameplay
-                .rider_on(walker.ground_collider())
-                .is_some_and(|now| now.part == riding.part);
-        if stands && let Some((to, _)) = gameplay.carry_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+    let mut ground = Vec3::ZERO;
+    let speed = |moved: Vec3| if dt > 0.0 { moved / dt } else { Vec3::ZERO };
+    if let Some(riding) = rider.take()
+        && let Some((to, now)) = gameplay.carry_rider(riding, walker.position)
+    {
+        let moved = to - walker.position;
+        let same = |c| gameplay.part_of(c) == Some(riding.part);
+        if walker.grounded {
+            if walker.ground_collider().is_some_and(same) {
+                walker.ride(world, walk, moved);
+                ground = speed(moved);
+            }
+        } else if walker.picked_up(world, walk, moved.y, same) {
+            ground = speed(moved);
         }
+        *rider = Some(now);
     }
     if let Some(riding) = door_rider.take() {
         let stands = walker.grounded
@@ -230,14 +243,20 @@ fn carry_walker(
                 .door_rider_on(walker.ground_collider(), walker.position)
                 .is_some();
         if stands && let Some((to, _)) = gameplay.carry_door_rider(riding, walker.position) {
-            walker.ride(world, walk, to - walker.position);
+            let moved = to - walker.position;
+            walker.ride(world, walk, moved);
+            ground = speed(moved);
         }
     }
+    walker.set_ground_velocity(ground);
 }
 
 /// One level being played.
 pub struct PlaySession {
     scene: Arc<LevelScene>,
+    /// The boxes of the usable things the scene places (`None`: it does not place this one), kept because the prompt asks for
+    /// them in every frame, and finding one takes a walk over every point of its model (T09-883).
+    usage_boxes: RefCell<BTreeMap<ss2_sim::EntityId, Option<Aabb>>>,
     physics: QueryWorld,
     walk: WalkConfig,
     walker: Walker,
@@ -270,6 +289,14 @@ pub struct PlaySession {
     zoom_fov_multiplier: f32,
     /// How strongly shakers move this player's view, 0 to 1 ([`Self::set_shake_strength`]).
     shake_strength: f32,
+    /// The player's options "View bobbing" and "Use auto jump" ([`Self::set_view_bobbing`], [`Self::set_auto_jump`]).
+    view_bobbing: bool,
+    auto_jump: bool,
+    /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
+    view_ahead: f32,
+    /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
+    /// draws the view on by it as well ([`Self::drawn_ahead`]). Zero when nothing carried him.
+    ridden: Vec3,
     zoom_damage_scale: f32,
     /// The fire key last tick, how long a throw has been wound up, and whether the key that
     /// threw is still held (T09-158).
@@ -301,6 +328,8 @@ pub struct PlaySession {
     /// This frame's own scatter sequence (`crate::hitscan` module docs); kept across shots so a
     /// held trigger's own pellets do not all land in the same spot.
     scatter_rng: ScatterLcg,
+    /// What the shots so far read from the weapons' files.
+    shot_files: weapon_fire::ShotFiles,
     /// The ride the player is driving (module `rides`) and the scatter of its bullets.
     drive: Option<rides::RideDrive>,
     ride_rng: ActionRng,
@@ -329,6 +358,8 @@ pub struct PlaySession {
     gameplay: GameplayWorld,
     /// The shared, provisional AI numbers every puppet uses (T09-041, `crate::ai` module docs).
     ai_profile: crate::ai::AiProfile,
+    /// What [`SpawnedLevel::read_ahead`] read for [`Self::resolve_enemy_attacks`], until then.
+    enemy_files: EnemyFiles,
     /// How frozen the player is (T09-142, `crate::hazards`).
     freezing: crate::hazards::Freezing,
     /// The player's own health and armour (T09-006, `crate::player` module docs): reset by
@@ -381,6 +412,8 @@ pub struct PlaySession {
     /// [`Self::update`]'s own `dt` — not wall-clock time, so it only grows while something
     /// actually calls `update`, exactly matching the HUD's/caller's own notion of "played".
     play_time: f32,
+    /// What `play_time` is rounded from, summed in `f64` (T03-108, [`Self::advance_play_clock`]).
+    play_clock: f64,
     /// T10-152: the player has flown in this level (the one cheat a player can reach): no bonus and no medal at its end.
     cheated: bool,
     /// T10-134: the console's god mode and notarget (`play_cheats`). Not saved: the console says them again.
@@ -469,9 +502,25 @@ pub struct PlaySession {
 pub struct SpawnedLevel {
     gameplay: GameplayWorld,
     report: SpawnReport,
+    enemies: EnemyFiles,
 }
 
 impl SpawnedLevel {
+    fn new(gameplay: GameplayWorld, report: SpawnReport) -> Self {
+        Self {
+            gameplay,
+            report,
+            enemies: EnemyFiles::default(),
+        }
+    }
+
+    /// Read what [`PlaySession::resolve_enemy_attacks`] will want to know from the game's files, while the level's
+    /// collision is made, say (T02-048). It changes when they are read and nothing else, and does nothing when this
+    /// thread's load has no helpers ([`ss2_core::crew`]).
+    pub fn read_ahead(&mut self, vfs: &dyn ss2_vfs::Vfs) {
+        self.enemies = self.gameplay.enemy_files(vfs);
+    }
+
     /// Spawn the entities of the world in `wld_bytes` and read its navigation mesh. A mesh that
     /// cannot be read costs the mesh alone (logged).
     ///
@@ -481,7 +530,7 @@ impl SpawnedLevel {
         let mut gameplay = GameplayWorld::new();
         let report = gameplay.spawn_level(wld_bytes)?;
         read_nav_graph(&mut gameplay, wld_bytes);
-        Ok(Self { gameplay, report })
+        Ok(Self::new(gameplay, report))
     }
 
     /// [`Self::from_wld_bytes`] of a world already decoded (T02-045), without the navigation mesh: that
@@ -493,13 +542,29 @@ impl SpawnedLevel {
     pub fn from_parsed(parsed: &ParsedWld<'_>) -> Result<Self, GameplayError> {
         let mut gameplay = GameplayWorld::new();
         let report = gameplay.spawn_level_in(parsed)?;
-        Ok(Self { gameplay, report })
+        Ok(Self::new(gameplay, report))
     }
 
     /// The level's navigation mesh (`World::nav_mesh`), `None` when it has none.
     pub fn set_nav_mesh(&mut self, mesh: Option<NavMesh>) {
         self.gameplay.set_nav_graph(mesh.map(NavGraph::new));
     }
+
+    /// The navigation mesh of a game played before in the same level ([`LevelGround::nav`]).
+    pub fn set_nav_graph(&mut self, nav: Option<NavGraph>) {
+        self.gameplay.set_nav_graph(nav);
+    }
+}
+
+/// What of a level stays the same however it is played, for the next game in it (T02-049,
+/// [`PlaySession::into_ground`]).
+pub struct LevelGround {
+    /// The scene; nothing in play changes it.
+    pub scene: Arc<LevelScene>,
+    /// The static collision world, as `ss2_world::collision::build_static` made it.
+    pub physics: QueryWorld,
+    /// The navigation mesh; play only reads it.
+    pub nav: Option<NavGraph>,
 }
 
 fn read_nav_graph(gameplay: &mut GameplayWorld, wld_bytes: &[u8]) {
@@ -521,6 +586,7 @@ impl PlaySession {
         let start = scene.start().position;
         let mut session = Self {
             scene,
+            usage_boxes: RefCell::default(),
             physics,
             walk,
             walker: Walker::new(start),
@@ -541,6 +607,10 @@ impl PlaySession {
             body_terms: Vec::new(),
             zoom_fov_multiplier: 1.0,
             shake_strength: 1.0,
+            view_bobbing: true,
+            auto_jump: true,
+            view_ahead: 0.0,
+            ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,
             fire_before: false,
             throw_wound: None,
@@ -553,6 +623,7 @@ impl PlaySession {
             world_epoch: 0,
             grenade: grenade::Throwing::default(),
             scatter_rng: ScatterLcg::new(SCATTER_SEED),
+            shot_files: Default::default(),
             drive: None,
             ride_rng: ActionRng::for_key(SCATTER_SEED),
             rider_clips: None,
@@ -563,6 +634,7 @@ impl PlaySession {
             impact_marks: ImpactMarks::new(),
             gameplay: GameplayWorld::new(),
             ai_profile: crate::ai::AiProfile::default(),
+            enemy_files: EnemyFiles::default(),
             freezing: crate::hazards::Freezing::default(),
             vitals: PlayerVitals::spawn(player::NOMINAL_HEALTH, player::DEFAULT_START_ARMOR),
             game_mode: SinglePlayerCampaign::default(),
@@ -580,6 +652,7 @@ impl PlaySession {
             pickups: PlayerPickups::new(),
             kills: 0,
             play_time: 0.0,
+            play_clock: 0.0,
             cheated: false,
             cheat_god: false,
             cheat_notarget: false,
@@ -624,6 +697,25 @@ impl PlaySession {
         session
     }
 
+    /// The game is over and another one begins in the same level (T02-049): what is left of this one is the level's own,
+    /// as it was before anybody played in it. Everything else goes.
+    ///
+    /// # Errors
+    /// The scene's collision data is broken (it was not when the world was built from it).
+    pub fn into_ground(mut self) -> ss2_core::Result<LevelGround> {
+        ss2_world::collision::as_built(&self.scene, &mut self.physics)?;
+        // A saved game brings the mesh of the build that wrote it: the level's own is in the copy taken before.
+        let nav = match &mut self.level_boot {
+            Some(level) => level.take_nav_graph(),
+            None => self.gameplay.take_nav_graph(),
+        };
+        Ok(LevelGround {
+            nav,
+            scene: self.scene,
+            physics: self.physics,
+        })
+    }
+
     /// Spawn the level's own gameplay entities (T09-001: player start markers, static models,
     /// the world info entity, puppets/enemies as health-and-team bodies, item pickups) from the
     /// level's raw `.wld` bytes, and register the spawned puppets' colliders with this session's
@@ -654,8 +746,14 @@ impl PlaySession {
     /// The rest of [`Self::spawn_gameplay_entities`] for entities already spawned (T07-091): they
     /// become this session's own, with its gravity, its difficulty and its collision.
     pub fn adopt_spawned_level(&mut self, spawned: SpawnedLevel) -> SpawnReport {
-        let SpawnedLevel { gameplay, report } = spawned;
+        let SpawnedLevel {
+            gameplay,
+            report,
+            enemies,
+        } = spawned;
         self.gameplay = gameplay;
+        self.usage_boxes.get_mut().clear();
+        self.enemy_files = enemies;
         self.gameplay.set_gravity(self.scene.gravity);
         // The birth `Self::new` told the empty world it replaces.
         self.gameplay.player_born();
@@ -789,7 +887,9 @@ impl PlaySession {
         // free bodies (items, thrown props and puppets).
         self.gameplay
             .set_surfaces(vfs, &ss2_world::collision::physical_materials(&self.scene));
-        self.gameplay.resolve_enemy_attacks(vfs, &self.ai_profile)
+        let read = std::mem::take(&mut self.enemy_files);
+        self.gameplay
+            .resolve_enemies_with(vfs, &self.ai_profile, read)
     }
 
     /// Give every spawned puppet its own kill score from its `.ep` file (T09-050,
@@ -877,7 +977,7 @@ impl PlaySession {
         if world {
             self.keep_level_boot();
             // T09-050: sim seconds played so far (`Self::stats`) — not wall-clock time.
-            self.play_time += dt;
+            self.advance_play_clock(dt);
         }
         self.voice.tick(dt);
         self.spawn_protection = (self.spawn_protection - dt).max(0.0);
@@ -1038,8 +1138,8 @@ impl PlaySession {
                         let seen = self.as_player(slot, |s| {
                             s.vitals.is_alive().then(|| projectile::SeekPoint {
                                 id: TargetId(u64::MAX - u64::from(slot.0)),
-                                position: s.camera.position(),
-                                velocity: s.player_velocity(),
+                                position: s.shoot_target(),
+                                velocity: s.hunted_velocity(),
                             })
                         });
                         others.extend(seen.flatten());
@@ -1066,9 +1166,10 @@ impl PlaySession {
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
                     id: PLAYER_TARGET,
-                    position: self.camera.position(),
-                    velocity: self.player_velocity(),
+                    position: self.shoot_target(),
+                    velocity: self.hunted_velocity(),
                 }));
+                self.projectiles.set_player_alive(self.vitals.is_alive());
                 // The level's materials, for the bounces (read with the level's items).
                 if self.projectiles.surface_count() != self.gameplay.surfaces().len() {
                     self.projectiles
@@ -1143,6 +1244,10 @@ impl PlaySession {
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
                 for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
+                    // T09-868: an enemy blown up by its own or another enemy's shot is nobody's kill.
+                    if kill.dealer != Dealer::Puppet(PLAYER_TARGET) {
+                        continue;
+                    }
                     let score = self.scored_by(shooter, self.gameplay.kill_score_of(kill.victim));
                     self.game_mode.add_score(score);
                     self.kills += 1;
@@ -1257,7 +1362,7 @@ impl PlaySession {
             // module docs). Runs before this tick's own camera/walker update below, so a puppet
             // reacts to where the player was at the *start* of the tick (`brain-movement.md`'s own
             // "foe's last seen position" model, not a same-tick lookahead). The player's own
-            // position is the camera's (the eye, in both walk and fly mode), not the walker's feet.
+            // position is the point they look at to see him (T09-885), not the walker's feet.
             if self.gameplay.puppet_count() > 0 {
                 // T09-049: "invisibility" (`crate::power_ups` module docs' own "inferred mechanism" —
                 // `foe-manager-numbers.md`'s cheat of the same name refuses the player as a target
@@ -1293,8 +1398,7 @@ impl PlaySession {
                 // lands on that fresh, already-alive player — the spec gives no rule for "two hits in
                 // one tick, one of them fatal", so this is a **Chosen** simplification, not a reading.
                 for attack in &attacks {
-                    let slot = self.attack_slot(attack.attacker);
-                    self.as_player(slot, |s| s.handle_enemy_attack(attack));
+                    self.take_enemy_attack(attack);
                 }
                 // T09-083: a puppet the AI itself killed this tick (a `Die` action: the kamikaze's blast,
                 // `crate::action_run::apply_effects`) leaves the roster and is credited to its spawner
@@ -1329,12 +1433,16 @@ impl PlaySession {
         match self.mode {
             // T08-091: on a co-op client the ride is the host's.
             Mode::Walk if self.drive.is_some() && !host => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.sit_in_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Walk if self.drive.is_some() => {
+                let from = self.ride_rig().map(|(target, _)| target);
                 self.step_ride(input, dt);
                 self.leave_water();
+                self.ridden = self.ride_way(from, dt);
             }
             Mode::Fly => {
                 let fly = FreeFlyInput {
@@ -1413,12 +1521,14 @@ impl PlaySession {
                     air_level: self.gameplay.air_control_override(),
                 };
                 let gravity = self.scene.gravity;
+                let walk_config = self.walk_now();
                 // T09-081: the enabled barrier fields that stop a player are part of the world
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
                 // T07-056: the moving ground under the feet carries the walker first.
+                let before_carry = self.walker.position;
                 carry_walker(
                     &mut self.walker,
                     &mut self.rider,
@@ -1426,7 +1536,9 @@ impl PlaySession {
                     &self.gameplay,
                     &self.walk,
                     &world,
+                    dt,
                 );
+                self.ridden = Self::way_of(before_carry, self.walker.position, dt);
                 // T09-205: the characters' bodies are in the way too.
                 bodies::walk_among(
                     &mut self.walker,
@@ -1434,12 +1546,15 @@ impl PlaySession {
                     &mut self.gameplay,
                     &self.physics,
                     &world,
-                    &self.walk,
+                    &walk_config,
                     gravity,
                     &walk,
                     dt,
                 );
-                self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                // In the air the part he left is kept (T07-100).
+                if self.walker.grounded {
+                    self.rider = self.gameplay.rider_on(self.walker.ground_collider());
+                }
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
@@ -1619,12 +1734,24 @@ impl PlaySession {
         }
     }
 
-    /// Which seat an attack of `attacker` is meant for: the player its brain hunts.
-    fn attack_slot(&self, attacker: ss2_sim::EntityId) -> crate::coop::PlayerSlot {
-        self.gameplay
-            .attack_foe_player(attacker)
+    /// Which seat `attack` is meant for: the player its attacker's brain hunts, or the one a leap touched.
+    fn attack_slot(&self, attack: &crate::ai::AttackEvent) -> crate::coop::PlayerSlot {
+        let player = match attack.geometry {
+            AttackGeometry::Touch {
+                by: crate::foe::Foe::Player(i),
+                ..
+            } => Some(i),
+            _ => self.gameplay.attack_foe_player(attack.attacker),
+        };
+        player
             .and_then(|i| self.foe_slots.get(i).copied())
             .unwrap_or(self.active)
+    }
+
+    /// One attack of a puppet, taken as the seat it is meant for.
+    fn take_enemy_attack(&mut self, attack: &crate::ai::AttackEvent) {
+        let slot = self.attack_slot(attack);
+        self.as_player(slot, |s| s.handle_enemy_attack(attack));
     }
 
     /// One attack of a puppet at the active player (T09-041/T09-048/T09-113).
@@ -1675,9 +1802,9 @@ impl PlaySession {
                 }
                 let owner = attacker.target_id();
                 let origin = attacker.position;
-                let (aim_at, hunted) = match self.gameplay.attack_target(attack.attacker) {
-                    AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-                    AttackTarget::Puppet { target, aim, .. } => (aim, target),
+                let aim_at = match self.gameplay.attack_target(attack.attacker) {
+                    AttackTarget::Player => self.shoot_target(),
+                    AttackTarget::Puppet { aim, .. } => aim,
                     AttackTarget::Nobody => return,
                 };
                 let direction = (aim_at - origin).try_normalize().unwrap_or(Vec3::NEG_Z);
@@ -1691,7 +1818,7 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: projectile.homing.then_some(hunted),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
                 }
@@ -1845,7 +1972,13 @@ impl PlaySession {
         damage: f32,
         geometry: AttackGeometry,
     ) {
-        let foe = self.gameplay.attack_target(attacker);
+        // T09-884: a leap lands on the one it touched, not on the foe it was meant for.
+        let (foe, geometry) = match geometry {
+            AttackGeometry::Touch { by, blow } => {
+                (self.gameplay.target_of(by), AttackGeometry::Blow(blow))
+            }
+            other => (self.gameplay.attack_target(attacker), other),
+        };
         // `puppet-attacks.md` section 7: with a target, a blast hits everything its sphere
         // meets, other enemies, props and every player in it (T09-822).
         if let AttackGeometry::Blow(blow) = geometry
@@ -1920,7 +2053,7 @@ impl PlaySession {
     }
 
     /// A puppet's blast leaves it (T09-112, T09-113): from the blast's attachment (the puppet's
-    /// eye without one), aimed by [`crate::aim`] at the player's eye (led by the player's own
+    /// eye without one), aimed by [`crate::aim`] at the player's shoot target (led by the player's own
     /// velocity as the blast's prediction asks, missed by its up/down graph, barrel-clamped),
     /// scattered over the blast's ring with the puppet's own seeded generator. Bullet rays hit at
     /// once (the first thing each meets takes the damage: level geometry, another puppet, or the
@@ -1929,14 +2062,15 @@ impl PlaySession {
     /// catch, a lob out of reach) fires nothing, as in the original.
     fn fire_enemy_shot(&mut self, attacker: ss2_sim::EntityId, shot: EnemyShot, aim: ShotAim) {
         let foe = self.gameplay.attack_target(attacker);
-        let (foe_point, foe_target) = match foe {
-            AttackTarget::Player => (self.camera.position(), PLAYER_TARGET),
-            AttackTarget::Puppet { target, aim, .. } => (aim, target),
+        let foe_point = match foe {
+            AttackTarget::Player => self.shoot_target(),
+            AttackTarget::Puppet { aim, .. } => aim,
             AttackTarget::Nobody => return,
         };
         // T09-118: the shot is a threat sound the puppets around hear.
         self.gameplay.emit_puppet_shot(attacker);
-        // T09-174: a character foe is led by how it moved over the last tick, as the player is.
+        // T09-174: a character foe is led by how it moved over the last tick, as the player is. A rider is not led at
+        // all (T09-887): sitting, he has no body of his own that moves.
         let foe_velocity = match (foe, self.mode) {
             (AttackTarget::Player, Mode::Walk) => self.walker.velocity,
             (AttackTarget::Puppet { velocity, .. }, _) => velocity,
@@ -1944,14 +2078,26 @@ impl PlaySession {
         };
         // T09-116: the shooter's bullets pass its ride and its riders.
         let skip = self.gameplay.mount_colliders(attacker);
+        // T09-871: a rider's own shots pass its mount as they pass the rider, for the launcher-ignore period.
+        let mount = self
+            .gameplay
+            .ride_of(attacker)
+            .and_then(|(ride, _)| self.gameplay.puppet(ride))
+            .map(|ride| ride.target_id());
         let Some(puppet) = self.gameplay.puppet_mut(attacker) else {
             return;
         };
         let owner = puppet.target_id();
         let owner_collider = puppet.collider_id();
         let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
-        // T09-823: a lob's added pitch raises what the barrel's window is measured from.
-        let forward = rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z;
+        // T09-868: the window the shot may turn in is measured from where the barrel points on the model as it is
+        // posed and turned to its foe; without a barrel from where the puppet looks, which a lob's added pitch
+        // raises (T09-823).
+        let forward = match (aim.origin, puppet.look) {
+            (Some(barrel), _) => rotation * barrel.rotation * Vec3::NEG_Z,
+            (None, Some(look)) => look.direction(),
+            (None, None) => rotation * Quat::from_rotation_x(aim.pitch) * Vec3::NEG_Z,
+        };
         // The blast's attachment on the model at the puppet's stretch, else its eye (T09-147).
         let eye = puppet.eye_point(self.ai_profile.eye_height);
         let origin = aim.origin.map_or_else(
@@ -1987,8 +2133,27 @@ impl PlaySession {
                 speed: class.flying_speed,
             },
         };
-        let Solution::Fire { direction, speed } = aim::solve(&aim.spec, aim.ratio, payload, &input)
-        else {
+        let solution = aim::solve(&aim.spec, aim.ratio, payload, &input);
+        #[cfg(test)]
+        {
+            let angles = |v: Vec3| {
+                let v = rotation.inverse() * v.normalize_or_zero();
+                let heading = crate::facing::heading_of(v).to_degrees();
+                (heading, v.y.clamp(-1.0, 1.0).asin().to_degrees())
+            };
+            crate::action_run::watch::shot(crate::action_run::watch::Shot {
+                foe: angles(foe_point - origin),
+                barrel: aim.origin.map(|_| angles(forward)),
+                window: (aim.spec.decline_heading, aim.spec.decline_pitch),
+                off: match solution {
+                    Solution::Fire { direction, .. } => {
+                        Some(direction.angle_between(foe_point - origin).to_degrees())
+                    }
+                    Solution::NoSolution => None,
+                },
+            });
+        }
+        let Solution::Fire { direction, speed } = solution else {
             tracing::debug!(attacker = ?attacker, "T09-113: the shot has no solution, nothing fires");
             return;
         };
@@ -2030,7 +2195,7 @@ impl PlaySession {
                     w.point() - (origin - eye).normalize_or_zero() * enemy_bullets::WALL_BACK_OFF
                 });
                 for _ in 0..count.max(1) {
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction,
@@ -2039,9 +2204,12 @@ impl PlaySession {
                         fire_power: 0.0,
                         owner,
                         damage_multiplier: 1.0,
-                        homing_target: class.homing.then_some(foe_target),
+                        homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             EnemyShot::Bullets(b) if !b.kind.is_ray() && wall.is_none() => {
@@ -2058,7 +2226,7 @@ impl PlaySession {
                         u2,
                         0,
                     );
-                    self.projectiles.spawn(ProjectileSpawn {
+                    let id = self.projectiles.spawn(ProjectileSpawn {
                         class,
                         position: origin,
                         direction: frame * local,
@@ -2070,6 +2238,9 @@ impl PlaySession {
                         homing_target: None,
                         max_bounces: 0,
                     });
+                    if let Some(mount) = mount {
+                        self.projectiles.set_launcher_mount(id, mount);
+                    }
                 }
             }
             // A physical bullet whose muzzle is behind a wall hits it as a ray does.
@@ -3104,16 +3275,39 @@ impl PlaySession {
         }
     }
 
-    /// Whether the view rests on a prop that says it can be taken now (the prompt "press to take",
-    /// T09-176): the original says so only of a prop whose flags ask for the message (T09-124); any
-    /// other that can be taken is taken without a word.
+    /// What the player is told the use key would do now, if anything. Asked in every frame, so what the view rests on is worked
+    /// out once (T09-883).
+    ///
+    /// * [`UsePrompt::Ride`]: the ride of [`Self::ride_to_enter`].
+    /// * [`UsePrompt::Take`]: the original says so only of a prop whose flags ask for the message (T09-124, T09-176); any other
+    ///   that can be taken is taken without a word.
+    /// * [`UsePrompt::Use`]: something usage is on for (T09-167).
+    /// * [`UsePrompt::Locked`]: a door that cannot be opened (T09-177); a door that can be used says so instead.
     #[must_use]
-    pub fn prop_to_take_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && self.gameplay.carried_prop().is_none()
-            && matches!(self.used_in_view(), Some(InView::Take(prop))
-                if self.gameplay.prop(prop).is_some_and(|p| p.says_take()))
+    pub fn use_prompt(&self) -> Option<UsePrompt> {
+        if self.riding().is_some() || !self.vitals.is_alive() {
+            return None;
+        }
+        match self.used_in_view() {
+            None => {
+                if let Some(ride) = self.ride_in_view() {
+                    let tilted = !self.gameplay.ride_is_fixed(ride);
+                    return Some(UsePrompt::Ride { tilted });
+                }
+            }
+            Some(InView::Take(prop)) => {
+                let says = self.gameplay.prop(prop).is_some_and(|p| p.says_take());
+                if says && self.gameplay.carried_prop().is_none() {
+                    return Some(UsePrompt::Take);
+                }
+            }
+            Some(InView::Use(_)) => {
+                if !self.carrying() {
+                    return Some(UsePrompt::Use);
+                }
+            }
+        }
+        self.locked_door_in_view().then_some(UsePrompt::Locked)
     }
 
     /// How far the use key reaches from the eye (`CPlayerBrainEntity::GetUsageDistance`, T09-731): the
@@ -3132,11 +3326,7 @@ impl PlaySession {
 
     /// Whether the player looks, from at most [`USAGE_DISTANCE`], at a door that answers "The
     /// door is locked" (T09-177, [`GameplayWorld::locked_door`]).
-    #[must_use]
-    pub fn locked_door_in_view(&self) -> bool {
-        if self.riding().is_some() || !self.vitals.is_alive() {
-            return false;
-        }
+    fn locked_door_in_view(&self) -> bool {
         let camera = self.camera();
         ss2_physics::ballistics::ray_hit(
             &self.physics,
@@ -3204,17 +3394,34 @@ impl PlaySession {
     /// whose manipulation flags say it can be used.
     #[must_use]
     pub fn usable_in_view(&self) -> bool {
-        self.riding().is_none()
-            && self.vitals.is_alive()
-            && !self.carrying()
-            && matches!(self.used_in_view(), Some(InView::Use(_)))
+        self.use_prompt() == Some(UsePrompt::Use)
     }
 
     /// The box the use ray tests for `target`: a static model's drawn bounds, else a box of a
     /// person's size standing at its position.
     fn usage_bounds(&self, target: &UsageTarget) -> Aabb {
+        let placed = *self
+            .usage_boxes
+            .borrow_mut()
+            .entry(target.entity)
+            .or_insert_with(|| self.placed_box(target.entity));
+        let prop = || {
+            let (min, max) = self.gameplay.prop_box(target.entity)?;
+            Some(Aabb { min, max })
+        };
+        placed.or_else(prop).unwrap_or_else(|| {
+            let half = Vec3::new(0.75, 0.0, 0.75);
+            Aabb {
+                min: target.position - half,
+                max: target.position + half + Vec3::Y * 2.0,
+            }
+        })
+    }
+
+    /// The box round the model the level's scene draws for `entity`, where the scene places it.
+    fn placed_box(&self, entity: ss2_sim::EntityId) -> Option<Aabb> {
         let scene = &self.scene;
-        let placed = target.static_serial.and_then(|serial| {
+        self.gameplay.static_serial_of(entity).and_then(|serial| {
             let is_it = |i: &&Instance| i.entity == Some(serial);
             let still = scene
                 .instances
@@ -3237,17 +3444,6 @@ impl PlaySession {
                 .find(|i| i.entity == Some(serial))?;
             let model = scene.skinned_models.get(animated.model as usize)?;
             Some(model.bounds()?.transformed(animated.transform.matrix()))
-        });
-        let prop = || {
-            let (min, max) = self.gameplay.prop_box(target.entity)?;
-            Some(Aabb { min, max })
-        };
-        placed.or_else(prop).unwrap_or_else(|| {
-            let half = Vec3::new(0.75, 0.0, 0.75);
-            Aabb {
-                min: target.position - half,
-                max: target.position + half + Vec3::Y * 2.0,
-            }
         })
     }
 
@@ -3307,10 +3503,60 @@ impl PlaySession {
         camera
     }
 
+    /// Say how far past the time the game was stepped to the frame about to be drawn is (T03-107): a co-op game is stepped in
+    /// ticks of 1/60 s, and a frame at 144 a second ends part way into the next. The view is drawn that far on along the way the
+    /// body was going ([`ss2_physics::controller::Walker::lead_after`]); `0` where each frame steps the game to its own end, as a
+    /// single-player game does. A number outside 0 to 1/10 is held to it.
+    pub fn set_view_ahead(&mut self, seconds: f32) {
+        self.view_ahead = if seconds.is_finite() {
+            seconds.clamp(0.0, 0.1)
+        } else {
+            0.0
+        };
+    }
+
+    /// How far on from the walker's own place the picture has the player on foot (T03-107): where he is by now, between two of the
+    /// walker's substeps. His eyes, the view behind him and his body ([`Self::body_placement`]) are drawn on by the same, so that none
+    /// shakes against the others; nothing in the game reads it.
+    pub(crate) fn drawn_ahead(&self) -> Vec3 {
+        if self.mode == Mode::Walk && self.drive.is_some() && self.vitals.is_alive() {
+            // In a ride the view is the ride's: drawn on the way the ride was going (T09-882).
+            self.ridden * self.view_ahead
+        } else if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
+            // The ground that carried him goes on as it was going, as far as the frame is past the step (T09-882).
+            self.walker.lead_after(self.view_ahead) + self.ridden * self.view_ahead
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     /// How strongly shakers move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at all
     /// (the "Reduce motion" option, T10-107). A number outside 0 to 1 is clamped.
     pub fn set_shake_strength(&mut self, strength: f32) {
         self.shake_strength = strength.clamp(0.0, 1.0);
+    }
+
+    /// Whether the view leans as the player goes sideways: his option "View bobbing" (T09-891), given every frame. As in
+    /// the original it holds nothing else: the weapon in view and a landing move the picture either way.
+    pub fn set_view_bobbing(&mut self, on: bool) {
+        self.view_bobbing = on;
+    }
+
+    /// Whether the player jumps onto what is in his way by himself: his option "Use auto jump" (T09-891), given every
+    /// frame. It holds for the player at this machine in his own game; a co-op guest always has it.
+    pub fn set_auto_jump(&mut self, on: bool) {
+        self.auto_jump = on;
+    }
+
+    /// The numbers the player walks by now. A co-op guest's legs are the host's work, and nothing a guest sends says
+    /// what he chose (a stand-in: the original tells its server), so a guest always has the auto jump, on both machines.
+    /// Saves keep [`Self::walk`] as it was, which 0.1.1 would otherwise read without the auto jump for good.
+    pub(crate) fn walk_now(&self) -> WalkConfig {
+        let own = self.replica.is_none() && self.active == self.local;
+        WalkConfig {
+            auto_jump: self.walk.auto_jump && (self.auto_jump || !own),
+            ..self.walk
+        }
     }
 
     /// [`Self::rendered_camera`] before the level's shakers move it.
@@ -3328,6 +3574,7 @@ impl PlaySession {
         // T09-222: behind the player, nothing of the first person's view animation applies.
         if self.renders_in_third_person() {
             let mut camera = self.third_person_camera();
+            camera.position += self.drawn_ahead();
             if let Projection::Perspective { near, .. } = camera.projection {
                 camera.projection = Projection::Perspective {
                     fov_y: main_view_fov_y(aspect),
@@ -3345,10 +3592,13 @@ impl PlaySession {
             };
         }
         camera.position += camera.up() * self.view.camera_damping_offset();
+        camera.position += self.drawn_ahead();
         // T09-015g: the circular saw shakes the eye while it cuts.
         let shake = self.saw_shake.offset(f64::from(self.play_time));
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
-        camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        if self.view_bobbing {
+            camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
+        }
         // T07-018: the swim wobble.
         let [heading, pitch, bank] = self.view.swim_wobble(f64::from(self.play_time));
         if heading != 0.0 || pitch != 0.0 || bank != 0.0 {
@@ -3421,6 +3671,12 @@ impl PlaySession {
                 PlayerHull::standing(self.camera.position() - Vec3::Y * self.walk.eye_height)
             }
         }
+    }
+
+    /// The mover's part the walker stood on at the end of the last tick, if any (T07-056, T07-100: for tools).
+    #[must_use]
+    pub fn stands_on_part(&self) -> Option<usize> {
+        self.rider.filter(|_| self.walker.grounded).map(|r| r.part)
     }
 
     /// Whether the walker stands on ground.
@@ -3995,6 +4251,17 @@ impl PlaySession {
         )
     }
 
+    /// Read what the shots of every weapon need, and the hand grenade's throw: behind the loading screen, not at the
+    /// first shot of each (T03-109).
+    pub fn read_shot_files(&mut self, vfs: &dyn Vfs) {
+        self.shot_files = weapon_fire::ShotFiles::read_all(vfs, false);
+    }
+
+    /// Read the weapons' files anew at their next shots: they may have changed (T02-011b, developer mode).
+    pub fn forget_shot_files(&mut self) {
+        self.shot_files = Default::default();
+    }
+
     /// [`Self::fire_weapon_shot`] with the weapon's muzzle given (T09-192): `muzzle` is where the barrel of the
     /// weapon in that hand is, from the eye in the view's own axes (x right, y up, -z ahead). Every shot of the
     /// weapon starts there: a projectile, the saw's cut and the beam ([`weapon_fire::muzzle_placement`]) and
@@ -4089,6 +4356,7 @@ impl PlaySession {
             deathmatch,
             &mut self.scatter_rng,
             vfs,
+            &mut self.shot_files,
             &sight,
             &bodies,
             &mut self.projectiles,
@@ -4199,6 +4467,8 @@ pub mod coop_debug;
 
 #[path = "play_checkpoint.rs"]
 mod checkpoint;
+#[path = "play_sizes.rs"]
+mod sizes;
 
 #[path = "play_seats.rs"]
 mod seats;
@@ -4206,7 +4476,7 @@ pub use seats::{DeathCause, PlayerInfo, PlayerStats};
 
 #[path = "play_save.rs"]
 mod save;
-pub use save::StateError;
+pub use save::{FrozenState, ReadState, StateError};
 
 #[path = "play_grenade.rs"]
 mod grenade;
@@ -4232,7 +4502,7 @@ mod health_bars;
 pub use death::DEATH_VIEW_SECONDS;
 #[path = "play_bodies.rs"]
 mod bodies;
-pub use scenery::add_destruction_substitutes;
+pub use scenery::{add_destruction_substitutes, register_destruction};
 
 /// How far inside or outside the box round a usable object's drawn model a hit may be and still be the object's own
 /// hull and not something standing in front of it ([`PlaySession::nothing_between`]).
@@ -4241,6 +4511,22 @@ const USE_SIGHT_SLACK: f32 = 0.25;
 /// The use reach's share of the distance between the camera and the eyes while the view is behind
 /// the player ([`PlaySession::usage_reach`]).
 const THIRD_PERSON_REACH_FACTOR: f32 = 1.25;
+
+/// What the player is told the use key would do ([`PlaySession::use_prompt`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UsePrompt {
+    /// Get into a ride; one that is `tilted` too far to get into is righted instead (T09-245).
+    Ride {
+        /// The key rights it.
+        tilted: bool,
+    },
+    /// Take a prop.
+    Take,
+    /// Use a thing.
+    Use,
+    /// Nothing: the door is locked.
+    Locked,
+}
 
 /// What the use key works on in the player's view ([`PlaySession::use_object`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

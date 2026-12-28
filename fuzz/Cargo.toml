@@ -235,8 +235,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "lobby_text"
-path = "fuzz_targets/lobby_text.rs"
+name = "address_text"
+path = "fuzz_targets/address_text.rs"
 test = false
 doc = false
 bench = false
@@ -251,6 +251,13 @@ bench = false
 [[bin]]
 name = "skeleton_parse"
 path = "fuzz_targets/skeleton_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "movie_decode"
+path = "fuzz_targets/movie_decode.rs"
 test = false
 doc = false
 bench = false
@@ -272,6 +279,41 @@ bench = false
 [[bin]]
 name = "server_config"
 path = "fuzz_targets/server_config.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coop_wire"
+path = "fuzz_targets/coop_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coop_host"
+path = "fuzz_targets/coop_host.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coop_client"
+path = "fuzz_targets/coop_client.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coop_replica"
+path = "fuzz_targets/coop_replica.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "coop_input"
+path = "fuzz_targets/coop_input.rs"
 test = false
 doc = false
 bench = false

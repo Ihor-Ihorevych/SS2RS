@@ -23,6 +23,21 @@ const ALWAYS_FORBIDDEN: &[&str] = &["gro", "dll", "exe", "chm"];
 /// invented example mods under `examples/mods/` (T13-010).
 const FIXTURE_ONLY: &[&str] = &["wld", "tex", "mdl", "bmf", "ogv", "xmv"];
 
+/// Pictures, sounds and films: a screenshot or a sound of the game looks like any other, so these may lie only in
+/// [`MEDIA_DIRS`], where somebody has put them on purpose (T00-044).
+const MEDIA: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "bmp", "tga", "dds", "wav", "ogg", "mp3", "mp4", "mkv",
+    "webm", "avi",
+];
+/// The folders whose files of [`MEDIA`] are our own or chosen: the docs' pictures, the fixtures, the invented example
+/// mods and the Android icons.
+const MEDIA_DIRS: &[&str] = &[
+    "docs/images/",
+    "testdata/",
+    "examples/mods/",
+    "crates/ss2-android/res/",
+];
+
 /// Why a path was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
@@ -30,6 +45,8 @@ pub enum Reason {
     ProprietaryDir,
     /// The file has a proprietary game-data extension (lower-cased, without the dot).
     ForbiddenExtension(String),
+    /// A picture, sound or film (its lower-cased extension) outside the folders meant for them.
+    StrayMedia(String),
     /// The file is larger than allowed (catches proprietary blobs renamed to something else).
     TooLarge {
         /// Actual size in bytes.
@@ -63,6 +80,14 @@ impl fmt::Display for Violation {
             }
             Reason::ForbiddenExtension(e) => {
                 write!(f, "{}: proprietary game-data extension '.{e}'", self.path)
+            }
+            Reason::StrayMedia(e) => {
+                write!(
+                    f,
+                    "{}: a '.{e}' file outside {}: a capture of the game must not be committed",
+                    self.path,
+                    MEDIA_DIRS.join(", ")
+                )
             }
             Reason::TooLarge { bytes, limit } => {
                 write!(
@@ -111,6 +136,9 @@ pub fn check_path(path: &str, size_bytes: u64) -> Option<Violation> {
             ALWAYS_FORBIDDEN.contains(&ext) || (!in_testdata && FIXTURE_ONLY.contains(&ext));
         if forbidden {
             return violation(Reason::ForbiddenExtension(ext.to_string()));
+        }
+        if MEDIA.contains(&ext) && !MEDIA_DIRS.iter().any(|dir| lower.starts_with(dir)) {
+            return violation(Reason::StrayMedia(ext.to_string()));
         }
     }
     let limit = if in_testdata {
@@ -270,6 +298,35 @@ mod tests {
         assert!(is_checked_doc("docs\\roadmap\\T01.md"));
         assert!(!is_checked_doc("crates/ss2-core/src/lib.rs"));
         assert!(!is_checked_doc("README.md"));
+    }
+
+    #[test]
+    fn a_picture_or_a_sound_may_lie_only_where_one_is_meant_to() {
+        for stray in [
+            "crates/ss2-app/scene_1.png",
+            "shot.PNG",
+            "docs/notes/shot.jpg",
+            "crates/ss2-audio/tests/boom.wav",
+        ] {
+            assert!(
+                matches!(reason(stray, 10), Some(Reason::StrayMedia(_))),
+                "{stray}"
+            );
+        }
+        for meant in [
+            "docs/images/screenshots/jungle.jpg",
+            "testdata/golden/menu_main_1280x720.png",
+            "examples/mods/HelloSound/Content/a.wav",
+            "crates/ss2-android/res/mipmap-xxxhdpi/ic_launcher.png",
+            "crates/ss2-app/assets/touch/fire.svg",
+        ] {
+            assert_eq!(reason(meant, 10), None, "{meant}");
+        }
+        let said = check_path("shot.png", 10).unwrap().to_string();
+        assert!(
+            said.contains("shot.png") && said.contains("docs/images/"),
+            "{said}"
+        );
     }
 
     #[test]

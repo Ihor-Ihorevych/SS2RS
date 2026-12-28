@@ -5472,6 +5472,26 @@ fn the_current_chapter_gives_its_gear_and_counts_the_earlier_weapons() {
     );
 }
 
+/// T08-112: what a later chapter gives is read behind the loading screen too, not in the frame the chapter starts (the
+/// weapon's data, its view model and the body's copy of it); for a client that joins or follows later, as for the host.
+#[test]
+fn the_weapons_of_every_chapter_are_among_the_level_s_weapons() {
+    let mut records = chapter_chain_records(1, [10, 11, 12], 20);
+    for (k, record) in records[1..4].iter_mut().enumerate() {
+        *record = record.clone().member(
+            "CChapterInfoEntity",
+            "en_ulWeaponsAddedToPlayer",
+            RecordValue::Int(1 << (k + 2)),
+        );
+    }
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records);
+    let mut found = world.level_weapons();
+    found.sort_unstable();
+    found.dedup();
+    assert_eq!(found, [2, 3, 4], "the first chapter's and the two after it");
+}
+
 #[test]
 fn a_chosen_start_chapter_places_the_player_before_the_scripts_boot() {
     let mut world = GameplayWorld::new();
@@ -5778,6 +5798,116 @@ fn a_reset_leaves_an_earlier_chapters_door_as_it_was() {
     let door = world.doors.get_mut(&earlier).unwrap();
     door.tick(10.0);
     assert_eq!(door.state, DoorState::Open);
+}
+
+/// T09-867: a prop in a joint of the level stays where it is, unless a script waits for it to be
+/// taken: that script unties it (the arm in the bridge switch of `5_1`).
+#[test]
+fn a_tied_prop_is_taken_when_a_script_waits_for_it() {
+    use ss2_sim::wld_macro::{MacroStatement, ObjExpr};
+
+    use crate::macros::MacroValue;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        item_record(1, "SPropEntity", [0.0; 3])
+            .member("SPropEntity", "200", RecordValue::File("arm.mdl".into()))
+            .member(
+                "SPropEntity",
+                "en_ulCurrentObjectManipulationFlags",
+                RecordValue::Int(2),
+            ),
+        item_record(2, "CTestJointEntity", [0.0; 3]).member(
+            "CTestJointEntity",
+            "3",
+            RecordValue::Ref(Some(1)),
+        ),
+        Record::new(3, "CMacroEntity"),
+    ]);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let mechanism = crate::prop_hulls::PropMechanism {
+        hulls: vec![crate::prop_hulls::TemplateHull {
+            kind: crate::prop_hulls::HullKind::Box {
+                half: Vec3::splat(0.3),
+            },
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            part: String::new(),
+            body: true,
+            hinged: false,
+        }],
+        mass: 10.0,
+        ..Default::default()
+    };
+    let name = crate::prop_hulls::DEFAULT_MECHANISM;
+    world
+        .prop_mechanisms
+        .insert(("arm.mdl".into(), name.into()), Ok(mechanism));
+    let mut arm = world.props.remove(&id(0)).unwrap();
+    world.fit_prop(&mut arm);
+    world.props.insert(id(0), arm);
+    let seen = |w: &GameplayWorld| w.takeable_prop(Vec3::Y * 2.0, Vec3::NEG_Y, 4.0);
+    assert!(seen(&world).is_none(), "the joint holds it");
+
+    world.add_macro_instance(
+        id(2),
+        macro_main(vec![
+            wait_event("Arm", "BeenTaken"),
+            MacroStatement::Action {
+                object: ObjExpr::Var("Joint".into()),
+                name: "Unlink".into(),
+                args: vec![],
+                is_async: false,
+            },
+        ]),
+        "Main",
+        [
+            ("Arm".to_string(), MacroValue::Entity(id(0))),
+            ("Joint".to_string(), MacroValue::Entity(id(1))),
+        ]
+        .into(),
+    );
+    let away = Vec3::splat(1.0e6);
+    world.think_triggers(0.05, away);
+    assert_eq!(seen(&world).map(|s| s.1), Some(id(0)));
+    assert!(world.take_prop(id(0)));
+    world.think_triggers(0.05, away);
+    assert!(world.prop_joints.is_empty(), "the script untied it");
+    assert_eq!(world.carried_prop(), Some(id(0)));
+}
+
+/// T09-867: what is taken is only hidden, so the secret and the objective placed as parts of it
+/// can still be marked by a script afterwards (the trumpets of `2_1` and `2_2`, the shotgun of
+/// `3_1`).
+#[test]
+fn what_hangs_on_a_taken_item_outlives_it() {
+    let under = |r: Record| Record {
+        parent: Some(1),
+        ..r
+    };
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        item_record(1, "CGenericItemEntity", [0.0; 3]),
+        under(item_record(2, "CSecretEntity", [0.0; 3])),
+        under(item_record(3, "SMissionObjectiveEntity", [0.0; 3])),
+        item_record(4, "CGenericItemEntity", [0.0; 3]),
+    ]);
+    let id = |k: usize| report.entities[k].1.unwrap();
+    let mut vitals = PlayerVitals::spawn(50.0, 0.0);
+    let mut pickups = PlayerPickups::new();
+    let taken = world.collect_pickups(&standing(0.0, 0.0), &mut vitals, &mut pickups, None);
+    assert_eq!(taken.len(), 2);
+    assert!(world.items.is_empty(), "both are out of the level");
+    assert!(world.is_gone(id(3)), "nothing hung on the second");
+
+    let undone = world.objective(id(2)).unwrap();
+    let mark = |w: &mut GameplayWorld, k: usize, name: &str| {
+        let _ = w.action_for_test(crate::macros::MacroValue::Entity(id(k)), name, &[]);
+    };
+    mark(&mut world, 1, "MarkFulfilled");
+    mark(&mut world, 2, "MarkDone");
+    assert_eq!(world.secrets_found(), 1);
+    assert_ne!(world.objective(id(2)).unwrap(), undone);
 }
 
 /// T09-241: a restart of the chapter gives the secrets back as the chapter began and the treasure with them;
@@ -6094,6 +6224,60 @@ fn start_function_with_an_object_and_run_on_a_puppet_set_this_to_that_object() {
         world.macros().variable(1, "Marked"),
         Some(&MacroValue::Entity(puppet))
     );
+}
+
+/// T02-048: what a load reads of the enemies ahead is what resolving them would read, and is not read again.
+#[test]
+fn enemies_resolved_from_files_read_ahead_are_those_resolved_from_the_files() {
+    use ss2_core::crew::Crew;
+    use ss2_vfs::{DirEntry, MemoryVfs, ReadSeek, Stat, VfsPath};
+
+    struct Reads(MemoryVfs, std::sync::Mutex<Vec<String>>);
+
+    impl Vfs for Reads {
+        fn stat(&self, path: &VfsPath) -> ss2_core::Result<Stat> {
+            self.0.stat(path)
+        }
+
+        fn open(&self, path: &VfsPath) -> ss2_core::Result<Box<dyn ReadSeek>> {
+            let kind = path.as_str().rsplit_once('.').map(|(_, kind)| kind);
+            if matches!(kind, Some("ep" | "cb")) {
+                self.1.lock().unwrap().push(path.as_str().to_owned());
+            }
+            self.0.open(path)
+        }
+
+        fn list(&self, dir: &VfsPath) -> ss2_core::Result<Vec<DirEntry>> {
+            self.0.list(dir)
+        }
+    }
+
+    let puppet = |serial: u32, kind: u32| {
+        let file = |ending| RecordValue::File(format!("content/test/{kind}.{ending}"));
+        puppet_record(serial, 100, 100, 0, 0)
+            .member("SPuppetEntity", "en_pppPuppetParams", file("ep"))
+            .member("SPuppetEntity", "en_pcbCharacterBehavior", file("cb"))
+    };
+    let records: Vec<_> = (0..12).map(|n| puppet(41 + n, n % 5)).collect();
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&records);
+    let vfs = Reads(MemoryVfs::new(), std::sync::Mutex::default());
+    let profile = AiProfile::default();
+
+    let mut alone = world.clone();
+    let counts = alone.resolve_enemy_attacks(&vfs, &profile);
+    assert_eq!(counts.fallback, 12);
+    vfs.1.lock().unwrap().clear();
+    let ahead = Crew::new(3).scope(|| {
+        let files = world.enemy_files(&vfs);
+        let read = std::mem::take(&mut *vfs.1.lock().unwrap());
+        assert_eq!(read.len(), 10, "each file of the five kinds once: {read:?}");
+        world.resolve_enemies_with(&vfs, &profile, files)
+    });
+    assert_eq!(*vfs.1.lock().unwrap(), [""; 0], "and none again");
+    assert_eq!(ahead, counts);
+    let bytes = |world: &GameplayWorld| rmp_serde::to_vec_named(world).unwrap();
+    assert!(bytes(&world) == bytes(&alone));
 }
 
 /// T09-063: a puppet made after `resolve_enemy_attacks` ran (a spawner's copy goes through the
@@ -6687,6 +6871,50 @@ fn an_evil_puppet_with_a_foe_makes_the_music_a_fight() {
     );
 }
 
+/// T06-069: a script that forces a track in its first line (the last level's, the arenas') is what the level plays: the start of
+/// a chapter puts the music back to `Relaxing` before the scripts run, not after.
+#[test]
+fn the_music_a_script_starts_with_is_heard() {
+    use crate::macros::MacroValue;
+    use crate::music::MusicType;
+    use ss2_sim::wld_macro::{
+        MacroBlock, MacroFunction, MacroProgram, MacroStatement, MacroVariant, ObjExpr,
+    };
+
+    let mut world = GameplayWorld::new();
+    let records = [world_info_record(1)];
+    let report = world.spawn_records(&records);
+    world.collect_music(&records, &report);
+    let info = report.entities[0].1.unwrap();
+    let action = |name: &str, args: &[&str]| MacroStatement::Action {
+        object: ObjExpr::Var("WorldInfo".into()),
+        name: name.into(),
+        args: args
+            .iter()
+            .map(|a| MacroVariant::Str((*a).into()))
+            .collect(),
+        is_async: false,
+    };
+    let statements = vec![
+        action("SetMusic", &["Continuous", "music/last.ogg"]),
+        action("ForceMusic", &["Continuous"]),
+    ];
+    let program = MacroProgram {
+        functions: vec![MacroFunction {
+            name: "Main".into(),
+            class: String::new(),
+            body: MacroBlock { id: 0, statements },
+            handlers: vec![],
+        }],
+    };
+    let vars = std::iter::once(("WorldInfo".to_owned(), MacroValue::Entity(info))).collect();
+    world.add_macro_instance(info, std::sync::Arc::new(program), "Main", vars);
+    world.boot_macros();
+    assert_eq!(world.music().current(), Some(MusicType::Continuous));
+    let track = &world.music_view().slots[MusicType::Continuous.index()];
+    assert_eq!(track.sound.as_deref(), Some("music/last.ogg"));
+}
+
 /// The three script actions go to the world-info entity only, with the original's argument rules.
 #[test]
 fn the_music_script_actions_go_to_the_world_info_entity() {
@@ -6895,6 +7123,23 @@ fn a_corpse_that_can_burst_still_bursts_after_a_load() {
     assert_eq!(loaded.corpses().count(), 0);
 }
 
+/// T09-875: how fast a puppet was moving, which a shooter leads it by, and the foe it was told to
+/// take at once, come back from a save, not as rest and as nothing.
+#[test]
+fn a_puppets_speed_and_pending_retarget_come_back_from_a_save() {
+    let (mut world, id) = puppet_with_death(200, true);
+    {
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.velocity = Vec3::new(3.0, 0.0, -2.0);
+        puppet.foes.retarget = true;
+    }
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    let puppet = loaded.puppet(id).unwrap();
+    assert_eq!(puppet.velocity, Vec3::new(3.0, 0.0, -2.0));
+    assert!(puppet.foes.retarget);
+}
+
 /// T09-190: only the hits of one burst count towards bursting apart: a puppet worn down by single
 /// shots far enough apart falls whole.
 #[test]
@@ -6932,6 +7177,7 @@ fn a_bigger_puppet_plays_its_run_slower() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: None,
@@ -7015,6 +7261,42 @@ fn only_a_wide_boss_hull_walks_free() {
     assert!(!puppet.can_be_wedged());
     puppet.script.boss = false;
     assert!(!puppet.walks_free());
+}
+
+/// T09-873: the Pyramid stands in `7_7_mental` from its first chapter, long before its script registers it as the boss:
+/// a hull that wide is out of the crowd all the same, and nobody within its 252 m is pushed out or stopped.
+#[test]
+fn a_huge_hull_walks_free_before_it_is_registered() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet_record(1, 100, 100, 0, 0),
+        puppet_record(2, 100, 100, 0, 0),
+    ]);
+    let (huge, near) = (report.entities[0].1.unwrap(), report.entities[1].1.unwrap());
+    {
+        let huge = world.puppet_mut(huge).unwrap();
+        assert!(!huge.script.boss);
+        huge.position = Vec3::ZERO;
+        huge.hull.radius = 252.0;
+        assert!(huge.walks_free());
+        huge.hull.radius = 20.0;
+        assert!(
+            !huge.walks_free(),
+            "an ordinary hull of 20 m that is no boss is a body of the crowd"
+        );
+        huge.hull.radius = 252.0;
+    }
+    world.puppet_mut(near).unwrap().position = Vec3::new(10.0, 0.0, 0.0);
+    for _ in 0..30 {
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let at = world.puppet(near).unwrap().position;
+    assert!(
+        (at.x - 10.0).abs() < 1e-3 && at.z.abs() < 1e-3,
+        "pushed to {at}"
+    );
 }
 
 /// T09-309: a corpse sinks with the timing of its puppet's own configuration, and its disappear
@@ -7472,6 +7754,7 @@ fn a_puppet_s_eyes_move_with_its_pose() {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
     });
     assert_eq!(puppet.eye_point(1.0).y, 3.0);
     for (forced, height) in [(1, 1.4), (3, 0.8), (2, 0.0)] {
@@ -7600,4 +7883,139 @@ fn a_server_without_a_host_player_puts_nobody_in_an_area() {
     )]);
     world.sync_player(1, Vec3::ZERO, true, 100.0);
     assert_eq!(world.think_triggers(0.016, Vec3::new(10.0, 0.0, 0.0)), 0);
+}
+
+/// T09-867: a lone player's body does not stand in an area either; he does once he is alive again.
+#[test]
+fn a_dead_lone_player_sets_no_area_off() {
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[detector_record(1, [0.0, 0.0, 0.0], None, false, false, 2.0)]);
+    world.sync_player(0, Vec3::ZERO, false, 0.0);
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 0);
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    assert_eq!(world.think_triggers(0.016, Vec3::ZERO), 1);
+}
+
+/// The script of the Transformer's helicopters as the level builds it: wait a little, ask for the players of the
+/// chapter, count them, start the group for that number, wait for ever. `Alone` and `Together` are what it starts.
+fn vehicle_count_script() -> std::sync::Arc<ss2_sim::wld_macro::MacroProgram> {
+    use ss2_sim::wld_macro::{
+        BoolExpr, CompareOp, MacroBlock, MacroFunction, MacroProgram, MacroStatement, MacroVariant,
+        ObjExpr,
+    };
+    let block = |statements| MacroBlock { id: 0, statements };
+    let var = |name: &str| ObjExpr::Var(name.into());
+    let start = |who: &str| MacroStatement::Action {
+        object: var(who),
+        name: "RespawnByGroup".into(),
+        args: vec![],
+        is_async: false,
+    };
+    let when = |op, k| BoolExpr::Compare {
+        op,
+        left: var("n"),
+        right: ObjExpr::Int(k),
+    };
+    std::sync::Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "SpawnVehicles".into(),
+            class: String::new(),
+            body: block(vec![
+                MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(0.1))),
+                MacroStatement::Assign {
+                    var: "AllPlayers".into(),
+                    value: ObjExpr::Call {
+                        object: Some(Box::new(var("WorldInfo"))),
+                        name: "GetAllPlayersInRange".into(),
+                        args: vec![MacroVariant::Var("Chapter".into()), MacroVariant::Int(1000)],
+                    },
+                },
+                MacroStatement::Assign {
+                    var: "n".into(),
+                    value: ObjExpr::Call {
+                        object: None,
+                        name: "macGetMembersCount".into(),
+                        args: vec![MacroVariant::Var("AllPlayers".into())],
+                    },
+                },
+                MacroStatement::If {
+                    clauses: vec![
+                        (when(CompareOp::Eq, 1), block(vec![start("Alone")])),
+                        (when(CompareOp::Gt, 1), block(vec![start("Together")])),
+                    ],
+                    otherwise: None,
+                },
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
+            handlers: Vec::new(),
+        }],
+    })
+}
+
+/// A level whose script counts the players of `counted` (a chapter of the chain) and a world that has run a second of it
+/// with the host alone; how often the script started a group by now.
+fn world_that_counted_one_player(
+    counted: usize,
+) -> (GameplayWorld, impl Fn(&GameplayWorld) -> usize) {
+    use crate::macros::MacroValue;
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let entity = |k: usize| report.entities[k].1.unwrap();
+    let vars = [
+        ("WorldInfo", entity(0)),
+        ("Chapter", entity(1 + counted)),
+        ("Alone", entity(4)),
+        ("Together", entity(4)),
+    ];
+    world.add_macro_instance(
+        entity(4),
+        vehicle_count_script(),
+        "SpawnVehicles",
+        vars.into_iter()
+            .map(|(k, v)| (k.to_string(), MacroValue::Entity(v)))
+            .collect(),
+    );
+    world.sync_player(0, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    let started = |w: &GameplayWorld| {
+        w.macros()
+            .unsupported()
+            .get("Action RespawnByGroup")
+            .copied()
+            .unwrap_or(0)
+    };
+    assert_eq!(started(&world), 1, "the script counted the host alone");
+    (world, started)
+}
+
+/// T08-126: a player who comes into the chapter being played is counted by the script that makes its vehicles.
+#[test]
+fn a_player_who_comes_in_is_counted_by_the_chapter_s_vehicle_script() {
+    let (mut world, started) = world_that_counted_one_player(0);
+    world.sync_player(1, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 2, "the group for two players was started");
+    // He dies and is born again: nobody new, nothing more.
+    world.sync_player(1, Vec3::ZERO, false, 0.0);
+    world.set_acting_slot(1);
+    world.player_born();
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 2, "a respawn is no new player");
+}
+
+/// T08-126: a chapter that is not the one being played makes nothing for a newcomer.
+#[test]
+fn a_chapter_that_is_not_played_makes_no_vehicle_for_a_newcomer() {
+    let (mut world, started) = world_that_counted_one_player(1);
+    world.sync_player(1, Vec3::ZERO, true, 100.0);
+    for _ in 0..60 {
+        world.think_triggers(1.0 / 60.0, Vec3::ZERO);
+    }
+    assert_eq!(started(&world), 1);
 }

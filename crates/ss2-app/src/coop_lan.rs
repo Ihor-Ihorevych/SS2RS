@@ -57,6 +57,8 @@ pub(crate) struct CoopPrefs {
     pub(crate) scoreboard_ping: Option<bool>,
     /// Whether a hosted game asks the router to forward its UDP port (UPnP, T08-087). Off unless chosen: it opens a port to the internet.
     pub(crate) open_router_port: Option<bool>,
+    /// Whether the game asks at its start for a newer version (T12-029). On unless switched off.
+    pub(crate) look_for_updates: Option<bool>,
 }
 
 /// The port of a hosted game when none was chosen.
@@ -65,6 +67,17 @@ pub(crate) const DEFAULT_HOST_PORT: u16 = crate::coop_runtime::DEFAULT_PORT;
 pub(crate) const PLAYER_LIMITS: (u8, u8) = (2, 8);
 /// The most players of a hosted game when none was chosen.
 pub(crate) const DEFAULT_MAX_PLAYERS: u8 = 4;
+/// What every player was called until he typed a name of his own (0.1.0). A host lets nobody in under a name that is taken, so the
+/// second of two friends who left it alone was turned away; it counts as no name now (T08-139).
+pub(crate) const EVERYBODYS_NAME: &str = "Sam";
+
+/// The name of a player who has not chosen one: Sam and three digits, others on each machine and in each call.
+pub(crate) fn first_name() -> String {
+    use std::hash::{BuildHasher as _, RandomState};
+    let number = 100 + RandomState::new().hash_one(EVERYBODYS_NAME) % 900;
+    format!("{EVERYBODYS_NAME} {number}")
+}
+
 /// The lowest port the screen offers (below it the system's own ports).
 pub(crate) const LOWEST_PORT: u16 = 1024;
 
@@ -97,6 +110,11 @@ impl CoopPrefs {
     pub(crate) fn router_port_on(&self) -> bool {
         self.open_router_port.unwrap_or(false)
     }
+
+    /// Whether the game asks at its start for a newer version (on unless switched off).
+    pub(crate) fn looks_for_updates(&self) -> bool {
+        self.look_for_updates.unwrap_or(true)
+    }
 }
 
 impl CoopPrefs {
@@ -120,6 +138,7 @@ impl CoopPrefs {
                 "net_graph" => prefs.net_graph = parse_flag(&value),
                 "scoreboard_ping" => prefs.scoreboard_ping = parse_flag(&value),
                 "open_router_port" => prefs.open_router_port = parse_flag(&value),
+                "look_for_updates" => prefs.look_for_updates = parse_flag(&value),
                 _ => {}
             }
         }
@@ -154,6 +173,9 @@ impl CoopPrefs {
         if let Some(on) = self.open_router_port {
             out.push_str(&format!("open_router_port = {on}\n"));
         }
+        if let Some(on) = self.look_for_updates {
+            out.push_str(&format!("look_for_updates = {on}\n"));
+        }
         out
     }
 
@@ -164,11 +186,21 @@ impl CoopPrefs {
             .unwrap_or_default()
     }
 
-    /// Saves the file, logging a failure (the run goes on).
-    pub(crate) fn save(&self, path: &Path) {
-        if let Err(e) = std::fs::write(path, self.render()) {
-            tracing::warn!(error = %e, "co-op: could not remember the address");
+    /// T08-139: gives the player a name to begin with, unless he has one. It is written down with the next thing that is.
+    pub(crate) fn named(mut self) -> Self {
+        if self.name.as_deref().is_none_or(|n| n == EVERYBODYS_NAME) {
+            self.name = Some(first_name());
         }
+        self
+    }
+
+    /// Saves the file whole or not at all (a failure leaves the old one); the run goes on, and the player is told once.
+    pub(crate) fn save(&self, path: &Path) {
+        crate::write_trouble::report(
+            crate::write_trouble::Kind::Settings,
+            path,
+            crate::write_trouble::write_replacing(path, self.render().as_bytes()),
+        );
     }
 }
 
@@ -187,9 +219,33 @@ mod tests {
             net_graph: Some(true),
             scoreboard_ping: Some(false),
             open_router_port: Some(true),
+            look_for_updates: Some(false),
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);
         assert_eq!(CoopPrefs::parse("junk\nname = \n"), CoopPrefs::default());
+    }
+
+    /// T08-139: two who never typed a name can play with each other.
+    #[test]
+    fn who_has_no_name_gets_one_of_his_own() {
+        let names: std::collections::BTreeSet<String> = (0..40).map(|_| first_name()).collect();
+        assert!(names.len() > 20, "{names:?}");
+        assert!(names.iter().all(|n| {
+            n.strip_prefix("Sam ").is_some_and(|d| d.len() == 3)
+                && n.chars().count() <= ss2_ui::coop_menu::MAX_NAME_CHARS
+        }));
+        let of = |name: Option<&str>| {
+            let name = name.map(str::to_owned);
+            let prefs = CoopPrefs {
+                name,
+                ..CoopPrefs::default()
+            };
+            prefs.named().name.unwrap()
+        };
+        assert!(of(None).starts_with("Sam "));
+        assert!(of(Some("Sam")).starts_with("Sam "), "the name of 0.1.0");
+        assert_eq!(of(Some("Ann")), "Ann");
+        assert_eq!(of(Some("Sam 417")), "Sam 417");
     }
 
     #[test]

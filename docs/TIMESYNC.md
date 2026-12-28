@@ -9,7 +9,7 @@ it testable with a virtual clock and the network simulator (`docs/TESTING.md` se
 
 | Type | Job |
 |---|---|
-| `ClockSync` | turns ping and pong exchanges into an estimate of **server clock minus local clock** (`offset_us`), the shortest **round trip** (`rtt_us`) and the **jitter** (`jitter_us`); schedules the pings (`ping_due`, `note_ping_sent`) |
+| `ClockSync` | turns ping and pong exchanges into an estimate of **server clock minus local clock** (`offset_us`), the shortest **round trip** (`rtt_us`) and the **jitter** (`jitter_us`, a median, so that an answer that waited for a machine that stood still is none, T08-114); schedules the pings (`ping_due`, `note_ping_sent`) |
 | `TickClock` | converts server time to a simulation tick and back at a fixed rate; `tick_at(time_of_tick(n)) == n` |
 | `jitter_buffer_delay_us` | how long to hold incoming data: `min + factor x jitter`, capped |
 

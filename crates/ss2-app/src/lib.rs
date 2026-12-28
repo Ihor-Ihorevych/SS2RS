@@ -29,6 +29,7 @@ mod coop_net;
 #[allow(dead_code)]
 mod coop_runtime;
 mod coop_setup;
+mod coop_shot;
 mod coop_upnp;
 mod crosshair;
 mod cutscene_view;
@@ -50,9 +51,14 @@ mod display_ramp;
 mod door_render;
 mod door_sound;
 mod enemy_sound;
+mod failure;
+mod flicker;
+mod flicker_scan;
 mod frame_limit;
+mod frame_reads;
 mod frame_stats;
 mod game_sound;
+mod gpu_scale;
 mod hud_assets;
 #[cfg(test)]
 mod hud_shot_tests;
@@ -62,10 +68,13 @@ mod import_flow;
 mod input;
 mod item_particles;
 mod item_render;
+mod late_steps;
 mod level_end;
 mod level_preload;
 mod level_records;
 mod level_session;
+mod load_ahead;
+mod load_ahead_plans;
 mod loading_model;
 mod loading_screen;
 mod log_level;
@@ -86,14 +95,19 @@ mod ping_marks;
 mod play;
 mod play_input;
 mod player_sound;
+mod power_up_look;
 mod profiles;
 mod profiling;
 mod projectile_render;
 mod puppet_effects;
+mod puppet_glide;
 mod puppet_loops;
 mod puppet_render;
+mod said_lines;
 mod save_writer;
 mod scenery_render;
+mod scenery_sound;
+mod scenery_sway;
 mod scoreboard;
 mod screenshot;
 mod script_anim;
@@ -105,17 +119,25 @@ mod strings;
 mod team_notes;
 #[cfg(test)]
 mod test_frames;
+mod text_fit;
 mod touch_art;
 mod touch_options;
 mod touch_overlay;
 mod tracers;
+mod update;
 mod viewmodel;
+mod vis_things;
 mod weapon_keys;
 mod weapon_loops;
+mod weapon_slots;
 mod wizard_scene;
 mod world_sound;
+mod write_trouble;
 
 use std::process::ExitCode;
+
+pub use failure::report_crash;
+pub mod report;
 
 /// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
 /// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
@@ -196,6 +218,11 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     };
     // An interactive run writes a log file and crash reports; --help and --version touch
     // nothing; the developer modes only log to the terminal.
+    let interactive = matches!(&mode, cli::Mode::Window { .. });
+    failure::a_player_is_there(
+        interactive,
+        coop_runtime::launch_args().is_some_and(|a| a.dedicated),
+    );
     let paths = match &mode {
         cli::Mode::Window { options, .. } => diagnostics::start(options),
         cli::Mode::Help | cli::Mode::Version => None,
@@ -217,11 +244,7 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
     };
     let result = match mode {
         cli::Mode::Help => {
-            print!(
-                "{}{}",
-                ss2_core::cli::usage(ss2_core::cli::Role::Client, "ss2-app"),
-                cli::APP_HELP
-            );
+            print!("{}{}", ss2_core::cli::usage("ss2-app"), cli::APP_HELP);
             Ok(())
         }
         cli::Mode::Version => {
@@ -293,7 +316,17 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            // T12-029: the updated game, if the player asked for a restart; everything is saved and the window closed by now.
+            update::start_the_new_one();
+            ExitCode::SUCCESS
+        }
+        Err(message) if interactive => {
+            // A double click opens a console that closes when the program ends: say what happened where it can be read (T12-023).
+            tracing::error!("{message}");
+            failure::tell_and_wait("SS2RS could not run.", Some(&message));
+            ExitCode::from(1)
+        }
         Err(message) => {
             eprintln!("ss2-app: {message}");
             ExitCode::from(1)
@@ -379,7 +412,7 @@ fn launch(
     };
     // T13-001b: a co-op host and its clients must play with the same mods; the handshake carries a hash of them.
     if let Some(game) = &game {
-        coop_net::set_mods(&game.mods().ids());
+        coop_net::set_mods(&game.mods().active);
     }
     // T08-004: a server has neither a sound device nor somebody to show a wizard to.
     let dedicated = coop_runtime::launch_args().is_some_and(|a| a.dedicated);

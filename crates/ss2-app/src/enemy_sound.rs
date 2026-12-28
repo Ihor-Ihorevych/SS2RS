@@ -14,7 +14,12 @@
 //! cries, so either cuts the other. The voice moves with the puppet ([`EnemyAudio::follow`]) and stops when the puppet dies or is taken away; the
 //! death cry plays to its end.
 //!
-//! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is); a death cry stays where
+//! **The sounds of its animations** (T06-090): an animation's sound event that names the puppet's voice (a roar, a grunt, the
+//! shot of a gun turret) comes from that same source: it cuts the cry before it, and the next cry cuts it
+//! ([`EnemyAudio::spoke`]).
+//!
+//! **Labelled stand-ins**: at most [`MAX_VOICES`] voices cry at once, the rest are dropped (a script's line never is; the mixer chooses which are
+//! heard, by loudness); a death cry stays where
 //! the puppet died once its body is gone from the game. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
 
 use std::collections::BTreeMap;
@@ -31,19 +36,28 @@ use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 
 use crate::game_sound::SoundRng;
-use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme};
+use crate::model_sounds::{Alternative, event_alternatives, event_silence, model_scheme, whole};
 use crate::puppet_render::resolve_model_path;
 
-/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry and the panic a level script asks of
-/// the villagers; loaded ahead for the puppets of a level.
-pub(crate) const SCHEME_EVENTS: [&str; 6] = ["Sight", "War", "Wound", "Taunt", "Death", "Panic"];
-/// How many enemy voices may play at once.
-pub(crate) const MAX_VOICES: usize = 16;
+/// The scheme events a `.cb` behaviour plays (`bacs_idSoundInScheme`), the death cry, the groan of who is knocked out and what
+/// level scripts ask of the villagers; loaded ahead for the puppets of a level.
+pub(crate) const SCHEME_EVENTS: [&str; 9] = [
+    "Sight", "War", "Wound", "Taunt", "Death", "KnockOut", "Panic", "Call", "happy",
+];
+/// How many enemy voices may play at once: a bound, not a choice of who is heard (T06-069; it was 16, and in a big fight the
+/// cries of the enemies beside the player were the ones dropped). **Chosen.**
+pub(crate) const MAX_VOICES: usize = 64;
 /// How fast a puppet's voice fades out when it starts a new one.
 const CUT_FADE: Duration = Duration::from_millis(30);
 
-/// A scheme's alternatives for one event, with their sounds asked of the bank.
-type Resolved = Vec<(SoundId, Alternative)>;
+/// What a scheme has for one event.
+#[derive(Clone, Default)]
+struct Resolved {
+    /// Its alternatives, with their sounds asked of the bank.
+    alternatives: Vec<(SoundId, Alternative)>,
+    /// The weight of its empty slots: how often it says nothing.
+    silent: u32,
+}
 
 /// What one puppet is saying.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,6 +88,16 @@ pub(crate) struct EnemyAudio {
 }
 
 impl EnemyAudio {
+    /// Another game in the same level (T02-049): what was read is kept, nobody speaks.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            schemes: self.schemes,
+            events: self.events,
+            ranges: self.ranges,
+            ..Self::new()
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             schemes: BTreeMap::new(),
@@ -121,6 +145,7 @@ impl EnemyAudio {
         for event in SCHEME_EVENTS {
             self.resolve(audio, vfs, params, event);
         }
+        self.ranges_of(vfs, params);
     }
 
     /// The alternatives of `event` in the model scheme of the puppet with parameter file `params` (cached).
@@ -136,13 +161,17 @@ impl EnemyAudio {
             let scheme = self
                 .schemes
                 .entry(key.0.clone())
-                .or_insert_with(|| scheme_of(vfs, params));
-            let resolved = scheme.as_ref().map_or_else(Vec::new, |scheme| {
-                event_alternatives(vfs, scheme, event)
-                    .into_iter()
-                    .map(|alt| (audio.resources().sound(&alt.path), alt))
-                    .collect()
-            });
+                // T03-109: with its file and those of its bases, for an event nobody foresaw (a first dive) is looked for in play.
+                .or_insert_with(|| Some(whole(vfs, scheme_of(vfs, params)?, 0)));
+            let resolved = scheme
+                .as_ref()
+                .map_or_else(Resolved::default, |scheme| Resolved {
+                    alternatives: event_alternatives(vfs, scheme, event)
+                        .into_iter()
+                        .map(|alt| (audio.resources().sound(&alt.path), alt))
+                        .collect(),
+                    silent: event_silence(vfs, scheme, event),
+                });
             self.events.insert(key.clone(), resolved);
         }
         &self.events[&key]
@@ -162,14 +191,12 @@ impl EnemyAudio {
         if self.voices.len() >= MAX_VOICES {
             return false;
         }
-        let alternatives = self.resolve(audio, vfs, params, &request.scheme_id).clone();
+        let Resolved {
+            alternatives,
+            // The empty slots of the event say how often it is silent (a tank taunts 3 times in 10).
+            silent,
+        } = self.resolve(audio, vfs, params, &request.scheme_id).clone();
         let total: u32 = alternatives.iter().map(|(_, a)| a.weight).sum();
-        // The empty slots of the event say how often it is silent (a tank taunts 3 times in 10).
-        let silent = self
-            .schemes
-            .get(&params.to_ascii_lowercase())
-            .and_then(Option::as_ref)
-            .map_or(0, |scheme| event_silence(vfs, scheme, &request.scheme_id));
         let mut roll = self.rng.next_f32() * (total + silent) as f32;
         if roll >= total as f32 {
             return false;
@@ -270,6 +297,19 @@ impl EnemyAudio {
             }
             true
         });
+    }
+
+    /// The animation of `entity` started `voice` on the source of its cries (T06-090): what it was saying is cut, and the
+    /// voice is moved, ended and cut as a cry is.
+    pub(crate) fn spoke(&mut self, audio: &mut dyn Audio, entity: EntityId, voice: VoiceId) {
+        let now = Speaking {
+            voice,
+            dying: false,
+            met: false,
+        };
+        if let Some(old) = self.speaking.insert(entity, now) {
+            audio.stop(old.voice, CUT_FADE);
+        }
     }
 
     /// The sound ranges the parameter file `params` sets (cached).

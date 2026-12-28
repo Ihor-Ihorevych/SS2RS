@@ -1,5 +1,5 @@
-//! Every WGSL shader of the renderer passes naga's validation and translates for the three back ends the game runs on (T05-009):
-//! SPIR-V for Vulkan, MSL for Metal and HLSL for Direct3D 12. No adapter is needed, so it runs on every machine and in CI.
+//! Every WGSL shader of the renderer passes naga's validation and translates for the four back ends the game runs on (T05-009,
+//! T04-149): SPIR-V for Vulkan, MSL for Metal, HLSL for Direct3D 12 and GLSL for OpenGL. No adapter is needed, so it runs on every machine and in CI.
 //!
 //! A shader is checked **in the form the renderer gives the device**: the only one edited in code before use is the flares' (its
 //! depth texture is multisampled when the world's targets are), and both forms are listed. A new `.wgsl` file that is not in
@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use naga::back::{hlsl, msl, spv};
+use naga::back::{glsl, hlsl, msl, spv};
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
 use ss2_render_api::particles::ParticleBlend;
 
@@ -28,12 +28,6 @@ fn shaders() -> Vec<Shader> {
         name,
         source: source.to_string(),
         constants: vec![Vec::new()],
-    };
-    // `A2C` is set on the fragment stage of a multisampled target and left at its default otherwise
-    // (`world::coverage_options`).
-    let a2c = |name: &'static str, source: &str| Shader {
-        constants: vec![Vec::new(), vec![("A2C", 1.0)]],
-        ..plain(name, source)
     };
     // `FOG_TOWARDS` is set per blend mode (`world::fog_neutral`).
     let fog: Vec<Vec<(&'static str, f64)>> = ParticleBlend::ALL
@@ -60,8 +54,28 @@ fn shaders() -> Vec<Shader> {
             ..plain("particles.wgsl", include_str!("particles.wgsl"))
         },
         plain("shader.wgsl", include_str!("shader.wgsl")),
-        a2c("world.wgsl", include_str!("world.wgsl")),
-        a2c("world/crumbs.wgsl", include_str!("world/crumbs.wgsl")),
+        Shader {
+            // `A2C` is set on the fragment stage of a multisampled target and left at its default otherwise
+            // (`world::coverage_options`); the others by the pipelines of `world/pipelines.rs`: any material, then the
+            // plain ones, solid and cut out.
+            constants: vec![
+                Vec::new(),
+                vec![("A2C", 1.0)],
+                vec![("PLAIN", 1.0), ("CUT_OUT", 0.0)],
+                vec![("PLAIN", 1.0), ("CUT_OUT", 1.0)],
+                vec![("A2C", 1.0), ("PLAIN", 1.0), ("CUT_OUT", 1.0)],
+            ],
+            ..plain("world.wgsl", include_str!("world.wgsl"))
+        },
+        Shader {
+            constants: vec![
+                Vec::new(),
+                vec![("A2C", 1.0)],
+                vec![("UNLIT", 1.0)],
+                vec![("A2C", 1.0), ("UNLIT", 1.0)],
+            ],
+            ..plain("world/crumbs.wgsl", include_str!("world/crumbs.wgsl"))
+        },
         plain("world/layered.wgsl", include_str!("world/layered.wgsl")),
         plain("world/outlines.wgsl", include_str!("world/outlines.wgsl")),
         plain("world/passes.wgsl", include_str!("world/passes.wgsl")),
@@ -91,7 +105,55 @@ fn validated(name: &str, source: &str) -> Result<(naga::Module, ModuleInfo), Str
     Ok((module, info))
 }
 
-/// The three translations of one validated shader, each an error text when the back end refuses it.
+/// The OpenGL versions checked: the desktop one wgpu's own shaders ask for at least, and the GLES 3.0 and 3.1 of old phones.
+const GLSL_VERSIONS: [glsl::Version; 3] = [
+    glsl::Version::Desktop(330),
+    glsl::Version::Embedded {
+        version: 300,
+        is_webgl: false,
+    },
+    glsl::Version::Embedded {
+        version: 310,
+        is_webgl: false,
+    },
+];
+
+/// What is wrong with each entry point of a validated shader in OpenGL's language.
+fn translated_for_opengl(name: &str, module: &naga::Module, info: &ModuleInfo) -> Vec<String> {
+    let mut problems = Vec::new();
+    for version in GLSL_VERSIONS {
+        let options = glsl::Options {
+            version,
+            ..glsl::Options::default()
+        };
+        for entry in &module.entry_points {
+            let label = format!("{name}: GLSL {version:?}, {}", entry.name);
+            let pipeline = glsl::PipelineOptions {
+                shader_stage: entry.stage,
+                entry_point: entry.name.clone(),
+                multiview: None,
+            };
+            let mut text = String::new();
+            let written = glsl::Writer::new(
+                &mut text,
+                module,
+                info,
+                &options,
+                &pipeline,
+                naga::proc::BoundsCheckPolicies::default(),
+            )
+            .and_then(|mut writer| writer.write());
+            match written {
+                Ok(_) if text.contains("void main()") => {}
+                Ok(_) => problems.push(format!("{label}: no main")),
+                Err(e) => problems.push(format!("{label}: {e}")),
+            }
+        }
+    }
+    problems
+}
+
+/// The translations of one validated shader, each an error text when the back end refuses it.
 fn translated(name: &str, module: &naga::Module, info: &ModuleInfo) -> Vec<String> {
     let mut problems = Vec::new();
     // Vulkan.
@@ -119,11 +181,15 @@ fn translated(name: &str, module: &naga::Module, info: &ModuleInfo) -> Vec<Strin
         Ok(_) => problems.push(format!("{name}: HLSL is empty")),
         Err(e) => problems.push(format!("{name}: HLSL: {e}")),
     }
+    // OpenGL, which cannot read a multisampled depth texture: the renderer never multisamples there (`gpu::msaa_offered`).
+    if !name.contains("(multisampled)") {
+        problems.extend(translated_for_opengl(name, module, info));
+    }
     problems
 }
 
 #[test]
-fn every_shader_validates_and_translates_for_vulkan_metal_and_direct3d_12() {
+fn every_shader_validates_and_translates_for_every_graphics_api() {
     let mut problems = Vec::new();
     for shader in shaders() {
         let name = shader.name;

@@ -4,26 +4,52 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, in_order, once};
 use ss2_core::math::Vec3;
 use ss2_render_api::{Aabb, Transform};
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::LoadOptions;
-use ss2_world::scene::{Breakable, CollisionData, LevelScene, ModelData, PlacementRef};
+use ss2_world::load::{LoadOptions, SubstituteModels};
+use ss2_world::scene::{Breakable, CollisionData, LevelScene, ModelData, PhaseClips, PlacementRef};
 
 use super::PlaySession;
-use crate::entities::StaticSetup;
-use crate::props::{PhaseData, destruction_chain};
+use crate::entities::{GameplayWorld, StaticSetup};
+use crate::props::{BreakClips, PhaseData, moving_destruction_chain};
+
+/// A destruction chain, with what the phase after each plays.
+type Chain = Vec<(PhaseData, BreakClips)>;
 
 /// The destruction chains read so far, by model file.
 #[derive(Default)]
-struct Chains(BTreeMap<String, Vec<PhaseData>>);
+struct Chains(BTreeMap<String, Chain>);
 
 impl Chains {
     fn of(&mut self, vfs: &dyn Vfs, model: &str) -> Vec<PhaseData> {
+        let chain = self.moving(vfs, model);
+        chain.iter().map(|(phase, _)| phase.clone()).collect()
+    }
+
+    /// [`Self::of`], with what each phase plays (T09-906).
+    fn moving(&mut self, vfs: &dyn Vfs, model: &str) -> &Chain {
         self.0
             .entry(model.to_string())
-            .or_insert_with(|| destruction_chain(vfs, model))
-            .clone()
+            .or_insert_with(|| Self::read(vfs, model))
+    }
+
+    /// The chain of `model`, read once for a load: what the scene adds and what the game's roster keeps both ask.
+    fn read(vfs: &dyn Vfs, model: &str) -> Chain {
+        let chain = once("destruction chain", model, || {
+            moving_destruction_chain(vfs, model)
+        });
+        chain.to_vec()
+    }
+
+    /// Read the chains of `models` for [`Self::of`] to find (T02-048).
+    fn read_ahead(&mut self, vfs: &dyn Vfs, models: BTreeSet<&str>) {
+        let models: Vec<&str> = models.into_iter().collect();
+        let read = |model: &&str| Self::read(vfs, model);
+        in_order(&models, KEPT, read, |model, chain| {
+            self.0.insert((*model).to_string(), chain);
+        });
     }
 }
 
@@ -159,6 +185,14 @@ fn bounds_of(
 pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usize {
     let mut chains = Chains::default();
     let options = LoadOptions::default();
+    let fixed = (0..scene.instances.len()).map(PlacementRef::Static);
+    let animated = (0..scene.skinned_instances.len()).map(PlacementRef::Animated);
+    let named = fixed
+        .chain(animated)
+        .filter(|&at| scene.placement(at).is_some_and(|p| p.2.is_some()))
+        .filter_map(|at| Some(placed_model(scene, at)?.0));
+    let apart = movable_models(scene).into_iter().map(|(_, model, _)| model);
+    chains.read_ahead(vfs, named.chain(apart).collect());
 
     // The placements set apart.
     let mut apart: BTreeMap<u32, (Vec<PhaseData>, Transform)> = BTreeMap::new();
@@ -169,10 +203,13 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
         }
     }
     let mut count = apart.len();
+    let later = apart.values().flat_map(|(chain, _)| chain.iter().skip(1));
+    let later: Vec<VfsPath> = later.filter_map(|p| VfsPath::new(&p.model).ok()).collect();
+    let mut later = SubstituteModels::read(vfs, &later, &options);
     for (serial, (chain, at)) in &apart {
         for phase in chain.iter().skip(1) {
             let added = VfsPath::new(&phase.model)
-                .and_then(|p| scene.add_movable_model(vfs, &p, &options, *at, *serial));
+                .and_then(|p| scene.add_movable_substitute(&mut later, &p, *at, *serial));
             if let Err(e) = added {
                 tracing::warn!(error = %e, path = %phase.model, "T09-027c: a substitute model could not be read");
                 break;
@@ -183,17 +220,24 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
     // The baked ones.
     let fixed = (0..scene.instances.len()).map(PlacementRef::Static);
     let animated = (0..scene.skinned_instances.len()).map(PlacementRef::Animated);
-    let baked: Vec<(PlacementRef, Vec<PhaseData>)> = fixed
+    let baked: Vec<(PlacementRef, Chain)> = fixed
         .chain(animated)
         .filter_map(|at| {
             scene.placement(at)?.2?;
-            let chain = chains.of(vfs, placed_model(scene, at)?.0);
-            (!chain.is_empty()).then_some((at, chain))
+            let chain = chains.moving(vfs, placed_model(scene, at)?.0);
+            (!chain.is_empty()).then(|| (at, chain.clone()))
         })
         .collect();
     let mut wanted: Vec<&str> = baked
         .iter()
-        .flat_map(|(_, chain)| chain.iter().skip(1).map(|p| p.model.as_str()))
+        .flat_map(|(_, chain)| chain.iter().skip(1).map(|(p, _)| p.model.as_str()))
+        .collect();
+    // T09-906: those that shake or sway once they stand there.
+    let moves: BTreeSet<VfsPath> = baked
+        .iter()
+        .flat_map(|(_, chain)| chain.windows(2))
+        .filter(|pair| !pair[0].1.is_empty())
+        .filter_map(|pair| VfsPath::new(&pair[1].0.model).ok())
         .collect();
     wanted.sort_unstable();
     wanted.dedup();
@@ -202,8 +246,9 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
         .filter_map(|m| Some((m.to_string(), VfsPath::new(m).ok()?)))
         .collect();
     let files: Vec<VfsPath> = paths.iter().map(|(_, p)| p.clone()).collect();
-    let mut models: BTreeMap<&str, u32> = BTreeMap::new();
-    for ((name, _), added) in paths.iter().zip(scene.add_models(vfs, &files, &options)) {
+    let mut models: BTreeMap<&str, (u32, Option<u32>)> = BTreeMap::new();
+    let added = scene.add_moving_models(vfs, &files, &options, &|path| moves.contains(path));
+    for ((name, _), added) in paths.iter().zip(added) {
         match added {
             Ok(index) => {
                 models.insert(name, index);
@@ -214,18 +259,37 @@ pub fn add_destruction_substitutes(vfs: &dyn Vfs, scene: &mut LevelScene) -> usi
         }
     }
     count += baked.len();
-    scene.breakables = baked
-        .iter()
-        .map(|(placement, chain)| Breakable {
+    let breakables = baked.iter().map(|(placement, chain)| {
+        let later = chain.windows(2).map_while(|pair| {
+            let &(still, moving) = models.get(pair[1].0.model.as_str())?;
+            Some((
+                still,
+                moving.and_then(|m| phase_clips(scene, m, &pair[0].1)),
+            ))
+        });
+        let (phases, moving) = later.unzip();
+        Breakable {
             placement: *placement,
-            phases: chain
-                .iter()
-                .skip(1)
-                .map_while(|p| models.get(p.model.as_str()).copied())
-                .collect(),
-        })
-        .collect();
+            phases,
+            moving,
+        }
+    });
+    scene.breakables = breakables.collect();
     count
+}
+
+/// The animations `clips` names of the animated build `model` (T09-906); `None` when it has neither.
+fn phase_clips(scene: &LevelScene, model: u32, clips: &BreakClips) -> Option<PhaseClips> {
+    let animations = &scene.skinned_models.get(model as usize)?.animations;
+    let find = |name: &Option<String>| {
+        let name = name.as_deref()?;
+        let at = animations
+            .iter()
+            .position(|a| a.name.eq_ignore_ascii_case(name));
+        at.map(|at| at as u32)
+    };
+    let (shake, sway) = (find(&clips.shake), find(&clips.sway));
+    (shake.is_some() || sway.is_some()).then_some(PhaseClips { model, shake, sway })
 }
 
 /// What the game's roster needs of every placement of `scene` that can break.
@@ -305,12 +369,23 @@ fn static_setups(vfs: &dyn Vfs, scene: &LevelScene) -> Vec<StaticSetup> {
     setups
 }
 
+/// Give `gameplay` the breakable static models of `scene`, whose placements it has taken over
+/// ([`GameplayWorld::register_mover_parts`]): from then on one that was set apart is drawn as the phase it is at, and the
+/// models it breaks into are not there yet. Returns how many can break. A session does it in
+/// [`PlaySession::resolve_macro_files`]; a picture of a level without a session calls it itself (T04-160).
+pub fn register_destruction(
+    gameplay: &mut GameplayWorld,
+    vfs: &dyn Vfs,
+    scene: &LevelScene,
+) -> usize {
+    gameplay.register_static_breakables(static_setups(vfs, scene))
+}
+
 impl PlaySession {
     /// Give the game the level's breakable static models. Part of
     /// [`PlaySession::resolve_macro_files`].
     pub(super) fn resolve_static_destruction(&mut self, vfs: &dyn Vfs) {
-        let setups = static_setups(vfs, &self.scene);
-        let taken = self.gameplay.register_static_breakables(setups);
+        let taken = register_destruction(&mut self.gameplay, vfs, &self.scene);
         // T09-740: what a fighter dies on.
         match ss2_world::collision::entity_triangles(&self.scene) {
             Ok(owners) => self.gameplay.register_static_owners(&owners),

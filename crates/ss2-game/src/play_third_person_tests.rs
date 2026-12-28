@@ -50,6 +50,39 @@ fn the_view_key_puts_the_camera_four_metres_behind_and_back() {
     assert!((s.rendered_camera(4.0 / 3.0).position - eye).length() < 0.05);
 }
 
+/// T03-107: at 144 frames a second a frame in six runs no substep of the walker. The view behind him moves on evenly all the same,
+/// and his body with it: neither shakes against the other.
+#[test]
+fn behind_the_player_the_view_and_his_body_move_evenly_at_any_frame_rate() {
+    let mut s = session_at(Vec3::new(0.0, 0.0, 6.0));
+    toggle(&mut s);
+    let walk = PlayInput {
+        movement: Vec3::new(0.0, 0.0, 1.0),
+        ..PlayInput::default()
+    };
+    for _ in 0..30 {
+        s.update(&walk, DT);
+    }
+    let place = |s: &PlaySession| (s.rendered_camera(4.0 / 3.0).position, s.body_placement().0);
+    let (mut view, mut body) = place(&s);
+    let (mut steps, apart) = (Vec::new(), view - body);
+    for _ in 0..48 {
+        s.update(&walk, 1.0 / 144.0);
+        let now = place(&s);
+        steps.push((now.0 - view).length());
+        assert!(
+            ((now.0 - now.1) - apart).length() < 2.0e-3,
+            "the body stays where it is in the picture"
+        );
+        (view, body) = now;
+    }
+    let (least, most) = steps
+        .iter()
+        .fold((f32::MAX, 0.0_f32), |(a, b), s| (a.min(*s), b.max(*s)));
+    assert!(least > 0.0 && most < least * 1.02, "{steps:?}");
+    assert!((body - s.feet()).length() < 0.08, "less than a substep on");
+}
+
 #[test]
 fn a_wall_behind_pulls_the_camera_in_and_it_eases_back_out() {
     let mut s = session_at(Vec3::new(0.0, 0.0, 8.0));
@@ -128,6 +161,26 @@ fn the_profile_preference_sets_the_view_without_the_key_and_the_key_still_turns_
     assert!(!s.third_person());
 }
 
+/// T13-003d: the camera behind the player limits their look (the game's own to 70 degrees up), the first person does not.
+#[test]
+fn behind_the_player_the_look_goes_no_higher_than_the_camera_allows() {
+    let mut s = session_at(Vec3::ZERO);
+    let degrees = |s: &PlaySession| s.camera.pitch().to_degrees();
+    let straight = |up: f32| PlayInput {
+        look: ss2_core::math::Vec2::new(0.0, -up * 1e5),
+        ..PlayInput::default()
+    };
+    s.update(&straight(1.0), DT);
+    assert!(degrees(&s) > 89.0, "{}", degrees(&s));
+    toggle(&mut s);
+    assert!((degrees(&s) - 70.0).abs() < 1e-3, "{}", degrees(&s));
+    // Also the view a co-op frame sends.
+    let (_, sent) = s.turn_view(straight(1.0).look);
+    assert!((sent.to_degrees() - 70.0).abs() < 1e-3, "{sent}");
+    s.update(&straight(-1.0), DT);
+    assert!(degrees(&s) < -89.0, "{}", degrees(&s));
+}
+
 /// Make a box of half size `half` at `at`, on `layers`, the only moving collider, and take one step of the view.
 fn step_with_box(s: &mut PlaySession, at: Vec3, half: Vec3, layers: Layers) {
     s.physics.set_dynamic(vec![DynamicCollider {
@@ -171,4 +224,33 @@ fn a_door_behind_stops_the_camera_and_an_enemy_does_not() {
     assert!(door < 2.0, "{door}");
     let enemy = distance(Layers::BODY);
     assert!((enemy - 4.0).abs() < 0.05, "{enemy}");
+}
+
+/// While a script's camera is the view the player's own body stands in the picture, as the original draws it: only the
+/// body whose eyes a picture is seen with is left out of it.
+#[test]
+fn a_scene_shows_the_players_own_body() {
+    let mut s = session_at(Vec3::ZERO);
+    let record = ss2_sim::Record::new(1, "SCameraEntity");
+    let camera = s.gameplay_mut().spawn_records(&[record]).entities[0]
+        .1
+        .expect("spawned");
+    let clip = ss2_format_ans::Animation {
+        name: "Default".into(),
+        first_frame: 0,
+        last_frame: 30,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    };
+    s.gameplay_mut().set_camera_animations(camera, vec![clip]);
+    assert!(!s.shows_own_body(), "he looks out of his own eyes");
+    assert!(s.gameplay_mut().replica_camera_start(camera, "Default"));
+    assert!(s.shows_own_body());
+    assert!(!s.renders_in_third_person(), "the view key is not on");
+    s.gameplay_mut().replica_camera_stop();
+    assert!(!s.shows_own_body());
 }

@@ -14,6 +14,7 @@ pub mod decode;
 pub mod device;
 pub mod engine;
 pub mod game_audio;
+mod held;
 pub mod mixer;
 pub mod music;
 mod priority;
@@ -22,6 +23,7 @@ pub mod reverb;
 pub mod ring;
 mod speakers;
 pub mod stream;
+mod vorbis_headers;
 pub mod wav;
 
 #[cfg(test)]

@@ -135,6 +135,12 @@ impl SeatWeapons {
         }
     }
 
+    /// The weapons of the seat `slot`, for a test that puts something in his hands.
+    #[cfg(test)]
+    pub fn of_mut(&mut self, slot: PlayerSlot) -> Option<&mut PlayerWeapons> {
+        self.by_slot.get_mut(&slot)
+    }
+
     /// The shots the seats fired in the last [`Self::step`] (who, which weapon, how many); taken once.
     pub fn take_fired(&mut self) -> Vec<(PlayerSlot, u16, u32)> {
         std::mem::take(&mut self.fired)
@@ -246,9 +252,17 @@ impl SeatWeapons {
                 world.set_launch_shot(0);
                 thrown
             });
-            if let Some(Err(e)) = thrown {
-                tracing::warn!(?slot, error = %e, "a seat's hand grenade could not be thrown");
+            match thrown {
+                Some(Ok(Some(_))) => weapons.mark_busy(),
+                Some(Err(e)) => {
+                    tracing::warn!(?slot, error = %e, "a seat's hand grenade could not be thrown");
+                }
+                Some(Ok(None)) | None => {}
             }
+        }
+        // T09-892: the same reload as on his own machine, or the two would count his magazine apart.
+        if crate::coop_keys::rising(seen_pressed, input.pressed, pressed::RELOAD) {
+            weapons.ask_reload();
         }
         // T09-821: a ride puts this seat's weapons down too, on the host that fires them.
         let (alive, put_down, busy) = session

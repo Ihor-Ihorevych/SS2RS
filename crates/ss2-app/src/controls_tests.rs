@@ -24,6 +24,53 @@ fn every_name_reads_back_to_its_key() {
     assert_eq!(name_of(Binding::GamepadButton(GamepadButton::South)), None);
 }
 
+/// T10-170: a row's text is its names with a separator between them, so every name has to come back out of it beside any other.
+#[test]
+fn every_key_survives_a_row_of_two() {
+    for (_, name) in KEY_NAMES {
+        for row in [["E", name], [name, "E"]] {
+            assert_eq!(split_keys(&row.join(KEY_SEPARATOR)), row, "{name}");
+        }
+    }
+}
+
+/// T10-170: the numeric pad's keys, Caps Lock and the like are bound like any other key, are written to the file and read from it, and
+/// a profile of the original that names them is understood.
+#[test]
+fn the_numeric_pad_can_be_bound() {
+    let press = |key| InputEvent::Key {
+        key,
+        pressed: true,
+        repeat: false,
+    };
+    for (code, name) in [
+        (KeyCode::Numpad8, "Num 8"),
+        (KeyCode::NumpadEnter, "Num Enter"),
+        (KeyCode::NumpadDivide, "Num Slash"),
+        (KeyCode::CapsLock, "Caps Lock"),
+    ] {
+        assert_eq!(
+            capture_of(&press(code), false),
+            Capture::Take(Some(name.to_owned()))
+        );
+    }
+    assert_eq!(
+        binding_named("Num /"),
+        Some(key(KeyCode::NumpadDivide)),
+        "as the original spells it"
+    );
+    let keys = KeyMap::standard().with_rows(|id| {
+        (id == row_id(MOVE_FORWARD)).then(|| ["Num 8", "Num Slash"].join(KEY_SEPARATOR))
+    });
+    assert!(keys.has(MOVE_FORWARD, key(KeyCode::Numpad8)));
+    assert!(keys.has(MOVE_FORWARD, key(KeyCode::NumpadDivide)));
+    assert!(!keys.has(MOVE_FORWARD, key(KeyCode::Digit8)));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    keys.save(&path).unwrap();
+    assert_eq!(KeyMap::standard().load_over(Some(&path)), keys);
+}
+
 #[test]
 fn the_standard_keys_are_the_ones_the_game_always_had() {
     let map = KeyMap::standard();
@@ -112,6 +159,92 @@ fn saved_bindings_load_back_and_an_unbound_action_stays_unbound() {
         KeyMap::standard().load_over(Some(&path)),
         KeyMap::standard()
     );
+}
+
+/// T10-167: a file from before a standard binding existed is given it, but nothing the player chose is changed for it, and
+/// what they take away afterwards stays away.
+#[test]
+fn an_older_file_gets_the_buttons_that_are_new_where_they_are_free() {
+    let standard = KeyMap::standard();
+    for (revision, action, binding) in ADDED {
+        assert!((1..=REVISION).contains(&revision));
+        assert!(
+            standard.map.bindings(action).contains(&binding),
+            "{action} {binding:?}"
+        );
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    // As a build of before wrote it: jump on another key, the pad's Y for the weapon before, no chat at all.
+    let old =
+        "[actions]\njump = [{ Key = \"R\" }]\nview_from_behind = [{ Key = \"H\" }]\nchat = []\n\
+               fire = [{ Mouse = \"Left\" }, { Key = \"M\" }]\nscoreboard = [{ Key = \"F2\" }]\n\
+               toggle_last_weapon = [{ GamepadButton = \"North\" }]\n"
+            .replace("view_from_behind", THIRD_PERSON)
+            .replace("chat", CHAT)
+            .replace("fire =", &format!("{FIRE} ="))
+            .replace("scoreboard", SCOREBOARD);
+    std::fs::write(&path, old).unwrap();
+    let read = standard.clone().load_over(Some(&path));
+    assert_eq!(read.names(JUMP), ["R"]);
+    let pads = |keys: &KeyMap, action| keys.pad_names(action);
+    assert_eq!(pads(&read, SCOREBOARD).len(), 1, "new, and free");
+    assert!(pads(&read, THIRD_PERSON).is_empty(), "the weapon has it");
+    assert!(pads(&read, CHAT).is_empty(), "no chat was wanted");
+    assert_eq!(read.names(FIRE).len(), 2, "its row is full");
+    // Saved by this build and with the new button taken away: it does not come back.
+    let without = read.with_rows(|id| (id == pad_row_id(SCOREBOARD)).then(String::new));
+    without.save(&path).unwrap();
+    assert_eq!(standard.load_over(Some(&path)), without);
+}
+
+/// T03-120: whoever had bound R or X before the reload key and the sprint switch came (a file of 0.1.1, or the profile of the
+/// original) keeps that key to what he bound it to: it does not reload or switch the sprint as well.
+#[test]
+fn a_key_of_the_player_s_own_does_not_get_a_new_action_too() {
+    let standard = KeyMap::standard();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    // As 0.1.1 wrote it: every action it knew, and its number.
+    let write_old = |keys: &KeyMap| {
+        keys.save(&path).unwrap();
+        let mut file: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+        file.insert("revision".to_owned(), toml::Value::Integer(1));
+        let actions = file["actions"].as_table_mut().unwrap();
+        for new in [RELOAD, TOGGLE_SPRINT] {
+            actions.remove(new).unwrap();
+        }
+        std::fs::write(&path, toml::to_string(&file).unwrap()).unwrap();
+    };
+    let own = standard.clone().with_rows(|id| match id {
+        "key_use" => Some("R".to_owned()),
+        "key_crouch" => Some("X".to_owned()),
+        "key_reload" | "key_toggle_sprint" => Some(String::new()),
+        _ => None,
+    });
+    write_old(&own);
+    let read = standard.clone().load_over(Some(&path));
+    assert_eq!(
+        (read.names(USE), read.names(CROUCH)),
+        (own.names(USE), own.names(CROUCH))
+    );
+    assert!(read.names(RELOAD).is_empty(), "R is for using things");
+    assert!(read.names(TOGGLE_SPRINT).is_empty(), "X is for crouching");
+    // Whoever had them free gets them.
+    write_old(&standard);
+    assert_eq!(standard.clone().load_over(Some(&path)), standard);
+    // The same with the keys of the original's profile, and over it.
+    let profile = BTreeMap::from([(USE.to_owned(), vec![key(KeyCode::R)])]);
+    let from_profile = standard.clone().with_profile(&profile);
+    assert_eq!(from_profile.names(USE), ["R"]);
+    assert!(from_profile.names(RELOAD).is_empty());
+    assert_eq!(from_profile.names(TOGGLE_SPRINT), ["X"]);
+    // One that gives both the same key is as he had it.
+    let profile = BTreeMap::from([
+        (USE.to_owned(), vec![key(KeyCode::R)]),
+        (RELOAD.to_owned(), vec![key(KeyCode::R)]),
+    ]);
+    assert_eq!(standard.with_profile(&profile).names(RELOAD), ["R"]);
 }
 
 #[test]
@@ -282,4 +415,107 @@ fn every_weapon_action_has_a_row_of_keys_and_one_of_pad_buttons() {
         assert!(rows.contains(&row_id(action)), "{action}");
         assert!(rows.contains(&pad_row_id(action)), "{action} on the pad");
     }
+}
+
+/// T10-166: what a player with a keyboard alone or a pad alone cannot do before he binds something himself; and no key or
+/// button does two things.
+#[test]
+fn the_standard_bindings_leave_neither_the_keyboard_nor_the_pad_without_a_way() {
+    let map = KeyMap::standard();
+    let without = |has: &dyn Fn(&str) -> bool| -> Vec<&str> {
+        (ACTIONS.iter().map(|a| a.id))
+            .filter(|id| !has(id))
+            .collect()
+    };
+    let keys = without(&|id| (map.bindings(id).iter()).any(|b| matches!(b, Binding::Key(_))));
+    assert_eq!(keys, ["toggle_last_weapon"]);
+    let pad = without(&|id| !map.pad_names(id).is_empty());
+    let mut known = vec![
+        // The sticks move and look.
+        MOVE_FORWARD,
+        MOVE_BACKWARD,
+        MOVE_LEFT,
+        MOVE_RIGHT,
+        LOOK_LEFT,
+        LOOK_RIGHT,
+        LOOK_UP,
+        LOOK_DOWN,
+        // The pause menu saves and loads.
+        QUICK_SAVE,
+        QUICK_LOAD,
+        FLY,
+        // The shoulder buttons step through the weapons.
+        "toggle_last_weapon",
+        CHOOSE_LEFT,
+        // A pad's sprint is the click of a stick, and an empty Colt reloads by itself.
+        TOGGLE_SPRINT,
+        RELOAD,
+    ];
+    known.extend(SLOT_ACTIONS);
+    for id in &pad {
+        assert!(known.contains(id), "a pad has no button for {id}");
+    }
+    assert_eq!(pad.len(), known.len());
+    for a in &ACTIONS {
+        for b in map.bindings(a.id) {
+            assert_eq!(map.action_map().actions_using(*b).len(), 1, "{b:?}");
+        }
+    }
+}
+
+/// T10-168: F12 takes a screenshot wherever the player is and never reaches an action, so no row takes it, and no file gives it to one.
+#[test]
+fn the_screenshot_key_cannot_be_bound_to_an_action() {
+    let f12 = InputEvent::Key {
+        key: KeyCode::F12,
+        pressed: true,
+        repeat: false,
+    };
+    assert_eq!(capture_of(&f12, false), Capture::Pass, "a row of keys");
+    assert_eq!(capture_of(&f12, true), Capture::Pass, "a row of buttons");
+    assert!(is_reserved(key(KeyCode::F12)) && !is_reserved(key(KeyCode::F11)));
+    // a row that names it
+    let rows = KeyMap::standard().with_rows(|id| (id == "key_jump").then(|| "F12 / R".to_owned()));
+    assert_eq!(rows.names(JUMP), ["R"]);
+    // a file that has it
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    KeyMap::standard().save(&path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    let edited = text.replace(
+        "[[actions.jump]]\nKey = \"Space\"\n",
+        "[[actions.jump]]\nKey = \"F12\"\n\n[[actions.jump]]\nKey = \"R\"\n",
+    );
+    assert_ne!(edited, text, "{text}");
+    std::fs::write(&path, edited).unwrap();
+    let loaded = KeyMap::standard().load_over(Some(&path));
+    assert_eq!(loaded.names(JUMP), ["R"]);
+    assert!(!loaded.in_use(key(KeyCode::F12)));
+    // a profile that has it
+    let mut profile = BTreeMap::new();
+    profile.insert(FLY.to_owned(), vec![key(KeyCode::F12), key(KeyCode::P)]);
+    assert_eq!(KeyMap::standard().with_profile(&profile).names(FLY), ["P"]);
+}
+
+/// T10-168: one action the file cannot read keeps its standard keys and costs the other actions nothing.
+#[test]
+fn a_line_of_the_bindings_file_that_is_not_understood_costs_that_action_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("bindings.toml");
+    std::fs::write(
+        &path,
+        "revision = 1\n[actions]\njump = [{ Key = \"R\" }]\nuse = [{ Key = \"NoSuchKey\" }]\nfly = []\ncrouch = \"C\"\n",
+    )
+    .unwrap();
+    let loaded = KeyMap::standard().load_over(Some(&path));
+    assert_eq!(loaded.names(JUMP), ["R"], "what is understood is read");
+    assert!(loaded.names(FLY).is_empty(), "an unbound action stays so");
+    assert_eq!(loaded.names(USE), KeyMap::standard().names(USE));
+    assert_eq!(loaded.names(CROUCH), KeyMap::standard().names(CROUCH));
+    // text that is not TOML at all changes nothing
+    std::fs::write(&path, "[actions\njump = [").unwrap();
+    assert_eq!(
+        KeyMap::standard().load_over(Some(&path)),
+        KeyMap::standard()
+    );
 }

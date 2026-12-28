@@ -253,8 +253,8 @@ pub struct FoeMemory {
     pub last_look: Option<bool>,
     /// The player foe was lost because that player is gone from the list the AI is given (died, left,
     /// out of lives; T09-322): the next look takes the nearest player left at once, with no reaction
-    /// delay and without waiting for the sleep. Not saved: the list is rebuilt on a load.
-    #[serde(skip)]
+    /// delay and without waiting for the sleep. Saved (T09-875): a game saved between the loss and the
+    /// next look takes the foe at once, as the unsaved one does.
     pub retarget: bool,
 }
 

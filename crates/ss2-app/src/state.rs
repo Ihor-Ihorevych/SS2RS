@@ -61,6 +61,7 @@ impl AppState {
             MenuCommand::OpenOptions
             | MenuCommand::OptionsApplied
             | MenuCommand::AutoDetectQuality
+            | MenuCommand::ArrangeTouch
             | MenuCommand::Cheat(_) => {}
             // The profile list opens over the menu (T10-094); choosing a profile opens the single player screen.
             MenuCommand::OpenProfiles
@@ -69,7 +70,11 @@ impl AppState {
             | MenuCommand::OpenDemos
             | MenuCommand::OpenExtras
             | MenuCommand::OpenMods
-            | MenuCommand::OpenPlayers => {}
+            | MenuCommand::OpenGroup
+            | MenuCommand::UpdateGame
+            | MenuCommand::RestartProgram
+            | MenuCommand::OpenPlayers
+            | MenuCommand::OpenSetup => {}
             // The save and load lists open over the menu (T10-033); a save or load then moves the scene.
             MenuCommand::SaveGame | MenuCommand::LoadGame => {}
             MenuCommand::SettingsChanged(new) => {

@@ -368,6 +368,126 @@ fn underruns_lengthen_the_mix_ahead_a_step_at_a_time_up_to_a_cap() {
     engine.shutdown();
 }
 
+/// A device that opens with the buffer it is asked for and remembers each opening; a test counts its late calls.
+#[derive(Clone, Default)]
+struct Buffered {
+    opened: Arc<Mutex<Vec<DeviceRequest>>>,
+    /// The biggest buffer it gives, if it has one.
+    most: Option<u32>,
+}
+
+impl Buffered {
+    fn sizes(&self) -> Vec<u32> {
+        let opened = self.opened.lock().unwrap();
+        opened.iter().map(|o| o.buffer_frames).collect()
+    }
+
+    fn call_late(&self, times: u64) {
+        let opened = self.opened.lock().unwrap();
+        let counters = &opened.last().unwrap().counters;
+        counters.late.fetch_add(times, Ordering::Relaxed);
+    }
+}
+
+impl OutputBackend for Buffered {
+    fn open(
+        &mut self,
+        request: &DeviceRequest,
+        _reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        self.opened.lock().unwrap().push(request.clone());
+        Ok(OpenedDevice {
+            name: "buffered".to_owned(),
+            sample_rate: 48_000,
+            channels: 2,
+            buffer_frames: Some(request.buffer_frames.min(self.most.unwrap_or(u32::MAX))),
+        })
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        DeviceHealth::Running
+    }
+    fn close(&mut self) {}
+    fn drains_by_itself(&self) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_device_called_too_late_is_opened_again_with_twice_the_buffer_up_to_a_cap() {
+    let dev = Buffered::default();
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 512,
+        max_device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    assert_eq!(engine.status().latency_ms, 40.0);
+    std::thread::sleep(Duration::from_millis(600));
+    // One hiccup is no reason to interrupt the sound.
+    dev.call_late(1);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512]);
+    dev.call_late(5);
+    wait_for(2.0, "a bigger buffer", || dev.sizes() == [512, 1024]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    wait_for(2.0, "the biggest", || dev.sizes() == [512, 1024, 2048]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512, 1024, 2048], "no further");
+    let status = engine.status();
+    assert_eq!((status.late, status.device_losses), (16, 0));
+    engine.shutdown();
+}
+
+#[test]
+fn a_device_that_gives_no_bigger_buffer_is_not_opened_over_and_over() {
+    let dev = Buffered {
+        most: Some(512),
+        ..Buffered::default()
+    };
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 512,
+        max_device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    wait_for(2.0, "the one try", || dev.sizes() == [512, 1024]);
+    std::thread::sleep(Duration::from_millis(600));
+    dev.call_late(5);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(dev.sizes(), [512, 1024]);
+    engine.shutdown();
+}
+
+#[test]
+fn the_mix_ahead_holds_all_the_device_can_take_at_once() {
+    // Two buffers of 2,048 frames at 48 kHz are 85.3 ms: a device that empties both finds them mixed.
+    let dev = Buffered::default();
+    let for_engine = dev.clone();
+    let cfg = EngineConfig {
+        device_buffer_frames: 2048,
+        ..EngineConfig::default()
+    };
+    let engine = AudioEngine::start(cfg, move || Box::new(for_engine)).unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    let status = engine.status();
+    assert!(
+        (85.4..=100.0).contains(&status.latency_ms),
+        "{} ms mixed ahead",
+        status.latency_ms
+    );
+    assert!(status.rendered_frames >= 4096 * 44_100 / 48_000);
+    engine.shutdown();
+}
+
 #[test]
 fn the_ring_is_kept_at_the_target_latency_and_no_further() {
     // A device that never consumes holds the engine at its target: 40 ms of a 48 kHz device is 1,920 frames.
@@ -650,5 +770,125 @@ fn a_surround_device_gets_a_sound_from_behind_on_its_rear_speakers() {
             assert_eq!(*peak, 0.0, "channel {channel}");
         }
     }
+    engine.shutdown();
+}
+
+/// A device that panics in its health check the given number of times (a driver or a mixing bug that unwinds the mixer thread).
+struct Panicking {
+    inner: ss2_audio::NullBackend,
+    panics: Arc<std::sync::atomic::AtomicU32>,
+}
+
+impl OutputBackend for Panicking {
+    fn open(
+        &mut self,
+        request: &DeviceRequest,
+        reader: ss2_audio::ring::RingReader,
+    ) -> Result<OpenedDevice, DeviceError> {
+        self.inner.open(request, reader)
+    }
+    fn start(&mut self) -> Result<(), DeviceError> {
+        self.inner.start()
+    }
+    fn poll(&mut self) -> DeviceHealth {
+        let left = self.panics.load(Ordering::Relaxed);
+        if left > 0 {
+            self.panics.store(left - 1, Ordering::Relaxed);
+            panic!("the driver fell over");
+        }
+        self.inner.poll()
+    }
+    fn close(&mut self) {
+        self.inner.close();
+    }
+    fn drains_by_itself(&self) -> bool {
+        self.inner.drains_by_itself()
+    }
+}
+
+fn started_panicking(
+    device: &NullDevice,
+    panics: &Arc<std::sync::atomic::AtomicU32>,
+) -> AudioEngine {
+    let backend = device.backend();
+    let panics = Arc::clone(panics);
+    let engine = AudioEngine::start(EngineConfig::default(), move || {
+        Box::new(Panicking {
+            inner: backend,
+            panics,
+        }) as Box<dyn OutputBackend>
+    })
+    .unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    engine
+}
+
+/// T07-096: a panic in the mixer thread does not end the sound. The mixer is made anew with its sounds, the music and the looped
+/// sounds go on, a one-shot is lost, the device is opened again, and the status says that it happened.
+#[test]
+fn a_panic_in_the_mixer_thread_is_survived_with_the_music_and_the_loops_going_on() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata/audio/vorbis_stereo.ogg");
+    let bytes = std::fs::read(&path).unwrap();
+    let dev = NullDevice::manual(44_100);
+    let panics = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let engine = started_panicking(&dev, &panics);
+    let hub = StreamHub::new(StreamConfig::default()).unwrap();
+    let (reader, stream) = hub.open_source(Box::new(std::io::Cursor::new(bytes)), true);
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 1.0));
+    engine.add_sound(id(2), tone(44_100, 440.0, 0.5, 5.0));
+    let music = engine.play_stream(reader, &PlayParams::sfx()).unwrap();
+    let looped = engine.play(id(1), &PlayParams::sfx().looped()).unwrap();
+    let shot = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    let consumed = || stream.status().consumed_frames;
+    wait_for(10.0, "the stream to play", || {
+        dev.consume(256);
+        consumed() > 4_000
+    });
+    assert_eq!(engine.status().restarts, 0);
+
+    panics.store(1, Ordering::Relaxed);
+    wait_for(10.0, "the restart", || engine.status().restarts == 1);
+    wait_for(10.0, "the device to be opened again", || {
+        engine.status().device_opens == 2
+    });
+    let status = engine.status();
+    assert!(status.gave_up.is_none(), "{status:?}");
+    assert!(engine.is_playing(music) && engine.is_playing(looped));
+    assert!(!engine.is_playing(shot), "a one-shot is not carried over");
+    // The music moves on after the restart, and a sound added before it can still be played.
+    let before = consumed();
+    wait_for(10.0, "the music to go on", || {
+        dev.consume(256);
+        consumed() > before + 4_000
+    });
+    let again = engine.play(id(2), &PlayParams::sfx()).unwrap();
+    wait_for(5.0, "the sound to play", || {
+        dev.consume(256);
+        engine.status().mixer.audible >= 3
+    });
+    assert!(engine.is_playing(again));
+    engine.shutdown();
+}
+
+/// A mixer thread that panics again and again is not made anew for ever: after three restarts in a minute the engine says why and
+/// stays silent, and nothing hangs or panics for the game.
+#[test]
+fn a_mixer_that_keeps_panicking_is_given_up_with_a_reason_and_the_game_goes_on() {
+    let dev = NullDevice::manual(44_100);
+    let panics = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let engine = started_panicking(&dev, &panics);
+    engine.add_sound(id(1), tone(44_100, 440.0, 0.5, 1.0));
+    panics.store(1_000, Ordering::Relaxed);
+    wait_for(20.0, "the engine to give up", || {
+        engine.status().gave_up.is_some()
+    });
+    let status = engine.status();
+    assert_eq!(status.restarts, 3, "{status:?}");
+    let reason = status.gave_up.unwrap();
+    assert!(reason.contains("the driver fell over"), "{reason}");
+    // The calls of the game are still answered; they do nothing.
+    engine.set_bus_volume(Bus::Music, 0.5);
+    let _ = engine.play(id(1), &PlayParams::sfx());
     engine.shutdown();
 }

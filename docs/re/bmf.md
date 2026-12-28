@@ -187,6 +187,11 @@ matches the order of the entries. Adding the normal entry to its base normal pro
 result closer to unit length than treating the entry as a normal in 15,868 of 15,969
 cases. Absolute morphs and tangent W behavior were outside the observed cases.
 
+Those numbers are of the `.bmf` files alone. The meshes embedded in models hold far more
+shapes, a few of them absolute; where they are, what an animation does with them and how they
+are applied is in `mdl.md`, "Morph shapes in models" (T02-050). A shape that names a vertex the
+surface does not have, or whose lists differ in length, is left out by our reader; the surface stays (T04-166).
+
 ## Collision mesh
 
 31 of 34 collision objects use render geometry (`.19=1`). Member `.20` selects a holder

@@ -12,6 +12,7 @@
 //! colours (the BT.601 matrix, studio range, which is what Theora streams use).
 
 use std::io::Cursor;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use ogg::reading::PacketReader;
@@ -44,6 +45,9 @@ pub enum MovieError {
     /// The container broke while reading.
     #[error("Ogg read error: {0}")]
     Read(String),
+    /// The Theora decoder panicked on the headers (a damaged file): the movie is not played.
+    #[error("the Theora decoder panicked: {0}")]
+    Panicked(String),
 }
 
 /// How the colour planes are subsampled.
@@ -65,6 +69,12 @@ impl Chroma {
             Self::C422 => (1, 0),
             Self::C444 => (0, 0),
         }
+    }
+
+    /// `(width, height)` of each colour plane of a picture of `width` by `height`.
+    fn plane_size(self, width: u32, height: u32) -> (u32, u32) {
+        let (hs, vs) = self.shifts();
+        (width.div_ceil(1 << hs), height.div_ceil(1 << vs))
     }
 }
 
@@ -134,8 +144,7 @@ impl YuvFrame {
     /// `(width, height)` of each colour plane.
     #[must_use]
     pub fn chroma_size(&self) -> (u32, u32) {
-        let (hs, vs) = self.chroma.shifts();
-        (self.width.div_ceil(1 << hs), self.height.div_ceil(1 << vs))
+        self.chroma.plane_size(self.width, self.height)
     }
 
     /// Convert to packed RGBA, 4 bytes per pixel, row by row from the top, alpha 255. `out` is resized to
@@ -172,8 +181,21 @@ fn clamp8(v: i32) -> u8 {
     v.clamp(0, 255) as u8
 }
 
-/// The biggest picture side the player accepts (a damaged header could ask for a gigabyte of planes).
+/// What a panic said, for the log.
+fn payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "no message".to_owned()
+    }
+}
+
+/// The biggest side the player accepts, of the picture and of the frame around it (a header could ask for a gigabyte of planes).
 const MAX_SIDE: u32 = 8192;
+/// The most pixels of a frame: 7680 by 4320 with room to spare.
+const MAX_PIXELS: u32 = MAX_SIDE * 4608;
 
 type FileReader = PacketReader<Cursor<Arc<[u8]>>>;
 
@@ -188,6 +210,11 @@ pub struct Movie {
     /// Video packets the decoder refused (damaged frames are skipped, the clock goes on).
     damaged: u64,
     audio: Option<Arc<Vec<u8>>>,
+    /// The decoder or the container reader panicked on a picture (T07-096): the movie ends there and gives no more pictures.
+    failed: bool,
+    /// A test makes the decode of this picture panic.
+    #[cfg(test)]
+    pub(crate) panic_at: Option<u64>,
 }
 
 impl std::fmt::Debug for Movie {
@@ -242,6 +269,12 @@ impl Movie {
     /// # Errors
     /// The bytes are not Ogg, hold no Theora stream, or the Theora headers are bad.
     pub fn open(bytes: Vec<u8>) -> Result<Self, MovieError> {
+        // T07-096: a damaged file may make the container reader or the Theora header parser panic: that is a movie that is not played.
+        catch_unwind(AssertUnwindSafe(|| Self::open_unguarded(bytes)))
+            .unwrap_or_else(|panic| Err(MovieError::Panicked(payload_text(&*panic))))
+    }
+
+    fn open_unguarded(bytes: Vec<u8>) -> Result<Self, MovieError> {
         let shared: Arc<[u8]> = bytes.into();
         let scan = scan(&shared)?;
 
@@ -259,13 +292,24 @@ impl Movie {
         if !parser.is_ready() {
             return Err(MovieError::BadHeaders(TheoraError::BadHeader));
         }
+        // The decoder reserves its planes for the whole frame, and memory that is not there ends the program (T06-071): the sizes
+        // are looked at first.
+        let (width, height) = (parser.info.pic_width, parser.info.pic_height);
+        for (width, height) in [
+            (parser.info.frame_width, parser.info.frame_height),
+            (width, height),
+        ] {
+            if width == 0
+                || height == 0
+                || width > MAX_SIDE
+                || height > MAX_SIDE
+                || width * height > MAX_PIXELS
+            {
+                return Err(MovieError::BadSize { width, height });
+            }
+        }
         let decoder = parser.decoder().map_err(MovieError::BadHeaders)?;
         let theora = parser.info;
-
-        let (width, height) = (theora.pic_width, theora.pic_height);
-        if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
-            return Err(MovieError::BadSize { width, height });
-        }
         let chroma = match theora.pixel_fmt {
             PixelFmt::Pf420 => Chroma::C420,
             PixelFmt::Pf422 => Chroma::C422,
@@ -298,6 +342,9 @@ impl Movie {
             next_index: 0,
             damaged: 0,
             audio: scan.audio.map(|(ogg, _, _)| ogg),
+            failed: false,
+            #[cfg(test)]
+            panic_at: None,
         })
     }
 
@@ -320,9 +367,35 @@ impl Movie {
         self.damaged
     }
 
-    /// Decode the next picture; `Ok(None)` at the end of the movie. A damaged frame is skipped (the clock of the
-    /// frames after it is not moved), and a container that breaks halfway ends the movie there.
+    /// Whether the decoder panicked on a picture (a damaged file): the movie gave its last picture before it, and gives no more.
+    #[must_use]
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
+    /// Decode the next picture; `None` at the end of the movie. A damaged frame is skipped (the clock of the
+    /// frames after it is not moved), and a container that breaks halfway ends the movie there. A decoder that panics
+    /// (T07-096) ends the movie there too, and [`failed`](Self::failed) says so: the game goes on where it would have after
+    /// the movie, and does not stop with the decoder.
     pub fn next_frame(&mut self) -> Option<YuvFrame> {
+        if self.failed {
+            return None;
+        }
+        match catch_unwind(AssertUnwindSafe(|| self.next_frame_unguarded())) {
+            Ok(frame) => frame,
+            Err(panic) => {
+                self.failed = true;
+                tracing::warn!(
+                    frame = self.next_index,
+                    "the Theora decoder panicked ({}); the movie ends here",
+                    payload_text(&*panic)
+                );
+                None
+            }
+        }
+    }
+
+    fn next_frame_unguarded(&mut self) -> Option<YuvFrame> {
         loop {
             let packet = match self.reader.read_packet() {
                 Ok(Some(p)) => p,
@@ -337,6 +410,8 @@ impl Movie {
             }
             let index = self.next_index;
             self.next_index += 1;
+            #[cfg(test)]
+            assert!(self.panic_at != Some(index), "the decoder fell over");
             let op = OggPacket {
                 granulepos: if packet.last_in_page() {
                     packet.absgp_page() as i64
@@ -380,12 +455,11 @@ impl Movie {
             }
             Some(out)
         };
-        // The colour planes cover the picture area rounded out to whole colour samples.
-        let cx0 = px >> hs;
-        let cy0 = py >> vs;
-        let cw = ((px + w).div_ceil(1 << hs)) - cx0;
-        let ch = ((py + h).div_ceil(1 << vs)) - cy0;
-        let frame = YuvFrame {
+        // The colour planes start at the colour sample the picture's first pixel lies in, and are as large as `chroma_size` says: a picture
+        // that starts on an odd column or row would reach half into one sample more, which nothing could tell apart from the next row.
+        let (cx0, cy0) = (px >> hs, py >> vs);
+        let (cw, ch) = self.info.chroma.plane_size(w, h);
+        Some(YuvFrame {
             index,
             time: index as f64 * self.info.frame_seconds(),
             width: w,
@@ -394,9 +468,7 @@ impl Movie {
             y: crop(&planes[0], px, py, w, h)?,
             cb: crop(&planes[1], cx0, cy0, cw, ch)?,
             cr: crop(&planes[2], cx0, cy0, cw, ch)?,
-        };
-        debug_assert_eq!(frame.chroma_size(), (cw, ch));
-        Some(frame)
+        })
     }
 }
 

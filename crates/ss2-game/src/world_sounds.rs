@@ -137,6 +137,22 @@ pub fn read_no_ammo_click(vfs: &dyn Vfs) -> String {
     read().unwrap_or_else(|| NO_AMMO_CLICK.to_owned())
 }
 
+/// What the player hears of a life added, in a game that counts them (T06-069): `ggp_pbsExtraLife` of the
+/// `GlobalGameParameters.rsc` that `vfs` serves, and `ggp_pbsExtraScore`, played with it when the life came by score. `None`
+/// for one the file does not name.
+#[must_use]
+pub fn read_extra_life_sounds(vfs: &dyn Vfs) -> [Option<String>; 2] {
+    let read = || {
+        let path = VfsPath::new(crate::difficulty::GLOBAL_PARAMS_PATH).ok()?;
+        let db = ResourceDatabase::from_bytes(&vfs.read(&path).ok()?).ok()?;
+        Some(
+            ["ggp_pbsExtraLife", "ggp_pbsExtraScore"]
+                .map(|name| Some(db.root.find(name)?.as_file()?.to_owned())),
+        )
+    };
+    read().unwrap_or_default()
+}
+
 /// The material a wading step sounds and splashes like: the world info's `en_pmaShallowWater`
 /// (`docs/re/mechanism-classes-world-info.md`), the same file in every world.
 pub const SHALLOW_WATER_MATERIAL: &str = "Content/SeriousSam2/Databases/Materials/ShallowWater.mat";

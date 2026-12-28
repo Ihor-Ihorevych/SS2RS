@@ -23,26 +23,39 @@
 //! not played by (the particle system has no power); only puppets within [`SIGHT`] start theirs and
 //! [`MAX_ALIVE`] puppets keep some.
 //!
+//! **An effect that loops belongs to the clip that starts it** (T09-905): it begins when the clip has come to the event
+//! and ends when that clip is over, whatever else its owner plays meanwhile: the exhaust smoke of the rocket launcher's
+//! shot, the engine smoke of the Transformer's flight. So it follows from the clips that run
+//! ([`crate::puppet_render::running`]) and not from the moment the event is passed: it is there too when a saved game or
+//! a co-op guest comes into the middle of the clip, and gone with a puppet that dies, breaks or is taken away. **Chosen
+//! here**: one per event of a clip, also where a looping clip would start one more a round (no shipped one does).
+//!
+//! **The static models' clips do the same** (T09-905): the power collectors of ChiFang crackle with electricity. Their
+//! effects have the size they are authored with. They come through [`PuppetEffectsView::follow`] with their model file
+//! for a parameter file.
+//!
 //! It follows what is drawn (`crate::puppet_render::playing`) and plays into the level's particle system.
 //! **Presentation only.** **Chosen here**: which of an event's weighted alternatives plays (a counter); an effect is
 //! grown by the puppet's stretch; effects farther than [`SIGHT`] from the eye are left out.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Vec3};
-use ss2_format_ans::{AnimEvent, AnimSet, Animation, EventValue};
+use ss2_format_ans::{AnimEvent, Animation, EventValue};
 use ss2_format_mdl::{AnimSetSource, AttachedModel, Model};
-use ss2_game::combat_fx_data::{self, AliveLook, Weighted};
+use ss2_game::combat_fx_data::{self, AliveLook, ModelEffects, Weighted};
+use ss2_game::level_files::anim_set;
 use ss2_game::shaker::ShakingParams;
-use ss2_particles::{EffectHandle, ParticleSystem};
+use ss2_particles::{EffectHandle, LifeType, ParticleSystem};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, load_standalone_model};
 
-use crate::anim_sound::{crossed, in_first_pass, passed};
+use crate::anim_sound::{LATE, crossed, in_first_pass, passed};
 use crate::muzzle::owner_of;
-use crate::particles_view::{EffectFiles, load_file};
-use crate::puppet_render::{Playing, resolve_model_path};
+use crate::particles_view::{EffectFiles, load_file, load_files};
+use crate::puppet_render::{Playing, Running, resolve_model_path};
 
 /// The animation event that plays an effect of the model's scheme at a slot.
 const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
@@ -52,6 +65,9 @@ const SHAKE_EVENT: &str = "CSamShakeEffectAnimEvent";
 const MAX_EFFECTS: usize = 96;
 /// How far from the eye an effect is still started, metres. **Chosen.**
 const SIGHT: f32 = 250.0;
+
+/// The most looping effects of clips at once. **Chosen.**
+const MAX_KEPT: usize = 96;
 
 /// How many puppets keep their alive effects at once. **Chosen.**
 const MAX_ALIVE: usize = 40;
@@ -73,6 +89,8 @@ pub(crate) struct Cue {
     pub(crate) shake: Option<ShakingParams>,
     /// Of a looping play's first pass only (`AnimEventFlags` bit 1).
     pub(crate) first_pass_only: bool,
+    /// Its effect does not end by itself: it lasts as long as the clip (T09-905).
+    pub(crate) lasts: bool,
 }
 
 impl Cue {
@@ -167,16 +185,17 @@ pub(crate) struct AliveSet {
 }
 
 /// The alive effects of the model file `model`; `look` is its parameter file's.
-pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<AliveSet, String> {
-    let bytes = read(vfs, model)?;
-    let parsed = Model::from_bytes(&bytes).map_err(|e| format!("{model}: {e}"))?;
+pub(crate) fn alive_of(vfs: &dyn Vfs, model: &PuppetModel, look: AliveLook) -> AliveSet {
     let origin = SlotAt {
         attachment: None,
         local: Mat4::IDENTITY,
     };
     let mut cues = Vec::new();
     for name in combat_fx_data::ALIVE_EVENTS {
-        let effects = combat_fx_data::model_effects(vfs, &bytes, name).unwrap_or_default();
+        let effects = match &model.effects {
+            Ok(scheme) => scheme.event(vfs, name),
+            Err(_) => Vec::new(),
+        };
         if effects.is_empty() {
             continue;
         }
@@ -184,7 +203,7 @@ pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<Al
         let at = if own_stretch {
             origin.clone()
         } else {
-            slot_at(vfs, &parsed, name).unwrap_or_else(|| origin.clone())
+            slot_at(vfs, &model.model, name).unwrap_or_else(|| origin.clone())
         };
         cues.push(AliveCue {
             at,
@@ -192,7 +211,27 @@ pub(crate) fn alive_of(vfs: &dyn Vfs, model: &str, look: AliveLook) -> Result<Al
             own_stretch,
         });
     }
-    Ok(AliveSet { look, cues })
+    AliveSet { look, cues }
+}
+
+/// A puppet's model file, read once for all this layer takes from it.
+pub(crate) struct PuppetModel {
+    path: String,
+    model: Model,
+    /// Its particle scheme, or why it has none.
+    effects: Result<ModelEffects, String>,
+}
+
+impl PuppetModel {
+    /// Read the model file `path`.
+    pub(crate) fn read(vfs: &dyn Vfs, path: &str) -> Result<Self, String> {
+        let bytes = read(vfs, path)?;
+        Ok(Self {
+            path: path.to_owned(),
+            model: Model::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"))?,
+            effects: ModelEffects::read(&bytes),
+        })
+    }
 }
 
 /// A model's effect events by animation name (lower case).
@@ -204,16 +243,16 @@ fn read(vfs: &dyn Vfs, path: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Every effect event in the animations of the model file `model`.
-pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
-    let bytes = read(vfs, model)?;
-    let parsed = Model::from_bytes(&bytes).map_err(|e| format!("{model}: {e}"))?;
+pub(crate) fn table_of(vfs: &dyn Vfs, model: &PuppetModel) -> Result<Table, String> {
     let mut out = Table::new();
     let mut schemes: BTreeMap<String, Vec<Weighted>> = BTreeMap::new();
-    for source in &parsed.anim_sets {
+    for source in &model.model.anim_sets {
+        let shared;
         let set = match source {
-            AnimSetSource::Embedded(set) => set.clone(),
+            AnimSetSource::Embedded(set) => set,
             AnimSetSource::External(path) => {
-                AnimSet::from_bytes(&read(vfs, path)?).map_err(|e| format!("{path}: {e}"))?
+                shared = anim_set(vfs, path).map_err(|e| format!("{path}: {e}"))?;
+                &*shared
             }
             AnimSetSource::Unreadable(_) | AnimSetSource::None => continue,
         };
@@ -221,11 +260,12 @@ pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
             let cues = cues_of(animation, |name| {
                 schemes
                     .entry(name.to_owned())
-                    .or_insert_with(|| {
-                        combat_fx_data::model_effects(vfs, &bytes, name).unwrap_or_else(|e| {
-                            tracing::warn!(model, error = %e, "animation effect not read");
+                    .or_insert_with(|| match &model.effects {
+                        Ok(scheme) => scheme.event(vfs, name),
+                        Err(e) => {
+                            tracing::warn!(model = model.path, error = %e, "animation effect not read");
                             Vec::new()
-                        })
+                        }
                     })
                     .clone()
             });
@@ -238,10 +278,47 @@ pub(crate) fn table_of(vfs: &dyn Vfs, model: &str) -> Result<Table, String> {
     for cue in out.values_mut().flatten() {
         cue.at = found
             .entry(cue.slot.clone())
-            .or_insert_with(|| slot_at(vfs, &parsed, &cue.slot))
+            .or_insert_with(|| slot_at(vfs, &model.model, &cue.slot))
             .clone();
     }
     Ok(out)
+}
+
+/// What the puppets of the parameter file `params` play as they move, and while they live.
+/// `params` may be the model file of a static model, which keeps nothing alive.
+fn played_by(vfs: &dyn Vfs, params: &str) -> (Table, AliveSet) {
+    let path = VfsPath::new(params).ok();
+    if path.as_ref().and_then(|p| p.extension()) == Some("mdl") {
+        let table = PuppetModel::read(vfs, params).and_then(|model| table_of(vfs, &model));
+        let table = table.map_err(|e| tracing::debug!(error = %e, "model effects not read"));
+        return (table.unwrap_or_default(), AliveSet::default());
+    }
+    let path = path.and_then(|p| resolve_model_path(vfs, &p));
+    let Some(model) = path.and_then(|path| {
+        PuppetModel::read(vfs, &path)
+            .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
+            .ok()
+    }) else {
+        return Default::default();
+    };
+    let table = table_of(vfs, &model)
+        .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
+        .unwrap_or_default();
+    let look = combat_fx_data::puppet_alive_look(vfs, params);
+    (table, alive_of(vfs, &model, look))
+}
+
+/// Mark the cues of `table` whose effect does not end by itself (T09-905), and whether there are any.
+fn find_lasting(table: &mut Table, files: &mut EffectFiles, vfs: &dyn Vfs) -> bool {
+    let mut any = false;
+    for cue in table.values_mut().flatten() {
+        cue.lasts = cue.effects.iter().any(|w| {
+            load_file(files, vfs, &w.effect)
+                .is_some_and(|effect| LifeType::from_raw(effect.life_type) != LifeType::Once)
+        });
+        any |= cue.lasts;
+    }
+    any
 }
 
 /// The numbers of a shake event; `None` when it has none or one is not finite.
@@ -291,6 +368,7 @@ fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>
                     attached: false,
                     shake: Some(shake),
                     first_pass_only: event.flags & 1 != 0,
+                    lasts: false,
                 });
             }
             continue;
@@ -319,6 +397,7 @@ fn cues_of(animation: &Animation, mut effects: impl FnMut(&str) -> Vec<Weighted>
             ),
             shake: None,
             first_pass_only: event.flags & 1 != 0,
+            lasts: false,
         });
     }
     out
@@ -334,6 +413,19 @@ struct Attached {
 /// Where a slot of a drawn puppet is in the world: its placement, stretch included.
 pub(crate) type SlotPlace<'a> = dyn Fn(EntityId, &SlotAt) -> Option<Mat4> + 'a;
 
+/// Every clip a puppet or a static model plays now ([`crate::puppet_render::running`]).
+pub(crate) type ClipsOf<'a> = dyn Fn(EntityId) -> Vec<Running<'a>> + 'a;
+
+/// Which effect of which clip of whom: the owner, the clip's name (lower case) and the event's number in it.
+type KeptKey = (EntityId, String, usize);
+
+/// A looping effect that lasts as long as the clip that started it (T09-905).
+struct Kept {
+    handle: EffectHandle,
+    /// How far into the clip its owner was seen last.
+    since: f32,
+}
+
 /// The effects one living puppet keeps.
 struct Living {
     effects: Vec<Attached>,
@@ -348,8 +440,12 @@ pub(crate) struct PuppetEffectsView {
     alive: BTreeMap<String, AliveSet>,
     /// The puppets that have theirs running.
     living: BTreeMap<EntityId, Living>,
-    /// Each puppet's animation and how far it was followed.
-    seen: BTreeMap<EntityId, (String, f32)>,
+    /// The parameter files with a clip that starts a looping effect.
+    lasting: BTreeSet<String>,
+    /// Those that run.
+    kept: BTreeMap<KeptKey, Kept>,
+    /// Each animation of each puppet or static model and how far it was followed.
+    seen: BTreeMap<(EntityId, String), f32>,
     /// Oldest first; `attached` ones are moved with their slot.
     effects: Vec<EffectHandle>,
     attached: Vec<Attached>,
@@ -357,51 +453,69 @@ pub(crate) struct PuppetEffectsView {
 }
 
 impl PuppetEffectsView {
+    /// The puppets of the same level begun anew: what was read is kept, nothing plays (T02-048).
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            tables: self.tables,
+            alive: self.alive,
+            lasting: self.lasting,
+            ..Self::default()
+        }
+    }
+
     /// Read what the puppets of the parameter file `params` play, and their effect files.
     pub(crate) fn prepare(&mut self, params: &str, files: &mut EffectFiles, vfs: &dyn Vfs) {
-        if self.tables.contains_key(params) {
-            return;
+        if !self.tables.contains_key(params) {
+            self.prepare_all(vec![params.to_owned()], files, vfs);
         }
-        let model = VfsPath::new(params)
-            .ok()
-            .and_then(|p| resolve_model_path(vfs, &p));
-        let table = model
-            .as_deref()
-            .and_then(|model| {
-                table_of(vfs, model)
-                    .map_err(|e| tracing::debug!(error = %e, "puppet effects not read"))
-                    .ok()
-            })
-            .unwrap_or_default();
-        let alive = model
-            .as_deref()
-            .and_then(|model| {
-                let look = combat_fx_data::puppet_alive_look(vfs, params);
-                alive_of(vfs, model, look)
-                    .map_err(|e| tracing::debug!(error = %e, "alive effects not read"))
-                    .ok()
-            })
-            .unwrap_or_default();
-        for cue in &alive.cues {
-            for w in &cue.effects {
-                load_file(files, vfs, &w.effect);
+    }
+
+    /// [`Self::prepare`] for the parameter files `kinds`, on the threads of the load if it is one (T02-048).
+    pub(crate) fn prepare_all(
+        &mut self,
+        mut kinds: Vec<String>,
+        files: &mut EffectFiles,
+        vfs: &dyn Vfs,
+    ) {
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds.retain(|params| !self.tables.contains_key(params));
+        let mut effects = BTreeSet::new();
+        let read = |params: &String| played_by(vfs, params);
+        in_order(&kinds, KEPT, read, |params, (table, alive)| {
+            let cues = alive.cues.iter().map(|c| &c.effects);
+            let cues = cues.chain(table.values().flatten().map(|c| &c.effects));
+            effects.extend(cues.flatten().map(|w| w.effect.clone()));
+            self.alive.insert(params.clone(), alive);
+            self.tables.insert(params.clone(), table);
+        });
+        load_files(files, vfs, &effects);
+        for params in kinds {
+            let Some(table) = self.tables.get_mut(&params) else {
+                continue;
+            };
+            if find_lasting(table, files, vfs) {
+                self.lasting.insert(params);
             }
         }
-        self.alive.insert(params.to_owned(), alive);
-        for cue in table.values().flatten() {
-            for w in &cue.effects {
-                load_file(files, vfs, &w.effect);
-            }
-        }
-        self.tables.insert(params.to_owned(), table);
+    }
+
+    /// Whether the clips of the parameter file or static model file `params` play anything.
+    pub(crate) fn plays(&self, params: &str) -> bool {
+        self.tables
+            .get(params)
+            .is_some_and(|table| !table.is_empty())
     }
 
     /// Play the effect events the puppets' animations have passed since the last call, and move the attached ones
-    /// with their slots. The camera shakes that start now are returned: where, and the numbers.
+    /// with their slots; `clips` tells all that the owner of a looping effect plays. The camera shakes that start now are
+    /// returned: where, and the numbers.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn follow<'a>(
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
         place: &SlotPlace<'_>,
+        clips: &ClipsOf<'_>,
         eye: Vec3,
         system: &mut ParticleSystem,
         files: &mut EffectFiles,
@@ -422,12 +536,27 @@ impl PuppetEffectsView {
             }
         }
         let mut seen = BTreeMap::new();
+        let mut running = BTreeSet::new();
+        let mut drawn = BTreeSet::new();
         for now in playing {
             self.prepare(now.ep_path, files, vfs);
-            let before = self.seen.get(&now.id).filter(|(clip, _)| clip == now.clip);
-            let (from, mark) = passed(before.map(|b| b.1), now.phase, now.looped);
-            seen.insert(now.id, (now.clip.to_owned(), mark));
+            let key = (now.id, now.clip.to_owned());
+            let before = self.seen.get(&key).copied();
+            let (from, mark) = passed(before, now.phase, now.looped);
+            seen.insert(key, mark);
+            drawn.insert(now.id);
             self.keep_alive(&now, place, eye, system, files, vfs);
+            if self.lasting.contains(now.ep_path) {
+                self.keep_lasting(
+                    &now,
+                    &clips(now.id),
+                    &mut running,
+                    place,
+                    system,
+                    files,
+                    vfs,
+                );
+            }
             if now.position.distance(eye) > SIGHT {
                 continue;
             }
@@ -439,7 +568,7 @@ impl PuppetEffectsView {
                 continue;
             };
             for cue in cues {
-                if !cue.due(from, mark, now.pass) {
+                if cue.lasts || !cue.due(from, mark, now.pass) {
                     continue;
                 }
                 if let Some(shake) = cue.shake {
@@ -479,11 +608,19 @@ impl PuppetEffectsView {
                 }
             }
         }
+        // T09-905: the clip that started it is over, or its owner is no longer drawn.
+        self.kept.retain(|key, kept| {
+            let on = running.contains(key);
+            if !on {
+                system.terminate(kept.handle);
+            }
+            on
+        });
         // A puppet no longer drawn keeps nothing.
         let gone: Vec<EntityId> = self
             .living
             .keys()
-            .filter(|id| !seen.contains_key(id))
+            .filter(|id| !drawn.contains(id))
             .copied()
             .collect();
         for id in gone {
@@ -491,6 +628,66 @@ impl PuppetEffectsView {
         }
         self.seen = seen;
         shakes
+    }
+
+    /// Start or move the looping effects of the `clips` the owner `now` plays, and note them in `running` (T09-905).
+    #[allow(clippy::too_many_arguments)]
+    fn keep_lasting(
+        &mut self,
+        now: &Playing<'_>,
+        clips: &[Running<'_>],
+        running: &mut BTreeSet<KeptKey>,
+        place: &SlotPlace<'_>,
+        system: &mut ParticleSystem,
+        files: &mut EffectFiles,
+        vfs: &dyn Vfs,
+    ) {
+        let Some(table) = self.tables.get(now.ep_path) else {
+            return;
+        };
+        for clip in clips {
+            let name = clip.clip.to_ascii_lowercase();
+            let cues = table.get(&name).into_iter().flatten().enumerate();
+            for (index, cue) in cues.filter(|(_, cue)| cue.lasts) {
+                let key = (now.id, name.clone(), index);
+                let owner = || cue.at.as_ref().and_then(|at| place(now.id, at));
+                // The same clip played once more is another clip: what the last one started is over.
+                let again = |kept: &Kept| !clip.looped && clip.since + LATE < kept.since;
+                if self.kept.get(&key).is_some_and(again)
+                    && let Some(over) = self.kept.remove(&key)
+                {
+                    system.terminate(over.handle);
+                }
+                if let Some(kept) = self.kept.get_mut(&key) {
+                    kept.since = clip.since;
+                    if cue.attached
+                        && let Some(owner) = owner().and_then(owner_of)
+                    {
+                        system.set_owner(kept.handle, owner);
+                    }
+                    running.insert(key);
+                    continue;
+                }
+                if clip.since < cue.delay || self.kept.len() >= MAX_KEPT {
+                    continue;
+                }
+                let Some((matrix, owner)) = owner().and_then(|m| Some((m, owner_of(m)?))) else {
+                    continue;
+                };
+                self.rolls += 1;
+                let Some(chosen) = combat_fx_data::pick(&cue.effects, self.rolls) else {
+                    continue;
+                };
+                let Some(effect) = load_file(files, vfs, &chosen.effect) else {
+                    continue;
+                };
+                let stretch = matrix.x_axis.truncate().length();
+                let handle = system.spawn(effect, owner, stretch, self.rolls, true, false);
+                let since = clip.since;
+                self.kept.insert(key.clone(), Kept { handle, since });
+                running.insert(key);
+            }
+        }
     }
 
     /// Start, move or end the alive effects of the puppet `now`.
@@ -563,6 +760,14 @@ impl PuppetEffectsView {
         for attached in self.living.remove(&id).map_or_else(Vec::new, |l| l.effects) {
             system.terminate(attached.handle);
         }
+    }
+}
+
+#[cfg(test)]
+impl PuppetEffectsView {
+    /// Everything that was read of the puppets, written out (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", (&self.tables, &self.alive))
     }
 }
 

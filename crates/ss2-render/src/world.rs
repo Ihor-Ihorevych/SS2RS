@@ -3,14 +3,16 @@
 //! ([`lighting`], RFC 0013 amendment 19) or, without them, by a flat light from the camera. The 2D pass draws on top.
 //!
 //! Skinned meshes (RFC 0013 amendment 7, T04-006) go through a second pipeline of the same shader: each skinned
-//! instance owns a uniform buffer of [`MAX_BONES`] skin matrices (palette times inverse bind, multiplied on the CPU
-//! when the palette is set) and is drawn with the world's lighting and fog, or full bright with its own lightmap
+//! instance has a palette of up to [`MAX_BONES`] skin matrices (palette times inverse bind, multiplied on the CPU
+//! when it is seen first; [`pool`]) and is drawn with the world's lighting and fog, or full bright with its own lightmap
 //! like a lightmapped static batch (RFC 0013 amendment 10, T04-047).
 //!
-//! The renderer keeps no CPU copy of world data. When the GPU device is rebuilt (or [`crate::Renderer::clear_world`]
-//! is called) every mesh, texture and batch is dropped and [`crate::Renderer::world_generation`] changes; the
-//! owner of the level uploads it again. Handles from an older generation are refused.
+//! The renderer keeps no CPU copy of world data but the vertices of skinned meshes with [`shapes`]. When the GPU
+//! device is rebuilt (or [`crate::Renderer::clear_world`] is called) every mesh, texture and batch is dropped and
+//! [`crate::Renderer::world_generation`] changes; the owner of the level uploads it again. Handles from an older
+//! generation are refused.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -29,12 +31,17 @@ use wgpu::util::DeviceExt;
 use crate::blend_order::{PlacedBox, blend_order};
 use crate::context::RenderError;
 use crate::debug_lines::DebugLinesGpu;
+use crate::drawing::Drawing;
 use crate::flares::FlaresGpu;
+use crate::made::NotedDevice;
 use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::bits::BitsMap;
 use crate::world::layered::LayerTexture;
 use crate::world::passes::{GpuPass, PassLook};
+use crate::world::pipelines::{Plain, Program, Side};
+use crate::world::pool::{Pool, Region, Uniform};
+use crate::world::shapes::{MeshShapes, Shaped};
 
 mod bits;
 pub(crate) mod crumbs;
@@ -45,7 +52,11 @@ pub(crate) mod lighting;
 mod model_lod;
 pub(crate) mod outlines;
 pub(crate) mod passes;
+mod pipelines;
+pub(crate) mod pool;
 pub(crate) mod refraction;
+mod shapes;
+mod texture_key;
 pub(crate) mod water;
 
 /// The depth buffer's format.
@@ -123,8 +134,8 @@ pub struct SkinnedDraw {
     /// Model-to-world matrix.
     pub transform: Mat4,
     /// One bone-to-model matrix per bone of the mesh (its `inverse_bind` list, in order); see
-    /// [`ss2_render_api::skinning`].
-    pub palette: Vec<Mat4>,
+    /// [`ss2_render_api::skinning`]. The parts of one model share it.
+    pub palette: Arc<[Mat4]>,
     /// A box, in the mesh's own (model) space, this draw never draws outside of whichever animation plays (RFC
     /// 0013 amendment 9, T04-048): `transform.transformed(bounds)` is what the renderer culls the draw by, not
     /// resampling the animation itself every frame. The world loader's `SkinnedModelData::culling_bounds` is
@@ -217,7 +228,7 @@ impl ShadeLook {
 
 /// A material uniform its look's modifiers rewrite every frame (RFC 0013 amendment 22).
 pub(crate) struct AnimatedMaterial {
-    buffer: wgpu::Buffer,
+    region: Region,
     /// The uniform as built.
     uniform: AnimatedUniform,
     /// The look's numbers before the modifiers.
@@ -234,13 +245,13 @@ enum AnimatedUniform {
         shades: usize,
         add: bool,
     },
-    /// A normal-mapped pass's (`passes.wgsl`).
-    NormalMapped([f32; passes::PASS_FLOATS]),
+    /// A specular, reflection or normal-mapped pass's (`passes.wgsl`).
+    Program([f32; passes::PASS_FLOATS]),
 }
 
 impl AnimatedMaterial {
     /// Write the look as its modifiers make it at `time`.
-    fn update(&self, queue: &wgpu::Queue, time: f64) {
+    fn update(&self, pool: &mut Pool, time: f64) {
         let mut frame = self.frame;
         self.animation.apply(time, &mut frame);
         match &self.uniform {
@@ -251,12 +262,12 @@ impl AnimatedMaterial {
             } => {
                 let mut u = *floats;
                 write_frame(&mut u, &frame, *shades, *add);
-                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+                pool.write(&self.region, 0, &u);
             }
-            AnimatedUniform::NormalMapped(floats) => {
+            AnimatedUniform::Program(floats) => {
                 let mut u = *floats;
-                passes::write_normal_mapped_frame(&mut u, &frame);
-                queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&u));
+                passes::write_program_frame(&mut u, &frame);
+                pool.write(&self.region, 0, &u);
             }
         }
     }
@@ -340,7 +351,7 @@ struct GpuMesh {
     /// The fade distance of the model the mesh is of ([`Renderer::set_mesh_fade_distance`]); 0 by default.
     fade_distance: f32,
     vertices: wgpu::Buffer,
-    /// One lightmap UV per vertex (zeros for a mesh without them).
+    /// One lightmap UV per vertex ([`WorldGpu::blank_uvs`] for a mesh without them).
     lightmap_uvs: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -359,7 +370,7 @@ struct GpuMesh {
 /// A mesh's second and third coordinates in the one buffer the world pipelines read them from.
 struct WideUvs {
     buffer: wgpu::Buffer,
-    /// Whether the third coordinates were given (else they are zeros).
+    /// Whether the third coordinates were given (else the lightmap's are in their place, or zeros).
     third: bool,
 }
 
@@ -367,7 +378,7 @@ struct GpuSkinnedMesh {
     /// [`GpuMesh::fade_distance`] of a skinned mesh.
     fade_distance: f32,
     vertices: wgpu::Buffer,
-    /// One lightmap UV per vertex (zeros for a mesh without them; T04-047), like [`GpuMesh::lightmap_uvs`].
+    /// One lightmap UV per vertex (T04-047), like [`GpuMesh::lightmap_uvs`].
     lightmap_uvs: wgpu::Buffer,
     /// The second texture coordinates of a mesh made with them (RFC 0013 amendment 29); `None` for the others.
     second_uvs: Option<wgpu::Buffer>,
@@ -378,16 +389,24 @@ struct GpuSkinnedMesh {
     inverse_bind: Vec<Mat4>,
     /// The box around the bind pose, in the mesh's own space (what a model is lit for, RFC 0013 amendment 19).
     bounds: Aabb,
+    /// The shapes it can take (RFC 0013 amendment 70); `None` for most.
+    shapes: Option<MeshShapes>,
 }
 
 struct GpuSkinnedDraw {
     mesh: u32,
+    /// As [`kept::GpuBatchLook::plain`].
+    plain: Option<Plain>,
     /// What it was built from, the pose left out: a later [`WorldGpu::set_skinned`] that holds a draw of the same
     /// look keeps these objects ([`held_for`]).
     look: SkinnedDraw,
     material: wgpu::BindGroup,
     /// Its material's animation, when its look has one.
     animated: Option<AnimatedMaterial>,
+    /// Its own numbers: its lighting (the level lights' coefficients for this draw, then its average light and the turn
+    /// from its space to the world; group 2, binding 1; RFC 0013 amendments 19 and 26), at [`MATRIX_AT`] its
+    /// model-to-world matrix (one instance), at [`PALETTE_AT`] a skin matrix for every bone of its mesh.
+    region: Region,
     /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
     blend: Option<usize>,
     /// Its first pass is drawn in its place (RFC 0013 amendment 27): the draw itself is not drawn, `blend` is the
@@ -395,38 +414,56 @@ struct GpuSkinnedDraw {
     replaced: bool,
     /// Its material's later configs (RFC 0013 amendment 26).
     passes: Vec<GpuPass>,
-    /// The model-to-world matrix (one instance).
-    instance: wgpu::Buffer,
     /// How opaque the draw is this frame (T04-024c): 0 when its level of detail is not the one chosen or it is past
     /// its cull distance, 1 whole, between while it fades out; judged once a frame by [`WorldGpu::update_levels`].
     opacity: f32,
-    /// What its lighting buffer holds as the faded share (`model_lod::fade_byte`: 0 whole).
+    /// What its lighting holds as the faded share (`model_lod::fade_byte`: 0 whole).
     faded: u8,
     /// Whether the draw had the finer levels of a bias below 0 in the last frame (`model_lod::FINE_MARGIN`).
     fine: bool,
-    /// [`MAX_BONES`] skin matrices.
-    palette: wgpu::Buffer,
+    /// `region` as the shader is given it.
     palette_group: wgpu::BindGroup,
-    /// A palette given with [`WorldGpu::set_bone_palette_shared`] that is not in `palette` yet: it is written the
-    /// first frame the draw is drawn (T09-281). `None`: `palette` is what the draw shows.
+    /// A palette given with [`WorldGpu::set_bone_palette`] that is not in `region` yet: it is written the
+    /// first frame the draw is drawn (T09-281). `None`: what is there is what the draw shows.
     pending: Option<Arc<[Mat4]>>,
-    /// A CPU copy of `instance`'s matrix, kept in step by [`WorldGpu::set_skinned`] and
-    /// [`WorldGpu::set_skinned_transform`]: `wgpu::Buffer` cannot be read back, and culling (T04-048) needs it
-    /// every frame without a GPU round trip.
+    /// Whether `region` holds an older matrix than `transform`: [`WorldGpu::set_skinned_transform`] only keeps the
+    /// new one, and it is written in the first frame the draw is drawn, with its palette (T03-100).
+    instance_stale: bool,
+    /// Its model-to-world matrix; culling (T04-048) needs it every frame.
     transform: Mat4,
+    /// The matrix it was given with: the draws given with the same one are the parts of one model.
+    given: Mat4,
     /// The draw's [`SkinnedDraw::bounds`], in the mesh's own space; culled against the camera's frustum in
     /// `transform`'s world space (T04-048).
     bounds: Aabb,
-    /// The level lights' coefficients for this draw, then its average light and the turn from its space to the world
-    /// (group 2, binding 1; RFC 0013 amendments 19 and 26).
-    sh: wgpu::Buffer,
     /// The box the draw is lit for: around the bind poses of every draw given with the same transform (the parts of
     /// one model).
     lit_box: Aabb,
-    /// The placement (in the world) and lights generation `sh` was last computed for; `None`: never.
+    /// The placement (in the world) and lights generation its lighting was last computed for; `None`: never.
     lit_for: Option<(Mat4, u64)>,
     /// What draws it in the refraction pass instead of the plain draws.
     refraction: Option<refraction::GpuSkinnedRefraction>,
+    /// Its own vertices, if its pose has shown a shape of its mesh.
+    shaped: Option<Shaped>,
+}
+
+impl GpuSkinnedDraw {
+    /// The vertices it is drawn with, `mesh` being its mesh: that one's, or its own while a shape shows.
+    fn vertices<'a>(&'a self, mesh: &'a GpuSkinnedMesh) -> wgpu::BufferSlice<'a> {
+        let own = || self.shaped.as_ref()?.slice(mesh.shapes.as_ref()?);
+        own().unwrap_or_else(|| mesh.vertices.slice(..))
+    }
+}
+
+/// The boxes the first draws of the skinned pool are lit for among themselves, kept while only the draws after them
+/// are replaced ([`WorldGpu::set_skinned_after`]).
+struct KnownBoxes {
+    /// How many draws they are of.
+    known: usize,
+    /// By the matrix the draws were given with.
+    by_place: BitsMap<[u32; 16], Aabb>,
+    /// Whether a draw after them was given with the matrix of one of them, and is lit together with it.
+    joined: bool,
 }
 
 /// A [`ShadeLook`] with its textures' views (shades 1 to 3, then the add texture).
@@ -498,7 +535,7 @@ fn shade_count(views: &[Option<&GpuTexture>; 4]) -> usize {
     views[..3].iter().take_while(|v| v.is_some()).count()
 }
 
-/// The size of a skinned instance's palette buffer.
+/// The size of the skinned shaders' palette.
 const PALETTE_BYTES: u64 = (MAX_BONES * 64) as u64;
 
 /// The floats of a skinned draw's lighting: its level-light coefficients (RFC 0013 amendment 19), its average light's
@@ -507,6 +544,14 @@ const LIGHTING_FLOATS: usize = lighting::SH_FLOATS + 8 + 12;
 
 /// The size of a skinned draw's lighting.
 const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
+
+/// Where a skinned draw's matrix is in its region, and its palette ([`GpuSkinnedDraw::region`]).
+const MATRIX_AT: usize = LIGHTING_FLOATS * 4;
+const PALETTE_AT: usize = (MATRIX_AT + 64).next_multiple_of(pool::STEP);
+
+/// The environment variable that keeps the top mip levels the texture detail leaves out (a diagnostic, T04-157): the card holds them
+/// and the sampler skips them, as before they were left out.
+pub const KEEP_TOP_LEVELS_ENV: &str = "SS2_KEEP_TOP_LEVELS";
 
 /// The floats of one static instance: its matrix, then its level-light coefficients, then its average light's
 /// direction and colour (RFC 0013 amendment 26).
@@ -538,6 +583,8 @@ struct GpuBatch {
     boxes: Vec<PlacedBox>,
     /// Each instance's box in the world: one outside the view is not drawn.
     placed: Vec<Aabb>,
+    /// Which side of its faces is the front in every instance; `None` when that differs.
+    side: Option<Side>,
     /// For a batch whose mesh is a level of a model: which instances are drawn at this level, by distance.
     lod: Option<model_lod::BatchLod>,
 }
@@ -566,9 +613,55 @@ impl WorldGpu {
         self.wide_or_blank(mesh.wide_uvs.as_ref())
     }
 
+    /// The lightmap UV stream of a mesh of `vertices` vertices: `uvs`, or the blank ones, of which there are as many
+    /// from now on.
+    fn lightmap_uv_buffer(
+        &mut self,
+        device: &wgpu::Device,
+        uvs: Option<&[[f32; 2]]>,
+        vertices: usize,
+    ) -> Result<wgpu::Buffer, RenderError> {
+        if vertices > self.blank_uv_vertices {
+            self.blank_uv_vertices = vertices.next_power_of_two();
+            self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
+        }
+        let Some(uvs) = uvs else {
+            return Ok(self.blank_uvs.clone());
+        };
+        with_room(
+            device,
+            "world mesh lightmap UVs",
+            bytemuck::cast_slice(uvs),
+            wgpu::BufferUsages::VERTEX,
+        )
+    }
+
     fn wide_or_blank<'a>(&'a self, wide: Option<&'a WideUvs>) -> &'a wgpu::Buffer {
         wide.map_or(&self.blank_uvs, |w| &w.buffer)
     }
+}
+
+/// A buffer holding `contents`, or [`RenderError::OutOfMemory`] when the card has no room for it (T04-157).
+fn with_room(
+    device: &wgpu::Device,
+    label: &'static str,
+    contents: &[u8],
+    usage: wgpu::BufferUsages,
+) -> Result<wgpu::Buffer, RenderError> {
+    crate::guarded::buffer_init(
+        device,
+        &wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage,
+        },
+    )
+    .ok_or_else(|| {
+        RenderError::OutOfMemory(format!(
+            "{label}, {:.1} MiB",
+            contents.len() as f64 / 1_048_576.0
+        ))
+    })
 }
 
 impl GpuSkinnedMesh {
@@ -579,30 +672,11 @@ impl GpuSkinnedMesh {
     }
 }
 
-/// What tells two textures apart: size, how it is read, how much there is of it, and a hash of the texels.
-type TextureKey = (u32, u32, [bool; 4], usize, u64);
-
-fn texture_key(texture: &TextureData) -> TextureKey {
-    use std::hash::{Hash, Hasher};
-    let mut hasher = std::hash::DefaultHasher::new();
-    std::mem::discriminant(&texture.format).hash(&mut hasher);
-    texture.mips.hash(&mut hasher);
-    (
-        texture.width,
-        texture.height,
-        [
-            texture.cube,
-            texture.repeat_u,
-            texture.repeat_v,
-            texture.border,
-        ],
-        texture.mips.iter().map(Vec::len).sum(),
-        hasher.finish(),
-    )
-}
-
 /// Everything the world pass owns on one device.
 pub(crate) struct WorldGpu {
+    /// The pipelines of the plain opaque materials, once prepared (T04-155).
+    pipelines: pipelines::WorldPipelines,
+    /// The world shader for any opaque material.
     pipeline: wgpu::RenderPipeline,
     /// The world shader without depth: the sky.
     sky_pipeline: wgpu::RenderPipeline,
@@ -627,6 +701,9 @@ pub(crate) struct WorldGpu {
     /// The viewmodel pass's own depth attachment, cleared fresh every frame; never the world's `depth` (module
     /// docs of `ss2_render::viewmodel`: the two passes share no depth buffer, so neither can occlude the other).
     viewmodel_depth: Option<(wgpu::TextureView, (u32, u32))>,
+    /// The size and sample count a target was refused at (T04-157): not asked for again until the world is dropped or the
+    /// size or the count changes, so that a card without room is not asked every frame.
+    no_room: Vec<(&'static str, (u32, u32), u32)>,
     /// Samples per pixel of every target of the world's passes (1: no multisampling).
     samples: u32,
     /// The multisampled colour the passes draw into when `samples > 1`; resolved into the frame's texture.
@@ -635,8 +712,8 @@ pub(crate) struct WorldGpu {
     sky_mesh: GpuMesh,
     /// The sky cube's matrix, written every frame (it follows the camera).
     sky_instance: wgpu::Buffer,
-    /// Zeros for the second and third coordinates of a static mesh that has none, as many as the largest mesh has
-    /// vertices ([`WorldGpu::wide_uvs_of`]); never read then.
+    /// Zeros for the second and third coordinates of a mesh that has none, as many as the largest mesh has vertices
+    /// ([`WorldGpu::wide_uvs_of`]), and for the lightmap's; never read then.
     blank_uvs: wgpu::Buffer,
     blank_uv_vertices: usize,
     sky: Option<GpuSky>,
@@ -646,6 +723,10 @@ pub(crate) struct WorldGpu {
     sky_fog: bool,
     /// Whether the level's static geometry is drawn (a developer's switch).
     draw_static: bool,
+    /// What the skinned draws and the materials write every frame.
+    pool: RefCell<Pool>,
+    /// The opaque skinned draws of this frame in drawing order (cut-out last, nearest first): kept to spare an allocation.
+    skinned_order: RefCell<Vec<(bool, f32, u32)>>,
     camera: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
     material_layout: wgpu::BindGroupLayout,
@@ -675,9 +756,18 @@ pub(crate) struct WorldGpu {
     decoded_budget: u64,
     /// What the uploaded textures take on the GPU (an estimate from their sizes).
     texture_memory: crate::bc::TextureMemory,
+    /// The top mip levels of every texture that are left out (the texture detail option, T04-157).
+    skipped_mips: u32,
+    /// The diagnostic `SS2_KEEP_TOP_LEVELS` is set: what T04-157 saves is not saved, to put two pictures side by side.
+    keep_levels: bool,
+    /// The bytes the level's textures may take together (T04-157): a texture that would take the total past it is sent
+    /// with fewer levels. `None`: no limit.
+    texture_room: Option<u64>,
     /// The textures uploaded so far by what they hold: the same one asked for again is not decoded and stored twice
     /// (T03-095; the weapons, the enemies, the shots and their pieces share many).
-    known_textures: HashMap<TextureKey, u32>,
+    known_textures: HashMap<(texture_key::TextureKey, bool), u32>,
+    /// What a texture the driver refused is drawn with (T04-153): one mid-grey texel, made on the first need.
+    placeholder: Option<wgpu::TextureView>,
     /// The debug-line pass (T04-018b): drawn in this same render pass, after the world's own geometry, so
     /// depth-tested lines are hidden behind whatever this frame drew.
     debug_lines: DebugLinesGpu,
@@ -702,6 +792,10 @@ pub(crate) struct WorldGpu {
     lights: Option<lighting::LevelLights>,
     /// Bumped by every [`WorldGpu::set_lights`], so skinned draws relight.
     lights_generation: u64,
+    /// See [`KnownBoxes`]; `None` until [`WorldGpu::set_skinned_after`] needs them.
+    known_boxes: Option<KnownBoxes>,
+    /// The palette [`WorldGpu::set_bone_palette`] was given last and found good.
+    looked_through: Option<Arc<[Mat4]>>,
     /// How many skinned draws [`WorldGpu::set_skinned`] has made GPU objects for.
     #[cfg(test)]
     pub(crate) skinned_built: u64,
@@ -735,17 +829,16 @@ impl WorldGpu {
         samples: u32,
         generation: u64,
         sampling: ss2_render_api::texture_sampling::WorldSampling,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let samples = samples.max(1);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("world"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world.wgsl",
                 include_str!("world.wgsl"),
             )),
         });
-        let camera = device.create_buffer(&wgpu::BufferDescriptor {
+        let camera = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("world camera"),
             size: 128,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -772,7 +865,7 @@ impl WorldGpu {
                 resource: camera.as_entire_binding(),
             }],
         });
-        let viewmodel_camera_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        let viewmodel_camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("viewmodel camera"),
             size: 128,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -924,7 +1017,7 @@ impl WorldGpu {
                 },
             ],
         });
-        let outlines = outlines::OutlinesGpu::new(device, &palette_layout, cache);
+        let outlines = outlines::OutlinesGpu::new(device, &palette_layout);
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("world layout"),
             bind_group_layouts: &[Some(&camera_layout), Some(&material_layout)],
@@ -939,184 +1032,40 @@ impl WorldGpu {
             ],
             immediate_size: 0,
         });
-        let instance_attributes = wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4];
-        let instance_buffer = wgpu::VertexBufferLayout {
-            array_stride: 64,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &instance_attributes,
-        };
-        // A static instance also carries its level-light coefficients (RFC 0013 amendment 19).
-        let static_instance_attributes = wgpu::vertex_attr_array![
-            3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4,
-            8 => Float32x4, 9 => Float32x4, 10 => Float32x4, 11 => Float32x4,
-            12 => Float32x4, 13 => Float32x4, 14 => Float32x4
-        ];
-        let static_attributes =
-            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
-        let lightmap_attributes = wgpu::vertex_attr_array![7 => Float32x2];
-        // A mesh's second coordinates (RFC 0013 amendment 29), or its lightmap UVs again for a mesh without them.
-        let second_uv_attributes = wgpu::vertex_attr_array![15 => Float32x4];
-        let static_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<MeshVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &static_attributes,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: (INSTANCE_FLOATS * 4) as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &static_instance_attributes,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &lightmap_attributes,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: WIDE_UV_STRIDE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &second_uv_attributes,
-            }),
-        ];
-        let skinned_attributes = wgpu::vertex_attr_array![
-            0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 8 => Uint16x4, 9 => Float32x4
-        ];
-        let skinned_lightmap_attributes = wgpu::vertex_attr_array![10 => Float32x2];
-        let skinned_second_uv_attributes = wgpu::vertex_attr_array![11 => Float32x4];
-        let skinned_buffers = [
-            Some(wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<SkinnedVertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &skinned_attributes,
-            }),
-            Some(instance_buffer),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 8,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &skinned_lightmap_attributes,
-            }),
-            Some(wgpu::VertexBufferLayout {
-                array_stride: WIDE_UV_STRIDE,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &skinned_second_uv_attributes,
-            }),
-        ];
-        let make_pipeline = |label: &str,
-                             depth_write: bool,
-                             compare: wgpu::CompareFunction,
-                             layout: &wgpu::PipelineLayout,
-                             entry_point: &str,
-                             buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
-                             blend: Option<wgpu::BlendState>,
-                             coverage: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(entry_point),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: if coverage {
-                        coverage_options(samples)
-                    } else {
-                        Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        // A blended surface leaves the frame's alpha alone, as the particles do: what it
-                        // wrote there darkened it in the render-scale upscale and made a capture see-through.
-                        write_mask: if blend.is_some() {
-                            wgpu::ColorWrites::COLOR
-                        } else if coverage {
-                            coverage_write_mask(samples)
-                        } else {
-                            wgpu::ColorWrites::ALL
-                        },
-                    })],
-                }),
-                // No face culling here: the shader leaves out the back of a one-sided material's faces, which a
-                // mirrored placement in the same draw turns round (T04-141).
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(compare),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: multisample(samples, coverage),
-                multiview_mask: None,
-                cache,
-            })
-        };
-        let pipeline = make_pipeline(
-            "world",
-            true,
-            wgpu::CompareFunction::Greater,
-            &layout,
-            "vs_main",
-            &static_buffers,
-            None,
-            true,
-        );
-        // The sky is drawn where the world left the depth buffer empty (`WorldGpu::encode_sky`).
-        let sky_pipeline = make_pipeline(
-            "sky",
-            false,
-            wgpu::CompareFunction::GreaterEqual,
-            &layout,
-            "vs_sky",
-            &static_buffers,
-            None,
-            false,
-        );
-        let skinned_pipeline = make_pipeline(
-            "skinned",
-            true,
-            wgpu::CompareFunction::Greater,
-            &skinned_layout,
-            "vs_skinned",
-            &skinned_buffers,
-            None,
-            true,
-        );
-        // Blended surfaces are depth-tested against the opaque ones but do not hide what is drawn after them.
+        let pipelines =
+            pipelines::WorldPipelines::new(shader, layout, skinned_layout, format, samples);
+        let pipeline = pipelines.make(device, "world", Program::Opaque { skinned: false });
+        let sky_pipeline = pipelines.make(device, "sky", Program::Sky);
+        let skinned_pipeline = pipelines.make(device, "skinned", Program::Opaque { skinned: true });
         let blend_pipelines = ParticleBlend::ALL
             .iter()
             .map(|&mode| {
                 let blend = blend_state(mode)?;
                 Some((
-                    make_pipeline(
+                    pipelines.make(
+                        device,
                         "world blended",
-                        false,
-                        wgpu::CompareFunction::Greater,
-                        &layout,
-                        "vs_main",
-                        &static_buffers,
-                        Some(blend),
-                        false,
+                        Program::Blended {
+                            skinned: false,
+                            blend,
+                            cull: None,
+                        },
                     ),
-                    make_pipeline(
+                    pipelines.make(
+                        device,
                         "skinned blended",
-                        false,
-                        wgpu::CompareFunction::Greater,
-                        &skinned_layout,
-                        "vs_skinned",
-                        &skinned_buffers,
-                        Some(blend),
-                        false,
+                        Program::Blended {
+                            skinned: true,
+                            blend,
+                            cull: None,
+                        },
                     ),
                 ))
             })
             .collect();
-        let sky_mesh = sky_cube(device, 1.0, 1.0);
-        let sky_instance = device.create_buffer(&wgpu::BufferDescriptor {
+        let blank_uvs = blank_uv_buffer(device, BLANK_UV_VERTICES);
+        let sky_mesh = sky_cube(device, &blank_uvs, 1.0, 1.0);
+        let sky_instance = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("sky instance"),
             size: (INSTANCE_FLOATS * 4) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -1125,6 +1074,15 @@ impl WorldGpu {
         let borders = device
             .features()
             .contains(wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER);
+        // Diagnostic (T04-157): the levels the texture detail leaves out are kept and the sampler skips them, as it did before they were
+        // left out, to put two pictures side by side.
+        let keep_levels =
+            std::env::var(KEEP_TOP_LEVELS_ENV).is_ok_and(|v| !v.is_empty() && v != "0");
+        let clamp = if keep_levels {
+            f32::from(sampling.skipped_mips)
+        } else {
+            0.0
+        };
         let sampler = |repeat_u: bool, repeat_v: bool, border: bool| {
             let border = border && borders;
             let mode = |repeat| {
@@ -1145,7 +1103,8 @@ impl WorldGpu {
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 anisotropy_clamp: u16::from(sampling.anisotropy.clamp(1, 16)),
-                lod_min_clamp: f32::from(sampling.skipped_mips),
+                // The top levels the texture detail leaves out are not on the card (or not in the view): `crate::trim`.
+                lod_min_clamp: clamp,
                 border_color: border.then_some(wgpu::SamplerBorderColor::TransparentBlack),
                 ..Default::default()
             })
@@ -1166,7 +1125,7 @@ impl WorldGpu {
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             anisotropy_clamp: 1,
-            lod_min_clamp: f32::from(sampling.skipped_mips),
+            lod_min_clamp: clamp,
             ..Default::default()
         });
         let white = device
@@ -1190,23 +1149,16 @@ impl WorldGpu {
                 &[255, 255, 255, 255],
             )
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let crumbs = crumbs::CrumbsGpu::new(
-            device,
-            format,
-            samples,
-            &camera_layout,
-            &material_layout,
-            cache,
-        );
-        let layered = layered::LayeredGpu::new(device, format, samples, &camera_layout, cache);
-        let water = water::WaterGpu::new(device, format, samples, &camera_layout, cache);
+        let crumbs =
+            crumbs::CrumbsGpu::new(device, format, samples, &camera_layout, &material_layout);
+        let layered = layered::LayeredGpu::new(device, format, samples, &camera_layout);
+        let water = water::WaterGpu::new(device, format, samples, &camera_layout);
         let refraction = refraction::RefractionGpu::new(
             device,
             format,
             samples,
             &camera_layout,
             &palette_layout,
-            cache,
         );
         let passes = passes::PassesGpu::new(
             device,
@@ -1216,9 +1168,9 @@ impl WorldGpu {
             &camera_layout,
             &material_layout,
             &palette_layout,
-            cache,
         );
         Self {
+            pipelines,
             pipeline,
             sky_pipeline,
             skinned_pipeline,
@@ -1231,11 +1183,12 @@ impl WorldGpu {
             viewmodel_camera_buffer,
             viewmodel_camera_group,
             viewmodel_depth: None,
+            no_room: Vec::new(),
             samples,
             msaa_colour: None,
             sky_mesh,
             sky_instance,
-            blank_uvs: blank_uv_buffer(device, BLANK_UV_VERTICES),
+            blank_uvs,
             blank_uv_vertices: BLANK_UV_VERTICES,
             sky: None,
             fog: None,
@@ -1271,24 +1224,36 @@ impl WorldGpu {
                 std::env::var(crate::bc::BUDGET_ENV).ok().as_deref(),
             ),
             texture_memory: crate::bc::TextureMemory::default(),
+            skipped_mips: if keep_levels {
+                0
+            } else {
+                u32::from(sampling.skipped_mips)
+            },
+            keep_levels,
+            texture_room: None,
             known_textures: HashMap::new(),
-            debug_lines: DebugLinesGpu::new(device, format, samples, cache),
-            particles: ParticlesGpu::new(device, format, samples, cache),
-            flares: FlaresGpu::new(device, format, samples, cache),
+            placeholder: None,
+            debug_lines: DebugLinesGpu::new(device, format, samples),
+            particles: ParticlesGpu::new(device, format, samples),
+            flares: FlaresGpu::new(device, format, samples),
             crumbs,
             layered,
             water,
             refraction,
             outlines,
-            viewmodel_particles: ParticlesGpu::new(device, format, samples, cache),
+            viewmodel_particles: ParticlesGpu::new(device, format, samples),
             lights: None,
             lights_generation: 0,
+            pool: RefCell::default(),
+            skinned_order: RefCell::default(),
             #[cfg(test)]
             skinned_built: 0,
             #[cfg(test)]
             batch_looks_built: 0,
             sh_cache: BitsMap::default(),
             moving_sh_cache: BitsMap::default(),
+            known_boxes: None,
+            looked_through: None,
             kept_list: kept_list::KeptList::default(),
             #[cfg(test)]
             instances_made: 0,
@@ -1324,6 +1289,15 @@ impl WorldGpu {
         self.texture_memory
     }
 
+    /// [`crate::Renderer::set_texture_room`].
+    pub(crate) fn set_texture_room(&mut self, room: Option<u64>) {
+        self.texture_room = room;
+    }
+
+    pub(crate) fn texture_room(&self) -> Option<u64> {
+        self.texture_room
+    }
+
     /// Drop every mesh, texture and batch; older handles stop working.
     pub(crate) fn clear(&mut self) {
         self.meshes.clear();
@@ -1336,6 +1310,8 @@ impl WorldGpu {
         self.skinned_meshes.clear();
         self.lod.clear();
         self.skinned.clear();
+        self.known_boxes = None;
+        self.looked_through = None;
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
         self.particles.clear();
@@ -1351,12 +1327,18 @@ impl WorldGpu {
         self.sh_cache.clear();
         self.moving_sh_cache.clear();
         self.kept_list.clear();
+        self.no_room.clear();
+        // The targets of the picture (T04-157): without a level there is no world to draw, and the menu need not hold them (at
+        // 1920 x 1080 with four samples 100 MiB, at 3840 x 2160 500). The next level makes them at its first frame.
+        self.depth = None;
+        self.viewmodel_depth = None;
+        self.msaa_colour = None;
         self.generation += 1;
     }
 
     /// [`crate::Renderer::prepare_pipelines`].
     pub(crate) fn prepare_pipelines(&self, device: &wgpu::Device) -> bool {
-        self.passes.build_next(device)
+        self.pipelines.build_next(device) || self.passes.build_next(device)
     }
 
     pub(crate) fn create_mesh(
@@ -1373,24 +1355,36 @@ impl WorldGpu {
         }
         let index_count = u32::try_from(mesh.indices.len())
             .map_err(|_| RenderError::World("too many indices".into()))?;
-        let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world mesh vertices"),
-            contents: bytemuck::cast_slice(&mesh.vertices),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world mesh indices"),
-            contents: bytemuck::cast_slice(&mesh.indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
+        // T04-157: a card without room for the level's geometry says so (the level is not played with holes in it).
+        let vertices = with_room(
+            device,
+            "world mesh vertices",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let indices = with_room(
+            device,
+            "world mesh indices",
+            bytemuck::cast_slice(&mesh.indices),
+            wgpu::BufferUsages::INDEX,
+        )?;
         let lightmap_uvs =
-            lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
-        if mesh.vertices.len() > self.blank_uv_vertices {
-            self.blank_uv_vertices = mesh.vertices.len().next_power_of_two();
-            self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
-        }
+            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len())?;
+        let tangents = mesh
+            .tangents
+            .as_ref()
+            .map(|tangents| {
+                with_room(
+                    device,
+                    "world mesh tangents",
+                    bytemuck::cast_slice(tangents),
+                    wgpu::BufferUsages::VERTEX,
+                )
+            })
+            .transpose()?;
         let index = u32::try_from(self.meshes.len())
             .map_err(|_| RenderError::World("too many meshes".into()))?;
+        crate::made::mesh();
         self.meshes.push(GpuMesh {
             fade_distance: 0.0,
             vertices,
@@ -1399,13 +1393,7 @@ impl WorldGpu {
             index_count,
             mask_uvs: None,
             wide_uvs: None,
-            tangents: mesh.tangents.as_ref().map(|tangents| {
-                device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("world mesh tangents"),
-                    contents: bytemuck::cast_slice(tangents),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-            }),
+            tangents,
             bounds: mesh
                 .bounds()
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
@@ -1421,11 +1409,12 @@ impl WorldGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         texture: &TextureData,
+        whole: bool,
     ) -> Result<TextureHandle, RenderError> {
         texture
             .validate()
             .map_err(|e| RenderError::World(e.to_string()))?;
-        let key = texture_key(texture);
+        let key = (texture_key::of(texture), whole);
         if let Some(&index) = self.known_textures.get(&key) {
             return Ok(TextureHandle {
                 index,
@@ -1479,60 +1468,98 @@ impl WorldGpu {
             && (w > 1 || h > 1))
             .then(|| crate::mips::rgba8_chain(w, h, &texture.mips[0]));
         let mip_data: &[Vec<u8>] = generated.as_deref().unwrap_or(&texture.mips);
-        let mip_level_count = u32::try_from(mip_data.len())
+        u32::try_from(mip_data.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
         let layers = if texture.cube { 6 } else { 1 };
-        self.texture_memory.add(
-            mip_data.iter().map(|l| l.len() as u64).sum(),
-            was_decoded,
-            dropped_levels,
-        );
-        // Each level holds a cube map's six faces; the upload wants each face's levels together.
-        let data: Vec<u8> = if texture.cube {
-            (0..6)
-                .flat_map(|f| {
-                    mip_data.iter().flat_map(move |level| {
-                        let face = level.len() / 6;
-                        level[f * face..(f + 1) * face].iter().copied()
-                    })
-                })
-                .collect()
+        // T04-157: the top levels the texture detail leaves out are not sent; a level that would take the textures past
+        // their room goes the same way, and so does one the card refuses (a smaller one is tried before a grey one).
+        // A texture read through a sampler that never skipped levels keeps them: the glows, flares and particles (`whole`) and every
+        // cube map (a reflection's, read only through the cube sampler).
+        let asked = if whole || texture.cube {
+            0
         } else {
-            mip_data.concat()
+            self.skipped_mips
+                .min(mip_data.len().saturating_sub(1) as u32)
         };
-        let gpu = device.create_texture_with_data(
-            queue,
-            &wgpu::TextureDescriptor {
-                label: Some("world texture"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: layers,
+        let room = self
+            .texture_room
+            .map(|room| room.saturating_sub(self.texture_memory.bytes));
+        let mut skip = crate::trim::skip_for_room(w, h, block, mip_data, asked, room);
+        let (gpu, trim) = loop {
+            let trim = crate::trim::plan(w, h, mip_data.len(), block, skip);
+            let kept = &mip_data[trim.dropped as usize..];
+            let (kw, kh) = crate::trim::level_size(w, h, trim.dropped);
+            // Each level holds a cube map's six faces; the upload wants each face's levels together.
+            let data: Vec<u8> = if texture.cube {
+                (0..6)
+                    .flat_map(|f| {
+                        kept.iter().flat_map(move |level| {
+                            let face = level.len() / 6;
+                            level[f * face..(f + 1) * face].iter().copied()
+                        })
+                    })
+                    .collect()
+            } else {
+                kept.concat()
+            };
+            // A texture the driver refuses (too large, a format it does not take, no memory) is drawn as a mid-grey one,
+            // for what is drawn with an invalid texture would take the whole picture with it (T04-153).
+            let gpu = crate::guarded::texture_with_data(
+                device,
+                queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("world texture"),
+                    size: wgpu::Extent3d {
+                        width: kw,
+                        height: kh,
+                        depth_or_array_layers: layers,
+                    },
+                    mip_level_count: kept.len() as u32,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
                 },
-                mip_level_count,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &data,
-        );
+                &data,
+            );
+            if gpu.is_some() || skip + 1 >= mip_data.len() as u32 {
+                break (gpu, trim);
+            }
+            skip += 1;
+        };
+        let sent = if gpu.is_some() {
+            crate::trim::bytes_from(mip_data, trim.dropped)
+        } else {
+            0
+        };
+        self.texture_memory.add(sent, was_decoded, dropped_levels);
+        self.texture_memory
+            .left_out(trim.dropped, skip > asked && gpu.is_some());
         let index = u32::try_from(self.textures.len())
             .map_err(|_| RenderError::World("too many textures".into()))?;
-        self.textures.push(GpuTexture {
-            view: gpu.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-            cube: texture.cube.then(|| {
+        let (view, cube) = match &gpu {
+            Some(gpu) => (
                 gpu.create_view(&wgpu::TextureViewDescriptor {
-                    dimension: Some(wgpu::TextureViewDimension::Cube),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    array_layer_count: Some(1),
+                    base_mip_level: trim.hidden,
                     ..Default::default()
-                })
-            }),
+                }),
+                texture.cube.then(|| {
+                    gpu.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::Cube),
+                        base_mip_level: trim.hidden,
+                        ..Default::default()
+                    })
+                }),
+            ),
+            // No cube map either: a reflection without one reads the white one.
+            None => (self.placeholder_view(device, queue), None),
+        };
+        self.textures.push(GpuTexture {
+            view,
+            cube,
             repeat_u: texture.repeat_u,
             repeat_v: texture.repeat_v,
             border: texture.border,
@@ -1542,6 +1569,40 @@ impl WorldGpu {
             index,
             generation: self.generation,
         })
+    }
+
+    /// The mid-grey texel a refused texture is drawn with.
+    fn placeholder_view(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> wgpu::TextureView {
+        use wgpu::util::DeviceExt;
+        self.placeholder
+            .get_or_insert_with(|| {
+                device
+                    .create_texture_with_data(
+                        queue,
+                        &wgpu::TextureDescriptor {
+                            label: Some("placeholder texture"),
+                            size: wgpu::Extent3d {
+                                width: 1,
+                                height: 1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        },
+                        wgpu::util::TextureDataOrder::LayerMajor,
+                        &[128, 128, 128, 255],
+                    )
+                    .create_view(&wgpu::TextureViewDescriptor::default())
+            })
+            .clone()
     }
 
     fn mesh_index(&self, h: MeshHandle) -> Result<u32, RenderError> {
@@ -1572,21 +1633,73 @@ impl WorldGpu {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        batches: Vec<WorldBatch>,
+        mut batches: Vec<WorldBatch>,
     ) -> Result<(), RenderError> {
-        let instance_count: usize = batches.iter().map(|b| b.instances.len()).sum();
-        let bytes_of = |instances: usize| (instances * INSTANCE_FLOATS * 4) as u64;
-        // The start stays where it is in the buffer, so the whole list has to fit in it.
-        let fits = self
-            .instances
-            .as_ref()
-            .is_some_and(|b| bytes_of(instance_count) <= b.size());
-        let start = if fits {
+        let start = if self.instances_fit(0, &batches) {
             self.kept_list.start_of(&batches)
         } else {
             kept_list::Start::default()
         };
-        let rest = &batches[start.batches..];
+        let rest = batches.split_off(start.batches);
+        self.set_batches(device, queue, start, rest, true)
+    }
+
+    /// [`WorldGpu::set_world`] of the first `known` batches drawn now and `rest` after them (T03-104).
+    pub(crate) fn set_world_after(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        known: usize,
+        mut rest: Vec<WorldBatch>,
+    ) -> Result<(), RenderError> {
+        let Some(first) = self.kept_list.batches().get(..known) else {
+            return Err(RenderError::World(format!(
+                "{known} batches are to stay, and there are {}",
+                self.kept_list.batches().len()
+            )));
+        };
+        let start = if self.instances_fit(self.kept_list.up_to(known).instances, &rest) {
+            self.kept_list.start_after(known, &rest)
+        } else {
+            kept_list::Start::default()
+        };
+        let rest = if start.batches < known {
+            // Some of those that stay are to be made again too.
+            let again = first[start.batches..].iter().cloned();
+            again.chain(rest).collect()
+        } else {
+            rest.split_off(start.batches - known)
+        };
+        self.set_batches(device, queue, start, rest, false)
+    }
+
+    /// [`crate::Renderer::world_serial`].
+    pub(crate) fn world_serial(&self) -> u64 {
+        self.kept_list.serial()
+    }
+
+    /// Whether `more` placements and those of `batches` have room in the instance buffer: what is kept of a list stays
+    /// where it is in it.
+    fn instances_fit(&self, more: usize, batches: &[WorldBatch]) -> bool {
+        let count = more + batches.iter().map(|b| b.instances.len()).sum::<usize>();
+        self.instances
+            .as_ref()
+            .is_some_and(|b| instance_bytes(count) <= b.size())
+    }
+
+    /// Draw the `start` of the list held and `batches` after it. `whole`: [`kept_list::KeptList::replace`].
+    fn set_batches(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        start: kept_list::Start,
+        batches: Vec<WorldBatch>,
+        whole: bool,
+    ) -> Result<(), RenderError> {
+        let rest = &batches[..];
+        let instance_count: usize =
+            start.instances + rest.iter().map(|b| b.instances.len()).sum::<usize>();
+        let fits = self.instances_fit(start.instances, rest);
         let mut matrices: Vec<f32> =
             Vec::with_capacity((instance_count - start.instances) * INSTANCE_FLOATS);
         let mut planned = Vec::with_capacity(rest.len());
@@ -1603,7 +1716,7 @@ impl WorldGpu {
         let mut all_held = start.drawn == 0;
         #[cfg(test)]
         let mut built = 0;
-        for (i, b) in batches.iter().enumerate().skip(start.batches) {
+        for (i, b) in (start.batches..).zip(rest) {
             let mesh = self.mesh_index(b.mesh)?;
             let texture = b.texture.map(|t| self.texture(t)).transpose()?;
             let lightmap = b.lightmap.map(|t| self.texture(t)).transpose()?;
@@ -1662,6 +1775,13 @@ impl WorldGpu {
                     )));
                 }
             }
+            passes::check_second_uvs(
+                &b.passes,
+                b.lightmap.is_some(),
+                wide.is_some(),
+                wide.is_some_and(|w| w.third),
+            )
+            .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
             let mut found = looks.find(b);
             if found.is_none() && !all_held {
                 all_held = true;
@@ -1694,6 +1814,7 @@ impl WorldGpu {
                     let replaced = passes::replaced_blend(&passes);
                     let look = Arc::new(kept::GpuBatchLook {
                         source: kept::BatchLook::of(b),
+                        plain: Plain::of(b.shade.as_ref(), cutoff),
                         material,
                         animated,
                         blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
@@ -1728,6 +1849,7 @@ impl WorldGpu {
                 instances: first..last,
                 boxes,
                 placed: b.instances.iter().map(|m| own.transformed(*m)).collect(),
+                side: Side::of_all(&b.instances),
                 lod: self.lod.batch_of(mesh, &b.instances),
             });
         }
@@ -1740,21 +1862,31 @@ impl WorldGpu {
         } else if !fits {
             // Some room for what comes and goes with the frames, so that the start can stay.
             let room = instance_count + (instance_count / 4).max(64);
-            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("world instances"),
-                size: bytes_of(room),
-                // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
-                // its faded share every frame it changes (T04-024c).
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }));
+            self.instances = crate::guarded::buffer(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("world instances"),
+                    size: instance_bytes(room),
+                    // COPY_DST: a list that starts the same writes its rest here, and a placement that fades out is written
+                    // its faded share every frame it changes (T04-024c).
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                },
+            );
+            if self.instances.is_none() {
+                // T04-157: nothing is drawn from a list that is not there, and the owner is told.
+                return Err(RenderError::OutOfMemory(format!(
+                    "the placements of the level's models, {:.1} MiB",
+                    instance_bytes(room) as f64 / 1_048_576.0
+                )));
+            }
         }
         if let Some(buffer) = &self.instances
             && !matrices.is_empty()
         {
             queue.write_buffer(
                 buffer,
-                bytes_of(start.instances),
+                instance_bytes(start.instances),
                 bytemuck::cast_slice(&matrices),
             );
         }
@@ -1766,7 +1898,7 @@ impl WorldGpu {
         } else {
             self.moving_sh_cache = cache;
         }
-        self.kept_list.replace(start.batches, batches);
+        self.kept_list.replace(start.batches, batches, whole);
         #[cfg(test)]
         {
             self.batch_looks_built += built;
@@ -1833,7 +1965,7 @@ impl WorldGpu {
         self.lights_generation += 1;
         self.sh_cache.clear();
         self.moving_sh_cache.clear();
-        self.kept_list.clear();
+        self.kept_list.make_again();
         Ok(())
     }
 
@@ -1859,7 +1991,7 @@ impl WorldGpu {
         wanted: impl Fn(&GpuSkinnedDraw) -> bool,
         lights: Option<&lighting::LevelLights>,
         generation: u64,
-        queue: &wgpu::Queue,
+        pool: &mut Pool,
         draws: &mut [GpuSkinnedDraw],
         place: impl Fn(Mat4) -> Mat4,
         frame: Quat,
@@ -1895,7 +2027,7 @@ impl WorldGpu {
             {
                 row.copy_from_slice(&axis.to_array());
             }
-            queue.write_buffer(&d.sh, 0, bytemuck::cast_slice(&lit));
+            pool.write(&d.region, 0, &lit);
             d.lit_for = Some((world, generation));
         }
     }
@@ -1937,15 +2069,7 @@ impl WorldGpu {
         let layer = |i: usize| texture(i).map_or(&self.white, |t| &t.view);
         let wrap = |i: usize| texture(i).map_or(&self.samplers[3], |t| self.wrap(t));
         let animation = shade.and_then(|s| s.look.animation.clone().map(|a| (s, a)));
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world material"),
-            contents: bytemuck::cast_slice(&uniform),
-            usage: if animation.is_some() {
-                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST
-            } else {
-                wgpu::BufferUsages::UNIFORM
-            },
-        });
+        let params = Uniform::new(&self.pool, device, &uniform, animation.is_some());
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world material"),
             layout: &self.material_layout,
@@ -1960,7 +2084,7 @@ impl WorldGpu {
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
-                    resource: params.as_entire_binding(),
+                    resource: params.binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,
@@ -2006,16 +2130,18 @@ impl WorldGpu {
                 },
             ],
         });
-        let animated = animation.map(|(s, animation)| AnimatedMaterial {
-            buffer: params,
-            uniform: AnimatedUniform::World {
-                floats: uniform,
-                shades: shade_count(&s.views),
-                add: s.look.add.is_some() && s.views[3].is_some(),
-            },
-            frame: s.look.frame(),
-            animation,
-        });
+        let animated = animation
+            .zip(params.pooled())
+            .map(|((s, animation), region)| AnimatedMaterial {
+                region,
+                uniform: AnimatedUniform::World {
+                    floats: uniform,
+                    shades: shade_count(&s.views),
+                    add: s.look.add.is_some() && s.views[3].is_some(),
+                },
+                frame: s.look.frame(),
+                animation,
+            });
         (group, animated)
     }
 
@@ -2078,30 +2204,32 @@ impl WorldGpu {
         let index = u32::try_from(self.skinned_meshes.len())
             .map_err(|_| RenderError::World("too many skinned meshes".into()))?;
         let lightmap_uvs =
-            lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len());
-        if mesh.vertices.len() > self.blank_uv_vertices {
-            self.blank_uv_vertices = mesh.vertices.len().next_power_of_two();
-            self.blank_uvs = blank_uv_buffer(device, self.blank_uv_vertices);
-        }
+            self.lightmap_uv_buffer(device, mesh.lightmap_uvs.as_deref(), mesh.vertices.len())?;
+        let vertices = with_room(
+            device,
+            "skinned mesh vertices",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let indices = with_room(
+            device,
+            "skinned mesh indices",
+            bytemuck::cast_slice(&mesh.indices),
+            wgpu::BufferUsages::INDEX,
+        )?;
+        crate::made::mesh();
         self.skinned_meshes.push(GpuSkinnedMesh {
             fade_distance: 0.0,
-            vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("skinned mesh vertices"),
-                contents: bytemuck::cast_slice(&mesh.vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            }),
+            vertices,
             lightmap_uvs,
             second_uvs: None,
             wide_uvs: None,
-            indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("skinned mesh indices"),
-                contents: bytemuck::cast_slice(&mesh.indices),
-                usage: wgpu::BufferUsages::INDEX,
-            }),
+            indices,
             index_count,
             inverse_bind: mesh.inverse_bind.clone(),
             bounds: Aabb::from_points(mesh.vertices.iter().map(|v| Vec3::from(v.position)))
                 .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO)),
+            shapes: MeshShapes::of(mesh),
         });
         Ok(SkinnedMeshHandle {
             index,
@@ -2134,14 +2262,14 @@ impl WorldGpu {
             }
         }
         let handle = self.create_skinned_mesh(device, mesh)?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("skinned mesh second UVs"),
             contents: bytemuck::cast_slice(second_uvs),
             usage: wgpu::BufferUsages::VERTEX,
         });
         let mesh = &mut self.skinned_meshes[handle.index as usize];
         mesh.second_uvs = Some(buffer);
-        mesh.wide_uvs = Some(wide_uv_buffer(device, second_uvs, third_uvs));
+        mesh.wide_uvs = Some(wide_uv_buffer(device, second_uvs, third_uvs, None));
         Ok(handle)
     }
 
@@ -2155,9 +2283,8 @@ impl WorldGpu {
         Ok(h.index)
     }
 
-    /// The skin matrices (`palette[j]` times the mesh's inverse bind `j`) as bytes, or an error for a palette of the
-    /// wrong length or with a non-finite matrix.
-    fn skin_bytes(mesh: &GpuSkinnedMesh, palette: &[Mat4]) -> Result<Vec<f32>, RenderError> {
+    /// An error for a palette of the wrong length or with a non-finite matrix.
+    fn check_palette(mesh: &GpuSkinnedMesh, palette: &[Mat4]) -> Result<(), RenderError> {
         if palette.len() != mesh.inverse_bind.len() {
             return Err(RenderError::World(format!(
                 "a palette of {} matrices for a mesh of {} bones",
@@ -2170,11 +2297,13 @@ impl WorldGpu {
                 "the palette has a non-finite matrix".into(),
             ));
         }
-        Ok(palette
-            .iter()
-            .zip(&mesh.inverse_bind)
-            .flat_map(|(p, i)| (*p * *i).to_cols_array())
-            .collect())
+        Ok(())
+    }
+
+    /// Write the skin matrices (`palette[j]` times the mesh's inverse bind `j`) of a draw of `mesh`.
+    fn write_palette(pool: &mut Pool, region: &Region, mesh: &GpuSkinnedMesh, palette: &[Mat4]) {
+        let skin = palette.iter().zip(&mesh.inverse_bind).map(|(p, i)| *p * *i);
+        pool.write_matrices(region, PALETTE_AT, skin);
     }
 
     /// Build one skinned draw's GPU objects from `d`: the shared machinery behind [`WorldGpu::set_skinned`] and
@@ -2190,38 +2319,29 @@ impl WorldGpu {
         let lightmap = d.lightmap.map(|t| self.texture(t)).transpose()?;
         let cutoff = d.alpha_cutoff.unwrap_or(0.0);
         finite_draw(d)?;
-        let skin = Self::skin_bytes(&self.skinned_meshes[mesh as usize], &d.palette)?;
-        let mut palette_data = vec![0f32; MAX_BONES * 16];
-        palette_data[..skin.len()].copy_from_slice(&skin);
-        let palette = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("skinned palette"),
-            contents: bytemuck::cast_slice(&palette_data),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let sh = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("skinned lighting"),
-            size: LIGHTING_BYTES,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let posed = &self.skinned_meshes[mesh as usize];
+        Self::check_palette(posed, &d.palette)?;
+        let region = {
+            let mut pool = self.pool.borrow_mut();
+            pool.region(
+                device,
+                PALETTE_AT + d.palette.len() * 64,
+                PALETTE_AT + PALETTE_BYTES as usize,
+            )
+        };
         let palette_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("skinned palette"),
             layout: &self.palette_layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: palette.as_entire_binding(),
+                    resource: region.binding(PALETTE_AT, PALETTE_BYTES),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: sh.as_entire_binding(),
+                    resource: region.binding(0, LIGHTING_BYTES),
                 },
             ],
-        });
-        let instance = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("skinned instance"),
-            contents: bytemuck::cast_slice(&d.transform.to_cols_array()),
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
         });
         let (view, sampler) = match texture {
             Some(t) => (&t.view, self.wrap(t)),
@@ -2241,6 +2361,8 @@ impl WorldGpu {
                 "a skinned draw reads third coordinates its mesh does not have".into(),
             ));
         }
+        // A skinned pass has inputs left for every set.
+        passes::check_second_uvs(&d.passes, false, wide.is_some(), false)?;
         let (material, animated) = self.material_with(
             device,
             view,
@@ -2260,9 +2382,11 @@ impl WorldGpu {
             .transpose()?;
         Ok(GpuSkinnedDraw {
             refraction,
+            shaped: None,
             mesh,
+            plain: Plain::of(d.shade.as_ref(), cutoff),
             look: SkinnedDraw {
-                palette: Vec::new(),
+                palette: Arc::default(),
                 ..d.clone()
             },
             material,
@@ -2270,16 +2394,16 @@ impl WorldGpu {
             blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
             replaced: replaced.is_some(),
             passes,
-            instance,
+            region,
             opacity: 1.0,
             faded: 0,
             fine: false,
-            palette,
             palette_group,
-            pending: None,
+            pending: Some(Arc::clone(&d.palette)),
+            instance_stale: true,
             transform: d.transform,
+            given: d.transform,
             bounds: d.bounds,
-            sh,
             lit_box: self.skinned_meshes[mesh as usize].bounds,
             lit_for: None,
         })
@@ -2294,24 +2418,44 @@ impl WorldGpu {
     pub(crate) fn set_skinned(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         draws: Vec<SkinnedDraw>,
     ) -> Result<(), RenderError> {
-        self.replace_draws(device, queue, &draws, false)
+        self.replace_draws(device, 0, &draws, false)?;
+        self.known_boxes = None;
+        Ok(())
     }
 
-    /// [`Self::set_skinned`], or the same for the draws of the view model.
+    /// Replace the skinned draws after the first `known` ones, which stay as they are: where they were moved to, in
+    /// the pose they were given last. The picture is the one [`Self::set_skinned`] gives with the whole list once
+    /// the known ones are moved and posed as they stand here; but the roster of a level's characters changes with
+    /// every death, and its few hundred animated placements do not (T03-104).
+    pub(crate) fn set_skinned_after(
+        &mut self,
+        device: &wgpu::Device,
+        known: usize,
+        draws: &[SkinnedDraw],
+    ) -> Result<(), RenderError> {
+        if known > self.skinned.len() {
+            return Err(RenderError::World(format!(
+                "{known} skinned draws are not known ({} are drawn)",
+                self.skinned.len()
+            )));
+        }
+        self.replace_draws(device, known, draws, false)
+    }
+
+    /// [`Self::set_skinned_after`], or the same for the draws of the view model (all of them).
     fn replace_draws(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        known: usize,
         draws: &[SkinnedDraw],
         viewmodel: bool,
     ) -> Result<(), RenderError> {
         /// What becomes of one draw of the new list.
         enum Planned {
-            /// The held draw at this index, with the skin matrices, place and box of the new one.
-            Held(usize, Vec<f32>, Mat4, Aabb),
+            /// The held draw at this index, with the pose, place and box of the new one.
+            Held(usize),
             New(Box<GpuSkinnedDraw>),
         }
         let (list, what) = if viewmodel {
@@ -2319,19 +2463,22 @@ impl WorldGpu {
         } else {
             (&self.skinned, "skinned draw")
         };
-        let held: Vec<(&SkinnedDraw, Mat4)> = list.iter().map(|d| (&d.look, d.transform)).collect();
+        let held: Vec<(&SkinnedDraw, Mat4)> = list[known..]
+            .iter()
+            .map(|d| (&d.look, d.transform))
+            .collect();
         let kept = held_for(&held, draws);
         // Everything that can fail comes before anything changes.
         let mut planned = Vec::with_capacity(draws.len());
         for (i, (d, kept)) in draws.iter().zip(kept).enumerate() {
-            let in_draw = |e| RenderError::World(format!("{what} {i}: {e}"));
+            let in_draw = |e| RenderError::World(format!("{what} {}: {e}", known + i));
             planned.push(match kept {
                 Some(j) => {
                     finite_draw(d).map_err(in_draw)?;
                     let mesh = self.skinned_mesh_index(d.mesh).map_err(in_draw)?;
-                    let skin = Self::skin_bytes(&self.skinned_meshes[mesh as usize], &d.palette)
+                    Self::check_palette(&self.skinned_meshes[mesh as usize], &d.palette)
                         .map_err(in_draw)?;
-                    Planned::Held(j, skin, d.transform, d.bounds)
+                    Planned::Held(j)
                 }
                 None => Planned::New(Box::new(
                     self.build_skinned_draw(device, d).map_err(in_draw)?,
@@ -2344,27 +2491,24 @@ impl WorldGpu {
             &mut self.skinned
         };
         let mut old: Vec<Option<GpuSkinnedDraw>> =
-            std::mem::take(list).into_iter().map(Some).collect();
+            list.split_off(known).into_iter().map(Some).collect();
         let mut new = Vec::with_capacity(planned.len());
         // The box each held draw was lit for.
         let mut lit_for_box = Vec::with_capacity(planned.len());
-        for plan in planned {
+        for (plan, d) in planned.into_iter().zip(draws) {
             match plan {
-                Planned::Held(j, skin, transform, bounds) => {
+                Planned::Held(j) => {
                     let Some(mut g) = old[j].take() else {
                         unreachable!("held_for gives each held draw once");
                     };
-                    queue.write_buffer(&g.palette, 0, bytemuck::cast_slice(&skin));
-                    g.pending = None;
-                    if g.transform != transform {
-                        g.transform = transform;
-                        queue.write_buffer(
-                            &g.instance,
-                            0,
-                            bytemuck::cast_slice(&transform.to_cols_array()),
-                        );
+                    // Written, as the pose given to a held draw is, when it is drawn.
+                    g.pending = Some(Arc::clone(&d.palette));
+                    if g.transform != d.transform {
+                        g.transform = d.transform;
+                        g.instance_stale = true;
                     }
-                    g.bounds = bounds;
+                    g.given = d.transform;
+                    g.bounds = d.bounds;
                     lit_for_box.push(Some(g.lit_box));
                     g.lit_box = self.skinned_meshes[g.mesh as usize].bounds;
                     new.push(g);
@@ -2379,7 +2523,22 @@ impl WorldGpu {
                 }
             }
         }
-        share_lit_boxes(&mut new);
+        if viewmodel {
+            // The view model's pass draws what is there.
+            let pool = self.pool.get_mut();
+            for g in &mut new {
+                Self::write_pending(device, pool, &self.skinned_meshes, g);
+            }
+        }
+        let mut boxes = lit_boxes(new.iter().map(|g| (&g.given, g.lit_box)));
+        if known > 0 {
+            self.join_known_boxes(known, &mut boxes);
+        }
+        for g in &mut new {
+            if let Some(b) = boxes.get(&matrix_key(&g.given)) {
+                g.lit_box = *b;
+            }
+        }
         for (g, before) in new.iter_mut().zip(lit_for_box) {
             // The parts it is lit together with have changed: light it again. The light on the view model is also
             // turned with the camera, which `lit_for` does not tell.
@@ -2390,9 +2549,47 @@ impl WorldGpu {
         if viewmodel {
             self.viewmodel_draws = new;
         } else {
-            self.skinned = new;
+            self.skinned.append(&mut new);
         }
         Ok(())
+    }
+
+    /// Light the draws of `boxes`, which follow the first `known`, together with the known ones given with the same
+    /// matrix, as one list would be ([`lit_boxes`]).
+    fn join_known_boxes(&mut self, known: usize, boxes: &mut BitsMap<[u32; 16], Aabb>) {
+        let first = &mut self.skinned[..known];
+        let kept = match &mut self.known_boxes {
+            Some(kept) if kept.known == known => kept,
+            other => other.insert(KnownBoxes {
+                known,
+                by_place: lit_boxes(
+                    first
+                        .iter()
+                        .map(|g| (&g.given, self.skinned_meshes[g.mesh as usize].bounds)),
+                ),
+                joined: true,
+            }),
+        };
+        let mut joined = false;
+        for (place, b) in boxes.iter_mut() {
+            if let Some(k) = kept.by_place.get(place) {
+                *b = around_both(b, k);
+                joined = true;
+            }
+        }
+        if joined || kept.joined {
+            for g in first {
+                let place = matrix_key(&g.given);
+                let Some(b) = boxes.get(&place).or_else(|| kept.by_place.get(&place)) else {
+                    continue;
+                };
+                if g.lit_box != *b {
+                    g.lit_box = *b;
+                    g.lit_for = None;
+                }
+            }
+        }
+        kept.joined = joined;
     }
 
     /// Replace what the viewmodel pass draws (T04-030, `ss2_render::viewmodel`): `None` draws nothing from the
@@ -2402,7 +2599,6 @@ impl WorldGpu {
     pub(crate) fn set_viewmodel(
         &mut self,
         device: &wgpu::Device,
-        queue: &wgpu::Queue,
         viewmodel: Option<ViewModel>,
     ) -> Result<(), RenderError> {
         let Some(viewmodel) = viewmodel else {
@@ -2418,7 +2614,7 @@ impl WorldGpu {
                 viewmodel.fov_x_at_4_3, viewmodel.near
             )));
         }
-        self.replace_draws(device, queue, &viewmodel.draws, true)?;
+        self.replace_draws(device, 0, &viewmodel.draws, true)?;
         self.viewmodel_fov_near = Some((viewmodel.fov_x_at_4_3, viewmodel.near));
         Ok(())
     }
@@ -2442,42 +2638,22 @@ impl WorldGpu {
     }
 
     /// Pose skinned instance `instance` with `palette` from the next frame on. Nothing changes if it returns an error.
+    /// `palette` is checked and kept, and written to the GPU in the first frame the draw is drawn (a draw outside the
+    /// view, or one of a model too far, costs nothing until it is seen), when the palette it holds then is the last one
+    /// given (T09-281).
     pub(crate) fn set_bone_palette(
-        &mut self,
-        queue: &wgpu::Queue,
-        instance: usize,
-        palette: &[Mat4],
-    ) -> Result<(), RenderError> {
-        let draw = self.skinned_draw(instance)?;
-        let skin = Self::skin_bytes(&self.skinned_meshes[draw.mesh as usize], palette)?;
-        let draw = self.skinned_draw_mut(instance)?;
-        queue.write_buffer(&draw.palette, 0, bytemuck::cast_slice(&skin));
-        draw.pending = None;
-        Ok(())
-    }
-
-    /// [`Self::set_bone_palette`] without the work of it: `palette` is checked and kept, and written to the GPU in
-    /// the first frame the draw is drawn (a draw outside the view, or one of a model too far, costs nothing until it
-    /// is seen), when the palette it holds then is the last one given (T09-281). What is drawn is what
-    /// `set_bone_palette` would have drawn.
-    pub(crate) fn set_bone_palette_shared(
         &mut self,
         instance: usize,
         palette: &Arc<[Mat4]>,
     ) -> Result<(), RenderError> {
-        let draw = self.skinned_draw(instance)?;
-        // The checks `skin_bytes` makes, without the matrices it multiplies.
-        let bones = self.skinned_meshes[draw.mesh as usize].inverse_bind.len();
-        if palette.len() != bones {
-            return Err(RenderError::World(format!(
-                "a palette of {} matrices for a mesh of {bones} bones",
-                palette.len()
-            )));
-        }
-        if !palette.iter().all(Mat4::is_finite) {
-            return Err(RenderError::World(
-                "the palette has a non-finite matrix".into(),
-            ));
+        let mesh = &self.skinned_meshes[self.skinned_draw(instance)?.mesh as usize];
+        // The parts of a model are given one palette one after another: its numbers are looked through once.
+        let known = |p: &Arc<[Mat4]>| Arc::ptr_eq(p, palette);
+        if palette.len() != mesh.inverse_bind.len()
+            || !self.looked_through.as_ref().is_some_and(known)
+        {
+            Self::check_palette(mesh, palette)?;
+            self.looked_through = Some(Arc::clone(palette));
         }
         self.skinned_draw_mut(instance)?.pending = Some(Arc::clone(palette));
         Ok(())
@@ -2487,30 +2663,63 @@ impl WorldGpu {
     /// `frustum` (every draw that [`WorldGpu::encode`] draws in it, and the ones the refraction pass draws).
     fn write_pending_palettes(
         &mut self,
-        queue: &wgpu::Queue,
+        device: &wgpu::Device,
         frustum: &Frustum,
         view_limit: (Vec3, f32),
     ) {
+        let pool = self.pool.get_mut();
         for d in &mut self.skinned {
-            let Some(palette) = &d.pending else { continue };
+            if d.pending.is_none() && !d.instance_stale {
+                continue;
+            }
             if d.refraction.is_none()
                 && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                     && d.opacity > 0.0)
             {
                 continue;
             }
-            // Checked when it was given: it only fails if the draw's mesh changed since.
-            if let Ok(skin) = Self::skin_bytes(&self.skinned_meshes[d.mesh as usize], palette) {
-                queue.write_buffer(&d.palette, 0, bytemuck::cast_slice(&skin));
-            }
-            d.pending = None;
+            Self::write_pending(device, pool, &self.skinned_meshes, d);
         }
+    }
+
+    /// Write the place and the pose of `d` that were kept back.
+    fn write_pending(
+        device: &wgpu::Device,
+        pool: &mut Pool,
+        meshes: &[GpuSkinnedMesh],
+        d: &mut GpuSkinnedDraw,
+    ) {
+        if std::mem::take(&mut d.instance_stale) {
+            pool.write_matrices(&d.region, MATRIX_AT, std::iter::once(d.transform));
+        }
+        if let Some(palette) = d.pending.take() {
+            let mesh = &meshes[d.mesh as usize];
+            Self::write_palette(pool, &d.region, mesh, &palette);
+            if let Some(shapes) = &mesh.shapes {
+                shapes.show(device, pool, &mut d.shaped, &palette);
+            }
+        }
+    }
+
+    /// How many draws are drawn with vertices of their own, because a shape of their mesh shows.
+    #[cfg(test)]
+    pub(crate) fn shaped_draws(&self) -> usize {
+        let own = |d: &&GpuSkinnedDraw| {
+            let mesh = &self.skinned_meshes[d.mesh as usize];
+            d.vertices(mesh).buffer() != &mesh.vertices
+        };
+        let all = self.skinned.iter().chain(&self.viewmodel_draws);
+        all.filter(own).count()
+    }
+
+    /// Send what the pool holds back, before what was encoded with it is submitted.
+    pub(crate) fn flush(&mut self, queue: &wgpu::Queue) {
+        self.pool.get_mut().flush(queue);
     }
 
     /// Move skinned instance `instance` to `transform` from the next frame on.
     pub(crate) fn set_skinned_transform(
         &mut self,
-        queue: &wgpu::Queue,
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
@@ -2521,11 +2730,9 @@ impl WorldGpu {
         }
         let draw = self.skinned_draw_mut(instance)?;
         draw.transform = transform;
-        queue.write_buffer(
-            &draw.instance,
-            0,
-            bytemuck::cast_slice(&transform.to_cols_array()),
-        );
+        // Written in the first frame the draw is drawn (`write_pending_palettes`): a draw out of the view costs
+        // nothing until it is seen (T03-100).
+        draw.instance_stale = true;
         Ok(())
     }
 
@@ -2669,7 +2876,7 @@ impl WorldGpu {
                 None,
             )));
         }
-        self.sky_mesh = sky_cube(device, sky.wall_depth, sky.wall_v);
+        self.sky_mesh = sky_cube(device, &self.blank_uvs, sky.wall_depth, sky.wall_v);
         self.sky = Some(GpuSky {
             faces,
             rotation: sky.rotation.normalize(),
@@ -2690,26 +2897,8 @@ impl WorldGpu {
         camera: &Camera,
         clear: wgpu::Color,
     ) {
-        if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("world depth"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            self.depth = Some((
-                texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                size,
-            ));
+        if !self.ensure_depth(device, size) {
+            return;
         }
         let batches = self.batches.iter().flat_map(|b| {
             b.look
@@ -2722,8 +2911,9 @@ impl WorldGpu {
                 .iter()
                 .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
         });
+        let pool = self.pool.get_mut();
         for animated in batches.chain(skinned) {
-            animated.update(queue, self.animation_time);
+            animated.update(pool, self.animation_time);
         }
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
         self.water.update(queue, self.animation_time, self.srgb);
@@ -2742,7 +2932,7 @@ impl WorldGpu {
         let view_limit = (camera.position, self.view_distance);
         self.lod.begin_frame(camera, aspect, self.view_distance);
         self.update_levels(queue);
-        self.write_pending_palettes(queue, &frustum, view_limit);
+        self.write_pending_palettes(device, &frustum, view_limit);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
@@ -2768,7 +2958,7 @@ impl WorldGpu {
             |d| d.opacity > 0.0,
             self.lights.as_ref(),
             self.lights_generation,
-            queue,
+            self.pool.get_mut(),
             &mut self.skinned,
             |m| m,
             Quat::IDENTITY,
@@ -2796,12 +2986,14 @@ impl WorldGpu {
         let lod = &self.lod;
         self.flares
             .prepare(device, queue, camera, size, |p| lod.flare_drawn(p));
-        self.ensure_msaa_colour(device, view, size);
+        if !self.ensure_msaa_colour(device, view, size) {
+            return;
+        }
         let Some((depth, _)) = &self.depth else {
             return;
         };
         let stamp = crate::gpu_timer::stamp("world");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world"),
             color_attachments: &[Some(Self::colour_attachment(
                 &self.msaa_colour,
@@ -2813,7 +3005,9 @@ impl WorldGpu {
                 depth_ops: Some(wgpu::Operations {
                     // Reverse-Z: far is 0.
                     load: wgpu::LoadOp::Clear(0.0),
-                    // Kept for the second part of the pass when something refracts.
+                    // Kept for the second part of the pass when something refracts, and for the flares' glare. The weapon pass
+                    // draws into this depth when there are no flares, but it clears it first and keeps none of it, so a
+                    // discard of the world's depth after the world stays allowed (T04-157).
                     store: if self.refraction.is_empty() && self.flares.is_empty() {
                         wgpu::StoreOp::Discard
                     } else {
@@ -2825,11 +3019,10 @@ impl WorldGpu {
             timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
-        });
+        }));
         self.encode_opaque_static(&mut pass, &frustum, false);
         pass.set_bind_group(0, &self.camera_group, &[]);
         if self.draw_static {
-            self.layered.encode(&mut pass, &self.meshes);
             self.crumbs.encode(
                 &mut pass,
                 &self.meshes,
@@ -2838,6 +3031,8 @@ impl WorldGpu {
                 crumbs::view_scale(&camera.projection, aspect) * self.view_distance,
                 |group| self.lod.group_drawn(group),
             );
+            // The ground after what stands on it: its pixels cost the most, and the grass alone covers much of it (T04-155).
+            self.layered.encode(&mut pass, &self.meshes);
         }
         self.encode_opaque_skinned(&mut pass, &frustum, view_limit, false);
         self.encode_sky(&mut pass);
@@ -2888,12 +3083,13 @@ impl WorldGpu {
                 },
             );
             let stamp = crate::gpu_timer::stamp("world");
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("world after refraction"),
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Load,
+                        // The weapon pass clears this depth before it draws, so discarding it here stays allowed (T04-157).
                         store: if self.flares.is_empty() {
                             wgpu::StoreOp::Discard
                         } else {
@@ -2904,7 +3100,7 @@ impl WorldGpu {
                 }),
                 timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
                 ..refraction_pass
-            });
+            }));
             pass.set_bind_group(0, &self.camera_group, &[]);
             if self.draw_static {
                 self.water.encode(&mut pass, &self.meshes);
@@ -2925,13 +3121,14 @@ impl WorldGpu {
 
     /// The opaque surfaces of the static world that have (`over`) or have not a later config that blends over what is
     /// behind them.
-    fn encode_opaque_static(&self, pass: &mut wgpu::RenderPass<'_>, frustum: &Frustum, over: bool) {
+    fn encode_opaque_static(&self, pass: &mut Drawing<'_>, frustum: &Frustum, over: bool) {
         if let Some(instances) = &self.instances
             && self.draw_static
         {
-            pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
             pass.set_vertex_buffer(1, instances.slice(..));
+            // The pipeline that is set, so that it is not set again.
+            let mut set: Option<&wgpu::RenderPipeline> = None;
             let chosen = |b: &&GpuBatch| {
                 b.look.blend.is_none() && passes::over_what_is_behind(&b.look.passes) == over
             };
@@ -2940,58 +3137,104 @@ impl WorldGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(mesh.indices.slice(..));
                 for run in self.drawn_runs(b, frustum) {
                     if !b.look.replaced {
+                        let pipeline = self.pipeline_of(b, &run);
+                        if set != Some(pipeline) {
+                            pass.set_pipeline(pipeline);
+                            set = Some(pipeline);
+                        }
                         // Every run's own: the later configs of the run before left theirs bound.
                         pass.set_bind_group(1, &b.look.material, &[]);
-                        pass.draw_indexed(0..mesh.index_count, 0, run.clone());
+                        pass.draw_indexed(0..mesh.index_count, run.clone());
                     }
                     if !b.look.passes.is_empty() {
-                        self.draw_batch_passes(pass, b, run);
-                        pass.set_pipeline(&self.pipeline);
+                        self.draw_batch_passes(pass, b, run, None);
+                        set = None;
                     }
                 }
             }
         }
     }
 
-    /// [`WorldGpu::encode_opaque_static`] for the skinned draws.
+    /// The pipeline the instances `run` of the opaque batch `b` are drawn with: the one made for its material when it is a
+    /// plain one and none of them is fading out, else the one for any.
+    fn pipeline_of(&self, b: &GpuBatch, run: &Range<u32>) -> &wgpu::RenderPipeline {
+        b.look
+            .plain
+            .filter(|_| b.is_whole(run))
+            .and_then(|p| self.pipelines.plain(p, b.side, false))
+            .unwrap_or(&self.pipeline)
+    }
+
+    /// [`WorldGpu::pipeline_of`] for a skinned draw.
+    fn skinned_pipeline_of(&self, d: &GpuSkinnedDraw) -> &wgpu::RenderPipeline {
+        d.plain
+            .filter(|_| d.faded == 0)
+            .and_then(|p| self.pipelines.plain(p, Side::of(&d.transform), true))
+            .unwrap_or(&self.skinned_pipeline)
+    }
+
+    /// [`WorldGpu::encode_opaque_static`] for the skinned draws. What is drawn over what is behind it keeps its order; the rest
+    /// goes nearest first, the cut-out ones after the solid ones, so that the depth the near ones wrote spares the far
+    /// ones their pixels (T04-156).
     fn encode_opaque_skinned(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut Drawing<'_>,
         frustum: &Frustum,
         view_limit: (Vec3, f32),
         over: bool,
     ) {
         if !self.skinned.is_empty() {
-            pass.set_pipeline(&self.skinned_pipeline);
             pass.set_bind_group(0, &self.camera_group, &[]);
-            let plain = |d: &&GpuSkinnedDraw| {
+            let mut set: Option<&wgpu::RenderPipeline> = None;
+            let opaque = |d: &&GpuSkinnedDraw| {
                 d.blend.is_none()
                     && d.refraction.is_none()
                     && passes::over_what_is_behind(&d.passes) == over
             };
-            for d in self.skinned.iter().filter(plain) {
-                if !skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
-                    || d.opacity <= 0.0
+            let mut order = self.skinned_order.borrow_mut();
+            order.clear();
+            for (i, d) in (0u32..).zip(&self.skinned) {
+                if opaque(&d)
+                    && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                    && d.opacity > 0.0
                 {
-                    continue;
+                    let cut_out = !over && d.plain.is_some_and(|p| p.is_cut_out());
+                    let far = if over {
+                        0.0
+                    } else {
+                        (d.transform.w_axis.truncate() - view_limit.0).length_squared()
+                    };
+                    order.push((cut_out, far, i));
                 }
+            }
+            if !over {
+                // Stable: draws as far as each other keep the order they were given in.
+                order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            }
+            for &(_, _, i) in order.iter() {
+                let d = &self.skinned[i as usize];
                 let mesh = &self.skinned_meshes[d.mesh as usize];
                 pass.set_bind_group(1, &d.material, &[]);
                 pass.set_bind_group(2, &d.palette_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                pass.set_vertex_buffer(1, d.instance.slice(..));
+                pass.set_vertex_buffer(0, d.vertices(mesh));
+                pass.set_vertex_buffer(1, d.region.slice(MATRIX_AT, 64));
                 pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
                 pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+                pass.set_index_buffer(mesh.indices.slice(..));
                 if !d.replaced {
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    let pipeline = self.skinned_pipeline_of(d);
+                    if set != Some(pipeline) {
+                        pass.set_pipeline(pipeline);
+                        set = Some(pipeline);
+                    }
+                    pass.draw_indexed(0..mesh.index_count, 0..1);
                 }
                 if !d.passes.is_empty() {
-                    self.draw_skinned_passes(pass, d);
-                    pass.set_pipeline(&self.skinned_pipeline);
+                    self.draw_skinned_passes(pass, d, None);
+                    set = None;
                 }
             }
         }
@@ -3000,7 +3243,7 @@ impl WorldGpu {
     /// The sky, where nothing has written depth: its vertices lie at the far plane, so what the world covers is never
     /// shaded twice. Draw it after what is opaque in every config and before what blends over it: a cut-out surface's
     /// blended later config also colours the texels the first one cut out, which have no depth (the tips of icicles).
-    fn encode_sky(&self, pass: &mut wgpu::RenderPass<'_>) {
+    fn encode_sky(&self, pass: &mut Drawing<'_>) {
         let Some(sky) = &self.sky else {
             return;
         };
@@ -3010,25 +3253,98 @@ impl WorldGpu {
         pass.set_vertex_buffer(1, self.sky_instance.slice(..));
         pass.set_vertex_buffer(2, self.sky_mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, self.wide_uvs_of(&self.sky_mesh).slice(..));
-        pass.set_index_buffer(self.sky_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(self.sky_mesh.indices.slice(..));
         for (i, material) in (0u32..).zip(&sky.faces) {
             let Some(material) = material else {
                 continue;
             };
             pass.set_bind_group(1, material, &[]);
-            pass.draw_indexed(i * 6..i * 6 + 6, 0, 0..1);
+            pass.draw_indexed(i * 6..i * 6 + 6, 0..1);
         }
     }
 
-    /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling.
+    /// A depth target of `size` with the world's sample count, or `None` when the card has no room for it (T04-157): it
+    /// is logged once, and not asked for again at this size and count.
+    fn depth_target(
+        &mut self,
+        device: &wgpu::Device,
+        label: &'static str,
+        size: (u32, u32),
+        usage: wgpu::TextureUsages,
+    ) -> Option<wgpu::TextureView> {
+        if self.no_room.contains(&(label, size, self.samples)) {
+            return None;
+        }
+        let made = crate::guarded::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage,
+                view_formats: &[],
+            },
+        );
+        if made.is_none() {
+            self.no_room.push((label, size, self.samples));
+        }
+        made.map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
+    }
+
+    /// Which of the targets the world is drawn into the renderer holds now: its depth, its multisampled colour and the weapon's own
+    /// depth. The tests ask this instead of the allocator's report, which some backends (Metal) leave empty (T04-157).
+    #[cfg(test)]
+    pub(crate) fn held_targets(&self) -> (bool, bool, bool) {
+        (
+            self.depth.is_some(),
+            self.msaa_colour.is_some(),
+            self.viewmodel_depth.is_some(),
+        )
+    }
+
+    /// The world's depth for `size`, made or remade; `false` when the card has no room for it.
+    fn ensure_depth(&mut self, device: &wgpu::Device, size: (u32, u32)) -> bool {
+        if self.depth.as_ref().is_none_or(|(_, s)| *s != size) {
+            self.depth = self
+                .depth_target(
+                    device,
+                    "world depth",
+                    size,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .map(|view| (view, size));
+        }
+        self.depth.is_some()
+    }
+
+    /// Whether the targets the world is drawn into (its depth and, with multisampling, its colour) are there for a `view`
+    /// of `size`, made now if they are not. `false`: the card has no room (T04-157), and the owner makes the world cost less.
+    pub(crate) fn targets_fit(
+        &mut self,
+        device: &wgpu::Device,
+        view: &wgpu::TextureView,
+        size: (u32, u32),
+    ) -> bool {
+        self.ensure_depth(device, size) && self.ensure_msaa_colour(device, view, size)
+    }
+
+    /// Make (or remake) the multisampled colour target for a `view` of `size`; nothing without multisampling. `false`
+    /// when the card has no room for it (T04-157).
     fn ensure_msaa_colour(
         &mut self,
         device: &wgpu::Device,
         view: &wgpu::TextureView,
         size: (u32, u32),
-    ) {
+    ) -> bool {
         if self.samples <= 1 {
-            return;
+            return true;
         }
         let format = view.texture().format();
         if self
@@ -3036,27 +3352,39 @@ impl WorldGpu {
             .as_ref()
             .is_some_and(|m| m.size == size && m.format == format)
         {
-            return;
+            return true;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("world multisampled colour"),
-            size: wgpu::Extent3d {
-                width: size.0,
-                height: size.1,
-                depth_or_array_layers: 1,
+        let label = "world multisampled colour";
+        self.msaa_colour = None;
+        if self.no_room.contains(&(label, size, self.samples)) {
+            return false;
+        }
+        let Some(texture) = crate::guarded::texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: size.0,
+                    height: size.1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: self.samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
             },
-            mip_level_count: 1,
-            sample_count: self.samples,
-            dimension: wgpu::TextureDimension::D2,
-            format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
+        ) else {
+            self.no_room.push((label, size, self.samples));
+            return false;
+        };
         self.msaa_colour = Some(MsaaColor {
             view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             size,
             format,
         });
+        true
     }
 
     /// What a pass draws into and what it resolves into: `view` itself without multisampling, else the multisampled
@@ -3143,7 +3471,7 @@ impl WorldGpu {
                 .iter()
                 .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
         }) {
-            animated.update(queue, self.animation_time);
+            animated.update(self.pool.get_mut(), self.animation_time);
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Built fresh every frame: the widening (`ViewModel` module docs) depends on this frame's aspect
@@ -3151,29 +3479,30 @@ impl WorldGpu {
         let Some(camera) = ViewModel::camera_for(fov_x_at_4_3, near, aspect) else {
             return;
         };
-        if self
+        // The weapon clears its depth and keeps none of it, so it draws into the world's depth when nothing reads that after the
+        // pass (the flares' glare does): the same picture without a second depth target (T04-157, 32 MiB at 1920 x 1080 with four
+        // samples). Without room for a depth of its own the weapon is not drawn; the world is.
+        let shared = !self.keep_levels
+            && self.flares.is_empty()
+            && self.depth.as_ref().is_some_and(|(_, s)| *s == size);
+        if shared {
+            self.viewmodel_depth = None;
+        } else if self
             .viewmodel_depth
             .as_ref()
             .is_none_or(|(_, s)| *s != size)
         {
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("viewmodel depth"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: self.samples,
-                dimension: wgpu::TextureDimension::D2,
-                format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-            });
-            self.viewmodel_depth = Some((
-                texture.create_view(&wgpu::TextureViewDescriptor::default()),
-                size,
-            ));
+            self.viewmodel_depth = self
+                .depth_target(
+                    device,
+                    "viewmodel depth",
+                    size,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+                .map(|view| (view, size));
+            if self.viewmodel_depth.is_none() {
+                return;
+            }
         }
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
@@ -3193,7 +3522,7 @@ impl WorldGpu {
             |_| true,
             self.lights.as_ref(),
             self.lights_generation,
-            queue,
+            self.pool.get_mut(),
             &mut self.viewmodel_draws,
             |m| world_camera * m,
             frame,
@@ -3206,12 +3535,18 @@ impl WorldGpu {
         // The pass's particles see through the same camera (its view matrix is the identity).
         self.viewmodel_particles
             .update_camera(queue, camera.view_projection(aspect), &[0.0; 16]);
-        self.ensure_msaa_colour(device, view, size);
-        let Some((depth, _)) = &self.viewmodel_depth else {
+        if !self.ensure_msaa_colour(device, view, size) {
+            return;
+        }
+        let Some((depth, _)) = (if shared {
+            &self.depth
+        } else {
+            &self.viewmodel_depth
+        }) else {
             return;
         };
         let stamp = crate::gpu_timer::stamp("view model");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("viewmodel"),
             color_attachments: &[Some(Self::colour_attachment(
                 &self.msaa_colour,
@@ -3230,7 +3565,7 @@ impl WorldGpu {
             timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
             occlusion_query_set: None,
             multiview_mask: None,
-        });
+        }));
         pass.set_bind_group(0, &self.viewmodel_camera_group, &[]);
         // The opaque surfaces first, then the order-free blended ones over them (RFC 0013 amendment 17), then the
         // alpha-blended ones back to front (amendment 29).
@@ -3249,14 +3584,13 @@ impl WorldGpu {
                 })
                 .collect::<Vec<_>>(),
         );
-        for d in opaque.chain(blended).chain(sorted) {
-            let pipeline = match d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) {
-                Some((_, skinned)) => skinned,
-                None => &self.skinned_pipeline,
-            };
-            pass.set_pipeline(pipeline);
+        for d in opaque {
+            pass.set_pipeline(self.skinned_pipeline_of(d));
             self.draw_skinned(&mut pass, d);
-            self.draw_skinned_passes(&mut pass, d);
+            self.draw_skinned_passes(&mut pass, d, None);
+        }
+        for d in blended.chain(sorted) {
+            self.draw_blended_skinned(&mut pass, d);
         }
         // After the weapon, depth-tested against it without writing depth (T04-050).
         self.viewmodel_particles.encode(&mut pass);
@@ -3266,18 +3600,24 @@ impl WorldGpu {
 impl WorldGpu {
     /// One skinned draw with the pipeline and camera already set; only bound when its first pass replaces it (RFC 0013
     /// amendment 27).
-    fn draw_skinned(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+    fn draw_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
+        self.bind_skinned(pass, d);
+        if !d.replaced {
+            let mesh = &self.skinned_meshes[d.mesh as usize];
+            pass.draw_indexed(0..mesh.index_count, 0..1);
+        }
+    }
+
+    /// Bind what a skinned draw is drawn from.
+    fn bind_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         pass.set_bind_group(1, &d.material, &[]);
         pass.set_bind_group(2, &d.palette_group, &[]);
-        pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-        pass.set_vertex_buffer(1, d.instance.slice(..));
+        pass.set_vertex_buffer(0, d.vertices(mesh));
+        pass.set_vertex_buffer(1, d.region.slice(MATRIX_AT, 64));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, self.skinned_wide_uvs_of(mesh).slice(..));
-        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-        if !d.replaced {
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
-        }
+        pass.set_index_buffer(mesh.indices.slice(..));
     }
 
     /// A blended skinned draw's squared distance from `eye` and its fade distance in the world
@@ -3315,12 +3655,7 @@ impl WorldGpu {
     /// each static instance and skinned draw by the distance from `eye` to its placement's box: nearest first below
     /// its model's fade distance, else back to front after those (RFC 0013 amendment 29 and T04-085; the original
     /// sorts its objects so, [`crate::blend_order`]).
-    fn encode_blended(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        frustum: &Frustum,
-        view_limit: (Vec3, f32),
-    ) {
+    fn encode_blended(&self, pass: &mut Drawing<'_>, frustum: &Frustum, view_limit: (Vec3, f32)) {
         let eye = view_limit.0;
         pass.set_bind_group(0, &self.camera_group, &[]);
         let visible = |d: &GpuSkinnedDraw| {
@@ -3388,7 +3723,7 @@ impl WorldGpu {
     /// unblended one.
     fn draw_blended_batch(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut Drawing<'_>,
         instance_buffer: &wgpu::Buffer,
         b: &GpuBatch,
         instances: Range<u32>,
@@ -3398,61 +3733,101 @@ impl WorldGpu {
             return;
         };
         let mesh = &self.meshes[b.mesh as usize];
-        pass.set_pipeline(pipeline);
         pass.set_vertex_buffer(1, instance_buffer.slice(..));
         pass.set_bind_group(1, &b.look.material, &[]);
         pass.set_vertex_buffer(0, mesh.vertices.slice(..));
         pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
         pass.set_vertex_buffer(3, self.wide_uvs_of(mesh).slice(..));
-        pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_index_buffer(mesh.indices.slice(..));
         if !b.look.replaced {
-            pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
+            let sides = self.surface_sides(b.look.blend, b.look.shade(), b.side, false);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, instances.clone());
+            });
         }
-        self.draw_batch_passes(pass, b, instances);
+        self.draw_batch_passes(pass, b, instances, b.side);
+    }
+
+    /// What the two sides of a draw's own surface are drawn with, the far one first; `None` when it has one side, or its
+    /// blend mode (`blend`, an index into [`ParticleBlend::ALL`]) needs no order.
+    fn surface_sides(
+        &self,
+        blend: Option<usize>,
+        shade: Option<&ShadeLook>,
+        side: Option<Side>,
+        skinned: bool,
+    ) -> Option<[&wgpu::RenderPipeline; 2]> {
+        let alpha = blend.is_some_and(|i| ParticleBlend::ALL[i] == ParticleBlend::Alpha);
+        let two_sided = !shade.is_some_and(|s| s.one_sided);
+        (alpha && two_sided)
+            .then(|| self.pipelines.one_side.far_side_first(side, skinned))
+            .flatten()
     }
 
     /// A blended skinned draw and its later configs, with its blend mode's pipeline; nothing for an unblended one.
-    fn draw_blended_skinned(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+    fn draw_blended_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
         let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
             return;
         };
-        pass.set_pipeline(pipeline);
-        self.draw_skinned(pass, d);
-        self.draw_skinned_passes(pass, d);
+        self.bind_skinned(pass, d);
+        let side = Side::of(&d.transform);
+        if !d.replaced {
+            let sides = self.surface_sides(d.blend, d.look.shade.as_ref(), side, true);
+            let indices = self.skinned_meshes[d.mesh as usize].index_count;
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..indices, 0..1);
+            });
+        }
+        self.draw_skinned_passes(pass, d, side);
     }
 
     /// A static batch's later configs (RFC 0013 amendment 26), with its mesh and instances already bound; leaves the
-    /// last pass's pipeline set.
+    /// last pass's pipeline set. `side`: the front of a blended batch's placements, whose far side is drawn first; a
+    /// batch that wrote its depth gives `None`, for its near side hides the far one.
     fn draw_batch_passes(
         &self,
-        pass: &mut wgpu::RenderPass<'_>,
+        pass: &mut Drawing<'_>,
         b: &GpuBatch,
         instances: Range<u32>,
+        side: Option<Side>,
     ) {
         let mesh = &self.meshes[b.mesh as usize];
         let tangents = mesh.tangents.as_ref().unwrap_or(&self.blank_uvs);
-        pass.set_vertex_buffer(passes::TANGENT_SLOT, tangents.slice(..));
+        let mut second = None;
         for p in &b.look.passes {
             let Some((pipeline, _)) = self.passes.built(p) else {
                 continue;
             };
-            pass.set_pipeline(pipeline);
+            if second != Some(p.second_uvs) {
+                second = Some(p.second_uvs);
+                let set = if p.second_uvs {
+                    self.wide_uvs_of(mesh)
+                } else {
+                    tangents
+                };
+                pass.set_vertex_buffer(passes::TANGENT_SLOT, set.slice(..));
+            }
             pass.set_bind_group(1, &p.material, &[]);
-            pass.draw_indexed(0..mesh.index_count, 0, instances.clone());
+            let sides = self.passes.far_side_first(p, side, false);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, instances.clone());
+            });
         }
     }
 
     /// A skinned draw's later configs (RFC 0013 amendment 26), with the draw already bound; leaves the last pass's
-    /// pipeline set.
-    fn draw_skinned_passes(&self, pass: &mut wgpu::RenderPass<'_>, d: &GpuSkinnedDraw) {
+    /// pipeline set. `side` as for [`WorldGpu::draw_batch_passes`].
+    fn draw_skinned_passes(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw, side: Option<Side>) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
         for p in &d.passes {
             let Some((_, pipeline)) = self.passes.built(p) else {
                 continue;
             };
-            pass.set_pipeline(pipeline);
             pass.set_bind_group(1, &p.material, &[]);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+            let sides = self.passes.far_side_first(p, side, true);
+            pipelines::draw_sides(pass, pipeline, sides, |pass| {
+                pass.draw_indexed(0..mesh.index_count, 0..1);
+            });
         }
     }
 }
@@ -3562,21 +3937,22 @@ fn held_for(held: &[(&SkinnedDraw, Mat4)], next: &[SkinnedDraw]) -> Vec<Option<u
     kept
 }
 
-/// Light every skinned draw for the box around all draws given with the same transform: the parts of one model,
-/// which the original lights together for the model's whole box (RFC 0013 amendment 19).
-fn share_lit_boxes(draws: &mut [GpuSkinnedDraw]) {
+/// The boxes skinned draws are to be lit for, by the matrix they were given with: around the own box of every one
+/// (`draws`: its matrix, and that box) given with the same, the parts of one model, which the original lights
+/// together for the model's whole box (RFC 0013 amendment 19).
+fn lit_boxes<'a>(draws: impl Iterator<Item = (&'a Mat4, Aabb)>) -> BitsMap<[u32; 16], Aabb> {
     let mut boxes: BitsMap<[u32; 16], Aabb> = BitsMap::default();
-    for d in draws.iter() {
+    for (given, own) in draws {
         boxes
-            .entry(matrix_key(&d.transform))
-            .and_modify(|a| *a = Aabb::new(a.min.min(d.lit_box.min), a.max.max(d.lit_box.max)))
-            .or_insert(d.lit_box);
+            .entry(matrix_key(given))
+            .and_modify(|a| *a = around_both(a, &own))
+            .or_insert(own);
     }
-    for d in draws {
-        if let Some(b) = boxes.get(&matrix_key(&d.transform)) {
-            d.lit_box = *b;
-        }
-    }
+    boxes
+}
+
+fn around_both(a: &Aabb, b: &Aabb) -> Aabb {
+    Aabb::new(a.min.min(b.min), a.max.max(b.max))
 }
 
 /// A static instance's lighting after its matrix: the coefficients, then the average light's direction and colour
@@ -3589,6 +3965,11 @@ fn lit_floats(
     out[lighting::SH_FLOATS..lighting::SH_FLOATS + 3].copy_from_slice(&average.direction);
     out[lighting::SH_FLOATS + 4..lighting::SH_FLOATS + 7].copy_from_slice(&average.colour);
     out
+}
+
+/// What `count` instances take in the instance buffer.
+fn instance_bytes(count: usize) -> u64 {
+    (count * INSTANCE_FLOATS * 4) as u64
 }
 
 /// A placement as a map key (its exact bits).
@@ -3605,7 +3986,12 @@ fn aabb_key(b: Aabb) -> [u32; 6] {
 /// following the face's orientation convention (texel (0, 0) top-left, u along `right`, v along `down`). The four ring
 /// walls reach down to `wall_depth` times half the edge below the centre, showing their images down to `wall_v`; the
 /// floor stands at their foot (T04-074).
-fn sky_cube(device: &wgpu::Device, wall_depth: f32, wall_v: f32) -> GpuMesh {
+fn sky_cube(
+    device: &wgpu::Device,
+    blank_uvs: &wgpu::Buffer,
+    wall_depth: f32,
+    wall_v: f32,
+) -> GpuMesh {
     let mut vertices = Vec::with_capacity(24);
     let mut indices: Vec<u32> = Vec::with_capacity(36);
     for face in CubeFace::ALL {
@@ -3632,13 +4018,13 @@ fn sky_cube(device: &wgpu::Device, wall_depth: f32, wall_v: f32) -> GpuMesh {
     GpuMesh {
         fade_distance: 0.0,
         bounds: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
-        lightmap_uvs: lightmap_uv_buffer(device, None, vertices.len()),
-        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        lightmap_uvs: blank_uvs.clone(),
+        vertices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky cube vertices"),
             contents: bytemuck::cast_slice(&vertices),
             usage: wgpu::BufferUsages::VERTEX,
         }),
-        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        indices: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("sky cube indices"),
             contents: bytemuck::cast_slice(&indices),
             usage: wgpu::BufferUsages::INDEX,
@@ -3656,17 +4042,20 @@ const BLANK_UV_VERTICES: usize = 4096;
 /// The bytes of one vertex's second and third coordinates in [`WideUvs`].
 const WIDE_UV_STRIDE: u64 = 16;
 
-/// The second and third coordinates of a mesh as the world pipelines read them: four floats per vertex, zeros for a
-/// third set not given.
+/// The second and third coordinates of a mesh as the world pipelines read them: four floats per vertex. In the place of
+/// a third set not given are the `lightmap`'s coordinates, for a lightmapped pass that reads the second ones (RFC 0013
+/// amendment 62), else zeros.
 fn wide_uv_buffer(
     device: &wgpu::Device,
     second: &[[f32; 2]],
     third: Option<&[[f32; 2]]>,
+    lightmap: Option<&[[f32; 2]]>,
 ) -> WideUvs {
     let wide: Vec<[f32; 4]> = second
         .iter()
         .zip(
             third
+                .or(lightmap)
                 .unwrap_or(&[])
                 .iter()
                 .chain(std::iter::repeat(&[0.0; 2])),
@@ -3674,7 +4063,7 @@ fn wide_uv_buffer(
         .map(|(a, b)| [a[0], a[1], b[0], b[1]])
         .collect();
     WideUvs {
-        buffer: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        buffer: device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("mesh second and third UVs"),
             contents: bytemuck::cast_slice(&wide),
             usage: wgpu::BufferUsages::VERTEX,
@@ -3685,32 +4074,11 @@ fn wide_uv_buffer(
 
 /// A zeroed buffer of `vertices` entries of second and third coordinates.
 fn blank_uv_buffer(device: &wgpu::Device, vertices: usize) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
+    device.noted_buffer(&wgpu::BufferDescriptor {
         label: Some("world blank second UVs"),
         size: vertices as u64 * WIDE_UV_STRIDE,
         usage: wgpu::BufferUsages::VERTEX,
         mapped_at_creation: false,
-    })
-}
-
-/// The lightmap UV stream of a mesh: `uvs`, or zeros for `vertex_count` vertices when it has none.
-fn lightmap_uv_buffer(
-    device: &wgpu::Device,
-    uvs: Option<&[[f32; 2]]>,
-    vertex_count: usize,
-) -> wgpu::Buffer {
-    let zeros;
-    let data = match uvs {
-        Some(uvs) => uvs,
-        None => {
-            zeros = vec![[0.0f32; 2]; vertex_count.max(1)];
-            &zeros[..]
-        }
-    };
-    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("world mesh lightmap UVs"),
-        contents: bytemuck::cast_slice(data),
-        usage: wgpu::BufferUsages::VERTEX,
     })
 }
 

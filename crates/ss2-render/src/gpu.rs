@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::RenderError;
+use crate::pipeline_cache::PipelineStore;
 use ss2_render_api::quality::QualityTier;
 
 /// The environment variable that picks a graphics API: `vulkan`, `dx12`, `metal`, `gl` or `auto`.
@@ -23,7 +24,8 @@ pub const POWER_ENV: &str = "SS2_GPU_POWER";
 /// choice on a PC (T04-131).
 pub const SURFACE_FORMAT_ENV: &str = "SS2_SURFACE_FORMAT";
 /// The environment variable that makes a PC behave like a phone GPU: `mali` (no block-compressed textures, the limits a
-/// Mali-G615 reports, MSAA of 4 and 8 only), `downlevel` (the least a GLES 3.0 device offers) or `default` (T04-132).
+/// Mali-G615 reports, MSAA of 4 and 8 only), `downlevel` (the least an OpenGL ES 3.1 device offers), `least` (OpenGL ES
+/// 3.0, T03-124) or `default` (T04-132).
 pub const LIMITS_ENV: &str = "SS2_GPU_LIMITS";
 
 /// A device to pretend to be ([`LIMITS_ENV`]).
@@ -37,6 +39,8 @@ pub enum LimitsProfile {
     Mali,
     /// wgpu's downlevel limits.
     Downlevel,
+    /// A device with OpenGL ES 3.0 only ([`LimitTier::Least`]).
+    Least,
 }
 
 impl LimitsProfile {
@@ -46,6 +50,7 @@ impl LimitsProfile {
             "" | "default" | "native" | "off" => Some(Self::Native),
             "mali" | "phone" => Some(Self::Mali),
             "downlevel" | "gles" => Some(Self::Downlevel),
+            "least" | "gles30" => Some(Self::Least),
             _ => None,
         }
     }
@@ -53,7 +58,9 @@ impl LimitsProfile {
     fn from_env() -> Self {
         match std::env::var(LIMITS_ENV) {
             Ok(word) => Self::parse(&word).unwrap_or_else(|| {
-                tracing::warn!("{LIMITS_ENV}={word:?} is not default, mali or downlevel; ignored");
+                tracing::warn!(
+                    "{LIMITS_ENV}={word:?} is not default, mali, downlevel or least; ignored"
+                );
                 Self::Native
             }),
             Err(_) => Self::Native,
@@ -87,7 +94,8 @@ impl LimitsProfile {
                 max_storage_buffer_binding_size: 128 << 20,
                 ..wgpu::Limits::default()
             },
-            Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
+            Self::Downlevel => LimitTier::Downlevel.limits(adapter),
+            Self::Least => LimitTier::Least.limits(adapter),
         }
     }
 
@@ -97,6 +105,16 @@ impl LimitsProfile {
             Self::Mali => counts.into_iter().filter(|n| *n >= 4).collect(),
             _ => counts,
         }
+    }
+}
+
+/// The multisample counts the renderer uses out of the `counts` a device offers: none with OpenGL, which cannot read the
+/// multisampled depth texture the flares look into (T04-149); FXAA is there for it.
+fn msaa_offered(backend: wgpu::Backend, counts: Vec<u32>) -> Vec<u32> {
+    if backend == wgpu::Backend::Gl {
+        Vec::new()
+    } else {
+        counts
     }
 }
 
@@ -390,20 +408,26 @@ impl GpuConfig {
 pub enum LimitTier {
     /// wgpu's default limits (what a PC or a recent phone has).
     Default,
-    /// The "downlevel" limits (the least a GLES 3.0 or old Vulkan device offers), raised to the
+    /// The "downlevel" limits (the least an OpenGL ES 3.1 or old Vulkan device offers), raised to the
     /// adapter's own texture size.
     Downlevel,
+    /// What OpenGL ES 3.0 has, raised in the same way: no compute shaders and no storage buffers. The renderer uses neither, so
+    /// a phone (or an emulator) with no more than that is not turned away for the lack of them (T03-124).
+    Least,
 }
 
 impl LimitTier {
     /// The tiers to try, best first.
-    pub const ORDER: [LimitTier; 2] = [LimitTier::Default, LimitTier::Downlevel];
+    pub const ORDER: [LimitTier; 3] = [LimitTier::Default, LimitTier::Downlevel, LimitTier::Least];
 
     /// The limits to request from an adapter that offers `adapter`.
     pub fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
         match self {
             Self::Default => wgpu::Limits::default(),
             Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
+            Self::Least => {
+                wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone())
+            }
         }
     }
 
@@ -412,6 +436,7 @@ impl LimitTier {
         match self {
             Self::Default => "default",
             Self::Downlevel => "downlevel",
+            Self::Least => "least",
         }
     }
 }
@@ -487,6 +512,46 @@ impl Default for RecoveryPolicy {
     }
 }
 
+/// A device that is lost again gets this long after the rebuild before it, in milliseconds (T03-102): what took the first
+/// one (a driver that is being reset) is often not over when the new one is made, and three rebuilds in three frames
+/// were three tries at the same moment.
+const SETTLE_MS: u64 = 1000;
+
+/// How often a new device is asked for while the driver has none to give, and how long the wait between two tries is
+/// (T03-102): a driver that is reset or replaced is away for a second or two. 3.5 seconds in all, under the 5
+/// after which Windows and Android call a window that does not answer a hung one.
+const DEVICE_TRIES: u32 = 8;
+const DEVICE_RETRY: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Call `make` until it works, at most [`DEVICE_TRIES`] times, with `wait` between two tries; the last error if none did.
+pub(crate) fn make_patiently<T>(
+    mut wait: impl FnMut(std::time::Duration),
+    mut make: impl FnMut() -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let mut tried = 1;
+    loop {
+        match make() {
+            Err(e) if tried < DEVICE_TRIES => {
+                tracing::warn!("no GPU device yet (try {tried} of {DEVICE_TRIES}): {e}");
+                tried += 1;
+                wait(DEVICE_RETRY);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Refuse the processor's own renderer in place of a graphics card that was there (T03-102): while the driver is away it
+/// is all that answers, and the rest of the game would be drawn by it at a few pictures a second.
+pub(crate) fn same_kind(had_card: bool, found: &DeviceReport) -> Result<(), RenderError> {
+    if had_card && found.is_software() {
+        return Err(RenderError::NoAdapter(
+            "only the software renderer answers".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Counts failures and decides between reconfiguring, rebuilding and giving up. Time is given by
 /// the caller (milliseconds from any fixed start), so it is testable.
 #[derive(Clone, Debug)]
@@ -539,6 +604,17 @@ impl RecoveryTracker {
         self.bad_frames = 0;
     }
 
+    /// How long to wait before the rebuild [`Self::device_lost`] just asked for: nothing for the first in a while, else
+    /// what is missing to [`SETTLE_MS`] since the one before it.
+    pub(crate) fn settle(&self) -> std::time::Duration {
+        let mut latest = self.rebuilds.iter().rev();
+        let wait = match (latest.next(), latest.next()) {
+            (Some(now), Some(before)) => SETTLE_MS.saturating_sub(now.saturating_sub(*before)),
+            _ => 0,
+        };
+        std::time::Duration::from_millis(wait)
+    }
+
     /// How many rebuilds are still counted against the policy's window.
     pub fn recent_rebuilds(&self) -> usize {
         self.rebuilds.len()
@@ -576,6 +652,11 @@ pub struct DeviceReport {
     pub surface: Option<(Vec<String>, Vec<String>)>,
     /// The multisample counts (above 1) the device supports, for the main target formats.
     pub msaa: Vec<(String, Vec<u32>)>,
+    /// The memory the card has to itself in bytes, when the system says (T04-157): wgpu does not, so this is read from the registry on
+    /// Windows and from the driver's files on Linux. Only a discrete card is asked: `None` for an integrated chip, an APU, a virtual or
+    /// a software adapter (whatever the system writes for those is a slice set aside at start, not what they may use), and for what
+    /// cannot be read.
+    pub video_memory: Option<u64>,
 }
 
 impl DeviceReport {
@@ -601,7 +682,11 @@ impl DeviceReport {
         if self.device_type == "integrated GPU" {
             return QualityTier::Medium;
         }
-        QualityTier::High
+        // T04-157: a card with little memory of its own starts lower; one whose memory is not known as it was.
+        let by_memory = self
+            .video_memory
+            .map_or(QualityTier::Ultra, crate::video_memory::highest_tier_for);
+        QualityTier::High.min(by_memory)
     }
 
     /// The report as lines of text.
@@ -641,6 +726,13 @@ impl DeviceReport {
                 self.missing_downlevel.join(", ")
             ));
         }
+        lines.push(match self.video_memory {
+            Some(bytes) => format!("video memory: {} MiB of its own", bytes >> 20),
+            None => {
+                "video memory: not known (a chip that shares the main memory is not asked, or the system does not say)"
+                    .to_owned()
+            }
+        });
         if let Some((formats, modes)) = &self.surface {
             lines.push(format!("surface formats: {}", formats.join(", ")));
             lines.push(format!("present modes: {}", modes.join(", ")));
@@ -707,6 +799,8 @@ impl DeviceReport {
         })
         .collect();
         let downlevel = adapter.get_downlevel_capabilities();
+        let (adapter_name, bus_id) = (info.name.clone(), info.device_pci_bus_id.clone());
+        let discrete = info.device_type == wgpu::DeviceType::DiscreteGpu;
         Self {
             adapter: info.name,
             backend: format!("{:?}", info.backend),
@@ -727,6 +821,7 @@ impl DeviceReport {
                 .collect(),
             surface,
             msaa,
+            video_memory: crate::video_memory::dedicated_bytes(&adapter_name, &bus_id, discrete),
         }
     }
 }
@@ -787,10 +882,8 @@ pub(crate) struct Gpu {
     /// What a window surface's frames are made for: drawn into, and copied from when the surface allows it (the
     /// refraction reads a copy of the picture, T04-078).
     pub surface_usage: wgpu::TextureUsages,
-    /// The adapter's identity, for the pipeline cache's file (T05-008).
-    pub adapter_info: wgpu::AdapterInfo,
-    /// The pipeline cache, when one was opened for this device already; `Renderer::build` opens it if not.
-    pub pipeline_store: Option<crate::pipeline_cache::PipelineStore>,
+    /// The pipeline cache of the device, where there is one (T05-008).
+    pub pipeline_store: Option<PipelineStore>,
 }
 
 /// The format a word of [`SURFACE_FORMAT_ENV`] names (any case, with or without `_`/`-`).
@@ -836,16 +929,51 @@ pub fn choose_surface_format(
         .map(|f| (f, None))
 }
 
-/// A new instance for `config`: with only the chosen backend if one was chosen.
+/// The backends to enable for a window, or `None` to leave wgpu's own default.
+///
+/// On `android` only one, unless one was chosen (T03-124): wgpu makes a surface for every enabled backend, and Android's Vulkan
+/// takes the window for itself even on a phone with no Vulkan device, so that OpenGL, which is there for just that phone, cannot
+/// have it any more ("already connected to another API").
+fn window_backends(
+    choice: BackendChoice,
+    android: bool,
+    has_vulkan: impl FnOnce() -> bool,
+) -> Option<wgpu::Backends> {
+    choice.backends().or_else(|| {
+        android.then(|| {
+            if has_vulkan() {
+                wgpu::Backends::VULKAN
+            } else {
+                wgpu::Backends::GL
+            }
+        })
+    })
+}
+
+/// Whether there is a Vulkan device wgpu can use. Needs no window.
+fn has_vulkan() -> bool {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(descriptor);
+    !pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty()
+}
+
+/// A new instance for `config`: with only the chosen backend if one was chosen. With a `display` it is one for a window.
 pub(crate) fn make_instance(
     config: &GpuConfig,
     display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
 ) -> wgpu::Instance {
-    let mut descriptor = match display {
-        Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(display),
-        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    let (backends, mut descriptor) = match display {
+        Some(display) => (
+            window_backends(config.backend, cfg!(target_os = "android"), has_vulkan),
+            wgpu::InstanceDescriptor::new_with_display_handle(display),
+        ),
+        None => (
+            config.backend.backends(),
+            wgpu::InstanceDescriptor::new_without_display_handle(),
+        ),
     };
-    if let Some(backends) = config.backend.backends() {
+    if let Some(backends) = backends {
         descriptor.backends = backends;
     }
     wgpu::Instance::new(descriptor)
@@ -879,17 +1007,19 @@ pub(crate) async fn request_gpu(
             }
         };
         let adapter_limits = adapter.limits();
-        let adapter_info = adapter.get_info();
-        let mut features = profile.features(adapter.features());
-        // The pipeline cache is asked for only where there is a folder for it and wgpu keeps one for this backend.
-        if config.pipeline_cache_dir.is_none()
-            || wgpu::util::pipeline_cache_key(&adapter_info).is_none()
-        {
-            features.remove(wgpu::Features::PIPELINE_CACHE);
+        let mut offered = profile.features(adapter.features());
+        // The pipeline cache is asked for only where there is a folder for it.
+        if config.pipeline_cache_dir.is_none() {
+            offered.remove(wgpu::Features::PIPELINE_CACHE);
         }
         let mut device_error = String::new();
         let mut made = None;
         for tier in LimitTier::ORDER {
+            let mut features = offered;
+            if tier == LimitTier::Least {
+                // The timer of the developer overlay marks the ends of a frame with empty compute passes.
+                features.remove(wgpu::Features::TIMESTAMP_QUERY);
+            }
             let descriptor = wgpu::DeviceDescriptor {
                 label: Some("ss2 device"),
                 // Block-compressed textures (the game's DXT data) when the adapter has them.
@@ -912,11 +1042,12 @@ pub(crate) async fn request_gpu(
             last_error = device_error;
             continue;
         };
-        // A picture that fails is not the end of a game; without a window (the tests, the stills) it is.
-        if surface.is_some() {
-            crate::gpu_errors::go_on_after_errors(&device);
-        }
         let lost = LostSignal::new();
+        // A picture that fails is not the end of a game; without a window (the tests, the stills) it is. A device that fails
+        // every picture for ten seconds is taken for a lost one (T03-101).
+        if surface.is_some() {
+            crate::gpu_errors::go_on_after_errors(&device, &lost);
+        }
         {
             let lost = lost.clone();
             device.set_device_lost_callback(move |reason, message| {
@@ -961,7 +1092,10 @@ pub(crate) async fn request_gpu(
         });
         let mut report = DeviceReport::collect(&adapter, &device, tier, surface);
         for (_, counts) in &mut report.msaa {
-            *counts = profile.msaa(std::mem::take(counts));
+            *counts = msaa_offered(
+                adapter.get_info().backend,
+                profile.msaa(std::mem::take(counts)),
+            );
         }
         for line in report.lines() {
             tracing::info!("{line}");
@@ -975,6 +1109,11 @@ pub(crate) async fn request_gpu(
         for problem in limit_problems(&device.limits(), &colour_counts) {
             tracing::warn!("GPU limits: {problem}");
         }
+        // Before the first pipeline is made: every one of this device goes through it.
+        let pipeline_store = config
+            .pipeline_cache_dir
+            .as_deref()
+            .and_then(|dir| PipelineStore::open(&device, &adapter.get_info(), dir));
         return Ok(Gpu {
             instance: instance.clone(),
             device,
@@ -985,8 +1124,7 @@ pub(crate) async fn request_gpu(
             config: config.clone(),
             alpha_mode,
             surface_usage,
-            adapter_info,
-            pipeline_store: None,
+            pipeline_store,
         });
     }
     if crate::golden::adapter_required() {
@@ -1095,6 +1233,11 @@ mod tests {
         );
         assert_eq!(LimitsProfile::parse(""), Some(LimitsProfile::Native));
         assert_eq!(LimitsProfile::parse("adreno"), None);
+        assert!(msaa_offered(wgpu::Backend::Gl, vec![2, 4, 8]).is_empty());
+        assert_eq!(
+            msaa_offered(wgpu::Backend::Dx12, vec![2, 4, 8]),
+            vec![2, 4, 8]
+        );
         assert_eq!(LimitsProfile::Mali.msaa(vec![2, 4, 8]), vec![4, 8]);
         assert_eq!(LimitsProfile::Native.msaa(vec![2, 4, 8]), vec![2, 4, 8]);
         let mali = LimitsProfile::Mali.limits(LimitTier::Default, &wgpu::Limits::default());
@@ -1215,6 +1358,45 @@ mod tests {
     }
 
     #[test]
+    fn a_phone_without_vulkan_gets_its_window_for_opengl_alone() {
+        use wgpu::Backends;
+        let auto = BackendChoice::Auto;
+        assert_eq!(
+            window_backends(auto, true, || false),
+            Some(Backends::GL),
+            "with Vulkan enabled beside it OpenGL cannot have the window"
+        );
+        assert_eq!(window_backends(auto, true, || true), Some(Backends::VULKAN));
+        // A PC keeps wgpu's own choice, and what a player chose stands everywhere; neither has to look.
+        let not_asked = || panic!("nothing to look for");
+        assert_eq!(window_backends(auto, false, not_asked), None);
+        assert_eq!(
+            window_backends(BackendChoice::Gl, true, not_asked),
+            Some(Backends::GL)
+        );
+    }
+
+    #[test]
+    fn a_device_with_opengl_es_3_0_is_not_turned_away() {
+        // What Android's emulator offers with OpenGL: neither compute shaders nor storage buffers.
+        let adapter = wgpu::Limits {
+            max_texture_dimension_2d: 8192,
+            ..wgpu::Limits::downlevel_webgl2_defaults()
+        };
+        let fits = |tier: &LimitTier| tier.limits(&adapter).check_limits(&adapter);
+        assert_eq!(
+            LimitTier::ORDER.into_iter().find(fits),
+            Some(LimitTier::Least)
+        );
+        let least = LimitTier::Least.limits(&adapter);
+        assert_eq!(least.max_texture_dimension_2d, 8192);
+        assert_eq!(limit_problems(&least, &[2, 4]), Vec::<String>::new());
+        // A PC can pretend to be one.
+        let profile = LimitsProfile::parse("least").expect("a word for it");
+        assert_eq!(profile.limits(LimitTier::Default, &adapter), least);
+    }
+
+    #[test]
     fn the_lost_signal_keeps_the_first_reason_and_rearms_when_taken() {
         let signal = LostSignal::new();
         assert!(!signal.is_set());
@@ -1255,6 +1437,49 @@ mod tests {
             Verdict::RebuildDevice,
             "at 1000 the first one has left the window (exactly window_ms old)"
         );
+    }
+
+    #[test]
+    fn a_device_that_is_lost_again_at_once_is_given_time_before_the_next_rebuild() {
+        let ms = std::time::Duration::from_millis;
+        let mut tracker = RecoveryTracker::default();
+        assert_eq!(tracker.settle(), ms(0));
+        tracker.device_lost(5000);
+        assert_eq!(tracker.settle(), ms(0), "the first is rebuilt at once");
+        tracker.device_lost(5100);
+        assert_eq!(tracker.settle(), ms(900));
+        tracker.device_lost(6300);
+        assert_eq!(tracker.settle(), ms(0), "that was long enough");
+    }
+
+    #[test]
+    fn a_driver_that_is_away_for_a_moment_is_asked_again_and_not_for_ever() {
+        let error = || RenderError::Surface("no adapter".into());
+        let (mut waited, mut calls) = (std::time::Duration::ZERO, 0);
+        let made = make_patiently(
+            |d| waited += d,
+            || {
+                calls += 1;
+                if calls < 4 { Err(error()) } else { Ok(calls) }
+            },
+        );
+        assert_eq!(made.ok(), Some(4));
+        assert_eq!(waited, 3 * DEVICE_RETRY);
+        // One that never comes back: an error, before the system calls the window hung.
+        let (mut waited, mut calls) = (std::time::Duration::ZERO, 0);
+        let made: Result<(), _> = make_patiently(
+            |d| waited += d,
+            || {
+                calls += 1;
+                Err(error())
+            },
+        );
+        assert!(made.is_err());
+        assert_eq!(calls, DEVICE_TRIES);
+        assert!(waited < std::time::Duration::from_secs(5), "{waited:?}");
+        // One that works at once waits for nothing.
+        let made = make_patiently(|_| panic!("no wait"), || Ok(1));
+        assert_eq!(made.ok(), Some(1));
     }
 
     #[test]
@@ -1352,6 +1577,7 @@ mod tests {
                 ("Bgra8Unorm".into(), vec![2, 4]),
                 ("Depth32Float".into(), vec![]),
             ],
+            video_memory: Some(8 << 30),
         }
     }
 
@@ -1366,6 +1592,7 @@ mod tests {
                 "limits requested: default",
                 "  max_texture_dimension_2d = 16384",
                 "features (2): TIMESTAMP_QUERY, PUSH_CONSTANTS",
+                "video memory: 8192 MiB of its own",
                 "surface formats: Bgra8Unorm, Rgba16Float",
                 "present modes: Fifo, Mailbox",
                 "msaa Bgra8Unorm: 2x 4x",
@@ -1407,6 +1634,18 @@ mod tests {
     }
 
     #[test]
+    fn a_card_is_not_replaced_by_the_software_renderer() {
+        let mut report = sample_report();
+        assert!(same_kind(true, &report).is_ok());
+        report.device_type = "software (CPU)".into();
+        assert!(same_kind(true, &report).is_err());
+        assert!(
+            same_kind(false, &report).is_ok(),
+            "a machine that never had one keeps what it has"
+        );
+    }
+
+    #[test]
     fn the_default_tier_follows_what_the_adapter_turned_out_to_be() {
         // The sample report is a discrete GPU with a generous limit: High.
         assert_eq!(sample_report().default_quality_tier(), QualityTier::High);
@@ -1434,6 +1673,23 @@ mod tests {
         let mut weak_discrete = sample_report();
         weak_discrete.limits = vec![("max_texture_dimension_2d".into(), 1024)];
         assert_eq!(weak_discrete.default_quality_tier(), QualityTier::Low);
+
+        // T04-157: a discrete card with little memory of its own starts lower; the sample's 8 GiB and a card that cannot
+        // say are as before.
+        for (bytes, tier) in [
+            (256u64 << 20, QualityTier::Low),
+            (512 << 20, QualityTier::Medium),
+            (768 << 20, QualityTier::Medium),
+            (1 << 30, QualityTier::High),
+            (2 << 30, QualityTier::High),
+        ] {
+            let mut small = sample_report();
+            small.video_memory = Some(bytes);
+            assert_eq!(small.default_quality_tier(), tier, "{} MiB", bytes >> 20);
+        }
+        let mut unknown = sample_report();
+        unknown.video_memory = None;
+        assert_eq!(unknown.default_quality_tier(), QualityTier::High);
 
         // No max_texture_dimension_2d row at all reads as 0: Low.
         let mut no_limits = sample_report();

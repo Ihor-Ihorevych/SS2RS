@@ -174,3 +174,12 @@ fn a_loaded_auto_shotgun_fires_its_own_pellet_count() {
     );
     assert_eq!(hits.len(), class.pellets as usize);
 }
+
+#[test]
+fn a_pellet_count_out_of_a_file_is_held_between_zero_and_a_thousand() {
+    assert_eq!(pellets_from(8.0), 8);
+    assert_eq!(pellets_from(-3.0), 0);
+    assert_eq!(pellets_from(f64::NAN), 0);
+    assert_eq!(pellets_from(4.0e9), MOST_PELLETS);
+    assert_eq!(pellets_from(f64::INFINITY), MOST_PELLETS);
+}

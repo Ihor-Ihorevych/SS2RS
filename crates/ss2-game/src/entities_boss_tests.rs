@@ -31,6 +31,45 @@ fn height_at(origin: Vec3, velocity: Vec3, distance: f32) -> f32 {
     origin.y + velocity.y * t - 0.5 * G * t * t
 }
 
+/// T09-871 gave a swing a script ordered the bones its arm hangs on. A save made before that, while such a blow was
+/// still to land, has the blow alone, and is read.
+#[test]
+fn a_blow_owed_in_an_older_save_is_read() {
+    #[derive(serde::Serialize)]
+    enum Older {
+        Swing(super::ScriptBlow),
+    }
+    let blow = super::ScriptBlow {
+        attacker: ss2_sim::EntityId::from_u64(7),
+        damage: 25.0,
+        blow: crate::enemy_attacks::Blow::STAND_IN,
+    };
+    let packed = rmp_serde::to_vec_named(&Older::Swing(blow)).expect("encodes");
+    let read = rmp_serde::from_slice::<super::Due>(&packed).expect("an older save is read");
+    assert!(matches!(read, super::Due::Swing(b) if b.damage == 25.0));
+}
+
+#[test]
+fn a_throw_window_the_wrong_way_round_is_no_window() {
+    // A mod's parameter file may give a minimum above the maximum (or a NaN): `f32::clamp` would panic on it.
+    let mut description = ThrowDescription::named(Some("ThrowItem"));
+    description.min_speed = 40.0;
+    description.max_speed = 20.0;
+    let origin = Vec3::new(0.0, 6.0, 0.0);
+    let target = Vec3::new(12.0, 0.0, 0.0);
+    assert!(
+        description
+            .launch_velocity(origin, target, Vec3::ZERO, G)
+            .is_finite()
+    );
+    description.max_speed = f32::NAN;
+    assert!(
+        description
+            .launch_velocity(origin, target, Vec3::ZERO, G)
+            .is_finite()
+    );
+}
+
 #[test]
 fn an_item_throw_lands_short_of_the_target_by_the_under_hit() {
     let origin = Vec3::new(0.0, 6.0, 0.0);

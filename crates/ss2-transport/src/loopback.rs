@@ -82,6 +82,19 @@ impl LoopbackNet {
         }
     }
 
+    /// The node `id` of a program that was started again at the same address: what waited for the one before is lost.
+    ///
+    /// # Panics
+    /// There is no such node.
+    pub fn node_again(&self, id: PeerId) -> LoopbackTransport {
+        let mut g = self.inner.lock().expect("loopback lock");
+        g.inboxes[id.0 as usize].clear();
+        LoopbackTransport {
+            net: self.inner.clone(),
+            me: id,
+        }
+    }
+
     /// Two nodes on a perfect network: `(host, client)`.
     pub fn pair() -> (LoopbackTransport, LoopbackTransport) {
         let net = Self::new();

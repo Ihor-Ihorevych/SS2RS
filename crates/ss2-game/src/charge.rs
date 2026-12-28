@@ -5,21 +5,22 @@
 //! **The leap** (`docs/re/behavior-generic-puppet.md` 2.2, `puppet-legged-sequences.md` 2): turn
 //! until it can thrust towards the foe, then jump with the desired tempo
 //! `(d.x m, d.y m + u, d.z m)` times the nominal speed (`d` the unit way to the foe, `m` and `u`
-//! the record's two numbers); one hit per leap, on touching the foe; on landing (not before
-//! 0.5 s) it runs on forward for the record's time if it touched nobody, then waits; a record that
+//! the record's two numbers); one hit per leap, on the first character it touches from the jump to its
+//! end, whoever that is: the foe, another player or another puppet (T09-884); on landing (not before
+//! 0.5 s) it runs on forward for the record's time if it did not touch its foe, then waits; a record that
 //! turns to the foe (the two kung-fu zombie leaps) turns between its two waits and may then play
 //! its own animation (T09-849).
 //!
 //! **The run-over** (`behavior-generic-puppet.md` 5): turn, approach at the record's speed
 //! multiplier (the charging emotion) until closer than the run-through distance, run straight on
 //! for the drawn run time, kicking once when the foe is within the kick distance and ahead, then
-//! wait and turn to the foe again. Its distances are 3-D ones.
+//! wait and turn to the foe again. Its distances are 3-D ones, and so is a flier's way (T09-868): it comes down at
+//! its foe from the height it flies at, and goes on the way it looks, down or up too.
 //!
 //! **Stand-ins, labelled:** "can thrust towards the foe" is [`THRUST_ANGLE`], given up on after
 //! [`TURN_LIMIT`]; the jump's flight is a plain ballistic arc (the movement step that performs it
-//! was not read); the foe is touched when the bodies are [`ExecContext::foe_touching`] (the
-//! original: the physics' contact), and only the foe, not another puppet; the leap's rotate
-//! animations are not played; the leap's distances to the foe are the horizontal ones.
+//! was not read); who is touched is [`touched`]'s rule (the original: the physics' contact), the foe
+//! before the others when it touches several at once; the leap's rotate animations are not played; the leap's distances to the foe are the horizontal ones.
 //!
 //! Sim-safe: no clock, no hash maps.
 
@@ -30,6 +31,7 @@ use crate::action_select::UnitRng;
 use crate::attack_run::{Fire, MeleeRun};
 use crate::brain::ExecContext;
 use crate::enemy_attacks::{Blow, MeleeAttack, MeleeSwing, is_unset_id};
+use crate::foe::Foe;
 use crate::model_clips::SharedClips;
 use crate::projectile::DamageType;
 
@@ -127,6 +129,66 @@ impl ChargeStep {
     }
 }
 
+/// How near two bodies come to count as touching, metres (**stand-in** for the hulls' contact).
+pub const TOUCH_SLACK: f32 = 0.1;
+
+/// Whom a leaping puppet touches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Touch {
+    /// Him.
+    pub by: Foe,
+    /// It is the one it leapt at.
+    pub is_foe: bool,
+}
+
+/// An upright body a leaping puppet may touch.
+#[derive(Clone, Copy, Debug)]
+pub struct Near {
+    /// Whose it is.
+    pub who: Foe,
+    /// Its lowest point.
+    pub feet: Vec3,
+    /// From there to its top, metres.
+    pub height: f32,
+    /// How near to the leaper's axis its own comes before the two bodies meet, metres.
+    pub reach: f32,
+}
+
+/// Whom the leaper with its lowest point at `feet`, `height` tall, touches among `near` as it is carried along
+/// `way` ([`LeapRun::way`]): its `foe` when it is one of them, else the one it is deepest in. A puppet
+/// other than the foe must stand in its way, so that the ones a pack presses against its sides are
+/// not hit; a player may also walk into it as it stands.
+#[must_use]
+pub fn touched(
+    feet: Vec3,
+    height: f32,
+    way: Vec3,
+    foe: Option<Foe>,
+    near: impl IntoIterator<Item = Near>,
+) -> Option<Touch> {
+    let mut best: Option<(f32, Foe)> = None;
+    for body in near {
+        let to = Vec3::new(body.feet.x - feet.x, 0.0, body.feet.z - feet.z);
+        let gap = to.length() - body.reach;
+        let level = body.feet.y < feet.y + height && feet.y < body.feet.y + body.height;
+        if gap > TOUCH_SLACK || !level {
+            continue;
+        }
+        if foe == Some(body.who) {
+            return Some(Touch {
+                by: body.who,
+                is_foe: true,
+            });
+        }
+        let ahead = way.dot(to);
+        let met = ahead > 0.0 || (body.who.is_player() && ahead == 0.0);
+        if met && best.is_none_or(|(least, _)| gap < least) {
+            best = Some((gap, body.who));
+        }
+    }
+    best.map(|(_, by)| Touch { by, is_foe: false })
+}
+
 fn can_thrust(ctx: &ExecContext) -> bool {
     ctx.foe_angle_deg.is_none_or(|a| a.abs() <= THRUST_ANGLE)
 }
@@ -136,6 +198,17 @@ fn run(way: Vec3, speed: f32, dt: f32) -> Movement {
     Movement::Step {
         by: way * (speed * dt),
         look_ahead: true,
+    }
+}
+
+/// The same at the foe, who is that way: a flier flies at him, whatever the height between them.
+fn run_at_foe(ctx: &ExecContext, way: Vec3, speed: f32, dt: f32) -> Movement {
+    match ctx.foe_point {
+        Some(to) if ctx.flies => Movement::Fly {
+            to,
+            speed: Some(speed),
+        },
+        _ => run(way, speed, dt),
     }
 }
 
@@ -199,8 +272,57 @@ impl LeapRun {
         }
     }
 
+    /// The level way it is carried once it has jumped, zero when it stands after its landing; `None` while it
+    /// still turns to its foe (it hurts nobody yet).
+    #[must_use]
+    pub fn way(&self) -> Option<Vec3> {
+        match self.stage {
+            LeapStage::Turn { .. } => None,
+            LeapStage::Air { tempo, .. } => Some(Vec3::new(tempo.x, 0.0, tempo.z)),
+            LeapStage::RunAway { way, .. } => Some(way),
+            _ => Some(Vec3::ZERO),
+        }
+    }
+
+    /// Its one hit, when it touches somebody ([`ExecContext::touching`]).
+    fn touch(&mut self, ctx: &ExecContext) -> Option<Fire> {
+        self.way()?;
+        let touch = ctx.touching?;
+        if touch.is_foe {
+            // It runs on only when it did not touch its foe.
+            self.record.run_away = 0.0;
+        }
+        if std::mem::replace(&mut self.hit, true) {
+            return None;
+        }
+        Some(Fire::Touch {
+            damage: self.record.damage,
+            by: touch.by,
+            blow: Blow {
+                damage_type: self.record.damage_type,
+                kick_impulse: self.record.kick_impulse,
+                launch_heading: self.record.launch_heading,
+                launch_pitch: self.record.launch_pitch,
+                ..Blow::STAND_IN
+            },
+        })
+    }
+
     /// Advance by `dt`.
     pub fn advance(
+        &mut self,
+        dt: f32,
+        ctx: &ExecContext,
+        clips: Option<&SharedClips>,
+        rng: &mut dyn UnitRng,
+    ) -> ChargeStep {
+        let hit = self.touch(ctx);
+        let mut step = self.go_on(dt, ctx, clips, rng);
+        step.fires.extend(hit);
+        step
+    }
+
+    fn go_on(
         &mut self,
         dt: f32,
         ctx: &ExecContext,
@@ -237,33 +359,18 @@ impl LeapRun {
             LeapStage::Air { tempo, elapsed } => {
                 let elapsed = elapsed + dt;
                 let flat = Vec3::new(tempo.x, 0.0, tempo.z);
-                let mut step = ChargeStep::of(Movement::Leap {
-                    by: flat * dt,
-                    up: None,
-                });
-                if ctx.foe_touching && !self.hit {
-                    self.hit = true;
-                    step.fires.push(Fire::Melee {
-                        damage: self.record.damage,
-                        blow: Blow {
-                            damage_type: self.record.damage_type,
-                            kick_impulse: self.record.kick_impulse,
-                            launch_heading: self.record.launch_heading,
-                            launch_pitch: self.record.launch_pitch,
-                            ..Blow::STAND_IN
-                        },
-                    });
-                }
                 self.stage = if (elapsed >= LANDING_AFTER && !ctx.airborne) || elapsed >= AIR_LIMIT
                 {
-                    // It runs on only when it touched nobody.
                     let way = flat.try_normalize().unwrap_or(ctx.forward);
-                    let left = if self.hit { 0.0 } else { self.record.run_away };
+                    let left = self.record.run_away;
                     LeapStage::RunAway { way, left }
                 } else {
                     LeapStage::Air { tempo, elapsed }
                 };
-                step
+                ChargeStep::of(Movement::Leap {
+                    by: flat * dt,
+                    up: None,
+                })
             }
             LeapStage::RunAway { way, left } => {
                 if left > 0.0 {
@@ -425,28 +532,40 @@ impl RunOverRun {
                 } else {
                     OverStage::Approach
                 };
-                ChargeStep::of(run(way, ctx.nominal_speed, dt))
+                ChargeStep::of(run_at_foe(ctx, way, ctx.nominal_speed, dt))
             }
             OverStage::Approach => {
                 let (Some(way), Some(distance)) = (ctx.foe_direction, away) else {
                     return ChargeStep::over();
                 };
                 let through = self.record.run_through;
+                let step = ChargeStep::of(run_at_foe(ctx, way, speed, dt));
                 if !behind && through >= 0.0 && distance >= through {
-                    return ChargeStep::of(run(way, speed, dt));
+                    return step;
                 }
+                // `look_pitch` is 0 for one that walks.
+                let ahead = ctx.forward * ctx.look_pitch.cos() + Vec3::Y * ctx.look_pitch.sin();
                 self.stage = OverStage::Over {
-                    way: (through >= 0.0).then_some(ctx.forward),
+                    way: (through >= 0.0).then_some(ahead),
                     elapsed: 0.0,
                 };
-                ChargeStep::of(run(way, speed, dt))
+                step
             }
             OverStage::Over { way, elapsed } => {
                 let elapsed = elapsed + dt;
                 self.stage = OverStage::Over { way, elapsed };
                 self.charging &= !behind;
-                let ahead = way.or(ctx.foe_direction).unwrap_or(ctx.forward);
-                let mut step = ChargeStep::of(run(ahead, speed, dt));
+                let mut step = ChargeStep::of(match way {
+                    Some(ahead) if ctx.flies => Movement::Fly {
+                        to: ctx.position + ahead * (speed * self.time),
+                        speed: Some(speed),
+                    },
+                    Some(ahead) => run(ahead, speed, dt),
+                    None => {
+                        let ahead = ctx.foe_direction.unwrap_or(ctx.forward);
+                        run_at_foe(ctx, ahead, speed, dt)
+                    }
+                });
                 let close = away.is_some_and(|d| d < self.record.kick_distance);
                 if !self.kicked
                     && !is_unset_id(&self.record.kick.animation)
@@ -492,7 +611,7 @@ impl RunOverRun {
                     return ChargeStep::over();
                 }
                 self.stage = OverStage::TurnAfter { left: left - dt };
-                ChargeStep::of(run(way, ctx.nominal_speed, dt))
+                ChargeStep::of(run_at_foe(ctx, way, ctx.nominal_speed, dt))
             }
         }
     }

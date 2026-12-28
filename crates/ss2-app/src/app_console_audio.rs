@@ -161,7 +161,10 @@ impl App {
                 "voices {}/{max} ({} more not mixed)",
                 status.mixer.audible, status.mixer.virtualized
             ),
-            format!("underruns {}", status.underruns),
+            format!(
+                "underruns {}, called late {}",
+                status.underruns, status.late
+            ),
         ];
         if let Some(delay) = status.output_delay_ms {
             lines.push(format!(

@@ -17,11 +17,13 @@ use ss2_core::input::NavInput;
 use crate::coop_addr;
 use crate::data_wizard::WizardInput;
 use crate::draw::{DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::level_select::PickerEntry;
 use crate::menu::UiInput;
 use crate::name_entry::{NameAnswer, NameEntry, NameView};
 use crate::notice::{Notice, NoticeView};
+use crate::side_actions::Side;
 use crate::slot_screen::RowView;
 use crate::theme;
 
@@ -120,6 +122,9 @@ pub enum Build {
     Newer,
     /// The versions agree but the message formats do not: not from the same source.
     Other,
+    /// The same build, but the host plays with other mods than this game does (T13-006): another mod, another version of one, or
+    /// another order. The host would refuse the join.
+    OtherMods,
 }
 
 /// What the app must do.
@@ -209,6 +214,9 @@ pub struct LinkView {
     pub label: String,
     /// Whether it has the focus.
     pub focused: bool,
+    /// How far under the top of `rect` the words stand: nothing in the original's layout, half of what a finger's taller link has
+    /// more (T03-106).
+    pub lift: f32,
 }
 
 /// A setting: a label with its value.
@@ -290,16 +298,7 @@ fn level_number(id: &str) -> String {
 
 /// The "back" entry of the button bar, for the pointer.
 fn back_rect() -> Rect {
-    stretched(48.5, 408.5, 90.0, 32.0)
-}
-
-/// The two side actions of the server list's button bar.
-fn specify_rect() -> Rect {
-    stretched(165.0, 408.5, 130.0, 32.0)
-}
-
-fn create_rect() -> Rect {
-    stretched(345.0, 408.5, 140.0, 32.0)
+    crate::side_actions::bar_back(crate::side_actions::BAR_LEFT)
 }
 
 /// The multiplayer screens. See the module documentation.
@@ -554,13 +553,63 @@ impl CoopMenu {
         }
     }
 
-    /// How many rows of the page's list are in view (the gadgets of the original are 257 and 256 units high).
+    /// How many rows of the page's list are in view (the gadgets of the original are 257 and 256 units high). A finger's rows
+    /// are taller, so fewer fit, and the pages that show all of their rows then scroll too (T03-106).
     fn visible(&self) -> usize {
-        match self.page {
+        let base = match self.page {
             Page::Hosts => 12,
             Page::Levels | Page::Characters => 10,
             Page::Hub | Page::Session | Page::Rules | Page::ItemRules => usize::MAX,
+        };
+        let (top, pitch, bottom) = self.grid();
+        match finger::press() {
+            Some(press) if press > pitch => {
+                (((bottom - top) / press).floor() as usize).clamp(2, base)
+            }
+            _ => base,
         }
+    }
+
+    /// Where the page's rows start, how far apart they are in the original's layout and the lowest a row may reach with a
+    /// finger (canvas units): the session page leaves room for the lines under it.
+    fn grid(&self) -> (f32, f32, f32) {
+        let (top, pitch, bottom) = match self.page {
+            Page::Hub => (143.0 * SY, 30.0 * SY, 890.0),
+            Page::Hosts => (132.0 * SY, 20.0 * SY, 890.0),
+            Page::Session => (148.0 * SY, 27.0 * SY, 800.0),
+            Page::Rules | Page::ItemRules => (152.0 * SY, 30.0 * SY, 890.0),
+            Page::Levels | Page::Characters => (122.0 * SY, 25.0 * SY, 890.0),
+        };
+        (top, pitch, bottom)
+    }
+
+    /// `rect`, the original's place of the row in view slot `slot`, as a finger needs it: as tall, on a taller pitch.
+    fn for_finger(&self, rect: Rect, slot: usize) -> Rect {
+        let (_, pitch, _) = self.grid();
+        match finger::press() {
+            Some(press) if press > pitch => Rect {
+                y: rect.y - slot as f32 * pitch + slot as f32 * press,
+                h: finger::row_height(pitch, rect.h),
+                ..rect
+            },
+            _ => rect,
+        }
+    }
+
+    /// Where a tap at `p` goes (T03-072, T03-106): a near miss of a row counts for the row, up to `reach` canvas units, as in
+    /// the lists of the other screens. Not while a popup is up, and never across the bar's buttons.
+    pub fn snap_tap(&self, p: Vec2, reach: f32) -> Vec2 {
+        if self.popup.is_some() {
+            return p;
+        }
+        let first = self.scroll;
+        let last = self.count().min(first.saturating_add(self.visible()));
+        let rows = (first..last).filter_map(|i| self.rect_of(i));
+        let mut buttons = vec![back_rect()];
+        if self.page == Page::Hosts {
+            buttons.extend(Side::ALL.map(Side::rect));
+        }
+        crate::tap_snap::snap(p, reach, rows, &buttons)
     }
 
     /// Where item `index` is; `None` when it is scrolled out of view.
@@ -570,7 +619,7 @@ impl CoopMenu {
             return None;
         }
         let y = slot as f32;
-        Some(match self.page {
+        let rect = match self.page {
             // The links of `cmsgamespy` are 30 apart from 159; the text starts 16 above a link's middle.
             Page::Hub
                 if matches!(
@@ -587,7 +636,8 @@ impl CoopMenu {
             Page::Rules | Page::ItemRules => stretched(54.5, 152.0 + 30.0 * y, 531.0, 26.0),
             Page::Levels => stretched(51.0, 122.0 + 25.0 * y, 539.0, 24.0),
             Page::Characters => stretched(51.0, 122.0 + 25.0 * y, 165.0, 24.0),
-        })
+        };
+        Some(self.for_finger(rect, slot))
     }
 
     fn hit_at(&self, p: Vec2) -> Option<Hit> {
@@ -595,11 +645,10 @@ impl CoopMenu {
             return Some(Hit::Back);
         }
         if self.page == Page::Hosts {
-            if specify_rect().contains(p) {
-                return Some(Hit::SpecifyIp);
-            }
-            if create_rect().contains(p) {
-                return Some(Hit::CreateMatch);
+            match Side::at(p) {
+                Some(Side::First) => return Some(Hit::SpecifyIp),
+                Some(Side::Second) => return Some(Hit::CreateMatch),
+                None => {}
             }
         }
         let first = self.scroll;
@@ -655,7 +704,7 @@ impl CoopMenu {
         if !self.scrollable() || !canvas_dy.is_finite() {
             return;
         }
-        let pitch = if self.page == Page::Hosts { 20.0 } else { 25.0 } * SY;
+        let pitch = finger::pitch(if self.page == Page::Hosts { 20.0 } else { 25.0 } * SY);
         self.pan_rest -= canvas_dy / pitch;
         let rows = self.pan_rest.trunc();
         self.pan_rest -= rows;
@@ -826,6 +875,17 @@ impl CoopMenu {
         None
     }
 
+    /// A side action of the server list ([`Side`]), by the pad's button; `false` where there is none.
+    pub fn side(&mut self, side: Side) -> bool {
+        if self.page != Page::Hosts {
+            return false;
+        }
+        match side {
+            Side::First => self.specify_ip(),
+            Side::Second => self.create_from_list(),
+        }
+    }
+
     /// The key of the server list's "specify IP"; `false` where there is no such action.
     pub fn specify_ip(&mut self) -> bool {
         let there = self.joining() && self.popup.is_none();
@@ -856,7 +916,16 @@ impl CoopMenu {
             Build::Older => Some("an older build. The host needs to update."),
             Build::Newer => Some("a newer build. Update this game."),
             Build::Other => Some("another build. Use the same one."),
+            Build::OtherMods => None,
         };
+        if game.build == Build::OtherMods {
+            let text = format!(
+                "Different mods: {} plays with other mods than you. Ask the host which mods are on and use the same ones, in the same order (MODS page of the main menu). If the host plays without mods, switch yours off.",
+                game.name
+            );
+            self.tell(&text, None);
+            return None;
+        }
         if let Some(fix) = fix {
             let text = format!("Different version: {} runs {fix}", game.name);
             self.tell(&text, None);
@@ -1014,11 +1083,16 @@ impl CoopMenu {
                 continue;
             };
             let focused = i == self.focus;
+            // The words keep their place in the middle of a taller link.
+            let lift = (rect.h
+                - finger::with_press(None, || self.rect_of(i)).map_or(rect.h, |r| r.h))
+                / 2.0;
             let mut link = |label: &str| {
                 view.links.push(LinkView {
                     rect,
                     label: label.to_owned(),
                     focused,
+                    lift,
                 });
             };
             let (label, value) = match entry {
@@ -1097,14 +1171,15 @@ impl CoopMenu {
                     view.hints
                         .push("Looking for games on your network...".to_owned());
                 }
-                for (rect, label) in [
-                    (specify_rect(), "F2 specify IP"),
-                    (create_rect(), "INS create match"),
-                ] {
+                for (side, label) in Side::ALL
+                    .into_iter()
+                    .zip(["F2 specify IP", "INS create match"])
+                {
                     view.actions.push(LinkView {
-                        rect,
+                        rect: side.rect(),
                         label: label.to_owned(),
                         focused: false,
+                        lift: 0.0,
                     });
                 }
             }
@@ -1144,6 +1219,7 @@ impl CoopMenu {
             Build::Older => "   OLDER VERSION",
             Build::Newer => "   NEWER VERSION",
             Build::Other => "   DIFFERENT VERSION",
+            Build::OtherMods => "   OTHER MODS",
         };
         format!(
             "{}   {}/{}{mark}",

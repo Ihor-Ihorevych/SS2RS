@@ -23,6 +23,7 @@
 
 mod archive;
 mod check;
+mod digest;
 mod directory;
 mod install;
 mod layered;
@@ -40,6 +41,7 @@ mod mods;
 mod modstart;
 mod overlay;
 mod path;
+mod pick;
 mod preload;
 
 use std::io::{Read, Seek};
@@ -85,7 +87,9 @@ pub use overlay::{
     analyze_overlays, overlay_report,
 };
 pub use path::VfsPath;
+pub use pick::{Picked, correct_pick};
 pub use preload::{PreloadEntry, parse_preload, preload_path, read_preload};
+pub use ss2_core::text::{TextEncoding, decode_text, sniff_text, text_lines};
 
 /// A readable, seekable byte stream returned by [`Vfs::open`].
 ///

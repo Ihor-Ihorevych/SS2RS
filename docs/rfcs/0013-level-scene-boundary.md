@@ -508,7 +508,8 @@ of the 1,028 slots other than 1). `ss2_world::scene::Attachment` gains `stretch:
 it with its materials and textures to the scene's tables and places it in `LevelScene::movable.instances`. The game
 adds in this way what a model a script destroys turns into, at the same place and for the same entity serial, and
 draws and collides only the one of the two that is there (`ss2_game::play::add_destruction_substitutes`). Nothing
-existing changes.
+existing changes. (T02-049: the placements that turn into one model share it in the scene, `add_movable_substitute`;
+the renderer has always drawn placements that share a model, so nothing changes there either.)
 
 ### Amendment 14: ground crumbs (T04-064)
 
@@ -1328,23 +1329,221 @@ New:
 
 - `ss2_render::gpu::set_pipeline_cache_dir(Option<PathBuf>)` and the new field `GpuConfig::pipeline_cache_dir` (with
   `GpuConfig::with_pipeline_cache_dir`): the folder where the renderer keeps a `wgpu::PipelineCache` between runs.
-  `GpuConfig::from_env` takes the folder from the first; `None` (the default) keeps no cache and changes nothing.
-  `Renderer::new_offscreen_with_config(size, GpuConfig)` is `new_offscreen` with the configuration given. The app
+  `GpuConfig::from_env` takes the folder from the first; `None` (the default) keeps no cache and changes nothing. The app
   hands over `PlatformPaths::cache_dir/pipelines` once, before the window's renderer is made.
-- Vulkan only (wgpu keeps no pipeline cache on DX12, Metal or GL, and `wgpu::util::pipeline_cache_key` is `None`
-  there): `Features::PIPELINE_CACHE` is asked for only when a folder is set and the adapter offers it. Everywhere else
-  the renderer is as before.
-- Every pipeline descriptor of the renderer (the interface, the world, the material passes, the post effects) carries
-  `cache: Some(..)` when there is a cache; `Renderer::prepare_pipelines` writes the cache once, on a thread of its own,
-  when it has built the last pipeline (a temporary file, then a rename; nothing is written when the cache holds what was
-  loaded).
-- The file has our own header (magic, format version, `pipeline_cache_key`, driver string, length, checksum) and is
-  checked before a byte reaches wgpu, with a size limit of 64 MiB. A missing, damaged, foreign, old or oversized file is
-  ignored and written anew; it never stops the game or changes the picture.
+- Vulkan only (wgpu keeps no pipeline cache on DX12, Metal or GL): `Features::PIPELINE_CACHE` is asked for only when a
+  folder is set and the adapter offers it. Everywhere else the renderer is as before.
+- Every pipeline of such a device is made with the cache, in the one place where pipelines are made (`guarded.rs`); one
+  that fails with it is made without. The cache is written when the renderer has started and when
+  `Renderer::prepare_pipelines` has nothing left to build, on a thread of its own (a temporary file, then a rename;
+  nothing is written when the cache holds what was loaded).
+- The file has our own header (magic, format version, `pipeline_cache_key`, our version with the driver's, length,
+  checksum) and is checked before a byte reaches wgpu, with a size limit of 64 MiB. A missing, damaged, foreign, old or
+  oversized file is ignored and written anew; it never stops the game or changes the picture.
+- A driver may crash over a file that passes every check. The file therefore has another name while pipelines are made with
+  it, and one that still has that name at the next start is thrown away.
 - `wgpu::Device::create_pipeline_cache` is `unsafe`: it requires that the data "must have previously been returned from
   a call to `PipelineCache::get_data`". The call is the only `unsafe` in the renderer and sits in one small module
-  (`pipeline_cache_open`) that takes only bytes our check passed. **This amendment, and so the merge of T05-008, waits for
-  the second maintainer's approval required by `docs/CODING_STANDARDS.md` ("Unsafe").**
+  (`pipeline_cache_open`) that takes only bytes our check passed. The owner approved it on 2026-12-24, and on 2026-12-28
+  asked for the task to be finished without the second maintainer whom `docs/CODING_STANDARDS.md` ("Unsafe") names.
+
+### Amendment 60: items, props and doors in a vis group (T04-145)
+
+- `ss2_format_wld::World::vis_things` and `ss2_world::scene::LevelScene::vis_things`: the box of each entity that is no
+  static model and whose model is in a group (items, props, doors, portals, characters), by the entity's serial in the
+  file.
+- `ss2_render::Renderer::add_vis_placements`: more placements by matrix with their box, for what the app makes after
+  the level was sent (items, props and doors); judged like those of `set_vis_boxes`, and a placement given two boxes is
+  in none. Call it before the batches that hold them are set. Give only a placement that stays where it is: one that is
+  not given is drawn wherever the eye is.
+
+### Amendment 61: turned layers of a painted ground (T04-148)
+
+- `ss2_render_api::scene_data::LayeredMaterial::turns` and `ss2_render::LayeredBatch::turns`: how far the second and the
+  third layer are turned, in degrees. Their coordinates turn about (0.5, 0.5) before the tiling, as in the original; the
+  other layers cannot be turned there either.
+
+### Amendment 62: every map of a pass on its own coordinates, and its modifiers (T04-154)
+
+- `ss2_render_api::scene_data::TiledTexture::second_uv`: the map is laid on the mesh part's second coordinates, as
+  `ShadeMaterial::second_uv` says for a shade texture. It is asked of a specular pass's detail and shade map, a
+  reflection's bump and shade map and a normal map; a pass's first map stays on the part's own coordinates. The frame a
+  bump or normal map turns in then runs along the second coordinates, by the screen's derivatives (no tangents).
+- `PassProgram::{reads_second_uvs, reads_third_uvs}` and `ss2_render::PassLookProgram::reads_second_uvs`: whether a
+  part's mesh has to be made with them (`create_shade_mesh`, `create_skinned_mesh_with_second_uvs`). A draw whose mesh
+  has no second coordinates is refused, and so is a lightmapped such pass on a static mesh with third coordinates: the
+  lightmap's are in their place.
+- `SpecularMaterial::animation`, `ReflectionMaterial::animation`: what the modifiers change over time, as
+  `NormalMappedMaterial::animation`; the detail (bump) map counts as the first shade texture, the shade map as the
+  second.
+- No new pipeline: a static pass that reads the second coordinates gets them in the slot of the tangents.
+- `Renderer::set_layered_transform(batch, instance, transform)`, as `set_water_transform`: a layered ground a mover
+  carries is a batch of one instance that follows it.
+- A model may hold a part that lies on another: the same triangles on other coordinates, in a material with
+  `base_color` `[1, 1, 1, 0]`, `AlphaMode::Blend`, no texture and no look of its own, whose first pass has
+  `replaces_base`. It is drawn by its passes alone, after the part it lies on, which comes before it in the model. No new
+  field: a consumer that draws no passes draws nothing of it.
+
+### Amendment 63: what stays is not sent again, and the frames of an offscreen renderer (T03-104)
+
+- `ss2_render::Renderer::set_world_after(known, rest)`: `set_world` with the first `known` batches that are drawn now and
+  `rest` after them, for what is given in every frame (what characters hold and wear, items) behind the level's own
+  batches. `Renderer::world_serial` is another number after every `set_world` and every new world, so its caller can tell
+  whether the list in front is still the one it means.
+- `Renderer::set_skinned_after(known, draws)`: the same of `set_skinned`. The first `known` draws stay where they were
+  moved to and as they were posed last; `draws[i]` becomes instance `known + i`. An error when fewer are drawn.
+- `SkinnedDraw::palette` is an `Arc<[Mat4]>`: the parts of a model share one pose, as `set_bone_palette_shared` has it.
+- `Renderer::draw_outlines` (amendment 39) no longer submits by itself: the next picture's commands begin with the
+  outlines, which are posed as that picture shows their draws. Asked for again before a picture, the earlier ones are
+  submitted first.
+- No change of the contract: the uniforms, instances and palettes of all draws are in one buffer that is written in runs,
+  and a bind or draw that repeats the one before it is left out or joined to it.
+- `ss2_render::Renderer::set_offscreen_frames`: the calls that draw a window's frame (`render_world_with_frame` and the
+  others) draw into an offscreen renderer's texture as they do into a window's picture, and submit it, instead of being
+  refused. Off at first. For a tool that measures what a frame costs the processor without a window. Nothing waits for
+  the GPU, so such a tool calls `finish_gpu_work` between its frames.
+
+### Amendment 64: what a frame makes on the graphics card (T03-109)
+
+- `ss2_render::made`: `take()` gives what the calling thread has made on the graphics card since it last asked (`Made`:
+  textures, meshes, buffers of 1 MiB or more, pipelines and shaders, and the bytes of all buffers and of the textures that
+  came with their picture), and `Made::and`, `Made::count` and its text add up and tell it. For the frame statistics and the
+  tool of `docs/PROFILING.md`: a level makes what it needs behind its loading screen, and a frame of play that makes
+  something is one that somebody can see.
+- No change of the contract. A picture is still sent to the graphics card once, however often `create_texture` is asked
+  for it; what it is known by is worked out faster.
+
+### Amendment 66: a card with little memory (T04-157)
+
+- `RenderError::OutOfMemory(String)` (and the prefix `ss2_render::NO_ROOM`): a mesh, a model's placements or a lightmap
+  buffer the card refused (an allocation that failed, or one over the room set below). Nothing of it is left behind. The
+  owner answers it by going back to its list of levels with a plain sentence; it is not a reason to close the program
+  (`stop_for_graphics` stays for a lost device). A texture does not give this error: it is sent with fewer of its top
+  levels, then as the grey placeholder, and the count is in `TextureMemory` (`left_out_levels`, `shrunk`).
+- `Renderer::set_texture_room(Option<u64>)`, `Renderer::fit_textures_to_card()`, `Renderer::size()`: the bytes the level's
+  textures may take on the card. The owner calls `fit_textures_to_card()` before it sends a level; it reads
+  `DeviceReport::video_memory` (new, `Option<u64>`: the dedicated memory, from the registry on Windows and the driver's
+  files on Linux, `None` for a chip that shares the main memory or when the system does not say) and leaves the room as it
+  is when the memory is not known.
+- `Renderer::take_memory_notes()`: sentences for the player, each once, for what the renderer gave up when a render target
+  did not fit after a resize (fewer samples, then a smaller scale, then the interface alone). The owner shows them as it
+  shows other messages. A render target that cannot be made never stops a frame.
+- **The texture detail option now sends fewer levels.** `QualitySettings::texture_detail` used to be a clamp in the
+  sampler: the card held every level and Half or Quarter saved nothing. The top levels are not sent (`ss2-render`
+  `trim.rs`), and a block-compressed texture whose sides would stop being multiples of four is cut as far as it can be and
+  read from the level asked for. The picture is what the clamp gave for the world's textures (to the byte at Low, High
+  and Ultra; at Medium, with the anisotropic filter on, a few steps of 255 on some pixels). Textures the clamp never touched
+  are not cut: `Renderer::create_texture_whole` (new; for the lens flares, glows, particles and beams, which are read through
+  samplers of their own) and every cube map, whatever call makes it. `SS2_KEEP_TOP_LEVELS=1` brings the old behaviour back for
+  a comparison (and keeps the weapon's own depth target, below).
+- `DeviceReport::video_memory` is `None` for every adapter the library does not call a discrete GPU, whatever the system
+  writes for it, and no program is started for it; `SS2_VIDEO_MEMORY_MIB` still pretends for all.
+- The render targets of the world (depth, the weapon's depth, multisampled colour, bloom, refraction crops, the
+  render-scale target) are given back by `clear_world`, so the menu after a level holds what the menu held before it. The
+  weapon pass draws into the world's depth (clearing it first) when the level has no lens flares, which read that depth
+  after the weapon: 32 MiB less at 1920 x 1080 with four samples.
+- `ss2_render::{VIDEO_MEMORY_ENV, highest_tier_for, targets_estimate, texture_room}`: the rules above, public so the owner
+  and the tool can print them (`SS2_VIDEO_MEMORY_MIB=<n>` pretends a card of `n` MiB). `ss2_render::pretend_small_card(bytes)`
+  (`SmallCard`, dropped to end it) is a test aid: every object over `bytes` is refused for as long as the guard lives, in the
+  thread that made it, so an owner's test can drive the frame loop through a refusal without filling anything.
+- `SS2_GPU_REFUSE_OVER_MIB=<n>` (diagnostic): the renderer refuses every object over `n` MiB as if the card had no room, so a
+  person can see on a big card what a small one would do.
+
+### Amendment 67: a placement's material list reaches every level of detail (T04-158)
+
+A house or a tower that a placement tints (amendment 24) changed colour, in one frame, where its model changes to its
+next level of detail: the list covered the finest level's parts alone, and a coarser part that names a material no
+finest part has (the files give the levels materials of their own, often equal but for a byte of a colour) was drawn
+with the model's own. In `1_4_approachingcity` the pylon of `reflector_01` went from light grey to dark at 30 m; 98 of
+the 134 placements with a list and levels of detail in `3_1_chifang_suburbs` were open to it.
+
+- `LevelScene::material_sets`: the list of a static model's placement has one entry for every part of every level of
+  detail of the model, the finest level's parts first and then each coarser level's, each in the order of the parts
+  (`ModelData::materials_in_all_levels`, `ModelData::parts_in_all_levels`, `ModelData::list_index(level, part)`).
+  `LevelScene::validate` asks for that length. A list of an animated model's placement is as before: the finest level's
+  parts (the app draws no coarser level of a placed animated model).
+- `LevelScene::part_material` is unchanged, and so is every consumer that draws the finest level (`list_index(0, p)` is
+  `p`). A consumer that draws a coarser level looks its part up by `list_index`, not by the material it has in common
+  with a finest part.
+- No renderer change.
+
+### Amendment 68: pictures that are read again, not kept (T03-110)
+
+The renderer kept the pixels of every image it was given, to fill a new device after a loss: 91 MiB of interface pictures
+at any tier. A picture that the install can give again need not be kept.
+
+- `Renderer::set_image_reloader(Option<ImageReloader>)`: how a picture is read again by name (`ImageReloader =
+  Arc<dyn Fn(&str) -> Option<ImageRgba8> + Send + Sync>`). A rebuilt device has the same one.
+- `Renderer::create_image_named(&ImageRgba8, name)`: as `create_image`, but only the name is kept; the pixels are asked
+  for when a device is filled again (and by `read_image`). Without a reloader it is `create_image`. A name that gives
+  nothing, or a picture of another size, is a transparent picture of the made size. `update_image` refuses a named
+  picture (a movie's frames are made the old way).
+- `Renderer::image_pixel_bytes()`: what the renderer keeps of the pictures' pixels.
+- The app's menus, fonts, HUD pictures and loading pictures are made by name (`tex:<path>`, `font:<path>`); the reloader
+  reads them from the mounted install. `SS2_KEEP_IMAGE_PIXELS=1` keeps the pixels as before.
+
+### Amendment 69: a looping animation goes from its last key to its first (T09-881)
+
+Every walk and run of the game's characters, and every looping animation of a placement, held its last key for one frame
+of the file and then jumped to its first: the data has a frame more than keys (4,467 of the 4,725 clips of the character
+files are one frame, 1/30 s, longer than their last key), the next frame after the last key being the first one again, so
+that a body that ran at the pace of its legs stood for a thirtieth of a second at the end of every stride and then
+stepped, in one frame, as far as it moves in any one (up to 66 degrees on one bone, `cerberus` walking). The original
+wraps from the last key to the first as it does between any two keys, with the frame after the last as the distance.
+
+- `SkeletalAnimation::local_pose` (the looping pose): at a time after its last key, or before its first, a track goes
+  from its last key to its first over the rest of the loop (translations linearly, rotations along the shorter arc),
+  where it held the nearest key. A track of one key is as before.
+- `SkeletalAnimation::local_pose_once` is unchanged: a pass that plays once holds the pose it ends on.
+- Every caller that loops (`SkinnedModelData::palette`, placements, the characters' clips, the weapons' idle loops) gets
+  it from `local_pose`; none needs a change. No renderer change.
+
+### Amendment 70: the shapes of a skinned mesh (T04-166)
+
+A mesh of the game can carry shapes some of its vertices go towards: closed eyes, a mouth, a hand closed around a weapon
+(`docs/re/mdl.md`, "Morph shapes in models"). An animation says how far, with a number that is blended between clips by
+the rules of a bone's translation. The game showed none of them.
+
+- `SkeletonData::with_channels(names)`: a skeleton can have **channels** after its bones, numbers that are animated with
+  them and move none. A pose has a transform for every bone and then one for every channel, whose translation along x is
+  the number (0 at rest); a palette has its matrix at the same place (`channel_value`), and `inverse_binds` one that does
+  nothing. `bones()`, the names and the indices of the bones are as before; `pose_len()` is the length of a pose, and
+  `channel_of_name` the place of a channel in it. Bones and channels together are at most `MAX_BONES`. So everything
+  that samples, blends, keeps or hands on a pose carries the numbers without knowing of them; a skeleton without channels
+  is what it was.
+- `SkinnedMeshData::shapes: Vec<MeshShape>`: which entry of a palette says how far, the vertices, and what is added to the
+  position and the normal of each for the whole way. `validate` refuses a shape of a vertex or an entry that is not
+  there. `SkinnedMeshData::shaped(palette)` gives the vertices with the shapes added, for who skins on the processor.
+- The renderer blends them on the processor: when a draw that is seen is given a palette whose weights show a shape
+  (0.001 or more of it), it gets the vertices of its mesh once in its own piece of the pooled buffer, and the vertices its
+  shapes move are written there when a weight changes. No pipeline, no shader, no vertex layout, no binding and no limit
+  of the device is concerned: shapes in the shader need a storage buffer or three more vertex attributes per shape and a
+  second set of pipelines, for a few dozen to a thousand vertices of one or two characters on the screen.
+- A mesh without shapes is drawn exactly as before (the same vertex layout, buffers and pipelines, and nothing is
+  computed for it); so is a mesh with shapes while no weight shows one, from the mesh's own buffer, after a look at its
+  weights when it is given a new pose.
+- The shapes show in the main pass, the later configs of a material, the refraction pass and the shadows' outlines: they
+  all draw from the same vertices. The box a draw is culled and lit by is that of the mesh as it was made.
+- `ss2_world::load` gives a model a channel for each relative shape that some animation of it moves (`bind_animation`
+  puts the scalar track there), and its parts the shapes. A broken shape in a file is left out with a line among the
+  skipped ones; the mesh stays (`Surface::broken_morphs`).
+- The renderer keeps the vertices of a mesh with shapes in memory, the only world data it does.
+
+### Amendment 71: what a broken thing does while it stands there (T09-906)
+
+The original has the shape a tree or a cage turns into play two clips from the moment it takes its place: one once and,
+under it, one for ever. The scene knew the later shapes of a breakable placement (amendment 21) as still models only.
+
+- `Breakable::moving: Vec<Option<PhaseClips>>`, in the order of `phases`; `None`, or no entry, for a phase that stands still.
+  `PhaseClips` has the animated build of the shape (`model`, a place in `LevelScene::skinned_models`) and the
+  animations of it to play once (`shake`) and for ever (`sway`). `validate` refuses a phase, a model or an animation that is
+  not there.
+- `LevelScene::skinned_models` may now hold models that no placement uses. They have the materials and textures of the still
+  build and no collision (that of the still one counts). Who draws the placements does not upload them.
+- `LevelScene::add_moving_models` is `add_models` that keeps the animated build of the models it is asked to. The loader made
+  these all along and dropped them, so it reads and decodes nothing more. Every model has one, however many placements turn
+  into it. A model that holds other models is left out (no shipped one that breaks does).
+- The still build stays: it is what is drawn of a phase that does not move at the moment.
 
 ## Open questions
 

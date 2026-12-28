@@ -689,3 +689,63 @@ fn a_burst_breaks_the_projectile_s_model() {
     );
     assert_eq!(broke[0].position, burst.position);
 }
+
+/// T03-109: what a piece trails as it flies is read with what breaks, not in the frame the first piece flies.
+#[test]
+fn the_smoke_behind_a_piece_is_read_with_what_breaks() {
+    use ss2_format_mdl::{DestructionConfig, DestructionDebris, Spread, WeightedDebris};
+    let piece = WeightedDebris {
+        weight: 1,
+        model: "lid.mdl".into(),
+        stretch: [1.0; 2],
+        speed: [1.0; 2],
+        direction: Vec3::Y,
+        fixed_direction: false,
+        disturbance: [[0.0; 2]; 3],
+        spin: [0.0; 2],
+        life: [1.0; 2],
+        trail: Some("Black_Smoke.pfx".into()),
+        toughness: 0,
+        explode_on_timer: false,
+        collision: 0,
+    };
+    let config = DestructionConfig {
+        platform_mask: u32::MAX,
+        particles: Vec::new(),
+        sounds: Vec::new(),
+        debris: vec![DestructionDebris {
+            alternatives: vec![piece],
+            translation: Vec3::ZERO,
+            rotation: ss2_core::math::Quat::IDENTITY,
+            bone: String::new(),
+            spread: Spread::Point,
+            transfer_velocity: true,
+        }],
+        shakers: Vec::new(),
+    };
+    let mut b = bench();
+    b.combat
+        .prepare_break(&b.vfs, "Computer.mdl", Some(&config), &mut b.files);
+    assert!(b.files.contains_key("black_smoke.pfx"));
+}
+
+/// T04-175: behind the bones a palette has the weights of the model's shapes (T04-166), which are no places: a flame or a
+/// shadow that took them for bones stood at the body's feet, up to a metre to their side.
+#[test]
+fn the_points_of_a_body_are_its_bones_and_not_its_shapes() {
+    use ss2_render_api::skinning::{BoneTransform, SkeletonBone, SkeletonData};
+    let bone = |id| SkeletonBone {
+        id,
+        parent: None,
+        rest: BoneTransform::IDENTITY,
+        inverse_bind: Mat4::IDENTITY,
+    };
+    let skeleton = SkeletonData::new(vec![bone(0), bone(1)])
+        .and_then(|s| s.with_channels(["morph.Blink"]))
+        .unwrap();
+    let at = |x, y| Mat4::from_translation(Vec3::new(x, y, 0.0));
+    let palette = [at(0.0, 1.0), at(0.0, 2.0), at(1.0, 0.0)];
+    assert_eq!(palette.len(), skeleton.pose_len());
+    let points = bone_points(at(5.0, 0.0), &skeleton, &palette);
+    assert_eq!(points, [Vec3::new(5.0, 1.0, 0.0), Vec3::new(5.0, 2.0, 0.0)]);
+}

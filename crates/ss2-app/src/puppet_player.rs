@@ -18,17 +18,21 @@
 //! model, as in the original.
 
 use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
 
 use ss2_core::math::Quat;
 use ss2_format_mdl::{AttachedModel, Model, SlotParent};
 use ss2_game::entities::PlayerCorpse;
+use ss2_game::items::PowerUpIndex;
 use ss2_game::moving_anim::pose;
 use ss2_game::play::PlaySession;
 use ss2_game::player_look::{self, PlayerLook};
+use ss2_game::power_up_looks::Worn;
 use ss2_game::third_person::{self, BodyAnimation, DrawnTool, PLAYER_MODEL, PLAYER_PARAMS};
 use ss2_render_api::particles::ParticleVertex;
 
 use super::*;
+use crate::load_ahead::Prepared;
 use crate::muzzle::{Flare, flare_of};
 use crate::outline_shadow::Pose;
 use crate::projectile_render::GlowRun;
@@ -114,30 +118,215 @@ pub(crate) struct PlayerParts {
     animations: BTreeMap<String, Option<BodyAnimation>>,
     /// The flashing slots of each weapon model, by the tool's path in lower case (`None`: the model has none).
     flash_slots: BTreeMap<String, Option<Vec<FlashSlot>>>,
+    /// The tools each weapon puts in the right and the left hand.
+    tools: BTreeMap<u16, [Option<DrawnTool>; 2]>,
+    /// The flares' pictures by path, for one world generation.
+    pictures: BTreeMap<String, Option<TextureHandle>>,
+    pictures_for: Option<u64>,
+    /// The beam of a beam gun seen from outside.
+    beam: beam::BeamParts,
+    /// Where a character that was chosen after the level began is read from, on a thread of its own (T03-098).
+    background: Option<Arc<dyn Vfs>>,
+    /// The bodies being read that way, by the model's path.
+    building: BTreeMap<String, Building>,
+}
+
+/// A body read and built on a thread: the model, and the animation at rest that [`PlayerBody::update`] asks for.
+type BuiltBody = (Option<StandaloneModel>, Option<BodyAnimation>);
+
+/// Read a body's model and rest animation. A file that makes the readers panic (T07-096) is a body that cannot be drawn: the answer is
+/// `(None, None)`, which the frame sees as failed. Without this the thread ended with nothing left in its place and the body stayed
+/// "being read" for ever, a player that is never drawn and nothing in the log to say why.
+fn read_body_guarded(vfs: &dyn Vfs, model_path: &str) -> BuiltBody {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let model = read_puppet_model(vfs, model_path);
+        let animation = BodyAnimation::load(vfs, model_path, PLAYER_PARAMS);
+        (model, animation)
+    }))
+    .unwrap_or_else(|panic| {
+        tracing::warn!(
+            model = model_path,
+            "reading a player's body panicked ({}); it is not drawn",
+            ss2_core::crash::payload_message(&*panic)
+        );
+        (None, None)
+    })
+}
+
+/// The place a thread leaves its [`BuiltBody`] in.
+type Building = Arc<Mutex<Option<BuiltBody>>>;
+
+/// How a body's model stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BodyState {
+    /// Read and on the GPU.
+    Ready,
+    /// A thread is reading it.
+    Building,
+    /// It cannot be drawn.
+    Failed,
 }
 
 impl PlayerParts {
+    /// Read bodies that are first asked for in play on a thread of their own, from `vfs`.
+    pub(crate) fn read_in_background(&mut self, vfs: Arc<dyn Vfs>) {
+        self.background.get_or_insert(vfs);
+    }
+
     /// The animation of the player model at `path`, at rest.
     fn animation(&mut self, vfs: &dyn Vfs, path: &str) -> Option<BodyAnimation> {
         self.animations
             .entry(path.to_string())
-            .or_insert_with(|| BodyAnimation::load(vfs, path, PLAYER_PARAMS))
+            .or_insert_with(|| {
+                crate::load_ahead::memo("body animation", &crate::load_ahead::key_of(path), || {
+                    BodyAnimation::load(vfs, path, PLAYER_PARAMS)
+                })
+            })
             .clone()
     }
 
+    /// The tools `weapon` puts in the right and the left hand, read the first time.
+    fn tools(&mut self, vfs: &dyn Vfs, weapon: u16) -> &[Option<DrawnTool>; 2] {
+        self.tools.entry(weapon).or_insert_with(|| {
+            crate::load_ahead::memo(TOOLS, &weapon.to_string(), || drawn_tools(vfs, weapon))
+        })
+    }
+
+    /// The pictures of the flares and beams, those of another world gone.
+    fn pictures(&mut self, renderer: &Renderer) -> &mut BTreeMap<String, Option<TextureHandle>> {
+        let generation = renderer.world_generation();
+        if self.pictures_for != Some(generation) {
+            self.pictures.clear();
+            self.pictures_for = Some(generation);
+        }
+        &mut self.pictures
+    }
+
+    /// The flare's picture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
+    fn picture(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        path: &str,
+    ) -> Option<TextureHandle> {
+        let pictures = self.pictures(renderer);
+        crate::particles_view::picture(pictures, renderer, Some(vfs), path)
+    }
+}
+
+/// The name the tools of a weapon are set aside under by a plan, with the weapon's number.
+const TOOLS: &str = "tools in hand";
+
+/// The tools `weapon` puts in the right and the left hand.
+fn drawn_tools(vfs: &dyn Vfs, weapon: u16) -> [Option<DrawnTool>; 2] {
+    let (right, left) = third_person::weapon_tools(vfs, weapon);
+    [right, left].map(|path| Some(drawn_tool(vfs, &path?)))
+}
+
+/// Set the tools of `weapon` aside for the step that needs them.
+pub(crate) fn plan_tools(vfs: &dyn Vfs, weapon: u16, out: &mut Prepared) {
+    out.put(TOOLS, &weapon.to_string(), drawn_tools(vfs, weapon));
+}
+
+impl PuppetModelCache {
+    /// Read which tools `weapon` puts in the hands and how they are drawn: asked for at every change of weapon, whether
+    /// a body is seen or not (T03-109).
+    pub(crate) fn read_tools(&mut self, vfs: &dyn Vfs, weapon: u16) {
+        self.players.tools(vfs, weapon);
+    }
+
+    /// The slots of the weapon model of `tool` that flash. The tool itself is read by then, or its model is read here.
     fn flashes(&mut self, vfs: &dyn Vfs, tool: &str) -> &[FlashSlot] {
-        self.flash_slots
+        let models = &self.tool_models;
+        self.players
+            .flash_slots
             .entry(tool.to_ascii_lowercase())
-            .or_insert_with(|| read_flash_slots(vfs, tool))
+            .or_insert_with(|| {
+                crate::load_ahead::memo(FLASH_SLOTS, &crate::load_ahead::key_of(tool), || {
+                    read_flash_slots(vfs, tool, models)
+                })
+            })
             .as_deref()
             .unwrap_or_default()
     }
 }
 
+/// A weapon's model that took this long to read while playing is worth a line in the log (T03-046).
+const SLOW_READ_MS: u128 = 5;
+
 /// Read what the body of a player who looks like Sam needs, before one is in the game.
 pub(crate) fn preload_body(renderer: &mut Renderer, vfs: &dyn Vfs, cache: &mut PuppetModelCache) {
-    load_body(renderer, vfs, cache, PLAYER_MODEL);
-    cache.players.animation(vfs, PLAYER_MODEL);
+    preload_look(renderer, vfs, cache, PLAYER_MODEL);
+}
+
+/// Read what the body of a player whose model is `model` needs (T03-098: a character other than Sam took 40 to 120 ms of
+/// the frame in which his body first came up).
+pub(crate) fn preload_look(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    model: &str,
+) {
+    load_body(renderer, vfs, cache, model);
+    cache.players.animation(vfs, model);
+}
+
+/// The body of the model at `path`, for a frame of play: what is read is used, and what is not yet is read by a thread
+/// while the frame goes on, so that the frame does not wait for it (T03-098).
+fn body_at(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    cache: &mut PuppetModelCache,
+    path: &str,
+) -> BodyState {
+    let state = |cache: &PuppetModelCache| match cache.models.get(path) {
+        Some(Some(_)) => BodyState::Ready,
+        _ => BodyState::Failed,
+    };
+    if cache.models.contains_key(path) {
+        return state(cache);
+    }
+    let Some(shared) = cache.players.background.clone() else {
+        load_body(renderer, vfs, cache, path);
+        return state(cache);
+    };
+    let Some(place) = cache.players.building.get(path).cloned() else {
+        let place: Building = Arc::default();
+        let (to, name) = (place.clone(), path.to_owned());
+        let spawned = std::thread::Builder::new()
+            .name("ss2-body-read".into())
+            .spawn(move || {
+                let built = read_body_guarded(shared.as_ref(), &name);
+                *to.lock().unwrap_or_else(PoisonError::into_inner) = Some(built);
+            });
+        if spawned.is_err() {
+            load_body(renderer, vfs, cache, path);
+            return state(cache);
+        }
+        cache.players.building.insert(path.to_owned(), place);
+        return BodyState::Building;
+    };
+    let arrived = place.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let Some((built, animation)) = arrived else {
+        return BodyState::Building;
+    };
+    cache.players.building.remove(path);
+    cache.players.animations.insert(path.to_owned(), animation);
+    let model = built.and_then(|built| upload_puppet_model(renderer, path, built, &[]));
+    cache.models.insert(path.to_owned(), model);
+    state(cache)
+}
+
+impl PuppetModelCache {
+    /// Whether a body that was asked for in play is read, and now only waits to be drawn (or has failed).
+    fn body_arrived(&self, path: &str) -> bool {
+        self.players.building.get(path).is_some_and(|place| {
+            place
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some()
+        })
+    }
 }
 
 /// Read what a body that holds `weapon` needs: its model in the right and the left hand and their flares.
@@ -147,16 +336,61 @@ pub(crate) fn preload_held(
     cache: &mut PuppetModelCache,
     weapon: u16,
 ) {
-    let (right, left) = third_person::weapon_tools(vfs, weapon);
-    let tools: Vec<String> = right.into_iter().chain(left).collect();
+    let tools = cache.players.tools(vfs, weapon).iter().flatten();
+    let tools: Vec<String> = tools.map(|tool| tool.path.clone()).collect();
     cache.load_tools(renderer, vfs, &tools);
     for tool in &tools {
-        cache.players.flashes(vfs, tool);
+        let flares = cache.flashes(vfs, tool).iter();
+        let pictures: Vec<String> = flares.filter_map(|s| s.flare.texture.clone()).collect();
+        for path in pictures {
+            cache.players.picture(renderer, vfs, &path);
+        }
+    }
+    if weapon == ss2_game::beam_gun::BEAM_GUN {
+        cache.players.preload_beam(renderer, vfs, &tools);
+    }
+}
+
+/// The name the slots of a tool that flash are set aside under by a plan, with the tool's path.
+const FLASH_SLOTS: &str = "flash slots";
+
+/// All of [`preload_held`] that needs no renderer, for a thread to do ([`crate::load_ahead_plans`]).
+pub(crate) fn plan_held(vfs: &dyn Vfs, weapon: u16, out: &mut Prepared) {
+    let tools = drawn_tools(vfs, weapon);
+    let paths: Vec<String> = tools.iter().flatten().map(|t| t.path.clone()).collect();
+    out.put(TOOLS, &weapon.to_string(), tools);
+    if weapon == ss2_game::beam_gun::BEAM_GUN {
+        beam::plan_beam(vfs, &paths, out);
+    }
+    let mut models: BTreeMap<String, ToolModel> = BTreeMap::new();
+    for ctl in paths {
+        let tool = VfsPath::new(&ctl).ok().and_then(|p| vfs.read(&p).ok());
+        let tool = tool.and_then(|b| ss2_format_rsc::CharacterTool::from_bytes(&b).ok());
+        if let Some(model) = tool.and_then(|tool| tool.model) {
+            models.entry(model.to_ascii_lowercase()).or_insert_with(|| {
+                let built = read_static(vfs, &model);
+                let rest = built.as_ref().and_then(ToolRest::of).map(Arc::new);
+                if let Some(built) = built {
+                    out.put("model", &crate::load_ahead::key_of(&model), built);
+                }
+                ToolModel {
+                    parts: Arc::default(),
+                    rest,
+                }
+            });
+        }
+        let slots = read_flash_slots(vfs, &ctl, &models);
+        for slot in slots.iter().flatten() {
+            if let Some(path) = &slot.flare.texture {
+                crate::particles_view::plan_picture(vfs, path, out);
+            }
+        }
+        out.put(FLASH_SLOTS, &crate::load_ahead::key_of(&ctl), slots);
     }
 }
 
 /// Read and upload the player model at `path` if it is not yet; whether it can be drawn.
-fn load_body(
+pub(crate) fn load_body(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     cache: &mut PuppetModelCache,
@@ -186,6 +420,8 @@ pub(crate) struct PlayerBody {
     /// The first of his draws in the skinned pool and how many; `None` before [`Self::add`] or without a model.
     slot: Option<(usize, usize)>,
     shown: bool,
+    /// His model is being read by a thread ([`body_at`]) and he is not in the pool yet.
+    waiting: bool,
     animation: Option<BodyAnimation>,
     /// The animation was looked for (it is not looked for again when the model has none).
     looked: bool,
@@ -193,8 +429,6 @@ pub(crate) struct PlayerBody {
     tools_for: Option<(Option<u16>, Option<u16>, bool)>,
     /// The `.ctl` paths of the tools in the right and the left hand.
     hands: [Option<String>; 2],
-    /// Each tool's draw and store terms, blend flags and limb, by path.
-    draws: BTreeMap<String, DrawnTool>,
     /// Where he stands and his pose this frame, for his tools.
     transform: Mat4,
     palette: Vec<Mat4>,
@@ -206,9 +440,6 @@ pub(crate) struct PlayerBody {
     /// The animation clock at the last update.
     clock: Option<f64>,
     pending: Vec<PendingFlash>,
-    /// The flares' textures by path, for one world generation.
-    textures: BTreeMap<String, Option<TextureHandle>>,
-    textures_for: Option<u64>,
     rolls: u64,
     /// The body of another player (T08-041): drawn whenever that player lives, whatever the view.
     other_player: bool,
@@ -226,6 +457,13 @@ pub(crate) struct PlayerBody {
     /// T09-009: who this player chose to look like, and the character when it is not Sam.
     look_id: String,
     look: Option<PlayerLook>,
+    /// The power-ups he has, as far as they are to be seen (T04-164).
+    power_ups: Vec<PowerUpIndex>,
+    /// What he wears because of them, and what his draws in the pool wear.
+    wears: Worn,
+    built_with: Worn,
+    /// One of them takes his shadow away.
+    shadowless: bool,
 }
 
 /// The least time between two flashes shown for another player's shots: a held minigun sends an event every
@@ -235,12 +473,6 @@ pub(crate) const REMOTE_FLASH_GAP: f32 = 0.08;
 /// Whether a flash may be shown at `time` after one at `last` (T08-048).
 pub(crate) fn remote_flash_due(last: Option<f32>, time: f32) -> bool {
     last.is_none_or(|l| time - l >= REMOTE_FLASH_GAP || time < l)
-}
-
-/// The tool a weapon puts in one hand: its right-hand tool in the right, its left-hand tool in the left.
-fn hand_tool(vfs: &dyn Vfs, weapon: Option<u16>, left: bool) -> Option<String> {
-    let (right, left_tool) = third_person::weapon_tools(vfs, weapon?);
-    if left { left_tool } else { right }
 }
 
 /// The draw and store terms, their blend flags and the limb of the tool at `path` (none when it cannot be read).
@@ -266,16 +498,23 @@ fn drawn_tool(vfs: &dyn Vfs, path: &str) -> DrawnTool {
 }
 
 /// The slots of the tool's model at `ctl_path` that hold a flare, placed with the model at rest.
-fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
+fn read_flash_slots(
+    vfs: &dyn Vfs,
+    ctl_path: &str,
+    models: &BTreeMap<String, ToolModel>,
+) -> Option<Vec<FlashSlot>> {
     let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
     let model_path = ss2_format_rsc::CharacterTool::from_bytes(&bytes)
         .ok()?
         .model?;
     let path = VfsPath::new(&model_path).ok()?;
     let model = Model::from_bytes(&vfs.read(&path).ok()?).ok()?;
-    let built = load_standalone_model(vfs, &path, &LoadOptions::default()).ok();
-    let skinned = built.as_ref().and_then(|b| b.skinned.as_ref());
-    let rest = skinned.map(|s| s.palette(usize::MAX, 0.0));
+    let rest = match models.get(&model_path.to_ascii_lowercase()) {
+        Some(read) => read.rest.clone(),
+        None => read_static(vfs, &model_path)
+            .and_then(|b| ToolRest::of(&b))
+            .map(Arc::new),
+    };
     let slots: Vec<FlashSlot> = model
         .children
         .iter()
@@ -285,14 +524,13 @@ fn read_flash_slots(vfs: &dyn Vfs, ctl_path: &str) -> Option<Vec<FlashSlot>> {
             };
             let flare = flare_of(vfs, flare).ok()?;
             let offset = Mat4::from_rotation_translation(child.rotation, child.translation);
-            let place = match skinned {
-                Some(s) => {
-                    let names = (0..s.skeleton.bones().len())
-                        .map(|i| s.skeleton.bone_name(i).unwrap_or_default());
+            let place = match rest.as_deref() {
+                Some(rest) => {
+                    let names = rest.names.iter().map(String::as_str);
                     match child.parent_among(names) {
                         SlotParent::Origin => offset,
                         SlotParent::Bone(bone) => {
-                            attachment_transform(Mat4::IDENTITY, rest.as_deref()?, bone, offset)?
+                            attachment_transform(Mat4::IDENTITY, &rest.palette, bone, offset)?
                         }
                         SlotParent::Missing => return None,
                     }
@@ -322,6 +560,32 @@ impl PlayerBody {
             .then(|| player_look::find(vfs, id))
             .flatten();
         self.forget_pose();
+    }
+
+    /// Whether the body was left out because its model was being read, and has been read now: the puppets' part of the
+    /// pool is to be rebuilt to put it in.
+    pub(crate) fn arrived(&self, cache: &PuppetModelCache) -> bool {
+        self.waiting && cache.body_arrived(self.model())
+    }
+
+    /// These are the power-ups to be seen on him now (T04-164). Whether the puppets' part of the pool is to be rebuilt
+    /// for his new look.
+    pub(crate) fn has_power_ups(
+        &mut self,
+        looks: &PowerUpLooks,
+        active: Vec<PowerUpIndex>,
+    ) -> bool {
+        if self.power_ups != active {
+            self.wears = looks.worn(&active);
+            self.shadowless = !looks.casts_shadow(&active);
+            self.power_ups = active;
+        }
+        self.wears != self.built_with
+    }
+
+    /// The power-ups to be seen on him and where he stands, while he is drawn.
+    pub(crate) fn seen_power_ups(&self) -> Option<(&[PowerUpIndex], Mat4)> {
+        self.shown.then_some((&self.power_ups, self.transform))
     }
 
     /// Who the player chose to look like.
@@ -367,22 +631,37 @@ impl PlayerBody {
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         cache: &mut PuppetModelCache,
-        draws: &mut Vec<SkinnedDraw>,
+        draws: &mut PoolDraws,
     ) {
         self.shown = false;
         self.slot = None;
-        if !load_body(renderer, vfs, cache, self.model()) && self.look.is_some() {
-            tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
-            self.look = None;
-            self.forget_pose();
-            load_body(renderer, vfs, cache, PLAYER_MODEL);
+        self.waiting = false;
+        self.built_with = self.wears.clone();
+        match body_at(renderer, vfs, cache, self.model()) {
+            BodyState::Ready => {}
+            // T03-098: a character chosen after the level began is read by a thread; his body stays out of the picture
+            // (it is hidden at first anyway) until the frame in which it is there ([`Self::arrived`]).
+            BodyState::Building => {
+                self.waiting = true;
+                return;
+            }
+            BodyState::Failed => {
+                if self.look.is_some() {
+                    tracing::warn!(look = %self.look_id, "the character's model cannot be drawn: Sam instead");
+                    self.look = None;
+                    self.forget_pose();
+                    load_body(renderer, vfs, cache, PLAYER_MODEL);
+                }
+            }
         }
         let Some(Some(model)) = cache.models.get(self.model()) else {
             return;
         };
-        let first = draws.len();
-        let parts = push_draws(draws, model, hidden());
-        self.slot = Some((first, parts));
+        let first = draws.draws.len();
+        self.slot = Some(draws.push_model(model, hidden()));
+        if let Some(looks) = cache.power_ups() {
+            looks.dress_draws(&self.wears, &mut draws.draws[first..]);
+        }
     }
 
     /// Follow the weapons in his hands (right, left) every frame, so that a weapon taken while the view is behind
@@ -397,13 +676,18 @@ impl PlayerBody {
         behind: bool,
     ) {
         if self.tools_for != Some((right, left, busy)) {
-            self.take_in_hands(vfs, (right, left), busy, behind);
+            self.take_in_hands(vfs, cache, (right, left), busy, behind);
         }
         // Their models are read only once he is drawn (T03-047): in first person nothing shows them, and reading
         // them held the frame of a switch.
         if behind {
             let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+            let start = std::time::Instant::now();
             cache.load_tools(renderer, vfs, &paths);
+            let ms = start.elapsed().as_millis();
+            if ms >= SLOW_READ_MS {
+                tracing::info!(?paths, ms, "a weapon in his hands was read in play");
+            }
         }
     }
 
@@ -411,28 +695,23 @@ impl PlayerBody {
     fn take_in_hands(
         &mut self,
         vfs: &dyn Vfs,
+        cache: &mut PuppetModelCache,
         (right, left): (Option<u16>, Option<u16>),
         busy: bool,
         behind: bool,
     ) {
         let first = self.tools_for.is_none();
         self.tools_for = Some((right, left, busy));
-        self.hands = [hand_tool(vfs, right, false), hand_tool(vfs, left, true)];
-        let paths: Vec<String> = self.hands.iter().flatten().cloned().collect();
+        // A weapon's right-hand tool in the right hand, its left-hand tool in the left.
+        let [right, left] = [(right, 0), (left, 1)]
+            .map(|(weapon, hand)| cache.players.tools(vfs, weapon?)[hand].clone());
+        self.hands = [&right, &left].map(|tool| Some(tool.as_ref()?.path.clone()));
         // The weapons are put away while the hands carry a prop.
-        let held: Vec<DrawnTool> = if busy {
-            Vec::new()
-        } else {
-            paths
-                .iter()
-                .map(|p| {
-                    self.draws
-                        .entry(p.to_ascii_lowercase())
-                        .or_insert_with(|| drawn_tool(vfs, p))
-                        .clone()
-                })
-                .collect()
-        };
+        let held: Vec<DrawnTool> = [right, left]
+            .into_iter()
+            .flatten()
+            .filter(|_| !busy)
+            .collect();
         if let Some(a) = self.animation.as_mut() {
             a.hold(&held, first || !behind);
         }
@@ -468,11 +747,7 @@ impl PlayerBody {
         // T08-065, T09-783: another player's dead body falls as a puppet's does, with the clip of his
         // model for the way the blow came, and stays until the respawn. **Stand-in:** he lies as the
         // clip leaves him, where the original's body goes limp on the way and rolls with the ground.
-        let behind = if self.other_player {
-            true
-        } else {
-            session.renders_in_third_person() || session.shows_dead_body()
-        };
+        let behind = self.other_player || session.shows_own_body();
         // A dead body has dropped its weapons.
         let hands = if self.other_player && !alive {
             (None, None)
@@ -574,12 +849,13 @@ impl PlayerBody {
             }
         };
         self.transform = self.sized(at);
+        let palette: Arc<[Mat4]> = self.palette.as_slice().into();
         for i in 0..parts {
             renderer
                 .set_skinned_transform(first + i, self.transform)
                 .map_err(|e| e.to_string())?;
             renderer
-                .set_bone_palette(first + i, &self.palette)
+                .set_bone_palette_shared(first + i, &palette)
                 .map_err(|e| e.to_string())?;
         }
         self.shown = true;
@@ -589,9 +865,12 @@ impl PlayerBody {
     /// What his shadow is made of while his body is seen (T04-011): his model's box, his place, and the skinned
     /// instances and bones of his pose.
     pub(crate) fn shadow(&self, cache: &PuppetModelCache) -> Option<(Aabb, Mat4, Pose)> {
-        let (first, parts) = self.slot.filter(|_| self.shown)?;
-        let bounds = cache.models.get(self.model())?.as_ref()?.bounds?;
-        let points = crate::combat_particles::bone_points(self.transform, &self.palette);
+        let seen = self.shown && !self.shadowless;
+        let (first, parts) = self.slot.filter(|_| seen)?;
+        let model = cache.models.get(self.model())?.as_ref()?;
+        let bounds = model.bounds?;
+        let skeleton = &model.skinned.skeleton;
+        let points = crate::combat_particles::bone_points(self.transform, skeleton, &self.palette);
         (points.len() > 1).then(|| (bounds, self.transform, (first..first + parts, points)))
     }
 
@@ -642,7 +921,11 @@ impl PlayerBody {
             let Some((world, look)) = self.tool_world(cache, path) else {
                 continue;
             };
-            for part in &look.parts {
+            for part in look.parts.iter() {
+                let mut passes = part.passes.clone();
+                if let Some(looks) = cache.power_ups() {
+                    looks.dress(&self.wears, &mut passes);
+                }
                 batches.push(WorldBatch {
                     mesh: part.mesh,
                     texture: part.texture,
@@ -651,7 +934,7 @@ impl PlayerBody {
                     instances: vec![world],
                     lightmap: None,
                     shade: part.shade.clone(),
-                    passes: part.passes.clone(),
+                    passes,
                 });
             }
         }
@@ -705,36 +988,6 @@ impl PlayerBody {
         left
     }
 
-    /// The textures of another world are gone.
-    fn forget_old_textures(&mut self, renderer: &Renderer) {
-        let generation = renderer.world_generation();
-        if self.textures_for != Some(generation) {
-            self.textures.clear();
-            self.textures_for = Some(generation);
-        }
-    }
-
-    /// The flare's texture at `path` on the GPU, loaded the first time (drawn white when it cannot be).
-    fn texture(
-        &mut self,
-        renderer: &mut Renderer,
-        vfs: &dyn Vfs,
-        path: &str,
-    ) -> Option<TextureHandle> {
-        self.forget_old_textures(renderer);
-        *self
-            .textures
-            .entry(path.to_ascii_lowercase())
-            .or_insert_with(|| {
-                crate::particles_view::read_texture(vfs, path)
-                    .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
-                    .map_err(|e| {
-                        tracing::warn!(texture = %path, error = %e, "flare texture not loaded");
-                    })
-                    .ok()
-            })
-    }
-
     /// The flashes due by `time` on the weapons in his hands (module docs, "Muzzle flashes"), as world-space blended
     /// triangles for this frame only.
     pub(crate) fn flash_glow(
@@ -761,7 +1014,6 @@ impl PlayerBody {
                 continue;
             };
             let Some(slot) = cache
-                .players
                 .flashes(vfs, &path)
                 .iter()
                 .find(|s| s.name.eq_ignore_ascii_case(&flash.slot))
@@ -783,7 +1035,7 @@ impl PlayerBody {
                 })
                 .collect();
             let (blend, texture) = (flare.blend, flare.texture.clone());
-            let texture = texture.and_then(|t| self.texture(renderer, vfs, &t));
+            let texture = texture.and_then(|t| cache.players.picture(renderer, vfs, &t));
             runs.push(GlowRun {
                 tiled: false,
                 texture,
@@ -932,5 +1184,120 @@ mod remote_flash_tests {
         assert_eq!(body.pending.len(), 1);
         body.remote_fired(1.0 + REMOTE_FLASH_GAP);
         assert_eq!(body.pending.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod held_tests {
+    use super::*;
+
+    /// T03-098: the body of a character chosen after the level began is built by a thread: the frame that asks for it gets
+    /// nothing to wait for, a frame after it is built shows it, and it is the same body as one read in the frame itself.
+    #[test]
+    fn a_character_chosen_in_play_is_read_by_a_thread() {
+        let dir = ss2_testkit::require_game_data!();
+        let _guard = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+            return;
+        };
+        let vfs = Arc::new(ss2_vfs::mount_install(&dir).unwrap());
+        let look = player_look::all(vfs.as_ref())
+            .into_iter()
+            .find(|l| !l.id.is_empty())
+            .expect("the install has characters");
+        let mut cache = PuppetModelCache::new();
+        cache.read_in_background(vfs.clone());
+        let mut body = PlayerBody::for_other_player();
+        body.wear(vfs.as_ref(), &look.id);
+        let mut draws = PoolDraws::after(0);
+        let started = std::time::Instant::now();
+        body.add(&mut renderer, vfs.as_ref(), &mut cache, &mut draws);
+        let asked = started.elapsed();
+        assert!(
+            draws.added().is_empty() && body.slot.is_none(),
+            "not there yet"
+        );
+        assert!(
+            asked < std::time::Duration::from_millis(30),
+            "the frame did not wait: {asked:?}"
+        );
+        let waited = std::time::Instant::now();
+        while !body.arrived(&cache) {
+            assert!(waited.elapsed().as_secs() < 60, "never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let shown = std::time::Instant::now();
+        body.add(&mut renderer, vfs.as_ref(), &mut cache, &mut draws);
+        eprintln!(
+            "{}: asked in {asked:?}, shown in {:?}",
+            look.id,
+            shown.elapsed()
+        );
+        assert!(!draws.added().is_empty() && body.slot.is_some());
+        assert!(!body.arrived(&cache), "nothing is waited for any more");
+        // The animation came with it: showing him reads nothing more.
+        assert!(cache.players.animations.contains_key(&look.model));
+    }
+
+    /// T03-046: the two hands' tools of a weapon name one model: it is read once and shared, and its flashes come from
+    /// the same reading.
+    #[test]
+    fn a_weapon_s_model_is_read_once_for_both_hands_and_its_flashes() {
+        const UZI: u16 = 4;
+        let dir = ss2_testkit::require_game_data!();
+        let _guard = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = Renderer::new_offscreen((64, 64)) else {
+            return;
+        };
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let mut cache = PuppetModelCache::new();
+        preload_held(&mut renderer, &vfs, &mut cache, UZI);
+        assert_eq!(cache.tool_models.len(), 1);
+        let (right, left) = third_person::weapon_tools(&vfs, UZI);
+        let tools = [right.unwrap(), left.unwrap()];
+        let [a, b] = tools.each_ref().map(|t| {
+            let look = cache.tools[&t.to_ascii_lowercase()].as_ref().unwrap();
+            look.parts.clone()
+        });
+        assert!(!a.is_empty() && Arc::ptr_eq(&a, &b));
+        for tool in &tools {
+            // The same slots as when the model is read for them alone.
+            let alone = read_flash_slots(&vfs, tool, &BTreeMap::new()).unwrap();
+            let shared = cache.flashes(&vfs, tool);
+            assert_eq!(alone.len(), shared.len());
+            for (x, y) in alone.iter().zip(shared) {
+                assert_eq!((&x.name, x.place), (&y.name, y.place));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod guarded_read_tests {
+    use super::*;
+
+    /// A file system whose every read panics.
+    struct Panicking;
+
+    impl Vfs for Panicking {
+        fn stat(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+            panic!("the reader fell over")
+        }
+        fn open(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+            panic!("the reader fell over")
+        }
+        fn list(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+            panic!("the reader fell over")
+        }
+        fn read(&self, _: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<u8>> {
+            panic!("the reader fell over")
+        }
+    }
+
+    /// T07-096: a body whose files make the reader panic is a body that cannot be drawn, not one that is "being read" for ever.
+    #[test]
+    fn a_body_whose_reading_panics_is_a_failed_body() {
+        let (model, animation) = read_body_guarded(&Panicking, PLAYER_MODEL);
+        assert!(model.is_none() && animation.is_none());
     }
 }

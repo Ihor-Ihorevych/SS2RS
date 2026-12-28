@@ -32,9 +32,7 @@ use crate::demo_view_model::{
 use crate::demo_view_sim::Loaded;
 use crate::door_render::{self, DoorDraws, DoorModelCache};
 use crate::item_render::{self, ItemModelCache};
-use crate::level_session::{
-    SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
-};
+use crate::level_session::{SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::projectile_render::ProjectileModels;
 use crate::puppet_render::{self, GhostSlot, PuppetModelCache};
 use crate::viewmodel::{self, ViewModelCache};
@@ -70,8 +68,6 @@ pub(crate) struct Stage {
     items: ItemModelCache,
     projectiles: ProjectileModels,
     weapons: ViewModelCache,
-    /// Whether the last frame added batches of its own to the world.
-    added: bool,
     /// Door and item batches, sent with the world each frame (the attachments of the level's animated placements
     /// are re-posed each frame too, so the world is resent anyway).
     extra: Vec<WorldBatch>,
@@ -99,12 +95,15 @@ impl Stage {
         let vfs: &dyn Vfs = loaded.vfs.as_ref();
         renderer.set_bloom_bias(crate::level_session::bloom_bias(vfs));
         let mut door_cache = DoorModelCache::new();
-        let (mut draws, door_batches, doors, _report) = door_render::rebuild(
+        let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
+        let mut draws = puppet_render::PoolDraws::after(world.base_skinned.len());
+        let (door_batches, doors, _report) = door_render::rebuild(
             renderer,
             vfs,
             loaded.session.gameplay_mut(),
             &mut door_cache,
-            &world.base_skinned,
+            &mut draws,
+            &mut vis_things,
         );
         let door_ids = loaded
             .session
@@ -123,13 +122,14 @@ impl Stage {
             vfs,
             loaded.session.gameplay(),
             &mut item_cache,
+            &mut vis_things,
             false,
         );
         let mut extra = door_batches;
         extra.extend(item_batches);
         // T09-273: the turning items, as they stand when made.
         let mut glass = items.glass.clone();
-        extra.extend(item_cache.turning(&items, 0.0, &mut glass));
+        extra.extend(item_cache.turning(&items, 0.0, &mut glass, &[]));
         renderer
             .set_moving_refraction(&glass)
             .map_err(|e| e.to_string())?;
@@ -152,7 +152,7 @@ impl Stage {
             with_model += usize::from(slot.is_some());
             slots.push(slot);
         }
-        renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+        draws.send(renderer).map_err(|e| e.to_string())?;
         tracing::info!(
             entities = slots.len(),
             with_model,
@@ -172,7 +172,6 @@ impl Stage {
             items: item_cache,
             projectiles: ProjectileModels::default(),
             weapons: ViewModelCache::default(),
-            added: false,
             extra,
             cache,
             slots,
@@ -439,13 +438,15 @@ impl Stage {
         renderer.set_fog(fog).map_err(|e| e.to_string())?;
         let blooms = self.scene.blooms_at(camera.position);
         renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
-        if self.added && moving.is_empty() && self.extra.is_empty() {
-            // nothing added this frame: the last one's shots must not stay
-            send_static_world(renderer, &self.world)?;
-        }
-        self.added = !moving.is_empty();
         moving.extend(self.extra.iter().cloned());
-        pose_attachments(renderer, &self.scene, &self.world, &moving, anim_clock)?;
+        pose_attachments(
+            renderer,
+            &self.scene,
+            &mut self.world,
+            &Arc::default(),
+            moving,
+            anim_clock,
+        )?;
 
         self.build_overlay(model, controls, &camera, size);
         Ok(camera)
@@ -513,15 +514,16 @@ impl Stage {
         for (i, line) in model.overlay_lines(controls).into_iter().enumerate() {
             text(list, 24.0, 18.0 + 38.0 * i as f32, line, 30.0, theme::TEXT);
         }
+        let key = if controls.pad { "Y" } else { "F" };
         let camera_name = match controls.camera {
-            CameraMode::Follow => "camera: original player's eyes (F: free)",
-            CameraMode::Free => "camera: free (F: back to the player)",
+            CameraMode::Follow => format!("camera: original player's eyes ({key}: free)"),
+            CameraMode::Free => format!("camera: free ({key}: back to the player)"),
         };
         text(
             list,
             24.0,
             18.0 + 38.0 * 4.0,
-            camera_name.to_string(),
+            camera_name,
             24.0,
             theme::TEXT,
         );
@@ -529,7 +531,12 @@ impl Stage {
             list,
             24.0,
             CANVAS_H - 78.0,
-            crate::demo_view_model::HELP.to_string(),
+            if controls.pad {
+                crate::demo_view_model::PAD_HELP
+            } else {
+                crate::demo_view_model::HELP
+            }
+            .to_string(),
             22.0,
             Color([0.85, 0.85, 0.85, 1.0]),
         );

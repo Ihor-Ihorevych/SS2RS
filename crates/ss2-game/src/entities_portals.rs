@@ -3,15 +3,17 @@
 //! A script's `Activate` switches a portal on and `Deactivate` off. A player of a team who touches
 //! an active portal is moved to the start of the chapter the portal is linked to, at a place of
 //! his seat's own around the chapter's marker. Nothing else is asked: it does not matter how far
-//! the player is from the others, and the portal is not used up. In single player nobody is moved
-//! (the original makes the detector only in multiplayer).
+//! the player is from the others, and the portal is not used up. In single player there are no
+//! portals: `Activate` does nothing there.
 //!
 //! The host alone decides; a client sees its player jump, which its prediction snaps to.
 //!
-//! A portal stands where the level put it. For a team it also shows what happens to it (T08-085):
-//! `Activate` plays the model's animation of that name (the portal comes up out of the ground), and
-//! `Deactivate` plays it backwards (it goes down and stays there). How far it has got is in every
-//! snapshot, so a player who joins later sees it as it is.
+//! A portal is in the ground until it is switched on (T08-125). The level file has every one of them
+//! standing, but the original shuts every entity down as a level or a chapter starts, and a portal
+//! that is shut down goes 5 m under. `Activate` plays the model's animation of that name (the portal
+//! comes up out of the ground), and `Deactivate` plays it backwards (it goes down and stays there).
+//! How far it has got is in every snapshot, so a player who joins later sees it as it is (T08-085).
+//! One that a script switched on while a host was still alone comes up when the second player joins.
 //!
 //! What a player has to touch is the hull of the model's mechanism (a doorway as wide as the
 //! portal, a metre deep), so walking past a portal does nothing.
@@ -92,7 +94,7 @@ impl Default for Portal {
             model: MODEL.to_string(),
             detector: Vec::new(),
             active: false,
-            open: 1.0,
+            open: 0.0,
             seconds: 0.0,
             switched: false,
         }
@@ -182,6 +184,15 @@ impl Portals {
         }
     }
 
+    /// A lone player sees none: they are in the ground, and one that is switched on comes up when
+    /// there is a team.
+    pub(super) fn rest(&mut self) {
+        for portal in self.0.values_mut() {
+            portal.open = 0.0;
+            portal.switched = portal.active;
+        }
+    }
+
     /// Which are on and how far each is, for a snapshot.
     pub(super) fn net(&self) -> Vec<(EntityId, bool, f32)> {
         self.0
@@ -243,9 +254,14 @@ impl GameplayWorld {
         }
     }
 
-    /// `dt` seconds of the portals' animations (a team's only: alone nothing switches a portal on).
+    /// `dt` seconds of the portals' animations, for a team.
     pub(crate) fn step_portal_looks(&mut self, dt: f32) {
         self.flow.portals.step(dt);
+    }
+
+    /// The portals of a lone player: none of them shows (T08-125).
+    pub(crate) fn rest_portals(&mut self) {
+        self.flow.portals.rest();
     }
 
     /// Every portal as it is drawn: its entity, model and placement.

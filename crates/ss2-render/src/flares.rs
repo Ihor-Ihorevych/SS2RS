@@ -3,6 +3,9 @@
 //! screen glare of looking into one. The CPU places each flare for the frame's camera; the occlusion test is the
 //! vertex shader's, so it costs no read-back and no frame of delay.
 
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
+
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -31,6 +34,8 @@ pub(crate) struct FlaresGpu {
     screen_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// Tells whether the world's depth buffer hides a point.
+    depth_probe: wgpu::Sampler,
     flare_pipeline: wgpu::RenderPipeline,
     glare_pipeline: wgpu::RenderPipeline,
     /// The flares, their parts' textures as indices into the world's textures.
@@ -45,11 +50,17 @@ pub(crate) struct FlaresGpu {
 }
 
 /// The flares' shader as the device gets it: with the world's depth buffer read as a multisampled texture when the world's
-/// targets are (the one shader the renderer edits before use; `shader_validation_tests` checks both forms).
+/// targets are (the one shader the renderer edits before use; `shader_validation_tests` checks both forms). Such a texture
+/// cannot be sampled, so its sample 0 is read; OpenGL can do neither, and never multisamples (`gpu::msaa_offered`).
 pub(crate) fn wgsl(multisampled: bool) -> String {
     let source = crate::shader_source::get("flares.wgsl", include_str!("flares.wgsl"));
     if multisampled {
-        source.replace("texture_depth_2d", "texture_depth_multisampled_2d")
+        source
+            .replace("texture_depth_2d", "texture_depth_multisampled_2d")
+            .replace(
+                "textureSampleCompareLevel(world_depth, depth_probe, uv, z) > 0.5",
+                "textureLoad(world_depth, vec2<i32>(p), 0) <= z",
+            )
     } else {
         source.into_owned()
     }
@@ -59,19 +70,14 @@ impl FlaresGpu {
     /// `samples` is the sample count of the world's targets: the flares are drawn into them (so they resolve with
     /// the rest) and read the world's depth buffer sample 0, while the screen glare, drawn over the finished frame,
     /// always has one sample.
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        samples: u32,
-        cache: Option<&wgpu::PipelineCache>,
-    ) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat, samples: u32) -> Self {
         let multisampled = samples > 1;
         let source = wgsl(multisampled);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("flares"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let screen = device.create_buffer(&wgpu::BufferDescriptor {
+        let screen = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("flares screen"),
             size: 16,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -98,6 +104,12 @@ impl FlaresGpu {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled,
                     },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
@@ -145,7 +157,7 @@ impl FlaresGpu {
                         fragment: &str,
                         blend: wgpu::BlendState,
                         samples: u32| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some("flares"),
                 layout: Some(layout),
                 vertex: wgpu::VertexState {
@@ -168,7 +180,7 @@ impl FlaresGpu {
                 depth_stencil: None,
                 multisample: crate::world::multisample(samples, false),
                 multiview_mask: None,
-                cache,
+                cache: None,
             })
         };
         let add = wgpu::BlendComponent {
@@ -200,8 +212,14 @@ impl FlaresGpu {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
+        let depth_probe = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("flares depth probe"),
+            compare: Some(wgpu::CompareFunction::GreaterEqual),
+            ..Default::default()
+        });
         Self {
             screen,
+            depth_probe,
             screen_layout,
             texture_layout,
             sampler,
@@ -326,7 +344,7 @@ impl FlaresGpu {
         let bytes: &[u8] = bytemuck::cast_slice(&instances);
         let length = bytes.len() as u64;
         if self.instances.as_ref().is_none_or(|b| b.size() < length) {
-            self.instances = Some(device.create_buffer(&wgpu::BufferDescriptor {
+            self.instances = Some(device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("flare instances"),
                 size: length.next_power_of_two().max(4096),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -398,6 +416,10 @@ impl FlaresGpu {
                 wgpu::BindGroupEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::TextureView(depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.depth_probe),
                 },
             ],
         })

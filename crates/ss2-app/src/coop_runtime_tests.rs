@@ -41,6 +41,7 @@ struct FakeGame {
     names: Vec<String>,
     resynced: Vec<u8>,
     protected: Vec<u8>,
+    let_go: Vec<u8>,
     said: Vec<(u8, String)>,
 }
 
@@ -73,6 +74,9 @@ impl CoopHost for FakeGame {
     }
     fn protect_joiner(&mut self, slot: u8) {
         self.protected.push(slot);
+    }
+    fn let_go(&mut self, slot: PlayerSlot) {
+        self.let_go.push(slot.0);
     }
 }
 
@@ -172,6 +176,33 @@ fn a_silent_player_repeats_their_last_input_without_pressing_again() {
     assert_eq!(game.steps[1][1].1.yaw, 1.0);
 }
 
+/// T08-114: a guest whose line is dead holds nothing for longer than ten seconds; one who loads holds nothing yet.
+#[test]
+fn a_player_who_is_silent_for_ten_seconds_lets_go_of_what_he_holds() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "A".into(),
+    });
+    let mut run = |rt: &mut HostRuntime<FakeHostLink>, ticks: u32| {
+        for _ in 0..ticks {
+            rt.frame(&mut game, &NetInput::default(), TICK, 0);
+        }
+        game.let_go.clone()
+    };
+    assert!(run(&mut rt, 1300).is_empty(), "he loads");
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Ready { slot: 1, stamp: 1 },
+        input_event(1, 1, 0.0),
+    ]);
+    assert!(
+        run(&mut rt, 590).is_empty(),
+        "a silence his line may come back from"
+    );
+    assert_eq!(run(&mut rt, 20), [1]);
+}
+
 #[test]
 fn snapshots_go_out_at_the_snapshot_rate_with_the_acked_input() {
     let mut rt = HostRuntime::new(FakeHostLink::default());
@@ -213,6 +244,117 @@ fn a_long_frame_runs_a_bounded_number_of_ticks() {
     let mut game = FakeGame::default();
     rt.frame(&mut game, &NetInput::default(), 10.0, 0);
     assert_eq!(game.steps.len(), MAX_CATCH_UP as usize);
+}
+
+/// T03-107: a frame at 144 a second runs a tick in 60 of its 144; what the player pressed in the others was dropped.
+#[test]
+fn a_press_or_a_tap_in_a_frame_that_runs_no_tick_reaches_the_next_tick() {
+    let frame = 1.0 / 144.0;
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    // The first frame runs no tick.
+    let press = NetInput {
+        pressed: pressed::USE | pressed::GRENADE,
+        buttons: held::FIRE | held::CROUCH,
+        ..NetInput::default()
+    };
+    rt.frame(&mut game, &press, frame, 0);
+    assert!(game.steps.is_empty(), "no tick yet");
+    assert!(rt.ahead() > 0.0 && rt.ahead() < TICK);
+    // The keys are up again by the next frames.
+    let mut frames = 0;
+    while game.steps.is_empty() {
+        rt.frame(&mut game, &NetInput::default(), frame, 0);
+        frames += 1;
+        assert!(frames < 10, "a tick runs");
+    }
+    let first = game.steps[0][0].1;
+    assert_eq!(first.pressed, pressed::USE | pressed::GRENADE, "the press");
+    assert_eq!(
+        first.buttons,
+        held::FIRE,
+        "the tap of the fire key, and not a crouch that was let go"
+    );
+    // And once: the next ticks have none of it.
+    while game.steps.len() < 3 {
+        rt.frame(&mut game, &NetInput::default(), frame, 0);
+    }
+    for step in &game.steps[1..] {
+        assert_eq!(step[0].1.pressed, 0);
+        assert_eq!(step[0].1.buttons, 0);
+    }
+    // A frame that runs two ticks gives the press to the first only, and a held key to both.
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    let both = NetInput {
+        pressed: pressed::USE,
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    rt.frame(&mut game, &both, 2.0 * TICK, 0);
+    assert_eq!(game.steps.len(), 2);
+    assert_eq!(game.steps[0][0].1.pressed, pressed::USE);
+    assert_eq!(game.steps[1][0].1.pressed, 0);
+    assert_eq!(game.steps[1][0].1.buttons, held::FIRE);
+}
+
+#[test]
+fn a_button_let_go_in_a_frame_without_a_tick_does_not_stay_on_for_one_more() {
+    let mut since = SinceTick::default();
+    let down = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let up = NetInput::default();
+    // Held through a tick, then let go in a frame that runs the next one.
+    since.note(&down);
+    assert_eq!(since.first_tick(&down).buttons, held::FIRE);
+    since.note(&down);
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, 0, "held, not tapped");
+    // Down and up again between two ticks is a tap.
+    since.note(&down);
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, held::FIRE, "a tap");
+    since.note(&up);
+    assert_eq!(since.first_tick(&up).buttons, 0, "and once");
+}
+
+#[test]
+fn a_client_keeps_a_press_of_a_frame_without_a_tick_for_the_next_tick_too() {
+    let frame = 1.0 / 144.0;
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+        ClientLinkEvent::Snapshot {
+            tick: 4,
+            acked_input_tick: 0,
+            bytes: vec![1],
+        },
+    ]);
+    rt.frame(&mut game, &NetInput::default(), frame, 0);
+    // That frame ran no tick, or one: count from here.
+    let before = rt.link().sent.len();
+    let press = NetInput {
+        pressed: pressed::USE,
+        buttons: held::JUMP,
+        ..NetInput::default()
+    };
+    // Frames until one runs a tick: the press is made in the frame that does not.
+    let mut sent = None;
+    for n in 0..8 {
+        let local = if n == 0 { press } else { NetInput::default() };
+        rt.frame(&mut game, &local, frame, 0);
+        if rt.link().sent.len() > before {
+            sent = rt.link().sent.last().cloned();
+            break;
+        }
+    }
+    let input = decode_input(&sent.expect("a tick ran").1).unwrap();
+    assert_eq!(input.pressed & pressed::USE, pressed::USE);
+    assert_eq!(input.buttons & held::JUMP, held::JUMP);
 }
 
 #[derive(Default)]
@@ -345,6 +487,7 @@ fn the_command_line_flags_are_read() {
             role: CoopRole::Host { port: DEFAULT_PORT },
             name: "Ann".into(),
             dedicated: false,
+            max_players: None,
             password: String::new(),
         })
     );
@@ -377,6 +520,28 @@ fn the_command_line_flags_are_read() {
     assert!(rest.is_empty());
     assert!(args(&["--password", "pw"]).is_err());
     assert!(args(&["--host", "--password"]).is_err());
+}
+
+#[test]
+fn how_many_can_play_is_chosen_on_the_command_line() {
+    let players = |list: &[&str]| args(list).map(|(a, _)| a.unwrap().max_players);
+    assert_eq!(players(&["--host"]), Ok(None));
+    assert_eq!(players(&["--host", "--max-players", "8"]), Ok(Some(8)));
+    assert_eq!(players(&["--dedicated", "--max-players", "7"]), Ok(Some(7)));
+    assert_eq!(players(&["--dedicated", "--max-players", "1"]), Ok(Some(1)));
+    // A host at home is one of the eight; the seat of a server stays empty.
+    for list in [
+        &["--host", "--max-players", "1"][..],
+        &["--host", "--max-players", "9"],
+        &["--dedicated", "--max-players", "8"],
+        &["--dedicated", "--max-players", "0"],
+        &["--dedicated", "--max-players", "many"],
+        &["--dedicated", "--max-players"],
+        &["--max-players", "4"],
+        &["--connect", "a", "--max-players", "4"],
+    ] {
+        assert!(players(list).unwrap_err().contains("--max-players"));
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -872,4 +1037,70 @@ fn what_a_player_says_is_passed_on_but_not_a_flood() {
     rt.link_mut().incoming.extend((0..3).map(|_| said(b"yo")));
     rt.frame(&mut game, &NetInput::default(), TICK, 11_000_000);
     assert_eq!(game.said.len(), 6);
+}
+
+/// T08-113: a level is announced once; a player who was away then hears of it when he is back, and has all his time to
+/// load it.
+#[test]
+fn who_comes_back_is_told_the_level_again() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.begin_level(&mut game, "a");
+    join(&mut rt, &mut game, 1);
+    rt.begin_level(&mut game, "b");
+    let before = rt.link().events.len();
+    let late = READY_TIMEOUT_US - 1;
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Rejoined { slot: 1 });
+    rt.frame(&mut game, &NetInput::default(), TICK, late);
+    let told: Vec<_> = rt.link().events[before..]
+        .iter()
+        .filter_map(|b| LevelAnnounce::decode(b))
+        .collect();
+    assert_eq!(told, [rt.level().unwrap().clone()]);
+    for _ in 0..10 {
+        rt.frame(&mut game, &NetInput::default(), TICK, late + 1000);
+    }
+    assert!(rt.link().snapshots.is_empty(), "he is loading");
+    // From a seat that is not here: nothing.
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Rejoined { slot: 5 });
+    rt.frame(&mut game, &NetInput::default(), TICK, late);
+    assert_eq!(rt.link().events.len(), before + 1);
+}
+
+/// T08-113: the connection comes back while the client's game stands (a movie, a level that goes to the graphics card):
+/// the game hears of its seat, which may be another, when it goes on.
+#[test]
+fn a_seat_given_while_the_game_stood_is_told_when_it_goes_on() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    let connected = |slot| ClientLinkEvent::Connected { slot };
+    rt.link_mut()
+        .incoming
+        .extend([connected(1), announce_event(1, "a")]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.local, Some(1));
+    rt.link_mut().incoming.push(connected(2));
+    rt.idle(0);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.local, Some(2));
+}
+
+/// T08-113: a flood of the host's events (a player who comes back gets those of ten seconds at once) is cut, the level
+/// among them is not.
+#[test]
+fn a_level_announced_in_a_flood_of_events_is_heard() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default()).manual_adopt();
+    let mut game = FakeReplica::default();
+    let link = rt.link_mut();
+    link.incoming.push(ClientLinkEvent::Connected { slot: 1 });
+    let small = || ClientLinkEvent::Event { bytes: vec![5] };
+    link.incoming
+        .extend((0..MAX_EVENTS_PER_FRAME + 10).map(|_| small()));
+    link.incoming.push(announce_event(1, "a"));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.announced().unwrap().level, "a");
 }

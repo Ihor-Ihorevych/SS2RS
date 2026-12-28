@@ -7,7 +7,7 @@ use std::f32::consts::FRAC_PI_2;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::scene_data::{MeshData, MeshVertex, SceneLight, SceneLightKind, TextureData};
 use ss2_render_api::skinning::{
-    BoneTransform, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
+    BoneTransform, MeshShape, SkeletonBone, SkeletonData, SkinnedMeshData, SkinnedVertex,
 };
 use ss2_render_api::{Aabb, Camera};
 use ss2_ui::Color;
@@ -96,6 +96,7 @@ fn skinned_bar(s: &SkeletonData) -> SkinnedMeshData {
         indices,
         inverse_bind: s.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 
@@ -106,7 +107,7 @@ fn draw(mesh: SkinnedMeshHandle, palette: Vec<Mat4>) -> SkinnedDraw {
         tint: RED,
         alpha_cutoff: None,
         transform: Mat4::from_translation(Vec3::new(0.0, 0.0, DEPTH)),
-        palette,
+        palette: palette.into(),
         // Generous: these tests are not about culling (T04-048), so the bar must never be culled by it.
         bounds: Aabb::new(Vec3::splat(-10.0), Vec3::splat(10.0)),
         lightmap: None,
@@ -167,6 +168,71 @@ fn a_two_bone_bar_bends_where_its_palette_says() {
         .unwrap();
     assert!(close(at(&img, point(1.0, -0.6)), RED_PX));
     assert_eq!(at(&img, point(0.0, -0.6)), SKY_PX);
+}
+
+/// T04-166: a shape of a mesh shows as far as its channel says, for each draw on its own, and a draw that shows none is
+/// the picture of the mesh without shapes, from the mesh's own vertices.
+#[test]
+fn a_shape_shows_as_far_as_the_pose_says() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton().with_channels(["Wide"]).unwrap();
+    let pose = |wide: f32| {
+        let mut local = s.rest_pose();
+        local[2].translation.x = wide;
+        s.model_transforms(&local).unwrap()
+    };
+    let plain = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    // The right corners of the upper half go 0.8 to the right.
+    let shaped = r
+        .create_skinned_mesh(&SkinnedMeshData {
+            shapes: vec![MeshShape {
+                channel: 2,
+                vertices: vec![6, 5],
+                positions: vec![[0.8, 0.0, 0.0]; 2],
+                normals: vec![[0.0; 3]; 2],
+            }],
+            ..skinned_bar(&s)
+        })
+        .unwrap();
+    let shot = |r: &mut Renderer| {
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+    };
+    r.set_skinned(vec![draw(plain, pose(0.0))]).unwrap();
+    let without = shot(&mut r);
+    r.set_skinned(vec![draw(shaped, pose(0.0))]).unwrap();
+    assert!(shot(&mut r).pixels == without.pixels, "at rest");
+    assert_eq!(r.shaped_draws(), 0, "from the mesh's own vertices");
+
+    let red = |img: &ImageRgba8, x: f32, y: f32| close(at(img, point(x, y)), RED_PX);
+    r.set_bone_palette(0, &pose(1.0)).unwrap();
+    let img = shot(&mut r);
+    assert!(red(&img, 0.0, 0.6) && red(&img, 0.9, 0.6), "the whole way");
+    assert!(red(&img, 0.0, -0.6) && !red(&img, 0.4, -0.6), "only there");
+    assert_eq!(r.shaped_draws(), 1);
+    r.set_bone_palette(0, &pose(0.5)).unwrap();
+    let img = shot(&mut r);
+    assert!(red(&img, 0.5, 0.6) && !red(&img, 0.9, 0.6), "half of it");
+    r.set_bone_palette(0, &pose(0.0)).unwrap();
+    assert!(shot(&mut r).pixels == without.pixels, "gone again");
+    assert_eq!(r.shaped_draws(), 0);
+
+    // Two draws of one mesh, each in its own shape.
+    let left = SkinnedDraw {
+        transform: Mat4::from_translation(Vec3::new(-0.9, 0.0, DEPTH)),
+        ..draw(shaped, pose(0.0))
+    };
+    r.set_skinned(vec![left, draw(shaped, pose(1.0))]).unwrap();
+    let img = shot(&mut r);
+    assert!(
+        red(&img, -0.9, 0.6) && !red(&img, -0.5, 0.6),
+        "the left one"
+    );
+    assert!(red(&img, 0.9, 0.6), "the right one");
+    assert_eq!(r.shaped_draws(), 1);
 }
 
 #[test]
@@ -542,6 +608,90 @@ fn a_draw_held_from_the_last_set_is_not_built_again() {
     assert!(before.pixels == after.pixels && r.skinned_count() == 2);
 }
 
+/// T03-104: the draws after the first few are given alone; the first ones stay where they were moved to, posed as they
+/// were, and the picture is the one of the whole list given anew, the light of parts that stand together included.
+#[test]
+fn a_pool_whose_start_stays_draws_as_one_given_whole() {
+    let _gpu = gpu_test_guard();
+    let (Some(mut kept), Some(mut whole)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    let lamp = || SceneLight {
+        colour: 0xC0_C0C0,
+        ambient: 0x20_2020,
+        dark: false,
+        intensity: 1.0,
+        rotation: Quat::IDENTITY,
+        position: Vec3::new(-1.0, 2.0, 0.0),
+        kind: SceneLightKind::Point {
+            hot_spot: 0.5,
+            fall_off: 9.0,
+            cone: 7.0,
+            soft: 7.0,
+        },
+    };
+    let s = skeleton();
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let mut pose = s.rest_pose();
+    pose[1].rotation = Quat::from_rotation_z(FRAC_PI_2);
+    let bent = s.model_transforms(&pose).unwrap();
+    let placed = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, DEPTH));
+    let bar_at = |mesh, x: f32, tint: [f32; 4]| SkinnedDraw {
+        transform: placed(x),
+        tint,
+        ..draw(mesh, rest.clone())
+    };
+    let white = [1.0, 1.0, 1.0, 1.0];
+    let mut meshes = Vec::new();
+    for r in [&mut kept, &mut whole] {
+        r.set_lights(Some(vec![lamp()])).unwrap();
+        let small = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+        let mut long = skinned_bar(&s);
+        for v in &mut long.vertices {
+            v.position[1] *= 3.0;
+        }
+        let long = r.create_skinned_mesh(&long).unwrap();
+        r.set_skinned(vec![bar_at(small, -0.7, white), bar_at(small, 0.0, RED)])
+            .unwrap();
+        meshes.push((small, long));
+    }
+    let picture = |r: &mut Renderer| {
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+            .pixels
+    };
+    // What comes and goes after the two: nothing, one, one that stands exactly where the first was given and is lit
+    // with it, and nothing again.
+    for (after, x) in [
+        (None, 0.0),
+        (Some(0.7), 0.1),
+        (Some(-0.7), 0.2),
+        (None, 0.3),
+    ] {
+        let after_them = |long| after.map(|x| bar_at(long, x, [0.0, 1.0, 0.0, 1.0]));
+        let list: Vec<SkinnedDraw> = after_them(meshes[0].1).into_iter().collect();
+        kept.set_skinned_after(2, &list).unwrap();
+        let (small, long) = meshes[1];
+        let mut list = vec![bar_at(small, -0.7, white), bar_at(small, 0.0, RED)];
+        list.extend(after_them(long));
+        whole.set_skinned(list).unwrap();
+        // The second has been moved and bent since; the list given whole has to be told again.
+        whole.set_bone_palette(1, &bent).unwrap();
+        whole.set_skinned_transform(1, placed(x)).unwrap();
+        if after.is_none() && x == 0.0 {
+            kept.set_bone_palette(1, &bent).unwrap();
+        }
+        kept.set_skinned_transform(1, placed(x)).unwrap();
+        assert_eq!(kept.skinned_count(), whole.skinned_count());
+        assert!(picture(&mut kept) == picture(&mut whole), "{after:?}");
+    }
+    assert!(
+        kept.set_skinned_after(3, &[]).is_err(),
+        "only two are there"
+    );
+    assert_eq!(kept.skinned_count(), 2);
+}
+
 /// T09-281: a palette given with `set_bone_palette_shared` shows exactly what `set_bone_palette` shows, also for a
 /// draw that was out of the view when it was given and is brought into it later, and an immediate palette given after
 /// a shared one wins.
@@ -639,6 +789,12 @@ fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
         instances: 0..1,
         view_projection,
     };
+    // T03-104: asked for twice before a picture is drawn, the later ones are what it shows.
+    let nothing = crate::Outline {
+        instances: 0..0,
+        ..outline.clone()
+    };
+    r.draw_outlines(64, &[nothing.clone(), nothing]).unwrap();
     let atlas = r
         .draw_outlines(64, &[outline.clone(), outline.clone()])
         .unwrap()
@@ -676,4 +832,35 @@ fn an_outline_is_drawn_into_its_tile_and_darkens_what_it_is_laid_on() {
         ..outline
     };
     assert!(r.draw_outlines(64, &[none]).is_err(), "only one is drawn");
+}
+
+/// T04-159: the picture the outlines are drawn into is a small one (2 tiles in a row) for up to four shadows and the full one
+/// (8 in a row) for more: at 512 pixels a tile the full one is 4,096 pixels a side, cleared and stored for a single shadow.
+#[test]
+fn the_outline_picture_has_no_more_tiles_than_the_shadows_need() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let s = skeleton();
+    let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    let palette = s.model_transforms(&s.rest_pose()).unwrap();
+    r.set_skinned(vec![draw(mesh, palette)]).unwrap();
+    let outline = crate::Outline {
+        instances: 0..1,
+        view_projection: Mat4::IDENTITY,
+    };
+    let tiles = |r: &mut Renderer, count: usize| {
+        let wanted = vec![outline.clone(); count];
+        let atlas = r.draw_outlines(64, &wanted).unwrap().unwrap();
+        // Every outline has a tile, and the texture is the same again for the same count.
+        assert!(atlas.tiles * atlas.tiles >= count as u32, "{count}");
+        atlas
+    };
+    let counts = [1, 2, 3, 4, 5, 16, 17, 64];
+    let got: Vec<u32> = counts.iter().map(|&c| tiles(&mut r, c).tiles).collect();
+    assert_eq!(got, [2, 2, 2, 2, 8, 8, 8, 8]);
+    let (a, b) = (tiles(&mut r, 1), tiles(&mut r, 1));
+    assert_eq!(a, b, "a size once made is used again");
+    assert_eq!(tiles(&mut r, 64), tiles(&mut r, 64), "so is the full one");
 }

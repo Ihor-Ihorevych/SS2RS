@@ -92,3 +92,71 @@ pub fn resolve_fullscreen(
     };
     (fullscreen, plan)
 }
+
+/// What part of the monitor's width and height a new window may take. The rest is for the title bar, the window's
+/// frame and the task bar, which the monitor's size does not leave out.
+const WIDTH_SHARE: f64 = 0.90;
+const HEIGHT_SHARE: f64 = 0.85;
+
+/// The logical size to open a window with: `size`, made smaller (keeping its shape) when it would not fit on a monitor of
+/// `monitor` physical pixels at `scale`. A window is asked for in logical pixels, so on a 1080p laptop set to 150 % a
+/// 1280 by 720 window is 1920 by 1080 pixels and its bottom and title bar are off the screen.
+pub(crate) fn fit_to_monitor(size: (u32, u32), scale: f32, monitor: (u32, u32)) -> (u32, u32) {
+    let scale = f64::from(scale);
+    if size.0 == 0 || size.1 == 0 || monitor.0 == 0 || monitor.1 == 0 || scale <= 0.0 {
+        return size;
+    }
+    let width = f64::from(size.0) * scale;
+    let height = f64::from(size.1) * scale;
+    let shrink = (f64::from(monitor.0) * WIDTH_SHARE / width)
+        .min(f64::from(monitor.1) * HEIGHT_SHARE / height)
+        .min(1.0);
+    if shrink >= 1.0 {
+        return size;
+    }
+    let logical = |n: u32| ((f64::from(n) * shrink).floor() as u32).max(1);
+    (logical(size.0), logical(size.1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit_to_monitor;
+
+    #[test]
+    fn a_window_that_fits_is_left_alone() {
+        assert_eq!(fit_to_monitor((1280, 720), 1.0, (1920, 1080)), (1280, 720));
+        assert_eq!(fit_to_monitor((1280, 720), 1.5, (3840, 2160)), (1280, 720));
+        assert_eq!(fit_to_monitor((1280, 720), 1.25, (1920, 1080)), (1280, 720));
+    }
+
+    #[test]
+    fn a_1080p_laptop_at_150_percent_gets_a_smaller_window() {
+        // 1280 by 720 at 150 % is 1920 by 1080 pixels: the whole screen, and the title bar above it.
+        let (w, h) = fit_to_monitor((1280, 720), 1.5, (1920, 1080));
+        assert!(f64::from(w) * 1.5 <= 1920.0 * 0.90, "{w}");
+        assert!(f64::from(h) * 1.5 <= 1080.0 * 0.85, "{h}");
+        assert!((w, h) != (1280, 720));
+    }
+
+    #[test]
+    fn a_small_screen_keeps_the_shape_of_the_window() {
+        let (w, h) = fit_to_monitor((1280, 720), 1.0, (1366, 768));
+        assert!(w < 1280 && h < 720, "{w}x{h}");
+        let (shape, wanted) = (f64::from(w) / f64::from(h), 1280.0 / 720.0);
+        assert!((shape - wanted).abs() < 0.02, "{shape}");
+        assert!(f64::from(h) <= 768.0 * 0.85);
+    }
+
+    #[test]
+    fn nonsense_leaves_the_size_as_it_is() {
+        assert_eq!(fit_to_monitor((1280, 720), 0.0, (1920, 1080)), (1280, 720));
+        assert_eq!(fit_to_monitor((1280, 720), 1.0, (0, 0)), (1280, 720));
+        assert_eq!(fit_to_monitor((0, 720), 1.0, (800, 600)), (0, 720));
+    }
+
+    #[test]
+    fn a_tiny_monitor_never_gives_an_empty_window() {
+        let (w, h) = fit_to_monitor((1280, 720), 4.0, (100, 100));
+        assert!(w >= 1 && h >= 1);
+    }
+}

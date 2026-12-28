@@ -453,6 +453,23 @@ fn auto_change_off_never_switches_and_on_always_does() {
     assert!(on.is_switching(), "`On` always switches");
 }
 
+/// T09-891: the player's option holds for the next weapon he takes, in a game that was made with another.
+#[test]
+fn the_rule_of_the_change_follows_the_player_s_option() {
+    let d = data(0.0, 0.0, None, 0, 0);
+    let vfs = MemoryVfs::new();
+    let mut cache = cache_with(&[(0, d), (6, d), (12, d)]);
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(6);
+    let rule = AutoChangeWeapon::OnlyIfStronger;
+    let mut pw = PlayerWeapons::new(owned, rule, 6, &mut cache, &vfs);
+    pw.receive_weapon(12);
+    assert!(!pw.is_switching(), "the Colt is weaker than the launcher");
+    pw.set_auto_change(AutoChangeWeapon::On);
+    pw.receive_weapon(0);
+    assert!(pw.is_switching(), "any weapon comes to hand");
+}
+
 #[test]
 fn stepping_is_deterministic() {
     fn run() -> (Option<u16>, Vec<InventoryEvent>) {
@@ -985,6 +1002,27 @@ fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
     }
     pw.set_riding(false, &mut cache, &vfs);
     assert_eq!(state(&pw), WeaponState::BringingUp);
+}
+
+/// T09-892: who throws a hand grenade is not bored: the clip waits its five seconds from then on.
+#[test]
+fn a_thrown_grenade_keeps_the_bored_clip_away() {
+    let mut d = data(0.2, 0.2, None, 0, 0);
+    d.timing.boring_anim_duration = Some(1.0);
+    let mut cache = cache_with(&[(12, d)]);
+    let vfs = MemoryVfs::new();
+    let none = OwnedWeapons::EMPTY;
+    let mut pw = PlayerWeapons::new(none, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    let mut wait = |pw: &mut PlayerWeapons, seconds: usize| {
+        for _ in 0..seconds * 10 {
+            pw.step(0.1, false, &mut cache, &vfs);
+        }
+        pw.machine().unwrap().state()
+    };
+    assert_eq!(wait(&mut pw, 4), WeaponState::Idle);
+    pw.mark_busy();
+    assert_eq!(wait(&mut pw, 4), WeaponState::Idle);
+    assert_eq!(wait(&mut pw, 2), WeaponState::Boring);
 }
 
 /// T09-855: a ride taken while the left hand's beam runs stops that beam too.

@@ -14,6 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    // Newer phones may give memory in pages of 16 KB, and Android 15 and newer load no library there that is laid out for
+    // 4 KB. NDK 28 does this by itself, an older one (CI has 27) has to be told (T03-124).
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        println!("cargo:rustc-link-arg-cdylib=-Wl,-z,max-page-size=16384");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=java");
     for var in [
@@ -45,6 +50,18 @@ fn main() {
         }
     }
 }
+
+/// The static methods `src/report.rs` calls ([`EXPECTED`] has those of `src/import.rs`).
+const EXPECTED_REPORTS: [(&str, &str); 5] = [
+    ("phone", "()Ljava/lang/String;"),
+    ("lastEnd", "(Landroid/content/Context;)Ljava/lang/String;"),
+    ("lastTrace", "(Landroid/content/Context;)[B"),
+    (
+        "show",
+        "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+    ),
+    ("showing", "()Z"),
+];
 
 /// The static methods `src/import.rs` calls, as (name, JNI descriptor). The build checks the compiled class against this
 /// list with `javap`, so a change on one side only fails here and not on a phone. Keep it in step with the `helper!` calls.
@@ -80,6 +97,8 @@ const EXPECTED: [(&str, &str); 12] = [
 
 /// The class `src/import.rs` loads (`HELPER_CLASS` there).
 const HELPER_CLASS: &str = "io.github.ihorihorevych.ss2rs.Importer";
+/// The class `src/report.rs` loads (`CLASS` there).
+const REPORTS_CLASS: &str = "io.github.ihorihorevych.ss2rs.Reports";
 
 fn tool(name: &str, windows_ext: &str) -> String {
     if cfg!(windows) {
@@ -197,7 +216,8 @@ fn build(out: &Path) -> Result<PathBuf, String> {
         .arg("-d")
         .arg(&classes)
         .args(&sources))?;
-    check_class(&javac, &classes)?;
+    check_class(&javac, &classes, HELPER_CLASS, &EXPECTED)?;
+    check_class(&javac, &classes, REPORTS_CLASS, &EXPECTED_REPORTS)?;
     let mut class_files = Vec::new();
     collect(&classes, "class", &mut class_files);
     run(Command::new(&d8)
@@ -217,24 +237,29 @@ fn build(out: &Path) -> Result<PathBuf, String> {
     }
 }
 
-/// Check with `javap` that the helper class has every method of [`EXPECTED`], public and static.
-fn check_class(javac: &Path, classes: &Path) -> Result<(), String> {
+/// Check with `javap` that `class` has every method of `expected`, public and static.
+fn check_class(
+    javac: &Path,
+    classes: &Path,
+    class: &str,
+    expected: &[(&str, &str)],
+) -> Result<(), String> {
     let javap = javac.with_file_name(tool("javap", ".exe"));
     let output = Command::new(&javap)
         .args(["-s", "-public", "-classpath"])
         .arg(classes)
-        .arg(HELPER_CLASS)
+        .arg(class)
         .output()
         .map_err(|e| format!("cannot run {}: {e}", javap.display()))?;
     if !output.status.success() {
         return Err(format!(
-            "javap cannot read {HELPER_CLASS}: {}",
+            "javap cannot read {class}: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
     let listing = String::from_utf8_lossy(&output.stdout);
     let lines: Vec<&str> = listing.lines().map(str::trim).collect();
-    for (name, descriptor) in EXPECTED {
+    for (name, descriptor) in expected {
         let found = lines.iter().enumerate().any(|(i, line)| {
             line.starts_with("public static ")
                 && line.contains(&format!(" {name}("))
@@ -244,7 +269,7 @@ fn check_class(javac: &Path, classes: &Path) -> Result<(), String> {
         });
         if !found {
             return Err(format!(
-                "{HELPER_CLASS} has no public static {name} with the descriptor {descriptor} (src/import.rs calls it)"
+                "{class} has no public static {name} with the descriptor {descriptor}, which the Rust side calls"
             ));
         }
     }

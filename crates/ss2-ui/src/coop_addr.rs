@@ -176,6 +176,11 @@ pub fn parse_address(text: &str, default_port: u16) -> Result<(String, u16), Add
 
 /// A failed or ended connection in words: "could not resolve", "refused: REASON", "different version".
 pub fn explain_end(raw: &str) -> String {
+    explain_end_with_mods(raw, &[])
+}
+
+/// [`explain_end`] for a game that has `own_mods` (display names) on, which a refusal over mods names (T13-006).
+pub fn explain_end_with_mods(raw: &str, own_mods: &[String]) -> String {
     let lower = raw.to_ascii_lowercase();
     if lower.contains("cannot resolve") || lower.contains("has no address") {
         return "Could not resolve that address. Check how it is spelled and try again".to_owned();
@@ -184,6 +189,9 @@ pub fn explain_end(raw: &str) -> String {
         let r = reason.to_ascii_lowercase();
         if r.contains("protocol") || r.contains("message formats") {
             return format!("Different version: {reason}");
+        }
+        if r.contains("mods do not match") {
+            return mods_differ_text(own_mods);
         }
         return format!("Refused: {reason}");
     }
@@ -195,6 +203,24 @@ pub fn explain_end(raw: &str) -> String {
 
 /// T08-074: what the player reads when the host refused the join (`reason` is the host's sentence, `addr` what was typed).
 pub fn refused_text(reason: &str, addr: &str) -> String {
+    refused_text_with_mods(reason, addr, &[])
+}
+
+/// What the guest reads when the host refused because the mods differ (T13-006): which mods this game has on and what to do. The
+/// refusal does not carry the host's list (that needs a change of the messages, a later network version), so the host is asked.
+pub fn mods_differ_text(own_mods: &[String]) -> String {
+    let own = if own_mods.is_empty() {
+        "You have no mod on".to_owned()
+    } else {
+        format!("You have these mods on: {}", own_mods.join(", "))
+    };
+    format!(
+        "Different mods: {own}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off"
+    )
+}
+
+/// [`refused_text`] for a game that has `own_mods` (display names, in load order) on.
+pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> String {
     let r = reason.to_ascii_lowercase();
     let side = |what: &str, fix: &str| {
         let numbers = reason
@@ -219,6 +245,8 @@ pub fn refused_text(reason: &str, addr: &str) -> String {
         "Different version: the builds are not from the same source".to_owned()
     } else if r.contains("banned") {
         "You are banned from this host".to_owned()
+    } else if r.contains("mods do not match") {
+        mods_differ_text(own_mods)
     } else {
         format!("Refused: {reason}")
     }
@@ -229,8 +257,7 @@ pub fn lost_text(reason: &str) -> String {
     match reason {
         "the host stopped" => "The host stopped the game".to_owned(),
         "the host stopped answering" => {
-            "Lost the host: no answer for 10 seconds. Check your network, then join again"
-                .to_owned()
+            "Lost the host: no answer for a minute. Check your network, then join again".to_owned()
         }
         "banned" => "You are banned from this host".to_owned(),
         "left" => "You left the game".to_owned(),
@@ -385,6 +412,21 @@ mod tests {
         assert!(older.contains("the host is older") && older.contains("host needs to update"));
         assert!(refused_text("the builds report the same protocol version but disagree about the message formats", a).starts_with("Different version"));
         assert_eq!(refused_text("odd", a), "Refused: odd");
+        // T13-006: the mods the guest has on are named, with what to do about it.
+        let mods = refused_text_with_mods(
+            "your mods do not match the server's",
+            a,
+            &["Renovation".to_owned(), "Extra".to_owned()],
+        );
+        assert!(
+            mods.starts_with("Different mods: You have these mods on: Renovation, Extra")
+                && mods.contains("Ask the host which mods are on")
+                && mods.contains("MODS page"),
+            "{mods}"
+        );
+        assert!(
+            refused_text("your mods do not match the server's", a).contains("You have no mod on")
+        );
         // The join screen keeps the sentence as it is.
         assert_eq!(explain_end(&newer), newer);
     }
@@ -401,6 +443,13 @@ mod tests {
     fn endings_are_told_in_words() {
         assert!(
             explain_end("--connect: cannot resolve \"x:1\": nope").starts_with("Could not resolve")
+        );
+        assert_eq!(
+            explain_end_with_mods(
+                "Refused: your mods do not match the server's",
+                &["Ren".to_owned()]
+            ),
+            mods_differ_text(&["Ren".to_owned()])
         );
         assert_eq!(
             explain_end("Refused: the server is full"),

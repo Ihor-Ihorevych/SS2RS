@@ -4,7 +4,7 @@
 //! A baked static placement and each later phase's model are instances of the level's own batches,
 //! tagged with their breakable and phase; the batches are sent with only the instances of the
 //! current phases. An animated placement keeps its place in the skinned pool and is shrunk to
-//! nothing once broken.
+//! nothing once broken. A phase that shakes or sways is drawn by `crate::scenery_sway` while it does.
 
 use std::collections::BTreeSet;
 
@@ -14,6 +14,7 @@ use ss2_render::{LayeredBatch, RefractionBatch, Renderer, WaterBatch, WorldBatch
 use ss2_world::scene::{LevelScene, PlacementRef};
 
 use crate::level_session::WorldUpload;
+use crate::scenery_sway::Sway;
 
 /// Which breakable an instance belongs to and which of its phases it is; `None` for the rest of
 /// the level.
@@ -68,13 +69,19 @@ impl Switched {
         Self(switched)
     }
 
-    /// Leave in `batches` what is there while breakable `b` is at phase `phases[b]`.
-    fn show<B: Instanced>(&self, batches: &mut [B], phases: &[usize]) {
+    /// Leave in `batches` what is there while breakable `b` is at phase `phases[b]`. The first batch that this changes.
+    fn show<B: Instanced>(&self, batches: &mut [B], phases: &[usize]) -> Option<usize> {
+        let mut first = None;
         for (i, all) in &self.0 {
             if let Some(batch) = batches.get_mut(*i) {
-                *batch.instances() = shown(all, phases);
+                let now = shown(all, phases);
+                if *batch.instances() != now {
+                    *batch.instances() = now;
+                    first = first.or(Some(*i));
+                }
             }
         }
+        first
     }
 }
 
@@ -111,9 +118,35 @@ pub(crate) struct SceneryDraws {
     animated: Vec<Animated>,
     /// The animated placements of the scene that are broken.
     pub(crate) hidden: BTreeSet<usize>,
+    /// The broken ones that move (T09-906).
+    pub(crate) sway: Sway,
 }
 
+/// The phase of a breakable that has no still instance: none is tagged with it.
+pub(crate) const NOT_STILL: usize = usize::MAX;
+
 impl SceneryDraws {
+    /// The phase of every breakable that the still batches show.
+    pub(crate) fn still(&self) -> Vec<usize> {
+        let phases = self.phases.iter().enumerate();
+        phases
+            .map(
+                |(i, &phase)| {
+                    if self.sway.moves(i) { NOT_STILL } else { phase }
+                },
+            )
+            .collect()
+    }
+
+    /// What of the level that breaks is shown, in words.
+    #[cfg(test)]
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", (self.revision, &self.phases, &self.hidden))?;
+        write!(out, "{:?}", self.layered_batches)?;
+        write!(out, "{:?}", self.water_batches)?;
+        write!(out, "{:?}", self.refraction_batches)
+    }
+
     /// Take the batches of a level just built (all instances of every phase, tagged) and leave in
     /// them what the unbroken level shows.
     pub(crate) fn new(
@@ -176,26 +209,114 @@ impl SceneryDraws {
     }
 }
 
-/// Show the scenery as broken as `world` says. Nothing is done while nothing has changed.
+/// Show the scenery whole, as [`crate::level_session::upload`] left it: for another game in the same level (T02-049).
+///
+/// # Errors
+/// The renderer refused the batches.
+pub(crate) fn mend(renderer: &mut Renderer, upload: &mut WorldUpload) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
+    scenery.revision = 0;
+    scenery.phases.fill(0);
+    scenery.hidden.clear();
+    scenery.sway.begin_again();
+    for a in &scenery.animated {
+        for d in upload.base_skinned.iter_mut().skip(a.first).take(a.count) {
+            d.transform = a.transform;
+        }
+    }
+    scenery
+        .world
+        .show(&mut upload.static_batches, &scenery.phases);
+    send_layers(renderer, upload, true)
+}
+
+/// Send the breakables' batches of the passes of their own, those the level has, as the current phases say; with `all`
+/// those too that this does not change.
+fn send_layers(renderer: &mut Renderer, upload: &mut WorldUpload, all: bool) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
+    let phases = scenery.still();
+    let layered = scenery.layered.show(&mut scenery.layered_batches, &phases);
+    if !scenery.layered.0.is_empty() && (all || layered.is_some()) {
+        renderer
+            .set_layered(scenery.layered_batches.clone())
+            .map_err(|e| e.to_string())?;
+        // The ground a mover carries stands where it was baked again (T04-154).
+        upload.movers.resent();
+    }
+    let water = scenery.water.show(&mut scenery.water_batches, &phases);
+    if !scenery.water.0.is_empty() && (all || water.is_some()) {
+        renderer
+            .set_water(scenery.water_batches.clone())
+            .map_err(|e| e.to_string())?;
+        // The water a mover carries stands where it was baked again.
+        upload.movers.resent();
+    }
+    let glass = scenery
+        .refraction
+        .show(&mut scenery.refraction_batches, &phases);
+    if !scenery.refraction.0.is_empty() && (all || glass.is_some()) {
+        renderer
+            .set_refraction(scenery.refraction_batches.clone())
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Show the scenery as broken as `world` says. Nothing is done while nothing has changed. The world's own batches are
+/// sent by [`crate::level_session::pose_attachments`], once in the frame and from the first that changed (T03-109: they
+/// were sent here, all of them, and by it again).
+///
+/// What moves of it is chosen for a player at `eye` at `time` seconds of the animation clock (T09-906). It is in the pool
+/// of animated meshes only when that is gathered again ([`Sway::is_stale`]), so call this before.
 ///
 /// # Errors
 /// The renderer refused the batches or a transform.
 pub(crate) fn show(
     renderer: &mut Renderer,
+    scene: &LevelScene,
     upload: &mut WorldUpload,
     world: &GameplayWorld,
+    eye: Vec3,
+    time: f32,
 ) -> Result<(), String> {
     let scenery = &mut upload.scenery;
-    if world.scenery_revision() == scenery.revision {
-        return Ok(());
-    }
-    scenery.revision = world.scenery_revision();
-    scenery.phases.fill(0);
-    for (breakable, phase) in world.broken_scenery() {
-        if let Some(p) = scenery.phases.get_mut(breakable) {
-            *p = phase;
+    let broken = (world.scenery_revision() != scenery.revision).then(|| {
+        scenery.revision = world.scenery_revision();
+        let mut phases = vec![0; scenery.phases.len()];
+        for (breakable, phase) in world.broken_scenery() {
+            if let Some(p) = phases.get_mut(breakable) {
+                *p = phase;
+            }
         }
+        phases
+    });
+    show_phases(renderer, scene, upload, broken, eye, time)
+}
+
+/// [`show`] with the breakables at `phases`; `None`: at those of the last call.
+pub(crate) fn show_phases(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    upload: &mut WorldUpload,
+    phases: Option<Vec<usize>>,
+    eye: Vec3,
+    time: f32,
+) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
+    let broken = phases.is_some();
+    if let Some(phases) = phases {
+        scenery.phases = phases;
     }
+    let moves = (scenery.sway).choose(scene, &scenery.phases, broken, eye, time);
+    if broken || moves {
+        switch(renderer, upload)?;
+    }
+    Ok(())
+}
+
+/// Show every breakable at the phase that `upload.scenery.phases` has for it.
+fn switch(renderer: &mut Renderer, upload: &mut WorldUpload) -> Result<(), String> {
+    let scenery = &mut upload.scenery;
     scenery.hidden.clear();
     for a in &scenery.animated {
         let broken = scenery.phases.get(a.breakable).is_some_and(|&p| p > 0);
@@ -206,7 +327,7 @@ pub(crate) fn show(
             a.transform
         };
         for draw in a.first..a.first + a.count {
-            // The pool is sent again from `base_skinned` when the roster changes.
+            // The pool is sent again from `base_skinned` when the level is begun again.
             if let Some(d) = upload.base_skinned.get_mut(draw) {
                 d.transform = matrix;
             }
@@ -217,38 +338,12 @@ pub(crate) fn show(
             }
         }
     }
-    scenery
-        .world
-        .show(&mut upload.static_batches, &scenery.phases);
-    if !scenery.layered.0.is_empty() {
-        scenery
-            .layered
-            .show(&mut scenery.layered_batches, &scenery.phases);
-        renderer
-            .set_layered(scenery.layered_batches.clone())
-            .map_err(|e| e.to_string())?;
+    let still = scenery.still();
+    let first = scenery.world.show(&mut upload.static_batches, &still);
+    if let Some(first) = first {
+        upload.changed_from(first);
     }
-    if !scenery.water.0.is_empty() {
-        scenery
-            .water
-            .show(&mut scenery.water_batches, &scenery.phases);
-        renderer
-            .set_water(scenery.water_batches.clone())
-            .map_err(|e| e.to_string())?;
-        // The water a mover carries stands where it was baked again.
-        upload.movers.resent();
-    }
-    if !scenery.refraction.0.is_empty() {
-        scenery
-            .refraction
-            .show(&mut scenery.refraction_batches, &scenery.phases);
-        renderer
-            .set_refraction(scenery.refraction_batches.clone())
-            .map_err(|e| e.to_string())?;
-    }
-    renderer
-        .set_world(upload.static_batches.clone())
-        .map_err(|e| e.to_string())
+    send_layers(renderer, upload, false)
 }
 
 #[cfg(test)]
@@ -268,5 +363,106 @@ mod tests {
         assert_eq!(shown(&all, &[1, 0]), [at(0.0), at(2.0), at(3.0)]);
         // Past its last phase nothing of it is left.
         assert_eq!(shown(&all, &[2, 1]), [at(0.0)]);
+    }
+
+    /// T03-109: a break sent the level's whole list, and [`crate::level_session::pose_attachments`] sent it again in the
+    /// same frame, with the items'.
+    #[test]
+    fn what_breaks_is_sent_once_and_from_the_first_batch_that_changes() {
+        use ss2_render::Renderer;
+        use ss2_world::scene::Breakable;
+
+        let _gpu = crate::test_frames::gpu_guard();
+        let Ok(mut renderer) = Renderer::new_offscreen((160, 90)) else {
+            return;
+        };
+        let mut room = LevelScene::test_room();
+        room.breakables = vec![Breakable {
+            placement: PlacementRef::Static(3),
+            phases: Vec::new(),
+            moving: Vec::new(),
+        }];
+        let mut upload = crate::level_session::upload(&mut renderer, &room).unwrap();
+        let camera = crate::level_session::start_camera(&room);
+        let pose = |renderer: &mut Renderer, upload: &mut WorldUpload| {
+            let items = std::sync::Arc::default();
+            crate::level_session::pose_attachments(renderer, &room, upload, &items, vec![], 0.0)
+                .unwrap();
+            let sky = crate::level_session::SKY;
+            let picture = renderer.render_world_to_image(&camera, None, sky);
+            (picture.unwrap().pixels, renderer.world_serial())
+        };
+        let (whole, serial) = pose(&mut renderer, &mut upload);
+        upload.scenery.phases = vec![1];
+        switch(&mut renderer, &mut upload).unwrap();
+        assert_eq!(renderer.world_serial(), serial, "nothing sent yet");
+        let (broken, after) = pose(&mut renderer, &mut upload);
+        assert!(broken != whole, "the pillar is gone");
+        assert_eq!(after, serial, "not the whole list");
+        // The same picture as of the whole list sent anew.
+        renderer.set_world(upload.static_batches.clone()).unwrap();
+        assert!(pose(&mut renderer, &mut upload).0 == broken);
+        // And nothing is to be sent while what is shown stays the same.
+        let first = upload.scenery.world.show(&mut upload.static_batches, &[1]);
+        assert_eq!(first, None);
+        let first = upload.scenery.world.show(&mut upload.static_batches, &[0]);
+        assert!(first.is_some());
+    }
+
+    /// T02-049: the world of a level that was played in is drawn as after its upload once another game begins in it, and
+    /// not as a pure upload would by accident: what broke, what was moved and what was hidden are all looked at.
+    #[test]
+    fn a_played_world_begins_again_as_it_was_uploaded() {
+        use ss2_render::{RenderError, Renderer};
+        use ss2_world::scene::Breakable;
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((160, 90)) {
+            Ok(renderer) => renderer,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let mut room = LevelScene::test_room();
+        // The far pillar goes altogether when it breaks.
+        room.breakables = vec![Breakable {
+            placement: PlacementRef::Static(3),
+            phases: Vec::new(),
+            moving: Vec::new(),
+        }];
+        let mut upload = crate::level_session::upload(&mut renderer, &room).unwrap();
+        let camera = crate::level_session::start_camera(&room);
+        let picture = |renderer: &mut Renderer| {
+            renderer
+                .render_world_to_image(&camera, None, crate::level_session::SKY)
+                .unwrap()
+                .pixels
+        };
+        let words = |upload: &WorldUpload| {
+            let mut out = String::new();
+            upload.fingerprint(&mut out).unwrap();
+            out
+        };
+        let (new, told) = (picture(&mut renderer), words(&upload));
+        // It breaks, an animated thing is moved, a flare goes out.
+        upload.scenery.revision = 7;
+        upload.scenery.phases = vec![1];
+        let phases = upload.scenery.phases.clone();
+        upload
+            .scenery
+            .world
+            .show(&mut upload.static_batches, &phases);
+        renderer.set_world(upload.static_batches.clone()).unwrap();
+        renderer.set_skinned(Vec::new()).unwrap();
+        upload.flares_shown.clear();
+        assert_ne!(picture(&mut renderer), new, "the pillar is gone");
+        assert_ne!(words(&upload), told);
+        let textures = renderer.texture_memory();
+        upload.begin_again(&mut renderer, &room).unwrap();
+        assert_eq!(words(&upload), told);
+        assert!(picture(&mut renderer) == new, "drawn as uploaded");
+        assert_eq!(renderer.skinned_count(), upload.base_skinned.len());
+        assert_eq!(renderer.texture_memory(), textures, "nothing is sent twice");
     }
 }

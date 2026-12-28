@@ -77,7 +77,7 @@ The puppet's tools are the `CCharacterTool` ids of the attached tools (weapons a
 
 ## 6. Playing: `PlayMoveAnim`, `PlayPoseChangedAnim`, `PlayDefaultAnimation`
 
-**Animation groups and modes** (the fifth and second arguments of the model's `PlayAnimation(id, mode, speed, strength, group)`; also in `puppet-attacks.md`): **group 1 = the "all" animation, group 2 = the body override, group 3 = attack and action animations**; mode values are flags: 0 once, 1 loop, 4 reversed (5 = loop reversed), 2 used by melee (meaning not resolved).
+**Animation groups and modes** (the fifth and second arguments of the model's `PlayAnimation(id, mode, speed, strength, group)`; also in `puppet-attacks.md`): **group 1 = the "all" animation, group 2 = the body override, group 3 = attack and action animations**; mode values are flags: 0 once, 1 loop, 4 reversed (5 = loop reversed), 2 the clip leaves when it is over, fading by its own fade time, at once when that is 0 (T09-906: melee, and what a broken tree plays).
 
 **`PlayMoveAnim(speed)`** (read), only while `en_bAutoAnimations` is set and the puppet's parameters are legged parameters:
 
@@ -101,6 +101,17 @@ The puppet's tools are the `CCharacterTool` ids of the attached tools (weapons a
 ## 7. `samRemapSchemeAnim` and the animation scheme
 
 An id with the **term flag** (or any scheme animation name used by script, melee and shooting: `puppet-attacks.md`) is looked up in the model's **animation scheme** (`CAnimationScheme`, the `.sca` file or embedded, the third member of the custom model data). `samGetSchemeAnim(model, term)`: **no custom data, no scheme or an invalid id: invalid; search the scheme's term list by id; if absent continue in the scheme's base scheme (recursively)**; a found entry is a **weighted list** of animation names (`CWeightedAnimInScheme`: weight and name): one entry is returned as is (no random draw); several: one number is drawn from the global generator (`mth_ulRandom`) in [0, total weight) and **the first entry whose running weight sum exceeds it is returned** (the stored weights are all 1: `misc-types.md`). `samRemapSchemeAnim(model, id)` returns the **scheme result, or the original `id` when the term is not found** (so a plain animation name passes through unchanged); with no model or an invalid id it returns invalid. (**Medium**; the draw's exact scaling was read in outline.)
+
+## 7a. The clip of being alive
+
+Read in the original and checked against the data (T09-900); the names are the data's.
+
+- When a puppet is made, and again when it is loaded, its animations are cleared and the clip of the term **`Alive`** is started, looping, at full strength and without a lerp time. The term goes through the model's animation scheme as in section 7: one of its alternatives is drawn by weight, and without the term the clip of that name is meant. A model that has no such clip plays none.
+- Only then does a legged puppet start its default animation. An aircraft, a turret or a platform has no default: the clip of being alive is all it plays by itself.
+- Each clip started later is laid over what plays, bone by bone, for the bones it has tracks for. So the clip of being alive is seen where nothing else moves the model: a key in a back, rotors, wings, eyelids.
+- What clears the puppet's animations ends it for good: a melee attack, a leap, a knock-out, and taking or moving a seat on something ridden. Nothing starts it again.
+- Of the retail models of characters and vehicles 32 have one. In most the clip is not called `Alive` (`Key_Rotate`, `Jetpack_Rotate`, `Fly`, `NPC_BlinkIdle` and its three alternatives); for some it is the idle clip itself.
+- An item plays the clip of the same term on its model for as long as it lies there, and so does a projectile in flight.
 
 ## Invariants
 

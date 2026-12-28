@@ -12,6 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::EntityParams;
 use ss2_physics::geometry::Ray;
@@ -19,11 +20,12 @@ use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_sim::EntityId;
 use ss2_sim::model::Transform;
 use ss2_sim::record::{MemberKey, Record, RecordMember, RecordValue};
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
 
 use super::solid_glue::solid_of;
 use super::{Alignment, GameplayWorld};
 use crate::free_body::Surface;
+use crate::level_files;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::rides::{
     self, RideProfile, SEAT_NO_PLAYER, SEAT_NON_PLAYER_INVULNERABLE, SEAT_RIDER_DIES,
@@ -64,6 +66,24 @@ struct Seated {
     seat: usize,
 }
 
+/// T08-121: how long the session has to look at a craft a script put a player into.
+const FRESH_SECONDS: f32 = 2.0;
+
+/// T08-121: two vehicles whose middles are this close (metres, level) are one in the other: a fighter is some 3 m long.
+const OVERLAP: f32 = 1.5;
+
+/// T08-121: the craft a script has put a player into, which another craft stands in.
+pub(crate) struct Crowding {
+    /// Where it stands.
+    pub here: Vec3,
+    /// Its own right, level: the way it is moved along.
+    pub right: Vec3,
+    /// Whether it needs ground under it (a flying craft does not).
+    pub ground: bool,
+    /// Where every other vehicle stands, whether anyone sits in it or not.
+    pub others: Vec<Vec3>,
+}
+
 /// The rides of a level.
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -101,6 +121,10 @@ pub(super) struct RideState {
     /// The players whose ride died under them on a seat that takes its rider along (T09-837).
     #[serde(default)]
     wrecked: BTreeSet<EntityId>,
+    /// T08-121: the rides a script has just put a player into (`EnterRide`, `macMountRide`), with the seconds the
+    /// session has left to look at them: the level may have put the craft into another one.
+    #[serde(default)]
+    fresh: BTreeMap<EntityId, f32>,
     /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
     /// others' way.
     walked: BTreeMap<EntityId, bool>,
@@ -110,6 +134,10 @@ pub(super) struct RideState {
     mounts: BTreeMap<u32, Vec<Mount>>,
     /// Puppets made since the last think that are placed with riders.
     waiting: Vec<(EntityId, u32, Box<Record>)>,
+    /// Where each rider that was placed with its ride came from (T08-116): the spawner that made the ride, or the ride
+    /// itself when the level placed it. Kept after it has fallen off, for a client that has yet to make it.
+    #[serde(default)]
+    placed_with: BTreeMap<EntityId, EntityId>,
     /// How fast the player drives each ride he sits in (T09-220).
     motion: BTreeMap<EntityId, Vec3>,
     /// How each rolling ball has turned by rolling, and where it was when last looked at
@@ -254,6 +282,21 @@ impl RideState {
             .unwrap_or(Surface::DEFAULT)
     }
 
+    /// Nobody waits for riders any more.
+    #[cfg(test)]
+    pub(super) fn forget_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
+    /// The mount list `list`: parameter file, behaviour file and seat of each rider.
+    #[cfg(test)]
+    pub(super) fn placed_with(&self, list: u32) -> Vec<(String, Option<String>, String)> {
+        let mounts = self.mounts.get(&list).into_iter().flatten();
+        mounts
+            .map(|m| (m.params.clone(), m.behavior.clone(), m.seat.clone()))
+            .collect()
+    }
+
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
     /// the next think.
     pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {
@@ -331,33 +374,52 @@ impl GameplayWorld {
             .collect()
     }
 
-    /// Read the seats of every puppet's and spawner template's parameter file, and the health of
-    /// every mounted rider's.
-    pub(super) fn resolve_rides(&mut self, vfs: &dyn Vfs, templates: &[(String, Option<String>)]) {
+    /// Read what the parameter files of the puppets and spawner templates that are not in `read` say of them as rides:
+    /// a ride's model is read for its seats, which is most of the work (T02-048). Returns the paths of all.
+    pub(super) fn read_rides(
+        &self,
+        vfs: &dyn Vfs,
+        templates: &[(String, Option<String>)],
+        read: &mut BTreeMap<String, Option<RideProfile>>,
+    ) -> BTreeSet<String> {
         let paths: BTreeSet<String> = self
             .puppets
             .values()
             .filter_map(|p| p.params_path.clone())
             .chain(templates.iter().map(|(p, _)| p.clone()))
             .collect();
-        for path in paths.clone() {
-            if let Some(params) = VfsPath::new(&path)
-                .ok()
-                .and_then(|p| vfs.read(&p).ok())
-                .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
-            {
-                self.note_ball_params(&path, &params);
-                self.note_air_params(&path, &params);
-                if self.rides.ball_speeds.contains_key(&path)
-                    && let Some(surface) = crate::model_clips::puppet_model_path(vfs, &path)
+        let unread = paths.iter().filter(|path| !read.contains_key(*path));
+        let unread: Vec<String> = unread.cloned().collect();
+        let read_one = |path: &String| rides::read_ride(vfs, path);
+        in_order(&unread, KEPT, read_one, |path, profile| {
+            read.insert(path.clone(), profile);
+        });
+        paths
+    }
+
+    /// Read the seats of every puppet's and spawner template's parameter file, and the health of
+    /// every mounted rider's.
+    pub(super) fn resolve_rides(
+        &mut self,
+        vfs: &dyn Vfs,
+        templates: &[(String, Option<String>)],
+        mut read: BTreeMap<String, Option<RideProfile>>,
+    ) {
+        let paths = self.read_rides(vfs, templates, &mut read);
+        for (path, profile) in &mut read {
+            if let Ok(params) = level_files::params(vfs, path) {
+                self.note_ball_params(path, &params);
+                self.note_air_params(path, &params);
+                if self.rides.ball_speeds.contains_key(path)
+                    && let Some(surface) = crate::model_clips::puppet_model_path(vfs, path)
                         .and_then(|model| crate::combat_fx_data::model_surface(vfs, &model))
                         .and_then(|material| Surface::read(vfs, &material))
                 {
                     self.rides.ball_surfaces.insert(path.clone(), surface);
                 }
             }
-            if let Some(profile) = rides::read_ride(vfs, &path) {
-                self.rides.profiles.insert(path, Arc::new(profile));
+            if let Some(profile) = profile.take() {
+                self.rides.profiles.insert(path.clone(), Arc::new(profile));
             }
         }
         self.read_met_surfaces(vfs, &paths);
@@ -432,6 +494,12 @@ impl GameplayWorld {
     pub fn ride_profile(&self, ride: EntityId) -> Option<Arc<RideProfile>> {
         let path = self.puppets.get(&ride)?.params_path.as_ref()?;
         self.rides.profiles.get(path).cloned()
+    }
+
+    /// Whether `ride` is an aircraft.
+    pub(crate) fn ride_flies(&self, ride: EntityId) -> bool {
+        self.ride_profile(ride)
+            .is_some_and(|profile| matches!(profile.kind, rides::RideKind::Air(_)))
     }
 
     /// Everyone who sits on a ride (T09-523).
@@ -740,6 +808,18 @@ impl GameplayWorld {
         ))
     }
 
+    /// The way a rider of `ride`'s seat `seat` faces where he gets on and off ([`Self::exit_point`]): the heading of the
+    /// seat's enter point (T09-897), the ride's own without one.
+    #[must_use]
+    pub fn exit_heading(&self, ride: EntityId, seat: usize) -> Option<f32> {
+        let turned = self.ride_profile(ride)?.seats.get(seat)?.enter_yaw;
+        let puppet = self.puppets.get(&ride)?;
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        Some(crate::turret::yaw_of(
+            rotation * Quat::from_rotation_y(turned),
+        ))
+    }
+
     /// Put the puppet `id` at `position`, upright, turned to `yaw` when given.
     pub(crate) fn place_upright(&mut self, id: EntityId, position: Vec3, yaw: Option<f32>) {
         let Some(puppet) = self.puppets.get_mut(&id) else {
@@ -795,6 +875,20 @@ impl GameplayWorld {
     pub fn set_ride_motion(&mut self, ride: EntityId, velocity: Vec3) {
         if velocity.is_finite() {
             self.rides.motion.insert(ride, velocity);
+        }
+    }
+
+    /// How fast a player drives `ride` ([`Self::set_ride_motion`]); zero for a ride nobody has driven.
+    #[must_use]
+    pub(crate) fn ride_motion(&self, ride: EntityId) -> Vec3 {
+        self.rides.motion.get(&ride).copied().unwrap_or(Vec3::ZERO)
+    }
+
+    /// How loud the engine of `ride`, which a player drives, is this tick: the `share` of its own speed he asks of it, 0 to 1
+    /// (T06-090, [`super::PuppetRuntime::moving_sound_ratio`]).
+    pub fn set_ride_sound(&mut self, ride: EntityId, share: f32) {
+        if let Some(puppet) = self.puppets.get_mut(&ride) {
+            puppet.vigour.hear(share.clamp(0.0, 1.0));
         }
     }
 
@@ -948,6 +1042,10 @@ impl GameplayWorld {
     /// One tick of the rides: put the placed riders on, drop the riders of what is gone, say
     /// `AllRidersSittingInRide`, carry the riders along, and drive the vehicles on patrol.
     pub fn think_rides<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        self.rides.fresh.retain(|_, left| {
+            *left -= dt;
+            *left > 0.0
+        });
         self.mount_waiting();
         self.note_wrecks();
         let lost: Vec<(EntityId, bool)> = self
@@ -1094,6 +1192,9 @@ impl GameplayWorld {
             });
             roll.turn = rolled(roll.turn, at - roll.last, radius);
             roll.last = at;
+            if let Some(ball) = self.puppets.get_mut(&id) {
+                ball.vigour.show_rolling();
+            }
         }
     }
 
@@ -1346,7 +1447,80 @@ impl GameplayWorld {
         }
     }
 
+    /// The mount of a rider of the character `kind` ([`kind_hash`](super::kind_hash) of its parameter file) that a ride
+    /// made from `record` is placed with (T08-116).
+    fn rider_mount(&self, record: &Record, kind: u32) -> Option<Mount> {
+        let RecordValue::Ref(Some(list)) =
+            record.find(&MemberKey::named("SPuppetEntity", "en_hcpInstanceMounts"))?
+        else {
+            return None;
+        };
+        self.rides
+            .mounts
+            .get(list)?
+            .iter()
+            .find(|m| super::replica::kind_hash(&m.params) == kind)
+            .cloned()
+    }
+
+    /// Whether a ride made from `record` is placed with a rider of the character `kind` (T08-116).
+    pub(super) fn has_rider_of(&self, record: &Record, kind: u32) -> bool {
+        self.rider_mount(record, kind).is_some()
+    }
+
+    /// Where `rider` came from when it was placed with a ride: the ride's spawner, or the ride the level placed.
+    pub(super) fn placed_with(&self, rider: EntityId) -> Option<EntityId> {
+        self.rides.placed_with.get(&rider).copied()
+    }
+
+    /// On a co-op replica (T08-116): the rider of the character `kind` that has fallen off a ride made from `record`,
+    /// on foot at `position`; `None` when such a ride has no rider of that kind.
+    pub(super) fn replica_make_fallen_rider(
+        &mut self,
+        record: &Record,
+        kind: u32,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        let mount = self.rider_mount(record, kind)?;
+        self.make_rider(record, &mount, position)
+    }
+
+    /// On a co-op replica (T08-116): the host says `rider` belongs to `from`; when that is not the ride it sits in here,
+    /// it has fallen off.
+    pub(super) fn replica_keep_seated(&mut self, rider: EntityId, from: EntityId) {
+        if let Some((ride, _)) = self.ride_of(rider)
+            && self.replica_resolve(from.to_u64()) != Some(ride)
+        {
+            self.unseat(rider);
+        }
+    }
+
+    /// On a co-op replica (T08-116): the characters `gone` are no more. Who sat in one of them is on foot, and none of
+    /// them sits anywhere. A ride the level placed is remembered for its rider, who may be reported yet.
+    pub(super) fn replica_rides_gone(&mut self, gone: &[EntityId]) {
+        let off: Vec<EntityId> = self
+            .rides
+            .riders
+            .iter()
+            .filter(|(rider, s)| {
+                !self.players.contains_key(rider)
+                    && (gone.contains(rider) || gone.contains(&s.ride))
+            })
+            .map(|(&rider, _)| rider)
+            .collect();
+        for rider in off {
+            self.unseat(rider);
+        }
+        let mut waiting = std::mem::take(&mut self.rides.waiting);
+        waiting.retain(|(ride, ..)| !(gone.contains(ride) && self.replica_made_here(*ride)));
+        self.rides.waiting = waiting;
+    }
+
     fn mount_waiting(&mut self) {
+        let puppets = &self.puppets;
+        self.rides
+            .placed_with
+            .retain(|rider, _| puppets.contains_key(rider));
         for (ride, list, record) in std::mem::take(&mut self.rides.waiting) {
             let Some(mounts) = self.rides.mounts.get(&list).cloned() else {
                 continue;
@@ -1363,21 +1537,73 @@ impl GameplayWorld {
                 let Some(seat) = seat else {
                     continue;
                 };
-                if let Some(rider) = self.make_rider(&record, &mount, ride) {
+                let Some(at) = self.puppets.get(&ride).map(|p| p.position) else {
+                    break;
+                };
+                if let Some(rider) = self.make_rider(&record, &mount, at) {
+                    let from = self.spawned_by.get(&ride).copied().unwrap_or(ride);
+                    self.rides.placed_with.insert(rider, from);
                     self.board(rider, ride, seat);
                 }
             }
         }
     }
 
-    /// A new character for `mount`, made out of the ride's own record.
+    /// On a co-op replica (T08-116): the rider of `ride` the host reports, of the character
+    /// `kind` ([`kind_hash`](super::kind_hash) of its parameter file), made and seated as the
+    /// host's own think does it (a replica runs no think): the first seat of the ride's placed
+    /// riders that has no rider here yet; on foot at `position` when the ride is dead or gone.
+    pub(crate) fn replica_make_rider(
+        &mut self,
+        ride: EntityId,
+        kind: u32,
+        position: Vec3,
+    ) -> Option<EntityId> {
+        let (list, record) = self
+            .rides
+            .waiting
+            .iter()
+            .find(|(r, ..)| *r == ride)
+            .map(|(_, list, record)| (*list, record.clone()))?;
+        if !self.puppets.get(&ride).is_some_and(|p| p.alive) {
+            return self.replica_make_fallen_rider(&record, kind, position);
+        }
+        let mounts = self.rides.mounts.get(&list)?.clone();
+        let profile = self.ride_profile(ride)?;
+        for mount in mounts {
+            if super::replica::kind_hash(&mount.params) != kind {
+                continue;
+            }
+            let seat = if mount.seat.is_empty() {
+                Some(0)
+            } else {
+                profile.seats.iter().position(|s| s.name == mount.seat)
+            };
+            let Some(seat) = seat else {
+                continue;
+            };
+            let taken = self
+                .rides
+                .riders
+                .iter()
+                .any(|(r, s)| s.ride == ride && s.seat == seat && self.puppets.contains_key(r));
+            if taken {
+                continue;
+            }
+            let rider = self.make_rider(&record, &mount, position)?;
+            self.board(rider, ride, seat);
+            return Some(rider);
+        }
+        None
+    }
+
+    /// A new character for `mount` at `position`, made out of the ride's own record.
     fn make_rider(
         &mut self,
         ride_record: &Record,
         mount: &Mount,
-        ride: EntityId,
+        position: Vec3,
     ) -> Option<EntityId> {
-        let position = self.puppets.get(&ride)?.position;
         let mut record = ride_record.clone();
         record.class = super::LEGGED_CLASS.to_string();
         record.name = String::new();
@@ -1536,14 +1762,63 @@ impl GameplayWorld {
                                 walked: 0.0,
                             },
                         );
-                    } else {
-                        self.board(rider, ride, seat);
+                    } else if self.board(rider, ride, seat) && self.players.contains_key(&rider) {
+                        self.rides.fresh.insert(ride, FRESH_SECONDS);
                     }
                 }
             }
             _ => return None,
         }
         Some(ActionOutcome::Done)
+    }
+
+    /// T08-121: whether a script has just put a player into `ride` (and the session has not looked at it yet). The use
+    /// key never does: a craft a player walks up to and takes stays where it stands.
+    pub(crate) fn take_fresh_mount(&mut self, ride: EntityId) -> bool {
+        self.rides.fresh.remove(&ride).is_some()
+    }
+
+    /// T08-121: what the session needs to move the craft `ride` out of another craft the level put it into. `None`
+    /// unless `ride` is a vehicle (a gun on its post or a thing that does not move is where the level put it) and
+    /// another vehicle, whoever sits in it, really overlaps it: within [`OVERLAP`] metres. The Pyramid's script puts each
+    /// fighter by how many players are still to be born, so a player who comes in late gets the spot of the one born
+    /// last.
+    pub(crate) fn crowded_by_other_craft(&self, ride: EntityId) -> Option<Crowding> {
+        let moves = |id: EntityId| {
+            self.ride_profile(id).map(|p| match p.kind {
+                crate::rides::RideKind::Ground(_) => Some(true),
+                crate::rides::RideKind::Air(_) => Some(false),
+                _ => None,
+            })
+        };
+        let ground = moves(ride)??;
+        let here = self.puppets.get(&ride)?.position;
+        let others: Vec<Vec3> = self
+            .puppets
+            .iter()
+            .filter(|(id, p)| **id != ride && p.alive && moves(**id).flatten().is_some())
+            .map(|(_, p)| p.position)
+            .collect();
+        others
+            .iter()
+            .any(|o| {
+                Vec3::new(o.x - here.x, 0.0, o.z - here.z).length() < OVERLAP
+                    && (o.y - here.y).abs() < 3.0
+            })
+            .then(|| {
+                let right = self.puppets.get(&ride).map_or(Vec3::X, |p| {
+                    let r = p.model_transform.x_axis.truncate();
+                    Some(Vec3::new(r.x, 0.0, r.z).normalize_or_zero())
+                        .filter(|r| *r != Vec3::ZERO)
+                        .unwrap_or(Vec3::X)
+                });
+                Crowding {
+                    here,
+                    right,
+                    ground,
+                    others,
+                }
+            })
     }
 
     /// The script calls of rides: `GetRide` and `GetRiderOnSeat`.

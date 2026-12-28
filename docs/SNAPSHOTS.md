@@ -12,6 +12,7 @@ presentation only: nothing in it feeds back into the simulation. Times are micro
 | `Sample<S>` | what `sample(render_time)` returns: `Gone`, `Held`, `Interpolated`, `Extrapolated`, `Stale` |
 | `InterpolationDelay` | picks the delay from the snapshot interval and the measured jitter: **rises at once, falls by at most a tenth per update** |
 | `RenderClock` | `server_now - delay`, never going backwards when the delay changes |
+| `RenderSlew` | T08-123: makes a render time that is found afresh each frame run evenly: it follows the found time by at most a quarter of the time that passed, takes it exactly when it is within that, and at once when it is 200 ms off |
 
 ## What `sample` does
 
@@ -20,7 +21,8 @@ presentation only: nothing in it feeds back into the simulation. Times are micro
 - **Teleport** (`SnapshotFlags { teleport: true }` on the snapshot the entity jumped to): holds the old place until the new
   snapshot's time, then shows the new place, instead of streaking across the map. Normal blending resumes after it.
 - **Past the newest snapshot:** extrapolates for up to `max_extrapolation_us` (100 ms) when the state can (`Extrapolated`),
-  holds the last state when it cannot (`Held`), and after the limit reports `Stale` so the game can show a connection warning
+  holds the last state when it cannot (`Held`), and after the limit reports `Stale` (holding where the guess ended, T08-123; it held at the newest snapshot, which
+  snapped a runner back by the whole guess) so the game can show a connection warning
   instead of a silently frozen world. A teleport snapshot is never extrapolated from.
 - **Despawn** (`despawn(time)`): from that time `sample` returns `Gone`; the entity ends instead of freezing.
 

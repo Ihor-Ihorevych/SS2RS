@@ -30,6 +30,14 @@ pub(crate) struct ItemParticles {
     live: BTreeMap<EntityId, EffectHandle>,
 }
 
+#[cfg(test)]
+impl ItemParticles {
+    /// What was read of the items, written out (T02-048).
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", self.effects)
+    }
+}
+
 /// The effect the item model at `model_path` shows while it lies there.
 fn alive_effect(files: &mut EffectFiles, vfs: &dyn Vfs, model_path: &str) -> Option<Arc<Effect>> {
     let bytes = vfs.read(&VfsPath::new(model_path).ok()?).ok()?;
@@ -85,6 +93,11 @@ impl ItemParticles {
         }
     }
 
+    /// The effects read.
+    pub(crate) fn effects(&self) -> impl Iterator<Item = &Arc<Effect>> {
+        self.effects.values()
+    }
+
     /// Start an effect for every item that is new, move the others' with their items and take away those of the
     /// items gone.
     pub(crate) fn sync(&mut self, gameplay: &GameplayWorld, system: &mut ParticleSystem) {
@@ -92,6 +105,22 @@ impl ItemParticles {
             .alive_items()
             .filter_map(|i| Some((i.entity, i.model_path.as_deref()?, i.drawn_transform())));
         self.follow(items, system);
+    }
+
+    /// Leave out the glow of each item whose vis group `drawn` says is not drawn (`groups` is the group of each item
+    /// that is in one), and put it back for the rest.
+    pub(crate) fn hide(
+        &self,
+        system: &mut ParticleSystem,
+        groups: &BTreeMap<EntityId, usize>,
+        drawn: &[bool],
+    ) {
+        for (entity, &handle) in &self.live {
+            let off = groups
+                .get(entity)
+                .is_some_and(|&g| drawn.get(g) == Some(&false));
+            system.set_hidden(handle, off);
+        }
     }
 
     fn follow<'a>(
@@ -138,6 +167,19 @@ mod tests {
         assert_eq!(effect.particle_effects.len(), 5);
     }
 
+    /// T03-109: nothing but the model knows of such an effect, and its picture has to be read before play too.
+    #[test]
+    fn the_picture_of_a_glow_in_an_item_s_own_model_is_looked_for() {
+        let mut glow = effect(1, 0.0, 10.0, 1.0);
+        glow.particle_effects[0].texture.texture = Some("Flares/Star_02.tex".into());
+        let particles = ItemParticles {
+            effects: BTreeMap::from([("rockets.mdl".to_string(), Arc::new(glow))]),
+            live: BTreeMap::new(),
+        };
+        let paths = crate::particles_view::picture_paths(&EffectFiles::new(), &particles);
+        assert_eq!(paths, BTreeSet::from(["flares/star_02.tex".to_string()]));
+    }
+
     #[test]
     fn an_item_keeps_one_effect_until_it_is_gone() {
         let effect = Arc::new(effect(1, 0.0, 10.0, 1.0));
@@ -154,5 +196,39 @@ mod tests {
         assert_eq!(system.len(), 1, "one per item whose model has an effect");
         particles.follow(std::iter::empty(), &mut system);
         assert_eq!(system.len(), 0, "taken with the item");
+    }
+
+    #[test]
+    fn the_glow_of_an_item_in_a_hidden_vis_group_is_left_out() {
+        let effect = Arc::new(effect(1, 0.0, 10.0, 1.0));
+        let mut particles = ItemParticles {
+            effects: BTreeMap::from([("glowing".to_string(), effect)]),
+            live: BTreeMap::new(),
+        };
+        let mut system = ParticleSystem::new(SystemConfig::default());
+        let (a, b) = (EntityId::new(1, 0), EntityId::new(2, 0));
+        let at = Mat4::from_translation(Vec3::new(0.0, 0.0, -10.0));
+        particles.follow(
+            [(a, "glowing", at), (b, "glowing", at)].into_iter(),
+            &mut system,
+        );
+        for _ in 0..30 {
+            system.update(1.0 / 60.0, Vec3::ZERO);
+        }
+        let camera = ss2_render_api::Camera::default();
+        let vertices = |system: &mut ParticleSystem| {
+            let mut frame = ss2_render_api::particles::ParticleFrame::default();
+            system.build_frame(&camera, &mut frame);
+            frame.vertices.len()
+        };
+        let both = vertices(&mut system);
+        assert!(both > 0);
+        // `a` is in group 1, `b` in no group: only `a` goes.
+        let groups = BTreeMap::from([(a, 1)]);
+        particles.hide(&mut system, &groups, &[true, false]);
+        let one = vertices(&mut system);
+        assert!(one > 0 && one < both, "{one} of {both}");
+        particles.hide(&mut system, &groups, &[false, true]);
+        assert_eq!(vertices(&mut system), both, "back when the group is seen");
     }
 }

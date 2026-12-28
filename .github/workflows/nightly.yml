@@ -65,13 +65,22 @@ jobs:
           - game_state_bytes
           - mods_text
           - locate_text
-          - lobby_text
+          - address_text
           - net_chunks
+          - movie_decode
           - video_cues
           - preload_list
           - server_config
+          - coop_wire
+          - coop_host
+          - coop_client
+          - coop_replica
+          - coop_input
     steps:
       - uses: actions/checkout@v7
+      - name: Install Linux build dependencies
+        # The fuzz crate builds the sound and platform crates too, as every Linux job does.
+        run: sudo apt-get update && sudo apt-get install -y libudev-dev libasound2-dev pkg-config
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           toolchain: nightly
@@ -89,8 +98,10 @@ jobs:
         working-directory: fuzz
         # -timeout: an input that takes more than 20 s is a hang; -rss_limit_mb and -malloc_limit_mb: an input must not make a
         # parser allocate gigabytes (the largest legitimate single allocation is a 256 MiB texture buffer).
+        # --target: the ready-made cargo-fuzz is a musl program and would build for musl, where there is no AddressSanitizer
+        # (T12-032: no target had run here before it was named).
         run: |
-          cargo +nightly fuzz run ${{ matrix.target }} --             -max_total_time=${{ github.event.inputs.seconds || '300' }} -max_len=8192             -timeout=20 -rss_limit_mb=2048 -malloc_limit_mb=1024
+          cargo +nightly fuzz run --target x86_64-unknown-linux-gnu ${{ matrix.target }} --             -max_total_time=${{ github.event.inputs.seconds || '300' }} -max_len=8192             -timeout=20 -rss_limit_mb=2048 -malloc_limit_mb=1024
       - name: Upload the crashing input
         if: failure()
         uses: actions/upload-artifact@v7
@@ -102,9 +113,6 @@ jobs:
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Not yet run on Linux by a maintainer (only ss2-game was run under Miri, on Windows, where
-    # file-system calls are unsupported): do not let a first failure hide the fuzz result.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
       - uses: actions-rust-lang/setup-rust-toolchain@v2
@@ -115,4 +123,23 @@ jobs:
         env:
           # The tests that use temporary files need the real file system.
           MIRIFLAGS: -Zmiri-disable-isolation
-        run: cargo +nightly miri test -p ss2-game -p ss2-platform-api -p ss2-core --lib
+        # Miri runs a test some hundred times slower: ss2-core alone takes six minutes, and the thousands of tests of ss2-game
+        # would take hours (T12-032), so it is not here.
+        run: cargo +nightly miri test -p ss2-platform-api -p ss2-core --lib
+
+  soak:
+    # T12-016: the co-op host kept for days (docs/SOAK.md): guests come, play, go without a goodbye, come back, are refused, and the host's
+    # tables must stay within their bounds and be empty when they are gone; and the bots of `net-tool netsim soak` for ten virtual hours.
+    # No game data, no window; a few minutes. It fails only when a bound is broken or a bot is wrongly dropped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - name: The host's tables after thousands of joins (four seeds of a virtual day)
+        env:
+          SS2_CHURN_HOURS: "24"
+          SS2_CHURN_SEEDS: "4"
+        run: cargo test -p ss2-transport --release --test churn -- --include-ignored --nocapture
+      - name: Sixteen bots for ten virtual hours, one leaving and rejoining every 30 s, on a bad line
+        run: cargo run --release -p net-tool -- netsim soak --preset bad_wifi --bots 16 --minutes 600 --churn-seconds 30

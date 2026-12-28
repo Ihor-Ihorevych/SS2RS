@@ -80,6 +80,13 @@ pub trait Environment {
     fn home_dir(&self) -> Option<PathBuf>;
     /// The names of the entries (files and folders) of `dir`; `None` when it does not exist or cannot be read.
     fn list_dir(&self, dir: &Path) -> Option<Vec<String>>;
+    /// The same with whether each entry is a folder. This one asks for every entry; a system that knows them from the
+    /// listing does better.
+    fn list_entries(&self, dir: &Path) -> Option<Vec<(String, bool)>> {
+        let folder = |name: &String| self.list_dir(&dir.join(name)).is_some();
+        let names = self.list_dir(dir)?;
+        Some(names.into_iter().map(|n| (n.clone(), folder(&n))).collect())
+    }
     /// The text of a small file; `None` when it cannot be read.
     fn read_text(&self, file: &Path) -> Option<String>;
     /// A string value of the Windows registry (`key` such as `HKCU\Software\Valve\Steam`); `None` elsewhere and when it is not there.
@@ -132,6 +139,20 @@ impl Environment for SystemEnvironment {
         )
     }
 
+    fn list_entries(&self, dir: &Path) -> Option<Vec<(String, bool)>> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        Some(
+            entries
+                .flatten()
+                .take(MAX_LISTED)
+                .map(|e| {
+                    let folder = e.file_type().is_ok_and(|t| t.is_dir());
+                    (e.file_name().to_string_lossy().into_owned(), folder)
+                })
+                .collect(),
+        )
+    }
+
     fn read_text(&self, file: &Path) -> Option<String> {
         use std::io::Read;
         let mut bytes = Vec::new();
@@ -146,9 +167,13 @@ impl Environment for SystemEnvironment {
     #[cfg(windows)]
     fn registry_string(&self, key: &str, value: &str) -> Option<String> {
         use std::os::windows::process::CommandExt;
-        // `reg query` is part of every Windows; no window is opened for it (CREATE_NO_WINDOW).
-        let output = std::process::Command::new("reg")
-            .args(["query", key, "/v", value])
+        // `reg query` is part of every Windows; no window is opened for it (CREATE_NO_WINDOW). It writes in the code page of the
+        // console it runs in (the OEM one, of a language: 437, 866, 852), so a folder with a Cyrillic or an accented letter in it
+        // came out as `????`: the console it is given is set to UTF-8 first (T10-169).
+        let output = std::process::Command::new("cmd")
+            .raw_arg(reg_query_command(key, value)?)
+            // `cmd` looks for `reg` in the current folder first, which may be one full of downloads: only where Windows keeps it.
+            .env("NoDefaultCurrentDirectoryInExePath", "1")
             .creation_flags(0x0800_0000)
             .output()
             .ok()?;
@@ -163,6 +188,21 @@ impl Environment for SystemEnvironment {
     fn registry_string(&self, _key: &str, _value: &str) -> Option<String> {
         None
     }
+}
+
+/// What `cmd.exe` is given to run `reg query <key> /v <value>` with its answer in UTF-8: the console's code page is set first. Only
+/// plain names are taken (letters, digits, `\`, `_`, `-`, `.`): nothing here may be read by `cmd` as anything else; `None` for others.
+/// Note the space before `>`: `65001>nul` would redirect a handle.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reg_query_command(key: &str, value: &str) -> Option<String> {
+    let plain = |text: &str| {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '\\' | '_' | '-' | '.'))
+    };
+    (plain(key) && plain(value))
+        .then(|| format!("/d /s /c \"chcp 65001 >nul & reg query {key} /v {value}\""))
 }
 
 /// The value of `value` in the output of `reg query <key> /v <value>`
@@ -403,7 +443,7 @@ pub enum CandidateSource {
     Gog,
     /// The usual places of a disc install.
     Retail,
-    /// A folder in the main shared storage of a phone (`SeriousSam2` next to `DCIM` and `Download`), which the app reads in place
+    /// A folder in the main shared storage of a phone (`SeriousSam2` next to `DCIM` and `Download`) or on its memory card, which the app reads in place
     /// once it has "all files access" (T03-080).
     SharedStorage,
     /// The app's own game-data folder (`Android/data/<package>/files/game-data`), where `adb push` and the import put the install.
@@ -486,6 +526,32 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
+/// The most "bottles" of CrossOver that are looked into.
+const MAX_BOTTLES: usize = 64;
+
+/// The `C:` drives of the Windows programs on a Linux machine or a Mac: Wine's own, and one for each "bottle" of CrossOver. On a
+/// Mac this is where the game is when Steam installed it: Steam for the Mac does not offer it (T10-177).
+fn wine_drives(env: &dyn Environment) -> Vec<PathBuf> {
+    let Some(home) = env.home_dir() else {
+        return Vec::new();
+    };
+    let bottles = match env.os() {
+        Os::Linux => home.join(".cxoffice"),
+        Os::MacOs => home.join("Library/Application Support/CrossOver/Bottles"),
+        Os::Windows | Os::Android => return Vec::new(),
+    };
+    let mut drives = vec![home.join(".wine").join("drive_c")];
+    let mut names = env.list_dir(&bottles).unwrap_or_default();
+    names.sort();
+    drives.extend(
+        names
+            .iter()
+            .take(MAX_BOTTLES)
+            .map(|name| bottles.join(name).join("drive_c")),
+    );
+    drives
+}
+
 fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     match env.os() {
@@ -511,7 +577,8 @@ fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
                 roots.push(home.join(".steam").join("steam"));
                 roots.push(home.join(".local").join("share").join("Steam"));
                 roots.push(home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"));
-                roots.push(home.join(".wine/drive_c/Program Files (x86)/Steam"));
+                // The Steam of Ubuntu's own store.
+                roots.push(home.join("snap/steam/common/.local/share/Steam"));
             }
         }
         Os::MacOs => {
@@ -520,6 +587,9 @@ fn steam_roots(env: &dyn Environment) -> Vec<PathBuf> {
             }
         }
         Os::Android => {}
+    }
+    for drive in wine_drives(env) {
+        roots.push(drive.join("Program Files (x86)/Steam"));
     }
     roots
 }
@@ -570,9 +640,70 @@ pub const ANDROID_FOLDER_NAMES: [&str; 5] = [
 /// The two spellings of the main shared storage (the first is the real one, the second a link to it on most phones).
 pub const ANDROID_STORAGE_ROOTS: [&str; 2] = ["/storage/emulated/0", "/sdcard"];
 
+/// How far below the top of a phone's storage the game is looked for: `Documents/From my PC/Serious Sam 2` is three.
+const SEARCH_DEPTH: usize = 3;
+/// How many folders of one storage are looked into at most, the ones nearest to its top first: the start must not wait for a full
+/// phone.
+const SEARCH_FOLDERS: usize = 800;
+/// Folders at the top of a storage that hold many files and never the game: other apps' and the camera's.
+const NOT_SEARCHED: [&str; 2] = ["Android", "DCIM"];
+
+/// Every folder below `root` that holds the anchor archive (T03-121).
+fn search_storage(env: &dyn Environment, root: PathBuf, out: &mut Vec<(CandidateSource, PathBuf)>) {
+    let mut next = std::collections::VecDeque::from([(root, 0)]);
+    for _ in 0..SEARCH_FOLDERS {
+        let Some((dir, depth)) = next.pop_front() else {
+            return;
+        };
+        let Some(entries) = env.list_entries(&dir) else {
+            continue;
+        };
+        let anchor =
+            |(name, folder): &(String, bool)| !folder && name.eq_ignore_ascii_case(ANCHOR_ARCHIVE);
+        if entries.iter().any(anchor) {
+            out.push((CandidateSource::SharedStorage, dir));
+            continue;
+        }
+        if depth == SEARCH_DEPTH {
+            continue;
+        }
+        let searched = |name: &String| {
+            !name.starts_with('.')
+                && (depth > 0 || !NOT_SEARCHED.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        };
+        next.extend(
+            entries
+                .into_iter()
+                .filter(|(name, folder)| *folder && searched(name))
+                .map(|(name, _)| (dir.join(name), depth + 1)),
+        );
+    }
+}
+
+/// The tops of the memory cards (and USB sticks) of a phone: `/storage/<number>`, by the listing of `/storage` and by the mounts,
+/// since not every Android lets an app list it.
+fn memory_cards(env: &dyn Environment) -> Vec<PathBuf> {
+    let storage = Path::new("/storage");
+    let mut names = env.list_dir(storage).unwrap_or_default();
+    let mounts = env
+        .read_text(Path::new("/proc/self/mounts"))
+        .unwrap_or_default();
+    names.extend(
+        mounts
+            .lines()
+            .filter_map(|line| line.split(' ').nth(1)?.strip_prefix("/storage/"))
+            .filter(|name| !name.contains('/'))
+            .map(str::to_owned),
+    );
+    names.retain(|name| name != "emulated" && name != "self");
+    names.sort();
+    names.dedup();
+    names.iter().map(|name| storage.join(name)).collect()
+}
+
 /// The places an install may be on a phone: the folders of [`ANDROID_FOLDER_NAMES`] in the main storage (read in place, needs the
-/// "all files access" permission) and the app's own `game-data` folder.
-fn android_candidates(out: &mut Vec<(CandidateSource, PathBuf)>) {
+/// "all files access" permission), the app's own `game-data` folder, and wherever else it is in the main storage or on a memory card.
+fn android_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathBuf)>) {
     for root in ANDROID_STORAGE_ROOTS {
         for name in ANDROID_FOLDER_NAMES {
             out.push((CandidateSource::SharedStorage, Path::new(root).join(name)));
@@ -586,6 +717,14 @@ fn android_candidates(out: &mut Vec<(CandidateSource, PathBuf)>) {
                 .join(ANDROID_PACKAGE)
                 .join("files/game-data"),
         ));
+    }
+    // One of the two spellings is enough.
+    let main = ANDROID_STORAGE_ROOTS.iter().map(PathBuf::from);
+    if let Some(root) = main.into_iter().find(|root| env.list_dir(root).is_some()) {
+        search_storage(env, root, out);
+    }
+    for card in memory_cards(env) {
+        search_storage(env, card, out);
     }
 }
 
@@ -636,25 +775,37 @@ fn store_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathB
                 out.push((CandidateSource::Retail, drive.join("Serious Sam 2")));
             }
         }
-        Os::Android => android_candidates(out),
+        Os::Android => android_candidates(env, out),
         Os::Linux | Os::MacOs => {
             if let Some(home) = env.home_dir() {
                 out.push((
                     CandidateSource::Gog,
                     home.join("GOG Games").join("Serious Sam 2"),
                 ));
+                // The Heroic launcher's folder.
                 out.push((
                     CandidateSource::Gog,
-                    home.join(".wine/drive_c/Program Files (x86)/GOG Galaxy/Games/Serious Sam 2"),
+                    home.join("Games/Heroic/Serious Sam 2"),
                 ));
+                let drives = wine_drives(env);
+                for drive in &drives {
+                    for sub in [
+                        "Program Files (x86)/GOG Galaxy/Games/Serious Sam 2",
+                        "GOG Games/Serious Sam 2",
+                    ] {
+                        out.push((CandidateSource::Gog, drive.join(sub)));
+                    }
+                }
                 out.push((
                     CandidateSource::Retail,
                     home.join("Games").join("Serious Sam 2"),
                 ));
-                out.push((
-                    CandidateSource::Retail,
-                    home.join(".wine/drive_c/Program Files (x86)/Serious Sam 2"),
-                ));
+                for drive in &drives {
+                    out.push((
+                        CandidateSource::Retail,
+                        drive.join("Program Files (x86)/Serious Sam 2"),
+                    ));
+                }
             }
         }
     }
@@ -1102,5 +1253,71 @@ pub fn resolve_startup(env: &dyn Environment, explicit: Option<&Path>, store: &P
                 Startup::NeedsWizard(WizardReason::RememberedUnusable(summarize(&report)))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod reg_tests {
+    use super::*;
+
+    #[test]
+    fn the_registry_is_asked_in_utf8_and_only_for_plain_names() {
+        assert_eq!(
+            reg_query_command(r"HKCU\Software\Valve\Steam", "SteamPath").as_deref(),
+            Some(
+                "/d /s /c \"chcp 65001 >nul & reg query HKCU\\Software\\Valve\\Steam /v SteamPath\""
+            )
+        );
+        // Whatever `cmd` could read as more than a name is not passed on.
+        for (key, value) in [
+            ("HKCU\\Software\\a & calc", "x"),
+            ("HKCU\\Software\\a", "x\" & calc"),
+            ("HKCU\\Software\\a|b", "x"),
+            ("", "x"),
+            ("HKCU\\Software\\a", ""),
+            ("HKCU\\Soft ware", "x"),
+        ] {
+            assert_eq!(reg_query_command(key, value), None, "{key} {value}");
+        }
+    }
+
+    #[test]
+    fn a_folder_in_another_alphabet_is_the_value() {
+        let out = "\r\nHKEY_CURRENT_USER\\Software\\Valve\\Steam\r\n    SteamPath    REG_SZ    D:\\Игры\\Steam äöü Zażółć 字\r\n\r\n";
+        assert_eq!(
+            parse_reg_query(out, "SteamPath").as_deref(),
+            Some("D:\\Игры\\Steam äöü Zażółć 字")
+        );
+    }
+
+    /// The registry of this machine, end to end (Windows only): a value with Cyrillic, accented and Chinese letters under a key of our own,
+    /// which is removed again. Before the console was set to UTF-8 the letters came back as `?`.
+    #[cfg(windows)]
+    #[test]
+    fn a_registry_value_in_another_alphabet_comes_back_whole() {
+        const KEY: &str = r"HKCU\Software\SS2RS-test-T10-169";
+        const DATA: &str = "D:\\Игры\\Steam äöü Zażółć 字";
+        let reg = |args: &[&str]| {
+            std::process::Command::new("reg")
+                .args(args)
+                .output()
+                .is_ok_and(|o| o.status.success())
+        };
+        if !reg(&[
+            "add",
+            KEY,
+            "/v",
+            "SteamPath",
+            "/t",
+            "REG_SZ",
+            "/d",
+            DATA,
+            "/f",
+        ]) {
+            return;
+        }
+        let read = SystemEnvironment.registry_string(KEY, "SteamPath");
+        let _ = reg(&["delete", KEY, "/f"]);
+        assert_eq!(read.as_deref(), Some(DATA));
     }
 }

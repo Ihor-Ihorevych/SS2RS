@@ -128,13 +128,74 @@ fn struct_of(decoded: &Decoded, id: u32) -> Option<&Struct> {
 pub fn read_model(bytes: &[u8]) -> Option<ModelDestruction> {
     let container = Container::parse(bytes).ok()?;
     let decoded = container.decode_objects().ok()?;
+    read_object(&container, &decoded, main_configuration(&decoded)?)
+}
+
+/// The model configuration a `.mdl` file is about.
+fn main_configuration(decoded: &Decoded) -> Option<u32> {
     let main = decoded.objects.iter().find(|o| {
         decoded.types.type_name(o.type_id) == Some("CModelConfiguration")
             && o.value.as_struct().is_some_and(|s| {
-                member(&decoded, s, "CResource", "1").and_then(Value::as_i64) == Some(1)
+                member(decoded, s, "CResource", "1").and_then(Value::as_i64) == Some(1)
             })
     })?;
-    read_object(&container, &decoded, main.id)
+    Some(main.id)
+}
+
+/// The first destruction configuration of a model configuration whose platform mask has the PC bit (`destruction.md`:
+/// bit 0).
+fn pc_destruction<'d>(decoded: &'d Decoded, configuration: &Struct) -> Option<&'d Struct> {
+    let holder = member(decoded, configuration, "CModelConfiguration", "14")
+        .and_then(Value::as_ref_id)
+        .and_then(|id| struct_of(decoded, id))?;
+    let Some(Value::List(configs)) = member(decoded, holder, "CDestructionHolder", "1") else {
+        return None;
+    };
+    configs
+        .iter()
+        .filter_map(Value::as_ref_id)
+        .filter_map(|id| struct_of(decoded, id))
+        .find(|c| {
+            member(decoded, c, "CDestructionConfig", "9")
+                .and_then(Value::as_i64)
+                .is_none_or(|mask| mask & 1 != 0)
+        })
+}
+
+/// The animations a model that breaks has its next phase play (T09-906, `docs/re/destruction.md`), by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BreakClips {
+    /// Once, from the moment it breaks.
+    pub shake: Option<String>,
+    /// For ever from the same moment on, under the other.
+    pub sway: Option<String>,
+}
+
+impl BreakClips {
+    /// Whether the next phase stands still.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.shake.is_none() && self.sway.is_none()
+    }
+}
+
+/// What the destruction configuration of [`read_object`] says its next phase plays.
+fn break_clips(container: &Container<'_>, decoded: &Decoded, configuration: u32) -> BreakClips {
+    let config = decoded
+        .object(configuration)
+        .and_then(|o| o.value.as_struct())
+        .and_then(|s| pc_destruction(decoded, s));
+    let named = |name: &str| {
+        let Some(Value::Ident(i)) = member(decoded, config?, "CDestructionConfig", name) else {
+            return None;
+        };
+        let clip = container.ident(*i).filter(|clip| !clip.is_empty())?;
+        Some(clip.to_string())
+    };
+    BreakClips {
+        shake: named("5"),
+        sway: named("8"),
+    }
 }
 
 /// [`read_model`] of the model configuration `configuration` of a decoded file (T09-154: a model
@@ -169,26 +230,7 @@ pub(crate) fn read_object(
         substitute: Substitute::None,
         breakable: false,
     };
-    let holder = member(decoded, s, "CModelConfiguration", "14")
-        .and_then(Value::as_ref_id)
-        .and_then(|id| struct_of(decoded, id));
-    let Some(holder) = holder else {
-        return Some(out);
-    };
-    let Some(Value::List(configs)) = member(decoded, holder, "CDestructionHolder", "1") else {
-        return Some(out);
-    };
-    // The first configuration whose platform mask has the PC bit (`destruction.md`: bit 0).
-    let config = configs
-        .iter()
-        .filter_map(Value::as_ref_id)
-        .filter_map(|id| struct_of(decoded, id))
-        .find(|c| {
-            member(decoded, c, "CDestructionConfig", "9")
-                .and_then(Value::as_i64)
-                .is_none_or(|mask| mask & 1 != 0)
-        });
-    let Some(config) = config else {
+    let Some(config) = pc_destruction(decoded, s) else {
         return Some(out);
     };
     out.breakable = true;
@@ -286,17 +328,33 @@ pub struct PhaseData {
     pub breaks: bool,
 }
 
-/// The longest chain followed (the retail chains are a handful of models).
-const CHAIN_LIMIT: usize = 16;
+/// The longest chain followed (the retail chains are a handful of models). A break of every phase stops here too: two
+/// models that name each other as their substitute (a mod) would otherwise break for ever.
+pub(crate) const CHAIN_LIMIT: usize = 16;
 
 /// The models the model at `path` goes through as it breaks, its own first: each one's
 /// substitute after it, until a model cannot break or names none. Empty when `path` cannot break.
 #[must_use]
 pub fn destruction_chain(vfs: &dyn Vfs, path: &str) -> Vec<PhaseData> {
-    let mut chain: Vec<PhaseData> = Vec::new();
+    let chain = moving_destruction_chain(vfs, path);
+    chain.into_iter().map(|(phase, _)| phase).collect()
+}
+
+/// [`destruction_chain`], and with each model what the one after it plays as it takes its place.
+#[must_use]
+pub fn moving_destruction_chain(vfs: &dyn Vfs, path: &str) -> Vec<(PhaseData, BreakClips)> {
+    let read = |path: &str| {
+        let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+        let container = Container::parse(&bytes).ok()?;
+        let decoded = container.decode_objects().ok()?;
+        let main = main_configuration(&decoded)?;
+        let clips = break_clips(&container, &decoded, main);
+        Some((read_object(&container, &decoded, main)?, clips))
+    };
+    let mut chain: Vec<(PhaseData, BreakClips)> = Vec::new();
     let mut next = Some(path.to_string());
     while let Some(path) = next.take() {
-        let Some(data) = read_path(vfs, &path) else {
+        let Some((data, clips)) = read(&path) else {
             break;
         };
         if chain.is_empty() && !data.breakable {
@@ -308,17 +366,18 @@ pub fn destruction_chain(vfs: &dyn Vfs, path: &str) -> Vec<PhaseData> {
             && !substitute.eq_ignore_ascii_case(&path)
             && !chain
                 .iter()
-                .any(|p| p.model.eq_ignore_ascii_case(substitute))
+                .any(|(p, _)| p.model.eq_ignore_ascii_case(substitute))
         {
             next = Some(substitute.clone());
         }
-        chain.push(PhaseData {
+        let phase = PhaseData {
             model: path,
             custom: data.custom,
             // A substitute kept inside the destruction file is not shown yet (T09-160), so such
             // a model stays as it is.
             breaks: data.breakable && data.substitute != Substitute::Embedded,
-        });
+        };
+        chain.push((phase, clips));
     }
     chain
 }

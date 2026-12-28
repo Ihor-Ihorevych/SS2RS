@@ -13,7 +13,8 @@
 //!   eye was drawn and where it now is is kept as a visual offset that decays ([`SMOOTH_TAU`], never
 //!   faster than [`SLIDE_SPEED`] while it is small). [`PlaySession::feet`] and [`PlaySession::camera`] are
 //!   the true predicted place (shots leave from it); only [`PlaySession::rendered_camera`] adds the offset.
-//!   Past [`SNAP_DISTANCE`] (a respawn, a teleport) the player is put at the host's place at once. The view
+//!   Past [`SNAP_DISTANCE`] (a respawn, a teleport) the player is put at the host's place at once, without that
+//!   offset, and the inputs the host has not seen are replayed from there. The view
 //!   angles are never corrected: the mouse wins. Nothing a replayed step does is seen or heard a second
 //!   time (`Feel`).
 //! * Each frame, [`PlaySession::set_render_time_us`] with `server_time - interpolation_delay`
@@ -43,7 +44,7 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
 use ss2_physics::controller::Walker;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{DynamicCollider, QueryFilter, SpatialQuery as _};
+use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, SpatialQuery as _};
 use ss2_physics::spatial::Layers;
 use ss2_sim::EntityId;
 
@@ -74,10 +75,19 @@ const SLIDE_RATE: f32 = 3.0;
 pub const MAX_EXTRAPOLATION_US: u64 = 150_000;
 /// A remote entity that moves further than this between two snapshots was teleported: no blend.
 pub const TELEPORT_DISTANCE: f32 = 5.0;
-/// The farthest back a shot is judged against, in host ticks (250 ms at 60 Hz).
-pub const MAX_REWIND_TICKS: u32 = 15;
+/// The farthest back a shot is judged against, in host ticks (500 ms at 60 Hz: the 100 ms a client smooths over and
+/// 400 ms of ping, T08-010b; a game through a tunnel has 150 to 250 ms). The players are a team, so nobody loses by
+/// a long one.
+pub const MAX_REWIND_TICKS: u32 = 30;
 /// How many host ticks of target positions are kept for the rewind.
-pub const LAG_HISTORY: usize = 16;
+pub const LAG_HISTORY: usize = MAX_REWIND_TICKS as usize + 1;
+/// T08-123: a remote puppet whose place changes by more than this in one frame beyond what its run of the frame before
+/// predicts (a guess that was wrong, the end of a silence), and less than [`TELEPORT_DISTANCE`], slides to the right place
+/// instead of stepping, metres.
+pub const EASE_STEP: f32 = 0.9;
+/// How fast that slide is: the time constant of the remaining difference, seconds. A rhino at 15 m/s steps 0.25 m a
+/// frame; the slide of a 2 m error moves 0.3 m a frame more for the first frames, and is under 10 cm after 0.25 s.
+pub const EASE_TAU: f32 = 0.1;
 /// The most entities one interpolator follows.
 const MAX_TRACKS: usize = 32_768;
 
@@ -86,6 +96,16 @@ const MAX_TRACKS: usize = 32_768;
 #[must_use]
 pub fn tick_time_us(tick: u32) -> u64 {
     u64::from(tick) * 1_000_000 / u64::from(TICK_HZ)
+}
+
+/// The host tick nearest to `time_us` of the host's clock ([`tick_time_us`]).
+#[must_use]
+pub fn tick_at_us(time_us: u64) -> u32 {
+    let tick = time_us
+        .saturating_mul(u64::from(TICK_HZ))
+        .saturating_add(500_000)
+        / 1_000_000;
+    u32::try_from(tick).unwrap_or(u32::MAX)
 }
 
 // ---- the local player --------------------------------------------------------------------------
@@ -275,6 +295,11 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.mechanisms_for(tick, false);
     step_local_among(s, tick, input, dt);
+    // T08-111: using is the host's, but the markers it brings up (the beacon, the objectives) are this screen's.
+    if input.pressed & crate::coop::pressed::USE != 0 && s.vitals.is_alive() {
+        s.since_use = 0.0;
+    }
+    s.step_replica_death(dt);
     s.advance_riders(dt);
     s.feel_cold(dt);
     s.gameplay_mut().replica_advance(dt);
@@ -379,7 +404,13 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     let Some(stored) = confirmed else {
         // Nothing to compare with (before the first input, or the ring has moved on).
         if (s.walker.position - host.feet).length() > SNAP_DISTANCE {
-            snap(s, pred, host, (s.walker.position - host.feet).length());
+            snap(
+                s,
+                pred,
+                acked,
+                host,
+                (s.walker.position - host.feet).length(),
+            );
         }
         return;
     };
@@ -398,7 +429,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     let error = position_error(stored.walker.position, host.feet);
     let velocity_error = (stored.walker.velocity - host.velocity).length();
     if error > SNAP_DISTANCE {
-        snap(s, pred, host, error);
+        snap(s, pred, acked, host, error);
         return;
     }
     if error <= POSITION_TOLERANCE && velocity_error <= VELOCITY_TOLERANCE {
@@ -502,11 +533,30 @@ fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
     )
 }
 
-fn snap(s: &mut PlaySession, pred: &mut Prediction, host: &PlayerNet, error: f32) {
+/// Put the player where the host had him after its input `acked`, and run what the host has not seen yet from there.
+/// Without those steps he would stand where the host had him a round trip ago: on a lift that goes faster than
+/// [`SNAP_DISTANCE`] in a round trip that is far off again, so every snapshot put him back and he hung over the
+/// lift, or fell under it, until it stopped (T07-100).
+fn snap(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet, error: f32) {
     s.teleport(host.feet);
     s.walker.velocity = host.velocity;
     s.walker.grounded = host.grounded;
-    pred.history.clear();
+    s.mechanisms_for(acked, true);
+    s.walker.find_floor(&s.physics, &s.walk, POSITION_UNIT);
+    s.stand_at(acked);
+    while pred.history.front().is_some_and(|e| e.tick <= acked) {
+        pred.history.pop_front();
+    }
+    // A full ring has lost steps the host has not seen: what is left does not begin here.
+    if pred.history.len() >= HISTORY {
+        pred.history.clear();
+    }
+    for entry in &mut pred.history {
+        replay_step(s, entry.tick, &entry.input, entry.dt);
+        entry.walker = s.walker.clone();
+        entry.grip = s.grip.clone();
+    }
+    s.camera.set_position(s.walker.eye(&s.walk));
     pred.base = None;
     pred.offset = Vec3::ZERO;
     pred.note_correction(error, true);
@@ -604,7 +654,12 @@ impl PlaySession {
     fn stand_at(&mut self, tick: u32) {
         self.mechanisms_for(tick, true);
         let ground = self.walker.ground_collider();
-        self.rider = self.gameplay.rider_on(ground);
+        // In the air: the part he left, where it is now (T07-100).
+        self.rider = if self.walker.grounded {
+            self.gameplay.rider_on(ground)
+        } else {
+            self.rider.and_then(|on| self.gameplay.ride_again(on))
+        };
         self.door_rider = self.gameplay.door_rider_on(ground, self.walker.position);
     }
 
@@ -729,6 +784,45 @@ impl PlaySession {
         self.place_remote();
     }
 
+    /// How each remote puppet is drawn at the render time `at` (host clock, microseconds), by the host's id: how its
+    /// track is read, where it is drawn, and the host times of its newest two snapshots (a diagnostic of the co-op
+    /// tools, which do not draw).
+    #[must_use]
+    pub fn remote_puppet_probe(&self, at: u64) -> Vec<RemoteProbe> {
+        let Some(r) = self.replica.as_ref() else {
+            return Vec::new();
+        };
+        r.remote
+            .puppets
+            .keys()
+            .map(|key| {
+                let (kind, times) = r.remote.puppets.probe(key, at);
+                RemoteProbe {
+                    key,
+                    kind,
+                    render_us: at,
+                    newest_us: times.map_or(0, |t| t.0),
+                    before_us: times.and_then(|t| t.1),
+                    drawn: r.remote.puppets.placement(key, at).map(|p| p.position),
+                    newest_at: r.remote.puppets.newest(key).map(|p| p.position),
+                }
+            })
+            .collect()
+    }
+
+    /// Where each other player is drawn at the render time `at`, by seat (feet; a diagnostic of the co-op tools).
+    #[must_use]
+    pub fn remote_player_probe(&self, at: u64) -> Vec<(u8, Vec3)> {
+        let Some(r) = self.replica.as_ref() else {
+            return Vec::new();
+        };
+        r.remote
+            .players
+            .keys()
+            .filter_map(|k| Some((k, r.remote.players.placement(k, at)?.feet)))
+            .collect()
+    }
+
     /// Go back to showing the newest snapshot ([`PlaySession::set_render_time_us`] undone).
     pub fn clear_render_time(&mut self) {
         if let Some(r) = self.replica.as_mut() {
@@ -845,6 +939,9 @@ impl PlaySession {
                 .replica_show_item(EntityId::from_u64(id), transform);
         }
         self.keep_on_lifts(&mut players, &mut bodies);
+        if let (Some(r), Some(at)) = (self.replica.as_mut(), at) {
+            r.remote.ease_puppets(&mut bodies, at);
+        }
         for (id, pose) in bodies {
             self.gameplay_mut().replica_place_puppet(
                 EntityId::from_u64(id),
@@ -874,6 +971,25 @@ impl PlaySession {
             });
         }
     }
+}
+
+/// How one remote puppet is drawn ([`PlaySession::remote_puppet_probe`]).
+#[derive(Clone, Debug)]
+pub struct RemoteProbe {
+    /// The puppet's id on the host.
+    pub key: u64,
+    /// How the track is read at the render time.
+    pub kind: &'static str,
+    /// The render time, host clock, microseconds.
+    pub render_us: u64,
+    /// The host time of the newest snapshot of the puppet.
+    pub newest_us: u64,
+    /// The host time of the one before it.
+    pub before_us: Option<u64>,
+    /// Where the puppet is drawn at the render time (what a player's screen shows).
+    pub drawn: Option<Vec3>,
+    /// Where its newest snapshot put it.
+    pub newest_at: Option<Vec3>,
 }
 
 /// A puppet of a snapshot, as far as the interpolation needs it.
@@ -989,6 +1105,25 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
         }
     }
 
+    /// How `key` is found at `render_time_us`, and the host times of its newest two snapshots (a diagnostic of the
+    /// co-op tools: the word is `interpolated`, `extrapolated`, `stale`, `held` or `gone`).
+    #[must_use]
+    pub fn probe(&self, key: K, render_time_us: u64) -> (&'static str, Option<(u64, Option<u64>)>) {
+        let kind = match self.sample(key, render_time_us) {
+            Sample::Gone => "gone",
+            Sample::Held(_) => "held",
+            Sample::Interpolated(_) => "interpolated",
+            Sample::Extrapolated(_) => "extrapolated",
+            Sample::Stale(_) => "stale",
+        };
+        (
+            kind,
+            self.tracks
+                .get(&key)
+                .and_then(|t| t.buffer.newest_times_us()),
+        )
+    }
+
     /// The newest snapshot's tick and pose of `key`.
     pub fn newest_with_tick(&self, key: K) -> Option<(u32, P)> {
         self.tracks.get(&key)?.newest.clone()
@@ -1004,6 +1139,101 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
     }
 }
 
+impl RemoteWorld {
+    /// T08-123: move the puppets of this frame (`bodies`, at render time `at`) by their ease ([`Ease`]).
+    fn ease_puppets(&mut self, bodies: &mut [(u64, BodyPose)], at: u64) {
+        let dt = match self.ease_time_us.replace(at) {
+            Some(before) if at > before => (at - before) as f32 / 1.0e6,
+            Some(_) => {
+                // The same frame again (or the clock went back): the eases stand as they are.
+                for (id, pose) in bodies.iter_mut() {
+                    if let Some(e) = self.ease.get(id) {
+                        pose.shift(e.offset);
+                    }
+                }
+                return;
+            }
+            None => 0.0,
+        };
+        // The eases of this frame's puppets, taken over from the last frame's: one that is gone is dropped (n log n).
+        let mut now = BTreeMap::new();
+        for (id, pose) in bodies.iter_mut() {
+            let mut ease = self
+                .ease
+                .remove(id)
+                .unwrap_or_else(|| Ease::new(pose.position));
+            let offset = ease.next(pose.position, dt);
+            pose.shift(offset);
+            now.insert(*id, ease);
+        }
+        self.ease = now;
+    }
+}
+
+/// One remote puppet's visual ease (T08-123): where it was truly a frame ago and how fast it moved, and how far its drawn
+/// place still is from the true one.
+#[derive(Clone, Copy, Debug)]
+pub struct Ease {
+    true_at: Vec3,
+    /// The velocity of the last frame, and of the run (the last frame that was not a surprise), metres per second.
+    true_velocity: Vec3,
+    run_velocity: Vec3,
+    /// Whether a frame has gone by since the puppet was first seen (before that there is no velocity to compare with).
+    seen: bool,
+    offset: Vec3,
+}
+
+impl Ease {
+    /// A puppet seen for the first time at `at`.
+    #[must_use]
+    pub fn new(at: Vec3) -> Self {
+        Self {
+            true_at: at,
+            true_velocity: Vec3::ZERO,
+            run_velocity: Vec3::ZERO,
+            seen: false,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    /// The puppet is truly at `at` now, `dt` seconds after the last call: how far its drawn place is from it (add this
+    /// to the true place). A step that its run does not predict (what it did in `dt` seconds at the speed of the frames
+    /// before: a frame that took longer, because the machine hitched, makes a longer step and is no surprise) is spread
+    /// over the next frames; one of [`TELEPORT_DISTANCE`] or more is a teleport and is not eased. With no time passed
+    /// nothing changes.
+    pub fn next(&mut self, at: Vec3, dt: f32) -> Vec3 {
+        if dt.is_nan() || dt <= 0.0 {
+            return self.offset;
+        }
+        let step = at - self.true_at;
+        let velocity = step / dt;
+        self.offset *= (-dt / EASE_TAU).exp();
+        // A step is a surprise when it is not like what the last frame's speed nor the run's speed makes in `dt` (one that
+        // jumps and is then back to its run is a jump; one that is fast, or that starts to be, is not): the difference to
+        // the run is slid away.
+        if step.length() > TELEPORT_DISTANCE || !step.is_finite() {
+            self.offset = Vec3::ZERO;
+            self.run_velocity = Vec3::ZERO;
+            self.true_velocity = Vec3::ZERO;
+        } else {
+            let surprise = step - self.run_velocity * dt;
+            if self.seen
+                && surprise.length() > EASE_STEP
+                && (step - self.true_velocity * dt).length() > EASE_STEP
+            {
+                self.offset -= surprise;
+                self.true_velocity = velocity;
+            } else {
+                self.run_velocity = velocity;
+                self.true_velocity = velocity;
+            }
+            self.seen = true;
+        }
+        self.true_at = at;
+        self.offset
+    }
+}
+
 /// What a replica keeps of remote entities.
 #[derive(Debug, Default)]
 pub struct RemoteWorld {
@@ -1012,6 +1242,9 @@ pub struct RemoteWorld {
     pub(super) props: RemoteInterpolator<u64, BodyPose>,
     pub(super) items: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
+    /// T08-123: the visual ease of each puppet, and the render time of the frame before.
+    pub(super) ease: BTreeMap<u64, Ease>,
+    pub(super) ease_time_us: Option<u64>,
     /// The host's tick minus the client's tick of the same step (T08-015); `None` before the first
     /// acknowledged input.
     pub(super) clock_gap: Option<i64>,
@@ -1154,6 +1387,14 @@ impl Interpolate for BodyPose {
     }
 }
 
+impl BodyPose {
+    /// The same pose, `by` further on.
+    fn shift(&mut self, by: Vec3) {
+        self.position += by;
+        self.translation += by;
+    }
+}
+
 impl Placement for BodyPose {
     fn distance(&self, other: &Self) -> f32 {
         (self.position - other.position).length()
@@ -1171,6 +1412,8 @@ pub struct LagHistory {
     /// The projectiles as the shooter of the shot being judged saw them (inside
     /// [`PlaySession::with_rewound_world`]).
     view: Option<Vec<(ProjectileId, Vec3)>>,
+    /// T08-010b, inside the same: how far each moving collider is from where it is now.
+    moved: BTreeMap<ColliderId, Vec3>,
 }
 
 /// The entry of `ring` a shot that looked at host tick `view_tick` is judged against, seen from `now`
@@ -1228,6 +1471,12 @@ impl LagHistory {
         });
     }
 
+    /// T08-010b: from where the owner of `collider` is now to where the shooter of the shot being judged saw it;
+    /// zero outside [`PlaySession::with_rewound_world`].
+    pub(super) fn seen_from_now(&self, collider: ColliderId) -> Vec3 {
+        self.moved.get(&collider).copied().unwrap_or(Vec3::ZERO)
+    }
+
     /// The projectiles as they were at host tick `view_tick`, seen from `now` (as [`Self::at`]).
     fn missiles_at(&self, now: u32, view_tick: u32) -> Option<&[(ProjectileId, Vec3)]> {
         entry_for(&self.missile_ring, now, view_tick).map(Vec::as_slice)
@@ -1235,11 +1484,17 @@ impl LagHistory {
 }
 
 impl PlaySession {
-    /// The host tick of the last [`PlaySession::step_seats`] (counted by the session; the tick
-    /// the app stamps its snapshots with, as both count the steps of a game from zero).
+    /// The host tick of the last [`PlaySession::step_seats`]: the one the app stamps its snapshots with
+    /// ([`crate::coop::CoopHost::set_host_tick`]; a session nobody tells counts its own steps from zero).
     #[must_use]
     pub fn net_tick(&self) -> u32 {
         self.net_tick
+    }
+
+    /// T12-027: the coming step is host tick `tick`. The connection counts on over the levels, each of which is a
+    /// session of its own.
+    pub(super) fn set_net_tick(&mut self, tick: u32) {
+        self.net_tick = tick.wrapping_sub(1);
     }
 
     /// Count a host tick and keep the targets' positions of it (only in a team: a lone player
@@ -1272,8 +1527,30 @@ impl PlaySession {
     /// projectile launch) with the targets where they stood at host tick `view_tick`. Static
     /// geometry is the live one: nothing is hit through a wall that exists now. Targets that no
     /// longer exist are not hit.
+    ///
+    /// T08-010b: the whole of the session's collision world is of that tick meanwhile, for the exact line of a
+    /// pellet, the saw, the beam and the view ray ask it; the auto-aim, which goes by the puppets themselves,
+    /// takes how far each has gone since from the lag history.
     pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
-        self.rewound = self.rewound_puppet_positions(view_tick);
+        let live = self.gameplay.colliders();
+        self.rewound = self.rewound_puppet_positions(view_tick).map(|mut then| {
+            // The first collider of each: a body may have several.
+            let mut now = BTreeMap::new();
+            for c in &live {
+                now.entry(c.id).or_insert(c.position);
+            }
+            then.retain(|c| now.contains_key(&c.id));
+            self.lag_history.moved.clear();
+            for c in &then {
+                if let Some(at) = now.remove(&c.id) {
+                    self.lag_history.moved.insert(c.id, c.position - at);
+                }
+            }
+            then
+        });
+        if let Some(then) = &self.rewound {
+            self.physics.set_dynamic(then.clone());
+        }
         self.lag_history.view = self
             .lag_history
             .missiles_at(self.net_tick, view_tick)
@@ -1288,8 +1565,11 @@ impl PlaySession {
         self.projectiles.set_launch_lag(lag);
         let out = f(self);
         self.projectiles.set_launch_lag(0);
-        self.rewound = None;
+        if self.rewound.take().is_some() {
+            self.physics.set_dynamic(self.gameplay.colliders());
+        }
         self.lag_history.view = None;
+        self.lag_history.moved.clear();
         out
     }
 
@@ -1337,6 +1617,10 @@ impl PlaySession {
 #[cfg(test)]
 #[path = "coop_near_enemies_tests.rs"]
 mod near_enemies_tests;
+
+#[cfg(test)]
+#[path = "coop_rewound_shots_tests.rs"]
+mod rewound_shots_tests;
 
 #[cfg(test)]
 #[path = "coop_missile_lag_tests.rs"]

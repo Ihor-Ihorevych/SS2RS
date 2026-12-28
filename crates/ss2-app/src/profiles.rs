@@ -273,16 +273,10 @@ impl ProfileStore {
             return false;
         };
         let path = self.config_dir.join(INDEX_FILE);
-        let tmp = path.with_extension("toml.tmp");
-        let written = std::fs::create_dir_all(&self.config_dir)
-            .and_then(|()| std::fs::write(&tmp, text))
-            .and_then(|()| std::fs::rename(&tmp, &path));
-        if let Err(e) = written {
-            tracing::warn!("cannot write {}: {e}", path.display());
-            let _ = std::fs::remove_file(&tmp);
-            return false;
-        }
-        true
+        let written = crate::write_trouble::write_replacing(&path, text.as_bytes());
+        let ok = written.is_ok();
+        crate::write_trouble::report(crate::write_trouble::Kind::Profiles, &path, written);
+        ok
     }
 }
 

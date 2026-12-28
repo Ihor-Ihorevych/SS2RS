@@ -132,7 +132,7 @@ The original `.mod` and `.nfo` formats carry **no version field** (`docs/re/mods
 
 The set is a project choice (`CRITICAL_EXTENSIONS`, `CRITICAL_PATHS` in `modcheck.rs`): levels (`.wld`), entity
 parameters (`.ep`, the balance of weapons, enemies, projectiles) and resource databases/menus (`.rsc`) change how the game plays,
-and in a game with several players every player needs the same ones (T13-006 will compare mod hashes); the game's own
+and in a game with several players every player needs the same ones (co-op compares a hash of the mods' files, T13-006); the game's own
 descriptor `Content/SeriousSam2.mod`/`.nfo` and the mod-selection files `Content/DefaultMod.txt`/`CurrentMod.txt` choose the game itself.
 Replacing a model or a texture is not critical. A warning is not a ban: Renovation replaces 31 levels on purpose.
 
@@ -181,16 +181,21 @@ Everything below was run on the commit this page ships with.
   an `rsplit_once` that cannot fail after `ends_with`, an `is_dir` check that `read_dir` already implies). The 17 mutants of the lines that changed or
   survived were rerun after the fixes: **17 of 17 killed**. The 136 that were killed in the first pass were not rerun after the new tests and
   simplifications (the tests only grew); the full lib suite (131 tests) passes.
-- Not run in this PR: the lints on Linux/macOS, and mutation of `ss2-doctor.rs` and of `check_install_mods`' folder/archive loaders beyond what the CLI and install tests exercise.
+- Linux and macOS (T13-009b): the lib tests of `modcheck.rs`, the `doctor_cli` and `example_mods` tests run in `cargo test --workspace` of the `ci` workflow, job
+  `test (ubuntu-latest)` on every pull request and push, `test (macos-latest)` on pushes to `main` (run 52130131325 passed both). The one case that only a case-sensitive
+  disk can get wrong, a loose file or folder stored in another case than it is named, has its own test (`names_are_matched_in_any_case_against_loose_files_and_folders`).
+- Not run in this PR: mutation of `ss2-doctor.rs` and of `check_install_mods`' folder/archive loaders beyond what the CLI and install tests exercise.
 
 ## Not covered
 
-These are **not** done. Follow-up: T13-009b.
+These are **not** done. What is left (T13-009b) needs a person: the version source.
 
 - **References inside binary files** are read by `ss2-modcheck` only, from each file's table of references; it has run on made-up files
   only, so how often it warns wrongly on real ones is not known. `ss2-doctor` reads `.nfo` text alone.
-- **Case against the real file.** The VFS lowercases every path, so a reference written `Content/Foo.tex` for a file stored as `content/foo.tex` is accepted, and
-  a loose mod unpacked on a case-sensitive file system is not tested for that. Only two names in one archive or folder that differ **only** by case are found (MOD039, MOD045).
+- **Case against the real file: nothing to add, on purpose.** Every lookup, the engine's and the checker's, goes through `VfsPath`, which lowercases (archives, loose
+  folders on any disk, the names inside `.ctl`/`.ep`/`.mat`/`.mdl`/`.rsc`/`.wld`), as the original does on Windows. A reference written `Content/Foo.tex` for a file stored as
+  `content/foo.tex` therefore loads, and warning about it would be noise (mods are made on Windows and spell paths in mixed case). What can go wrong by case is found: two names in one
+  archive or folder that differ **only** by case (MOD039, MOD045).
 - **Version information that does not exist.** The original formats have no version field. `REQUIRES_PATCH` is our own optional key, and the update-name rule (MOD022) is a guess from two names; nothing here
   is a statement about which patch a mod really needs. There is no check against the **mod's own** version (`Updater/CurrentVersion.DAT`).
 - **Loose files in `Content/<Mod>/`** are named (MOD048, MOD046 for native code) but are not counted as mod files, not checked for

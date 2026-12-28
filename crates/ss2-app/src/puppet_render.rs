@@ -6,9 +6,8 @@
 //! its idle animation (`SkinnedModelData::default_player`), and draw it at the puppet's own world
 //! transform (a model with no animation to pose is drawn as it stands, with the world's static
 //! batches: the rolling balls) — appended, after the level's own animated placements, to the renderer's one
-//! skinned-draw pool (`crate::level_session::WorldUpload::base_skinned`; `Renderer::set_skinned`
-//! replaces that whole pool, so every rebuild here resends the level's own part unchanged
-//! alongside this module's).
+//! skinned-draw pool (`crate::level_session::WorldUpload::base_skinned`, which stay as they are;
+//! `Renderer::set_skinned_after` replaces what follows them, [`PoolDraws`]).
 //!
 //! **Puppets only, by the task's own priority** ("puppets first, since they are what the player
 //! shoots"): a static model's own model-configuration object (`CStaticModelEntity`'s `.6` member,
@@ -96,6 +95,7 @@
 //! animation clip; a corpse's draw stays where the puppet died.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
@@ -113,17 +113,22 @@ use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{LoadOptions, load_standalone_model};
+use ss2_world::load::{LoadOptions, StandaloneModel, load_standalone_model};
 use ss2_world::scene::{
-    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData,
+    AnimationPlayer, Attachment, PlayMode, SkeletalAnimation, SkinnedModelData, SkinnedPart,
 };
 
 use crate::level_session::{
-    alpha_cutoff, create_part_mesh, create_skinned_part_mesh, pass_looks, shade_look,
-    skinned_part_uvs, skinned_refraction,
+    Moment, alpha_cutoff, create_part_mesh, create_skinned_part_mesh, moment_of, pass_looks,
+    shade_look, skinned_part_uvs, skinned_refraction,
 };
-use crate::script_anim::{Action, Base, Faded, Fades, Layers, ScriptAnims, base_pose, lay_over};
-use ss2_game::spine_look::{Look, LookParams};
+use crate::power_up_look::PowerUpLooks;
+use crate::puppet_glide::{Dwell, Glide};
+use crate::script_anim::{
+    Action, Base, ClipEnd, Faded, Fades, Layers, ScriptAnims, base_pose, clip_weight,
+    last_key_time, lay_over,
+};
+use ss2_game::spine_look::LookParams;
 
 /// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
 /// `ep-schema.md`'s `SPuppetParams.2`).
@@ -256,13 +261,23 @@ fn play_mode(intent: AnimIntent) -> PlayMode {
 /// played with [`play_mode`]'s mode, or `skinned`'s own idle ([`SkinnedModelData::default_player`])
 /// when `intent`'s clip is missing from this model altogether (module docs' own "fall back to
 /// idle").
-fn start_player(skinned: &SkinnedModelData, intent: AnimIntent, time: f32) -> AnimationPlayer {
+///
+/// A model without a clip to stand in plays `life`, the one of being alive, if it has it: the original plays nothing
+/// else on what does not walk (T09-900).
+fn start_player(
+    skinned: &SkinnedModelData,
+    intent: AnimIntent,
+    life: Option<AnimationPlayer>,
+    time: f32,
+) -> AnimationPlayer {
     match resolve_clip(skinned, intent) {
         Some(clip) => match play_mode(intent) {
             PlayMode::Loop => AnimationPlayer::looping(clip, time),
             PlayMode::Once => AnimationPlayer::once(clip, time),
         },
-        None => skinned.default_player(),
+        None => life
+            .filter(|_| resolve_clip(skinned, AnimIntent::Idle).is_none())
+            .unwrap_or_else(|| skinned.default_player()),
     }
 }
 
@@ -313,12 +328,10 @@ struct PuppetModel {
     skinned: SkinnedModelData,
     /// How a walking character's upper body follows its look (T09-103).
     look: Option<LookParams>,
-    meshes: Vec<SkinnedMeshHandle>,
-    /// The meshes of the coarser levels of detail, parallel to `skinned.lods.coarser` (T04-024b): each is drawn by the
-    /// renderer only at the distances of its level.
-    lod_meshes: Vec<Vec<SkinnedMeshHandle>>,
-    textures: Vec<TextureHandle>,
-    materials: Vec<MaterialData>,
+    /// What it plays as long as it lives (T09-900).
+    life: Life,
+    /// What draws one of it, still to be placed ([`model_draws`]).
+    draws: Vec<SkinnedDraw>,
     /// The visible, filled attachment slots, uploaded (module docs, "Held models").
     held: Vec<HeldModel>,
     /// The box of its idle pose in the model's own space, for its blob shadow (T05-100); `None` for a model with no
@@ -359,6 +372,13 @@ fn load_and_upload(
     model_path: &str,
     shown: &[String],
 ) -> Option<PuppetModel> {
+    let built = read_puppet_model(vfs, model_path)?;
+    upload_puppet_model(renderer, model_path, built, shown)
+}
+
+/// The first half of [`load_and_upload`]: read the model and everything it names and build it. It needs no renderer, so
+/// a thread of its own can do it (T03-098).
+fn read_puppet_model(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel> {
     let path = match VfsPath::new(model_path) {
         Ok(p) => p,
         Err(e) => {
@@ -366,13 +386,68 @@ fn load_and_upload(
             return None;
         }
     };
-    let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
-        Ok(b) => b,
+    match crate::load_ahead::standalone(vfs, &path) {
+        Ok(b) => Some(b),
         Err(e) => {
             tracing::warn!(model = model_path, error = %e, "puppet model not loaded");
-            return None;
+            None
         }
+    }
+}
+
+/// The meshes of a model's finest level of detail, and those of each coarser one.
+pub(crate) type LevelMeshes = (Vec<SkinnedMeshHandle>, Vec<Vec<SkinnedMeshHandle>>);
+
+/// Put the meshes of `skinned` on the GPU, every level of detail of it, each drawn at its own distances.
+///
+/// # Errors
+/// The renderer refused one, or a number of the model's.
+pub(crate) fn upload_skinned_meshes(
+    renderer: &mut Renderer,
+    skinned: &SkinnedModelData,
+) -> Result<LevelMeshes, String> {
+    let said = |e: ss2_render::RenderError| e.to_string();
+    let mut upload = |parts: &[SkinnedPart]| {
+        let handles = parts.iter().map(|p| create_skinned_part_mesh(renderer, p));
+        handles.collect::<Result<Vec<_>, _>>().map_err(said)
     };
+    let meshes = upload(&skinned.parts)?;
+    let coarser = skinned.lods.coarser.iter().map(|parts| upload(parts));
+    let coarser = coarser.collect::<Result<Vec<_>, _>>()?;
+    // T04-024b: each level's meshes are drawn only at the distances of that level.
+    if let Some(distances) = skinned.lods.distances() {
+        let levels = std::iter::once(&meshes).chain(&coarser);
+        for (level, handles) in levels.enumerate() {
+            for &mesh in handles {
+                let tag = MeshLod::new(distances.clone(), level as u8);
+                let tag = tag.map_err(|e| e.to_string())?;
+                renderer.set_skinned_mesh_lod(mesh, tag).map_err(said)?;
+            }
+        }
+    }
+    let cull = skinned.mesh_cull();
+    for &mesh in meshes.iter().chain(coarser.iter().flatten()) {
+        // T04-085: where the model's blended surfaces go in the draw order.
+        renderer
+            .set_skinned_mesh_fade_distance(mesh, skinned.fade_distance)
+            .map_err(said)?;
+        // T04-024c: every level is gone past the model's cull distance, fading out before it.
+        if let Some(cull) = &cull {
+            renderer
+                .set_skinned_mesh_cull(mesh, cull.clone())
+                .map_err(said)?;
+        }
+    }
+    Ok((meshes, coarser))
+}
+
+/// The second half of [`load_and_upload`]: what `built` is, on the GPU.
+fn upload_puppet_model(
+    renderer: &mut Renderer,
+    model_path: &str,
+    built: StandaloneModel,
+    shown: &[String],
+) -> Option<PuppetModel> {
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
     }
@@ -403,73 +478,27 @@ fn load_and_upload(
         };
         textures.push(handle);
     }
-    let mut meshes = Vec::with_capacity(skinned.parts.len());
-    for part in &skinned.parts {
-        match create_skinned_part_mesh(renderer, part) {
-            Ok(h) => meshes.push(h),
-            Err(e) => {
-                tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
-                return None;
-            }
-        }
-    }
-    let mut lod_meshes = Vec::with_capacity(skinned.lods.coarser.len());
-    for parts in &skinned.lods.coarser {
-        let mut handles = Vec::with_capacity(parts.len());
-        for part in parts {
-            match create_skinned_part_mesh(renderer, part) {
-                Ok(h) => handles.push(h),
-                Err(e) => {
-                    tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
-                    return None;
-                }
-            }
-        }
-        lod_meshes.push(handles);
-    }
-    // T04-024b: each level's meshes are drawn only at the distances of that level.
-    if let Some(distances) = skinned.lods.distances() {
-        let levels = std::iter::once(&meshes).chain(&lod_meshes);
-        for (level, handles) in levels.enumerate() {
-            for &mesh in handles {
-                let tag = MeshLod::new(distances.clone(), level as u8);
-                if let Err(e) = tag.map_err(|e| e.to_string()).and_then(|tag| {
-                    renderer
-                        .set_skinned_mesh_lod(mesh, tag)
-                        .map_err(|e| e.to_string())
-                }) {
-                    tracing::warn!(model = model_path, error = %e, "puppet levels of detail not set");
-                    return None;
-                }
-            }
-        }
-    }
-    // T04-085: where the model's blended surfaces go in the draw order.
-    for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
-        if let Err(e) = renderer.set_skinned_mesh_fade_distance(mesh, skinned.fade_distance) {
-            tracing::warn!(model = model_path, error = %e, "puppet fade distance not set");
+    let (meshes, lod_meshes) = match upload_skinned_meshes(renderer, &skinned) {
+        Ok(meshes) => meshes,
+        Err(e) => {
+            tracing::warn!(model = model_path, error = %e, "puppet mesh not uploaded");
             return None;
         }
-    }
-    // T04-024c: every level is gone past the model's cull distance, fading out before it.
-    if let Some(cull) = skinned.mesh_cull() {
-        for &mesh in meshes.iter().chain(lod_meshes.iter().flatten()) {
-            if let Err(e) = renderer.set_skinned_mesh_cull(mesh, cull.clone()) {
-                tracing::warn!(model = model_path, error = %e, "puppet cull distance not set");
-                return None;
-            }
-        }
-    }
+    };
     show_attachments(&mut skinned.attachments, shown);
     let held = upload_held(renderer, model_path, &skinned, &built.materials, &textures);
     let bounds = idle_bounds(&skinned);
+    let draws = model_draws(
+        &skinned,
+        (&meshes, &lod_meshes),
+        &built.materials,
+        &textures,
+    );
     Some(PuppetModel {
         skinned,
         look: None,
-        meshes,
-        lod_meshes,
-        textures,
-        materials: built.materials,
+        life: Life::default(),
+        draws,
         held,
         bounds,
     })
@@ -561,11 +590,50 @@ struct ToolLook {
     /// item holder model shows (`crate::item_render::resolve_prop_models`: the thrown items'
     /// models are such holders).
     local: Mat4,
-    parts: Vec<HeldPart>,
+    parts: Arc<Vec<HeldPart>>,
+}
+
+/// The model of a character tool, read and uploaded once for every tool that names it: a weapon's tools for the right
+/// and the left hand are two files with the same model (T03-046).
+#[derive(Clone)]
+struct ToolModel {
+    parts: Arc<Vec<HeldPart>>,
+    /// The bones and where they are with the model at rest; `None` for a model without bones.
+    rest: Option<Arc<ToolRest>>,
+}
+
+/// The bones of a tool's model at rest.
+struct ToolRest {
+    names: Vec<String>,
+    palette: Vec<Mat4>,
+}
+
+impl ToolRest {
+    fn of(built: &StandaloneModel) -> Option<Self> {
+        let skinned = built.skinned.as_ref()?;
+        let bones = 0..skinned.skeleton.bones().len();
+        Some(Self {
+            names: bones
+                .map(|i| {
+                    skinned
+                        .skeleton
+                        .bone_name(i)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+                .collect(),
+            palette: skinned.palette(usize::MAX, 0.0),
+        })
+    }
 }
 
 /// Read the tool at `ctl_path` and upload its model (module docs, "Character tools in hand").
-fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<ToolLook> {
+fn load_tool(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    models: &mut BTreeMap<String, ToolModel>,
+    ctl_path: &str,
+) -> Option<ToolLook> {
     let bytes = vfs.read(&VfsPath::new(ctl_path).ok()?).ok()?;
     let tool = match ss2_format_rsc::CharacterTool::from_bytes(&bytes) {
         Ok(t) => t,
@@ -576,13 +644,27 @@ fn load_tool(renderer: &mut Renderer, vfs: &dyn Vfs, ctl_path: &str) -> Option<T
     };
     let model = tool.model.as_deref()?;
     let mut local = Mat4::IDENTITY;
-    let mut parts = upload_static(renderer, vfs, model);
+    let mut parts = models
+        .entry(model.to_ascii_lowercase())
+        .or_insert_with(|| {
+            let built = read_static(vfs, model);
+            ToolModel {
+                parts: Arc::new(
+                    built
+                        .as_ref()
+                        .map_or_else(Vec::new, |b| upload_built(renderer, b)),
+                ),
+                rest: built.as_ref().and_then(ToolRest::of).map(Arc::new),
+            }
+        })
+        .parts
+        .clone();
     if parts.is_empty()
         && let Some(prop) = crate::item_render::resolve_prop_models(vfs, model)
             .into_iter()
             .next()
     {
-        parts = upload_static(renderer, vfs, &prop.path);
+        parts = Arc::new(upload_static(renderer, vfs, &prop.path));
         local = prop.local_offset;
     }
     if parts.is_empty() {
@@ -612,13 +694,37 @@ pub(crate) struct PuppetModelCache {
     models: BTreeMap<String, Option<PuppetModel>>,
     /// T09-214: each character tool read, by its `.ctl` path in lower case.
     tools: BTreeMap<String, Option<ToolLook>>,
+    /// The models of those tools, by their path in lower case.
+    tool_models: BTreeMap<String, ToolModel>,
     /// T09-162: puppets whose model has no animated build (the rolling balls), by `.ep` path.
     statics: BTreeMap<String, Vec<HeldPart>>,
     /// What the players' bodies are made from (`puppet_player.rs`).
     players: player::PlayerParts,
+    /// What the power-ups look like (T04-164), once read.
+    power_ups: Option<PowerUpLooks>,
 }
 
 impl PuppetModelCache {
+    /// Bodies that are first asked for in play are read by a thread, from `vfs` (T03-098).
+    pub(crate) fn read_in_background(&mut self, vfs: std::sync::Arc<dyn Vfs>) {
+        self.players.read_in_background(vfs);
+    }
+
+    /// Read what the power-ups look like, unless they are read already.
+    pub(crate) fn load_power_ups(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+    ) -> &PowerUpLooks {
+        self.power_ups
+            .get_or_insert_with(|| PowerUpLooks::load(renderer, vfs))
+    }
+
+    /// What the power-ups look like; `None` before they are read.
+    pub(crate) fn power_ups(&self) -> Option<&PowerUpLooks> {
+        self.power_ups.as_ref()
+    }
+
     /// An empty cache (T09-040: built fresh whenever the renderer's world is rebuilt — a device
     /// rebuild drops every mesh/texture handle this cache holds).
     pub(crate) fn new() -> Self {
@@ -635,15 +741,15 @@ impl PuppetModelCache {
     ) -> Option<&PuppetModel> {
         if !self.models.contains_key(ep_path) {
             let model = match VfsPath::new(ep_path) {
-                Ok(path) => resolve_model_path(vfs, &path)
-                    .and_then(|model_path| {
-                        let shown = shown_attachments(vfs, &path);
-                        load_and_upload(renderer, vfs, &model_path, &shown)
-                    })
-                    .map(|model| PuppetModel {
+                Ok(path) => resolve_model_path(vfs, &path).and_then(|model_path| {
+                    let shown = shown_attachments(vfs, &path);
+                    let model = load_and_upload(renderer, vfs, &model_path, &shown)?;
+                    Some(PuppetModel {
+                        life: Life::read(vfs, &model_path, &model.skinned),
                         look: LookParams::read(vfs, ep_path),
                         ..model
-                    }),
+                    })
+                }),
                 Err(e) => {
                     tracing::warn!(ep_path, error = %e, "puppet params: bad path");
                     None
@@ -676,7 +782,7 @@ impl PuppetModelCache {
             let key = path.to_ascii_lowercase();
             self.tools
                 .entry(key)
-                .or_insert_with(|| load_tool(renderer, vfs, path));
+                .or_insert_with(|| load_tool(renderer, vfs, &mut self.tool_models, path));
         }
     }
 
@@ -700,12 +806,16 @@ impl PuppetModelCache {
 /// Upload the parts of the model at `model_path` as they stand; a part or texture that cannot be
 /// uploaded is left out.
 fn upload_static(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<HeldPart> {
-    let Some(built) = VfsPath::new(model_path)
-        .ok()
-        .and_then(|p| load_standalone_model(vfs, &p, &LoadOptions::default()).ok())
-    else {
-        return Vec::new();
-    };
+    read_static(vfs, model_path).map_or_else(Vec::new, |built| upload_built(renderer, &built))
+}
+
+fn read_static(vfs: &dyn Vfs, model_path: &str) -> Option<StandaloneModel> {
+    let path = VfsPath::new(model_path).ok()?;
+    crate::load_ahead::standalone(vfs, &path).ok()
+}
+
+/// [`upload_static`] of a model that has been read.
+fn upload_built(renderer: &mut Renderer, built: &StandaloneModel) -> Vec<HeldPart> {
     let textures: Vec<Option<TextureHandle>> = built
         .textures
         .iter()
@@ -767,6 +877,8 @@ struct Slot {
     scripted: Option<(String, u64)>,
     /// `player` is the movement clip of the puppet's moving-animation scheme (T09-105).
     moving: bool,
+    /// What it plays as long as it lives, under all else (T09-900).
+    life: Option<AnimationPlayer>,
     /// The upper-body override over the movement clip, while there is one.
     body: Option<AnimationPlayer>,
     /// The clips it played before, fading out.
@@ -774,18 +886,33 @@ struct Slot {
     /// The palette of this frame when it is not `player`'s alone: the upper-body override over
     /// it, a level script's clip (T09-106, `crate::script_anim`) or a cross-fade of two movement
     /// clips. Its held models and tools follow it too.
-    blended: Option<Vec<Mat4>>,
+    blended: Option<Arc<[Mat4]>>,
+    /// The palette `player` alone gives and the moment of its clip it is of ([`moment_of`]), while that is what the
+    /// renderer was given last: a body that has fallen is not posed again, and what is held or put on a bone asks
+    /// for the pose of the frame without working it out again (T03-104).
+    posed: Option<(Moment, Arc<[Mat4]>)>,
     /// `player` is its seat's sitting or moving clip: it rides (T09-169, [`rider::seat_clip`]).
     seated: bool,
-    /// Where a walking character's model and look are turned (T09-103); `None` before its first frame, on a seat,
-    /// knocked out or dead.
-    look: Option<Look>,
 }
 
 impl Slot {
+    /// Where its bones are in its model's space as it is drawn at `time`; `model` is its model.
+    fn palette(&self, model: &SkinnedModelData, time: f32) -> Arc<[Mat4]> {
+        if let Some(blended) = &self.blended {
+            return Arc::clone(blended);
+        }
+        match &self.posed {
+            Some((at, palette)) if *at == moment_of(model, &self.player, time) => {
+                Arc::clone(palette)
+            }
+            _ => model.palette_of(&self.player, time).into(),
+        }
+    }
+
     /// The clip it plays of its own, with the override over it.
     fn layers(&self) -> Layers {
         Layers {
+            life: self.life,
             player: self.player,
             body: self.body,
             action: self.action,
@@ -804,9 +931,9 @@ impl Slot {
                 self.living_intent = Some(intent);
                 self.scripted = old.scripted.clone();
                 self.moving = old.moving;
+                self.life = old.life;
                 self.body = old.body;
                 self.seated = old.seated;
-                self.look = old.look;
             }
             (None, Some(_)) => self.fades.replace(old.layers(), died),
             (_, None) => {}
@@ -823,9 +950,25 @@ pub(crate) struct PuppetDraws {
     slots: BTreeMap<EntityId, Slot>,
     /// T09-162: the puppets drawn unanimated: their place and `.ep` path.
     statics: BTreeMap<EntityId, (Mat4, String)>,
+    /// T09-881: the world is stepped in ticks that are not the frames (a co-op host): a living body is drawn gliding from
+    /// one tick's pose to the next ([`Glide`]).
+    glide: bool,
+    glides: BTreeMap<EntityId, Glide>,
+    /// T09-881: which movement clip of each living body is drawn and since when ([`Dwell`]).
+    dwells: BTreeMap<EntityId, Dwell>,
 }
 
 impl PuppetDraws {
+    /// Whether the living bodies are drawn gliding between the ticks of the world (T09-881): a co-op host's, whose world
+    /// steps at 60 a second whatever the frames do. A single player's world steps with the frame, and a guest's bodies are
+    /// placed between the host's snapshots already.
+    pub(crate) fn glide_between_ticks(&mut self, on: bool) {
+        if self.glide != on {
+            self.glide = on;
+            self.glides.clear();
+        }
+    }
+
     /// Whether `id` is one of the **living** puppets this build drew with a real model — for
     /// `ss2_game::debug_viz::draw_puppets`'s own `has_model` argument, so its debug box is the
     /// fallback for exactly the rest. `false` for a corpse's own entity id (module docs: a corpse
@@ -880,6 +1023,9 @@ impl PuppetDraws {
     /// the living puppet was playing, over the puppet's lerp time, as any other clip change does (T09-226). `time`
     /// is the animation time now.
     pub(crate) fn carry_over(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
+        self.glide = before.glide;
+        self.glides.clone_from(&before.glides);
+        self.dwells.clone_from(&before.dwells);
         for (id, new) in &mut self.slots {
             let Some(old) = before.slots.get(id) else {
                 continue;
@@ -901,56 +1047,107 @@ pub(crate) struct PuppetModelReport {
     pub(crate) resolved: usize,
 }
 
-/// Append one [`PuppetModel`]'s own skinned draws, at `transform`, to `draws`; returns how many
-/// parts were pushed (the model's own part count), for [`Slot::parts`].
-fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4) -> usize {
-    let palette = model
-        .skinned
-        .palette_of(&model.skinned.default_player(), 0.0);
-    let bounds = model
-        .skinned
+/// The skinned draws that follow the level's own animated placements in the renderer's pool: its characters, the
+/// players' bodies and its doors. They are gathered anew whenever one of them comes or goes; the level's own, a few
+/// hundred of them, stay in the renderer as they are (T03-104).
+pub(crate) struct PoolDraws {
+    /// How many of the level's own come first.
+    known: usize,
+    draws: Vec<SkinnedDraw>,
+}
+
+impl PoolDraws {
+    /// None yet, after the `known` draws of the level (`crate::level_session::WorldUpload::base_skinned`).
+    pub(crate) fn after(known: usize) -> Self {
+        Self {
+            known,
+            draws: Vec::new(),
+        }
+    }
+
+    /// The renderer's number for the draw that is added next.
+    pub(crate) fn next(&self) -> usize {
+        self.known + self.draws.len()
+    }
+
+    pub(crate) fn push(&mut self, draw: SkinnedDraw) {
+        self.draws.push(draw);
+    }
+
+    /// The draws added, without the level's own.
+    #[cfg(test)]
+    pub(crate) fn added(&self) -> &[SkinnedDraw] {
+        &self.draws
+    }
+
+    /// Have the renderer draw them after the level's own.
+    ///
+    /// # Errors
+    /// The renderer refused one, or does not have the level's own.
+    pub(crate) fn send(&self, renderer: &mut Renderer) -> Result<(), ss2_render::RenderError> {
+        renderer.set_skinned_after(self.known, &self.draws)
+    }
+
+    /// Append `model`'s own draws, at `transform`; returns the number of the first and how many there are, for
+    /// [`Slot::first`] and [`Slot::parts`].
+    fn push_model(&mut self, model: &PuppetModel, transform: Mat4) -> (usize, usize) {
+        let first = self.next();
+        self.draws.extend(model.draws.iter().map(|d| SkinnedDraw {
+            transform,
+            ..d.clone()
+        }));
+        (first, model.draws.len())
+    }
+}
+
+/// What draws one of the model `skinned`, whose parts were uploaded as `meshes` and its coarser levels' as
+/// `lod_meshes`, at rest and nowhere in particular.
+pub(crate) fn model_draws(
+    skinned: &SkinnedModelData,
+    (meshes, lod_meshes): (&[SkinnedMeshHandle], &[Vec<SkinnedMeshHandle>]),
+    materials: &[MaterialData],
+    textures: &[TextureHandle],
+) -> Vec<SkinnedDraw> {
+    let palette: Arc<[Mat4]> = skinned.palette_of(&skinned.default_player(), 0.0).into();
+    let bounds = skinned
         .culling_bounds()
         .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
-    let mut pushed = 0;
     // The finest level's parts, then every coarser level's: the renderer draws the ones of the level the distance
     // chooses (T04-024b); they are all posed and moved together.
-    let coarser = model
-        .skinned
+    let coarser = skinned
         .lods
         .coarser
         .iter()
-        .zip(&model.lod_meshes)
+        .zip(lod_meshes)
         .flat_map(|(parts, meshes)| parts.iter().zip(meshes));
-    for (part, mesh) in model.skinned.parts.iter().zip(&model.meshes).chain(coarser) {
-        let material = &model.materials[part.material as usize];
-        draws.push(SkinnedDraw {
-            mesh: *mesh,
-            texture: material.base_texture.map(|t| model.textures[t as usize]),
-            tint: material.base_color,
-            alpha_cutoff: alpha_cutoff(material),
-            transform,
-            palette: palette.clone(),
-            bounds,
-            lightmap: None,
-            shade: shade_look(material, skinned_part_uvs(part), |t| {
-                model.textures.get(t as usize).copied()
-            }),
-            passes: pass_looks(material, skinned_part_uvs(part), |t| {
-                model.textures.get(t as usize).copied()
-            }),
-            refraction: skinned_refraction(material, part.mask_uvs.is_some(), &model.textures),
-        });
-        pushed += 1;
-    }
-    pushed
+    let texture = |t: u32| textures.get(t as usize).copied();
+    let parts = skinned.parts.iter().zip(meshes).chain(coarser);
+    parts
+        .map(|(part, mesh)| {
+            let material = &materials[part.material as usize];
+            SkinnedDraw {
+                mesh: *mesh,
+                texture: material.base_texture.map(|t| textures[t as usize]),
+                tint: material.base_color,
+                alpha_cutoff: alpha_cutoff(material),
+                transform: Mat4::IDENTITY,
+                palette: Arc::clone(&palette),
+                bounds,
+                lightmap: None,
+                shade: shade_look(material, skinned_part_uvs(part), texture),
+                passes: pass_looks(material, skinned_part_uvs(part), texture),
+                refraction: skinned_refraction(material, part.mask_uvs.is_some(), textures),
+            }
+        })
+        .collect()
 }
 
 /// Resolve and draw every living puppet's own model, plus every still-drawn
 /// `ss2_game::entities::Corpse`'s (module
-/// docs): `base_skinned` (the level's own animated placements, [`crate::level_session::
-/// WorldUpload::base_skinned`]) plus one skinned draw per part of every puppet or corpse
+/// docs): one skinned draw per part of every puppet or corpse
 /// [`PuppetModelCache::get_or_load`] resolves a model for, living puppets first in `world`'s own
-/// order and then its corpses. Called once right after a level (or a GPU device rebuild) comes
+/// order and then its corpses, to follow the `known` draws of the level's own animated placements
+/// ([`crate::level_session::WorldUpload::base_skinned`]). Called once right after a level (or a GPU device rebuild) comes
 /// up, and again every time the living count or the corpse count changes (a death moves a puppet
 /// from the first to the second in the very same call; `GameplayWorld::tick_corpses` dropping an
 /// expired one changes only the second) — never on a frame where neither changed, since the whole
@@ -961,16 +1158,16 @@ fn push_draws(draws: &mut Vec<SkinnedDraw>, model: &PuppetModel, transform: Mat4
 /// # Errors
 /// Never: a model this module cannot resolve or load just falls back to the debug box for a
 /// living puppet, or to nothing at all for a corpse (module docs); the draws are still returned
-/// so the caller can `Renderer::set_skinned` them.
+/// so the caller can [`PoolDraws::send`] them.
 pub(crate) fn rebuild(
     renderer: &mut Renderer,
     vfs: &dyn Vfs,
     world: &GameplayWorld,
     cache: &mut PuppetModelCache,
-    base_skinned: &[SkinnedDraw],
+    known: usize,
     time: f32,
-) -> (Vec<SkinnedDraw>, PuppetDraws, PuppetModelReport) {
-    let mut draws = base_skinned.to_vec();
+) -> (PoolDraws, PuppetDraws, PuppetModelReport) {
+    let mut draws = PoolDraws::after(known);
     let mut slots = BTreeMap::new();
     let mut statics = BTreeMap::new();
     let mut report = PuppetModelReport::default();
@@ -993,12 +1190,13 @@ pub(crate) fn rebuild(
             }
             continue;
         };
-        let first = draws.len();
         // T09-147: the model at the puppet's stretch, as its hull is.
         let transform = puppet.world_from_model();
-        let parts = push_draws(&mut draws, model, transform);
+        let (first, parts) = draws.push_model(model, transform);
         // What it does now is laid over this at the next `pose`.
-        let player = start_player(&model.skinned, AnimIntent::Idle, time);
+        let clip = model.life.pick(puppet.entity);
+        let life = clip.map(|clip| AnimationPlayer::looping(clip, time));
+        let player = start_player(&model.skinned, AnimIntent::Idle, life, time);
         slots.insert(
             puppet.entity,
             Slot {
@@ -1012,11 +1210,12 @@ pub(crate) fn rebuild(
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
+                posed: None,
                 seated: false,
-                look: None,
             },
         );
         report.resolved += 1;
@@ -1028,8 +1227,7 @@ pub(crate) fn rebuild(
         let Some(model) = cache.get_or_load(renderer, vfs, ep_path) else {
             continue;
         };
-        let first = draws.len();
-        let parts = push_draws(&mut draws, model, corpse.world_from_model());
+        let (first, parts) = draws.push_model(model, corpse.world_from_model());
         // The death clip's own `start` is anchored on how long ago this corpse actually died
         // (`Corpse::age`), not on `time` itself — `rebuild` may run a frame or
         // two after the death tick that created it (the same tuple-changed trigger that brings a
@@ -1049,15 +1247,24 @@ pub(crate) fn rebuild(
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life: None,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
+                posed: None,
                 seated: false,
-                look: None,
             },
         );
     }
-    (draws, PuppetDraws { slots, statics }, report)
+    (
+        draws,
+        PuppetDraws {
+            slots,
+            statics,
+            ..PuppetDraws::default()
+        },
+        report,
+    )
 }
 
 /// Where a puppet drawn unanimated is drawn: its placement, but the rolling ball's shell turned as
@@ -1156,26 +1363,29 @@ pub(crate) fn pose(
         // every tick, and without this the draw stayed where the last `rebuild` put it while the
         // real puppet attacked from somewhere else (or from behind a wall).
         // T09-103: the model of a walking character follows its body at a turn a second at most, and its look goes
-        // to what it looks at.
-        let looker = model.look.as_ref().zip(world.puppet(id)).filter(|(_, p)| {
-            slot.living_intent.is_some()
-                && seat_clip.is_none()
-                && !p.fixed_mount
-                && p.anim != AnimIntent::KnockedOut
-        });
+        // to what it looks at. T09-871: the simulation says how (`PuppetRuntime::aiming`), the one answer that the
+        // barrels, the blows and what a shot meets go by too; a rider's upper body turns on its seat.
         let (mut turned, mut bend) = (0.0, (0.0, 0.0));
-        slot.look = looker.map(|(params, puppet)| {
-            let front = puppet.model_transform.transform_vector3(Vec3::NEG_Z);
-            let body = ss2_game::facing::heading_of(front);
-            let mut look = slot.look.unwrap_or_else(|| Look::ahead(body, time));
-            look.step(params, body, world.look_direction(id), time);
-            turned = look.model_offset(body);
-            bend = look.bend(params);
-            look
-        });
-        if seat_clip.is_none()
-            && let Some(moved) = moved_transform(slot, world.puppet(id), turned)
+        if slot.living_intent.is_some()
+            && model.look.is_some()
+            && let Some(puppet) = world
+                .puppet(id)
+                .filter(|p| p.anim != AnimIntent::KnockedOut)
         {
+            let aiming = puppet.aiming();
+            (turned, bend) = (aiming.model, aiming.bend);
+        }
+        let wanted = if seat_clip.is_none() {
+            wanted_transform(slot, world.puppet(id), turned)
+        } else {
+            None
+        };
+        // T09-881: a host's bodies glide from one tick to the next.
+        let wanted = match wanted {
+            Some(at) if draws.glide => Some(draws.glides.entry(id).or_default().show(at, time)),
+            other => other,
+        };
+        if let Some(moved) = wanted.filter(|m| *m != slot.transform) {
             for i in 0..slot.parts {
                 renderer
                     .set_skinned_transform(slot.first + i, moved)
@@ -1195,6 +1405,7 @@ pub(crate) fn pose(
                 slot.fades.clear();
             }
             slot.seated = true;
+            slot.life = None;
             slot.body = None;
             slot.action = None;
             slot.moving = false;
@@ -1233,6 +1444,23 @@ pub(crate) fn pose(
             let movement = puppet
                 .filter(|p| is_movement(intent) || acting || lies_down(intent, p))
                 .and_then(|p| movement_clip(&model.skinned, p));
+            // T09-881: a clip of the scheme is drawn for a step of the original at least before another takes its place;
+            // the clip the simulation asked for goes on in its own time (`hull`s follow the simulation, not this).
+            let movement = match movement {
+                Some((animation, at)) if !puppet.is_some_and(|p| lies_down(intent, p)) => {
+                    let dwell = draws.dwells.entry(id).or_default();
+                    if !slot.moving {
+                        dwell.forget();
+                    }
+                    let shown = dwell.pick(animation, time);
+                    if shown == animation || slot.player.animation != shown {
+                        Some((animation, at))
+                    } else {
+                        Some((shown, time - slot.player.start))
+                    }
+                }
+                other => other,
+            };
             let body = puppet
                 .filter(|_| movement.is_some())
                 .and_then(|p| body_clip(&model.skinned, p))
@@ -1266,7 +1494,7 @@ pub(crate) fn pose(
                 };
                 if restart {
                     let under = if acting { AnimIntent::Idle } else { intent };
-                    slot.player = start_player(&model.skinned, under, time);
+                    slot.player = start_player(&model.skinned, under, slot.life, time);
                 }
                 // T09-226: a clip that replaces another (a wound over a walk, a stand after a blow) is
                 // cross-faded from it over the puppet's lerp time; a seat's clip is not.
@@ -1280,6 +1508,9 @@ pub(crate) fn pose(
             slot.action = action;
             slot.moving = movement.is_some();
             slot.living_intent = Some(intent);
+            if intent == AnimIntent::KnockedOut {
+                slot.life = None;
+            }
             slot.scripted = key;
             slot.seated = false;
         }
@@ -1292,7 +1523,9 @@ pub(crate) fn pose(
         };
         // T09-106: a clip a level script started shows over the puppet's own animation.
         slot.blended = if slot.living_intent.is_some() {
-            scripts.palette(world, id, &model.skinned, shown(), fade_seconds, time)
+            scripts
+                .palette(world, id, &model.skinned, shown(), fade_seconds, time)
+                .map(Arc::from)
         } else {
             None
         };
@@ -1306,7 +1539,11 @@ pub(crate) fn pose(
                 .filter(|_| living)
                 .filter(|p| p.opening_clip.is_some() || p.opening_from.is_some());
             let pitch = world.gun_pitch(id).filter(|_| living);
-            let layered = slot.body.is_some() || slot.action.is_some();
+            let layered = slot.body.is_some()
+                || slot.action.is_some()
+                || slot
+                    .life
+                    .is_some_and(|life| life.animation != slot.player.animation);
             // The cross-fade from what was shown before, while it lasts.
             let bent = model.look.as_ref().filter(|_| bend != (0.0, 0.0));
             if fading || layered || opening.is_some() || pitch.is_some() || bent.is_some() {
@@ -1333,16 +1570,27 @@ pub(crate) fn pose(
                 if let Some(params) = bent {
                     bend_spine(&model.skinned, &mut pose, params, bend);
                 }
-                slot.blended = model.skinned.skeleton.model_transforms(&pose).ok();
+                slot.blended = model
+                    .skinned
+                    .skeleton
+                    .model_transforms(&pose)
+                    .ok()
+                    .map(Arc::from);
             }
         }
         // T04-023b: kept by the renderer and multiplied and written in the first frame a part is drawn (T09-281),
         // so the parts of a model's coarser levels and a puppet out of view or too far cost a reference, not a
         // multiplication and a GPU write each (a horde of 200 spent 5.3 of 6 ms of this function on those writes).
-        let palette: std::sync::Arc<[Mat4]> = match &slot.blended {
-            Some(p) => p.as_slice().into(),
-            None => model.skinned.palette_of(&slot.player, time).into(),
-        };
+        let palette = slot.palette(&model.skinned, time);
+        if slot.blended.is_some() {
+            slot.posed = None;
+        } else {
+            let at = moment_of(&model.skinned, &slot.player, time);
+            if slot.posed.as_ref().is_some_and(|(sent, _)| *sent == at) {
+                continue;
+            }
+            slot.posed = Some((at, Arc::clone(&palette)));
+        }
         for i in 0..slot.parts {
             renderer
                 .set_bone_palette_shared(slot.first + i, &palette)
@@ -1372,6 +1620,77 @@ pub(crate) struct Playing<'a> {
     pub alive: bool,
     /// The water it stands in, if any (T07-065: its steps splash).
     pub wading: Option<ss2_game::fluids::Wading>,
+}
+
+/// One clip something drawn plays, whichever of its layers it is on (T09-905).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Running<'a> {
+    /// The animation's name.
+    pub clip: &'a str,
+    /// Seconds since it began, at its own speed and not wrapped.
+    pub since: f32,
+    pub looped: bool,
+}
+
+/// Every clip the puppet or corpse `id` plays at `time` seconds (T09-905), where [`playing`] gives the one that is
+/// heard: what level scripts started on it, its attack or action, the upper-body override, what it stands, moves
+/// or lies with and what it plays as long as it lives. One played once over the others is among them until it has faded out; what it lies with, as long as
+/// it is drawn.
+pub(crate) fn running<'a>(
+    draws: &'a PuppetDraws,
+    cache: &'a PuppetModelCache,
+    world: &'a GameplayWorld,
+    id: EntityId,
+    time: f32,
+) -> Vec<Running<'a>> {
+    let mut out = Vec::new();
+    let Some(slot) = draws.slots.get(&id) else {
+        return out;
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return out;
+    };
+    let fade = world.macro_blend_seconds(id);
+    if slot.living_intent.is_some() {
+        out.extend(crate::script_anim::running(world, id, fade));
+    }
+    out.extend(own_clips(slot, &model.skinned, fade, time));
+    out
+}
+
+/// The clips of [`running`] that `slot` plays of its own, on every layer.
+fn own_clips<'a>(
+    slot: &Slot,
+    model: &'a SkinnedModelData,
+    fade: f32,
+    time: f32,
+) -> impl Iterator<Item = Running<'a>> {
+    let of = |player: &AnimationPlayer, speed: f32| {
+        let animation = model.animations.get(player.animation as usize)?;
+        // A held first frame never starts.
+        player.start.is_finite().then(|| Running {
+            clip: &animation.name,
+            since: (time - player.start) * speed,
+            looped: player.mode == PlayMode::Loop,
+        })
+    };
+    let action = slot.action.as_ref().and_then(|action| {
+        let clip = of(&action.player, action.speed.abs())?;
+        let last = last_key_time(&model.animations[action.player.animation as usize]);
+        let end = if clip.looped {
+            ClipEnd::Loop
+        } else {
+            ClipEnd::FadeOut
+        };
+        (clip_weight(end, clip.since, last, fade) > 0.0).then_some(clip)
+    });
+    let body = slot.body.as_ref().and_then(|body| of(body, 1.0));
+    // T09-900: under all else what it plays as long as it lives, if that is not what it stands with.
+    let life = slot.life.filter(|life| *life != slot.player);
+    let life = life.and_then(|life| of(&life, 1.0));
+    [action, body, of(&slot.player, 1.0), life]
+        .into_iter()
+        .flatten()
 }
 
 /// How many passes of an animation `length` seconds long came before the one `since` seconds after its start.
@@ -1472,15 +1791,193 @@ pub(crate) fn bone_positions(
     let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
         return Vec::new();
     };
-    let own;
-    let palette: &[Mat4] = match &slot.blended {
-        Some(p) => p,
-        None => {
-            own = model.skinned.palette_of(&slot.player, time);
-            &own
-        }
+    let palette = slot.palette(&model.skinned, time);
+    crate::combat_particles::bone_points(slot.transform, &model.skinned.skeleton, &palette)
+}
+
+/// What the pose scan (T09-881) reads of a drawn body at `time`: the draw's model-to-world matrix, every bone's matrix in
+/// the model's space as drawn, and the names of the clip it plays and of the action clip over it, and how far into the first one it is. `None` when `id` is not
+/// drawn with a model.
+#[cfg(test)]
+pub(crate) type DrawnPose = (Mat4, Arc<[Mat4]>, String, Option<String>, f32);
+
+/// See [`DrawnPose`].
+#[cfg(test)]
+pub(crate) fn drawn_pose(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    time: f32,
+) -> Option<DrawnPose> {
+    let slot = draws.slots.get(&id)?;
+    let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+    let name = |clip: u32| {
+        model
+            .skinned
+            .animations
+            .get(clip as usize)
+            .map_or_else(|| "?".to_string(), |a| a.name.clone())
     };
-    crate::combat_particles::bone_points(slot.transform, palette)
+    Some((
+        slot.transform,
+        slot.palette(&model.skinned, time),
+        name(slot.player.animation),
+        slot.action.map(|a| name(a.player.animation)),
+        time - slot.player.start,
+    ))
+}
+
+/// What the clip of the body `id` alone (its own clips and the fade from the last ones, none of the bends and tilts laid over
+/// them) puts the bones at, `time` seconds in, in the order of [`drawn_pose`]'s matrices: for the pose scan to tell a stroke of
+/// the animation from a jump of ours (T09-882).
+#[cfg(test)]
+pub(crate) fn drawn_clip_pose(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    time: f32,
+    fade_seconds: f32,
+) -> Option<Vec<Mat4>> {
+    use crate::script_anim::Base as _;
+    let slot = draws.slots.get(&id)?;
+    let model = cache.models.get(&slot.ep_path)?.as_ref()?;
+    let faded = crate::script_anim::Faded {
+        fades: &slot.fades,
+        now: slot.layers(),
+        seconds: fade_seconds,
+    };
+    model
+        .skinned
+        .skeleton
+        .model_transforms(&faded.base_pose(&model.skinned, time))
+        .ok()
+}
+
+/// The names of the bones of the body `id` is drawn with, in the order of [`drawn_pose`]'s matrices.
+#[cfg(test)]
+pub(crate) fn drawn_bone_names(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+) -> Vec<String> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skeleton = &model.skinned.skeleton;
+    (0..skeleton.bones().len())
+        .map(|i| skeleton.bone_name(i).unwrap_or("?").to_string())
+        .collect()
+}
+
+/// The keys of one bone in one clip of the body `id` is drawn with, as text lines, for the pose scan (T09-882): the time and
+/// the value of every translation and rotation key.
+#[cfg(test)]
+pub(crate) fn drawn_keys(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+    clip: &str,
+    bone: &str,
+) -> Vec<String> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skinned = &model.skinned;
+    let Some(a) = skinned.animations.iter().find(|a| a.name == clip) else {
+        return vec![format!("no clip {clip}")];
+    };
+    let mut out = vec![format!("clip {clip} length {:.4}", a.duration)];
+    for track in &a.tracks {
+        if skinned.skeleton.bone_name(track.bone as usize) != Some(bone) {
+            continue;
+        }
+        for k in &track.translations {
+            out.push(format!("T {:.5} {:?}", k.time, k.value));
+        }
+        for k in &track.rotations {
+            out.push(format!("R {:.5} {:?}", k.time, k.value));
+        }
+    }
+    out
+}
+
+/// What the clips of the body `id` is drawn with do at their seams, for the pose scan (T09-881): for each clip its name, its
+/// length, the time of its last key, how far its pose at the end is from its pose at the start (degrees of the largest turn,
+/// metres of the largest shift of a bone), how long it stands still at the start and at the end, seconds, and its largest
+/// step between two 1/240 s apart poses (degrees).
+#[cfg(test)]
+pub(crate) fn drawn_clip_facts(
+    draws: &PuppetDraws,
+    cache: &PuppetModelCache,
+    id: EntityId,
+) -> Vec<(String, [f32; 7])> {
+    let Some(slot) = draws.slots.get(&id) else {
+        return Vec::new();
+    };
+    let Some(Some(model)) = cache.models.get(&slot.ep_path) else {
+        return Vec::new();
+    };
+    let skinned = &model.skinned;
+    let mut out = Vec::new();
+    for a in &skinned.animations {
+        let last_key = a
+            .tracks
+            .iter()
+            .flat_map(|t| {
+                t.translations
+                    .iter()
+                    .map(|k| k.time)
+                    .chain(t.rotations.iter().map(|k| k.time))
+            })
+            .fold(0.0_f32, f32::max);
+        let gap = |p: &[BoneTransform], q: &[BoneTransform]| {
+            let mut turn = 0.0_f32;
+            let mut shift = 0.0_f32;
+            for (x, y) in p.iter().zip(q) {
+                turn = turn.max(x.rotation.angle_between(y.rotation).to_degrees());
+                shift = shift.max(x.translation.distance(y.translation));
+            }
+            (turn, shift)
+        };
+        let first = a.local_pose(&skinned.skeleton, 0.0);
+        let end = a.local_pose(&skinned.skeleton, (a.duration - 1e-4).max(0.0));
+        let (seam_deg, seam_m) = gap(&first, &end);
+        let steps = ((a.duration * 240.0).ceil() as usize).max(1);
+        let mut previous = first.clone();
+        let (mut still_start, mut still_end, mut biggest) = (None::<f32>, 0.0_f32, 0.0_f32);
+        for i in 1..=steps {
+            let t = (i as f32 / 240.0).min(a.duration - 1e-4).max(0.0);
+            let pose = a.local_pose(&skinned.skeleton, t);
+            let (turn, shift) = gap(&previous, &pose);
+            biggest = biggest.max(turn);
+            if turn < 0.01 && shift < 1e-4 {
+                still_end += 1.0 / 240.0;
+            } else {
+                still_start.get_or_insert((i - 1) as f32 / 240.0);
+                still_end = 0.0;
+            }
+            previous = pose;
+        }
+        out.push((
+            a.name.clone(),
+            [
+                a.duration,
+                last_key,
+                seam_deg,
+                seam_m,
+                still_start.unwrap_or(a.duration),
+                still_end,
+                biggest,
+            ],
+        ));
+    }
+    out
 }
 
 /// Where the bones `names` of the puppet `id` (the one with the parameter file `ep_path`) were as it burst apart:
@@ -1501,23 +1998,14 @@ pub(crate) fn bone_poses(
     else {
         return Vec::new();
     };
-    let own;
-    let palette: &[Mat4] = match slot {
-        Some(Slot {
-            blended: Some(p), ..
-        }) => p,
-        Some(slot) => {
-            own = model.skinned.palette_of(&slot.player, time);
-            &own
-        }
-        None => {
-            own = model
-                .skinned
-                .skeleton
-                .model_transforms(&model.skinned.skeleton.rest_pose())
-                .unwrap_or_default();
-            &own
-        }
+    let palette = match slot {
+        Some(slot) => slot.palette(&model.skinned, time),
+        None => model
+            .skinned
+            .skeleton
+            .model_transforms(&model.skinned.skeleton.rest_pose())
+            .unwrap_or_default()
+            .into(),
     };
     let skeleton = &model.skinned.skeleton;
     names
@@ -1553,15 +2041,8 @@ pub(crate) fn slot_matrix(
         .attachments
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(name))?;
-    let own;
-    let palette: &[Mat4] = match &slot.blended {
-        Some(p) => p,
-        None => {
-            own = model.skinned.palette_of(&slot.player, time);
-            &own
-        }
-    };
-    attachment_transform(slot.transform, palette, at.bone, at.local_matrix())
+    let palette = slot.palette(&model.skinned, time);
+    attachment_transform(slot.transform, &palette, at.bone, at.local_matrix())
 }
 
 /// What a corpse plays, once and then held: the fall its scheme chose, else a clip named for
@@ -1662,16 +2143,22 @@ fn scripted_play(puppet: &PuppetRuntime) -> Option<(String, ClipPlay)> {
     Some((id, puppet.actions.animation_play()))
 }
 
-/// The new model-to-world matrix a living slot's draw must move to, when its puppet has moved
-/// since the slot was last placed (`None` for a corpse slot, whose draw never moves, a puppet that
-/// is gone, or one that stands still). `turned` is how far its model is still behind its body, radians (T09-103).
-fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
+/// The model-to-world matrix a living slot's draw is to have: its puppet's place and heading (`None` for a corpse slot,
+/// whose draw never moves, or a puppet that is gone). `turned` is how far its model is still behind its body, radians
+/// (T09-103).
+fn wanted_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
     slot.living_intent?;
     let mut transform = puppet?.world_from_model();
     if turned != 0.0 {
         transform *= Mat4::from_rotation_y(turned);
     }
-    (transform != slot.transform).then_some(transform)
+    Some(transform)
+}
+
+/// [`wanted_transform`] when it is not where the slot is.
+#[cfg(test)]
+fn moved_transform(slot: &Slot, puppet: Option<&PuppetRuntime>, turned: f32) -> Option<Mat4> {
+    wanted_transform(slot, puppet, turned).filter(|m| *m != slot.transform)
 }
 
 /// Every drawn puppet's and corpse's held models (module docs, "Held models"), posed at `time` on
@@ -1709,19 +2196,13 @@ pub(crate) fn attachment_batches(
         {
             continue;
         }
-        let own;
-        let palette: &[Mat4] = match &slot.blended {
-            Some(p) => p,
-            None => {
-                own = model.skinned.palette_of(&slot.player, time);
-                &own
-            }
-        };
+        let palette = slot.palette(&model.skinned, time);
         for held in &model.held {
             if !slot_shown(&held.name, held.shown, &slot.shown) {
                 continue;
             }
-            let Some(world) = attachment_transform(slot.transform, palette, held.bone, held.offset)
+            let Some(world) =
+                attachment_transform(slot.transform, &palette, held.bone, held.offset)
             else {
                 continue;
             };
@@ -1760,14 +2241,7 @@ pub(crate) fn tool_batches(
         if tools.is_empty() {
             continue;
         }
-        let own;
-        let palette: &[Mat4] = match &slot.blended {
-            Some(p) => p,
-            None => {
-                own = model.skinned.palette_of(&slot.player, time);
-                &own
-            }
-        };
+        let palette = slot.palette(&model.skinned, time);
         for (path, size) in &tools {
             let Some(Some(look)) = cache.tools.get(&path.to_ascii_lowercase()) else {
                 continue;
@@ -1776,10 +2250,10 @@ pub(crate) fn tool_batches(
                 continue;
             };
             let offset = offset * Mat4::from_scale(Vec3::splat(look.stretch * size)) * look.local;
-            let Some(world) = attachment_transform(slot.transform, palette, bone, offset) else {
+            let Some(world) = attachment_transform(slot.transform, &palette, bone, offset) else {
                 continue;
             };
-            for part in &look.parts {
+            for part in look.parts.iter() {
                 batches.push(WorldBatch {
                     mesh: part.mesh,
                     texture: part.texture,
@@ -1828,9 +2302,18 @@ fn tool_place(skinned: &SkinnedModelData, look: &ToolLook) -> Option<(usize, Mat
 #[path = "puppet_ghost.rs"]
 mod ghost;
 pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
+
+/// What a puppet plays as long as it lives (T09-900).
+#[path = "puppet_life.rs"]
+mod life;
+use life::Life;
 #[path = "puppet_player.rs"]
 mod player;
-pub(crate) use player::{PlayerBody, keep_seats, preload_body, preload_held};
+#[cfg(test)]
+pub(crate) use player::load_body;
+pub(crate) use player::{
+    PlayerBody, keep_seats, plan_held, plan_tools, preload_body, preload_held, preload_look,
+};
 #[path = "puppet_rider.rs"]
 mod rider;
 
@@ -2049,7 +2532,7 @@ mod tests {
     fn an_attack_clip_plays_out_before_the_puppet_stands_again() {
         let model = model_with_clips(&["Idle", "Melee"]);
         let action = Action {
-            player: start_player(&model, AnimIntent::AttackMelee, 2.0),
+            player: start_player(&model, AnimIntent::AttackMelee, None, 2.0),
             speed: 1.0,
         };
         let length = model.animations[1].duration;
@@ -2064,6 +2547,74 @@ mod tests {
         let model = model_with_clips(&["Idle", "Walk"]);
         assert_eq!(resolve_clip(&model, AnimIntent::AttackMelee), None);
         assert_eq!(resolve_clip(&model, AnimIntent::Death), None);
+    }
+
+    /// T03-104: a pose is worked out and sent once for each moment of a clip: a body at the end of its fall is not
+    /// posed again, and what asks for its bones in the frame is given the pose that was sent.
+    #[test]
+    fn a_body_that_lies_still_is_posed_once() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((16, 16)) {
+            Ok(r) => r,
+            Err(ss2_render::RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let id = EntityId::new(1, 0);
+        let mut cache = PuppetModelCache::new();
+        cache.models.insert(
+            "body.ep".to_string(),
+            Some(PuppetModel {
+                skinned: model_with_clips(&["Idle", "Death"]),
+                look: None,
+                life: Life::default(),
+                draws: Vec::new(),
+                held: Vec::new(),
+                bounds: None,
+            }),
+        );
+        let mut draws = PuppetDraws::default();
+        draws.slots.insert(
+            id,
+            Slot {
+                first: 0,
+                parts: 0,
+                transform: Mat4::IDENTITY,
+                ep_path: "body.ep".to_string(),
+                player: AnimationPlayer::once(1, 0.0),
+                action: None,
+                living_intent: None,
+                shown: BTreeMap::new(),
+                scripted: None,
+                moving: false,
+                life: None,
+                body: None,
+                fades: Fades::default(),
+                blended: None,
+                posed: None,
+                seated: false,
+            },
+        );
+        let world = GameplayWorld::new();
+        let mut scripts = ScriptAnims::default();
+        let mut posed_at = |draws: &mut PuppetDraws, time: f32| {
+            pose(&mut renderer, draws, &cache, &world, &mut scripts, time).unwrap();
+            let slot = &draws.slots[&id];
+            let (_, sent) = slot.posed.clone().expect("its own clip alone");
+            let model = cache.models["body.ep"].as_ref().unwrap();
+            assert_eq!(
+                sent.as_ref(),
+                model.skinned.palette_of(&slot.player, time).as_slice()
+            );
+            assert!(Arc::ptr_eq(&sent, &slot.palette(&model.skinned, time)));
+            sent
+        };
+        let falling = posed_at(&mut draws, 0.5);
+        let lies = posed_at(&mut draws, 1.5);
+        assert!(!Arc::ptr_eq(&falling, &lies), "it fell on");
+        assert!(Arc::ptr_eq(&lies, &posed_at(&mut draws, 9.0)));
     }
 
     /// The draw of a walking puppet follows it: `moved_transform` reports the puppet's new matrix
@@ -2085,11 +2636,12 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
+            posed: None,
             seated: false,
-            look: None,
         };
         let mut old = slot(true);
         old.living_intent = Some(AnimIntent::AttackMelee);
@@ -2150,11 +2702,12 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
+            posed: None,
             seated: false,
-            look: None,
         };
 
         assert_eq!(moved_transform(&slot(true), world.puppet(id), 0.0), None);
@@ -2187,14 +2740,82 @@ mod tests {
         );
     }
 
+    /// T09-905: the clips under an action go on beside it; an action is over once it has faded out.
+    #[test]
+    fn a_body_plays_the_clips_of_all_its_layers() {
+        let mut model = model_with_clips(&["Run", "Fire", "Blink"]);
+        model.animations[0].duration = 3.0;
+        let mut slot = Slot {
+            first: 0,
+            parts: 1,
+            transform: Mat4::IDENTITY,
+            ep_path: String::new(),
+            player: AnimationPlayer::looping(0, 0.0),
+            action: Some(Action {
+                player: AnimationPlayer::once(1, 5.0),
+                speed: 2.0,
+            }),
+            living_intent: Some(AnimIntent::Scripted),
+            shown: std::collections::BTreeMap::new(),
+            scripted: None,
+            moving: true,
+            life: None,
+            body: None,
+            fades: Fades::default(),
+            blended: None,
+            posed: None,
+            seated: false,
+        };
+        let at = |slot: &Slot, time: f32| {
+            let clips = own_clips(slot, &model, 0.2, time);
+            clips
+                .map(|c| (c.clip.to_owned(), c.since, c.looped))
+                .collect::<Vec<_>>()
+        };
+        let run = |since| ("Run".to_owned(), since, true);
+        let fire = ("Fire".to_owned(), 0.5, false);
+        assert_eq!(at(&slot, 5.25), [fire, run(5.25)]);
+        // Its second is over after half of one at this speed, and then it fades.
+        assert_eq!(at(&slot, 5.55).len(), 2, "fading out");
+        assert_eq!(at(&slot, 5.75), [run(5.75)]);
+        // What it plays as long as it lives, once also when it is all it plays.
+        let blink = AnimationPlayer::looping(2, 1.0);
+        slot.life = Some(blink);
+        assert_eq!(at(&slot, 6.0), [run(6.0), ("Blink".to_owned(), 5.0, true)]);
+        slot.player = blink;
+        assert_eq!(at(&slot, 6.0).len(), 1);
+        slot.life = None;
+        // What a body lies with is held.
+        slot.action = None;
+        slot.player = AnimationPlayer::once(1, 0.0);
+        assert_eq!(at(&slot, 60.0).len(), 1);
+    }
+
     #[test]
     fn start_player_falls_back_to_the_model_s_own_idle_when_the_intent_s_clip_is_missing() {
         let model = model_with_clips(&["Idle"]);
         assert_eq!(
-            start_player(&model, AnimIntent::AttackMelee, 5.0),
+            start_player(&model, AnimIntent::AttackMelee, None, 5.0),
             model.default_player(),
             "no 'melee'-ish clip exists, so this is just the model's own idle player"
         );
+    }
+
+    /// T09-900: a helicopter has no clip to stand in; its rotor turns instead of its gun being held at its first shot.
+    #[test]
+    fn what_does_not_walk_plays_the_clip_of_being_alive() {
+        let life = Some(AnimationPlayer::looping(1, 2.0));
+        let flies = model_with_clips(&["Fire_Left", "Fly"]);
+        let now = start_player(&flies, AnimIntent::Idle, life, 5.0);
+        assert_eq!(Some(now), life);
+        assert_eq!(
+            start_player(&flies, AnimIntent::Idle, None, 5.0),
+            flies.default_player()
+        );
+        // One that has a clip to stand in stands in it.
+        let walks = model_with_clips(&["Idle", "Key_Rotate"]);
+        let now = start_player(&walks, AnimIntent::Walk, life, 5.0);
+        assert_eq!(now, walks.default_player());
     }
 
     #[test]
@@ -2218,7 +2839,10 @@ mod tests {
             AnimIntent::TurnLeft,
             AnimIntent::TurnRight,
         ] {
-            assert_eq!(start_player(&model, looping, 3.0).mode, PlayMode::Loop);
+            assert_eq!(
+                start_player(&model, looping, None, 3.0).mode,
+                PlayMode::Loop
+            );
         }
         // The standing turn (T09-097) plays the model's own turn clip, else its idle.
         assert_eq!(resolve_clip(&model, AnimIntent::TurnLeft), Some(3));
@@ -2231,7 +2855,7 @@ mod tests {
             AnimIntent::KnockedOut,
             AnimIntent::Death,
         ] {
-            assert_eq!(start_player(&model, once, 3.0).mode, PlayMode::Once);
+            assert_eq!(start_player(&model, once, None, 3.0).mode, PlayMode::Once);
         }
     }
 
@@ -2359,11 +2983,12 @@ mod tests {
                 shown: BTreeMap::new(),
                 scripted: None,
                 moving: false,
+                life: None,
                 body: None,
                 fades: Fades::default(),
                 blended: None,
+                posed: None,
                 seated: false,
-                look: None,
             },
         );
         let batches = attachment_batches(&draws, &cache, 0.5);
@@ -2411,7 +3036,7 @@ mod tests {
             .entity;
         assert!(world.ride_profile(ball).is_none(), "no seat in it");
         let mut cache = PuppetModelCache::new();
-        let (_, draws, _) = rebuild(&mut renderer, &vfs, &world, &mut cache, &[], 0.0);
+        let (_, draws, _) = rebuild(&mut renderer, &vfs, &world, &mut cache, 0, 0.0);
         assert!(draws.has_model(ball));
         assert!(!attachment_batches(&draws, &cache, 0.0).is_empty());
     }
@@ -2462,11 +3087,12 @@ mod tests {
             shown: std::collections::BTreeMap::new(),
             scripted: None,
             moving: false,
+            life: None,
             body: None,
             fades: Fades::default(),
             blended: None,
+            posed: None,
             seated: false,
-            look: None,
         };
         let mut draws = PuppetDraws::default();
         draws

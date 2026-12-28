@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::play::TEST_ROOM_ID;
 use ss2_platform_api::{GamepadId, ScriptStep, run_script};
+use ss2_render_api::quality::DynamicResolutionConfig;
 use ss2_ui::ScreenId;
 
 #[test]
@@ -32,6 +33,58 @@ fn overrides_are_applied_on_top_of_the_saved_settings() {
 fn a_bad_override_is_an_error_naming_it() {
     let message = effective_settings(None, &["brightness=1".to_owned()]).unwrap_err();
     assert!(message.contains("brightness"), "{message}");
+    assert!(
+        message.contains("friendly_fire"),
+        "and the rules: {message}"
+    );
+    let message = effective_settings(None, &["vsync=maybe".to_owned()]).unwrap_err();
+    assert!(!message.contains("friendly_fire"), "{message}");
+}
+
+/// T08-132: who runs a server sets the rules of its game on the command line.
+#[test]
+fn the_rules_of_a_game_can_be_set_on_the_command_line() {
+    let set = |list: &[&str]| {
+        let list: Vec<String> = list.iter().map(|s| (*s).to_owned()).collect();
+        with_rules(ss2_game::settings::GameSettings::default(), &list)
+    };
+    let own = ss2_game::settings::GameSettings::default();
+    let game = set(&["friendly_fire=on", "max_lives = 9", "weapons_stay=off"]).unwrap();
+    assert!(game.rules.friendly_fire && !game.rules.weapons_stay);
+    assert_eq!(game.rules.max_lives, 9);
+    assert_eq!(game.rules.use_lives, own.rules.use_lives, "the rest stays");
+    assert_eq!((&game.video, &game.gameplay), (&own.video, &own.gameplay));
+    for (bad, takes) in [("friendly_fire=maybe", "on"), ("max_lives=0", "1")] {
+        let message = set(&[bad]).unwrap_err();
+        assert!(message.contains(takes), "{message}");
+    }
+}
+
+/// The example of a server's settings file says what the game does without it.
+#[test]
+fn the_example_of_a_servers_settings_file_names_every_rule_as_it_is() {
+    let example: String = ss2_server::config::ServerSettings::example_toml()
+        .lines()
+        .skip_while(|l| !l.contains("[rules]"))
+        .filter_map(|l| l.strip_prefix("# "))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let settings = ss2_server::config::ServerSettings::from_toml(&example).unwrap();
+    let words = settings.arguments(&[]);
+    let overrides: Vec<String> = words.iter().skip(1).step_by(2).cloned().collect();
+    let mut named: Vec<&str> = overrides
+        .iter()
+        .map(|t| rule_of(t).expect("a rule").0)
+        .collect();
+    let mut all = ss2_game::settings::RULE_ROWS.to_vec();
+    named.sort_unstable();
+    all.sort_unstable();
+    assert_eq!(named, all);
+    let own = ss2_game::settings::GameSettings::default().with_options_text("");
+    assert_eq!(
+        with_rules(own.clone(), &overrides).unwrap().rules,
+        own.rules
+    );
 }
 
 pub(super) fn app() -> App {
@@ -72,6 +125,24 @@ fn session(a: &App) -> &PlaySession {
         Some(Phase::Playing(p)) => &p.session,
         _ => panic!("not playing"),
     }
+}
+
+/// T12-024: a test that calls `run_script` once per frame, in a loop, must still play a game in
+/// which time passes (the first frame of every call used to have a delta of zero, so such a test
+/// ran a world that stood still, and passed).
+#[test]
+fn a_script_of_one_frame_at_a_time_lets_the_clock_and_the_level_run() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let (clock, time) = (a.clock, session(&a).stats().time);
+    for _ in 0..60 {
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    let passed = (a.clock - clock).as_secs_f32();
+    assert!((passed - 1.0).abs() < 0.01, "a second of frames: {passed}");
+    let ran = session(&a).stats().time - time;
+    assert!(ran > 0.9, "the level's own time ran: {ran}");
 }
 
 #[test]
@@ -128,6 +199,85 @@ fn hud_state(a: &App) -> ss2_ui::hud::HudState {
         Some(Phase::Playing(p)) => p.hud_state.clone(),
         _ => panic!("not playing"),
     }
+}
+
+/// T09-891: the option "View bobbing" is in force in the running level, on as on the original's page.
+#[test]
+fn the_view_leans_sideways_as_the_option_says() {
+    let lean = |on: Option<bool>| {
+        let mut a = app();
+        if let Some(on) = on {
+            a.game.gameplay.view_bobbing = on;
+        }
+        a.start_level = Some(TEST_ROOM_ID.to_string());
+        until_playing(&mut a);
+        run_script(&mut a, [key(KeyCode::D, true)]);
+        for index in 1..30 {
+            let delta = Duration::from_secs_f64(1.0 / 60.0);
+            a.frame(&FrameInfo { index, delta });
+        }
+        session(&a).rendered_camera(16.0 / 9.0).right().y.abs()
+    };
+    assert!(lean(None) > 0.005 && lean(Some(true)) > 0.005);
+    assert!(lean(Some(false)) < 1.0e-5);
+}
+
+/// T09-892: a player with a thing in his hands has no crosshair, as he has no weapon to aim.
+#[test]
+fn the_crosshair_goes_while_the_player_carries_a_thing() {
+    use ss2_core::math::Vec3;
+    use ss2_sim::{Record, RecordValue, Transform};
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+    assert!(hud_state(&a).crosshair.is_some());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    let at = playing.session.feet() + Vec3::new(0.0, 1.0, -2.0);
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(7, "SPropEntity")
+    }
+    .member(
+        "SPropEntity",
+        "200",
+        RecordValue::File("Models/Box.mdl".into()),
+    );
+    let world = playing.session.gameplay_mut();
+    let prop = world.spawn_records(&[record]).entities[0].1.unwrap();
+    assert!(world.take_prop(prop));
+    // Asked at once: the model is not there, and a frame would find that the thing broke in his hands.
+    let state = hud_state_of(playing, None, None, false, &a.crosshair);
+    assert!(state.crosshair.is_none());
+}
+
+/// T09-892: who was talking to the player, or for him, stops as he dies.
+#[test]
+fn nobody_goes_on_talking_to_a_dead_player() {
+    let mut a = app();
+    a.sound = AppAudio::new(crate::audio_out::start_headless(None));
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    run_script(&mut a, [ScriptStep::Frame]);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("not playing");
+    };
+    let who = ss2_game::entities::Speaker::Netricsa;
+    a.sound.say(&mut playing.sounds, who, "Sounds/Line.ogg");
+    assert!(AppAudio::has_a_line(&playing.sounds));
+    playing.session.hurt_by_world(10_000.0);
+    assert!(!playing.session.vitals().is_alive());
+    let frame = FrameInfo {
+        index: 9,
+        delta: Duration::from_secs_f64(1.0 / 60.0),
+    };
+    a.frame(&frame);
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("not playing");
+    };
+    assert!(!AppAudio::has_a_line(&playing.sounds));
 }
 
 /// T09-006, T10-003: the HUD is fed the player's own health, armour, lives and score while playing,
@@ -243,8 +393,7 @@ fn digit_keys_and_the_wheel_route_to_weapon_switching_while_playing_without_a_cr
 /// explodes.
 #[test]
 fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
-    // Batches of frames: a `run_script` call's first frame has a zero delta, so one frame per
-    // call would never advance sim time (see the T09-039 test below).
+    // Batches of frames, so that the loop does not stop to look at the clock on every frame.
     const FRAME_BATCH: usize = 8;
 
     let dir = ss2_testkit::require_game_data!();
@@ -322,12 +471,8 @@ fn firing_a_weapon_creates_projectiles_and_eventually_explodes() {
 /// projectile itself — a flying rocket is never an impact mark, the explosion leaves one, and it
 /// is gone again about 1 s of *sim* time later, not any wall-clock measurement of this test.
 ///
-/// Frames are run in batches of `FRAME_BATCH` rather than one `run_script` call per frame
-/// (as the sibling test above now does too): `run_script`'s own `DELTA` only applies from the *second*
-/// frame of a given call on (its `report.frames == 0` guard, there to give the very first frame
-/// of a whole script a zero delta), so a call of one `ScriptStep::Frame` at a time never actually
-/// advances sim time at all — every batch here still wastes its own first frame the same way, but
-/// the other `FRAME_BATCH - 1` do not.
+/// Frames are run in batches of `FRAME_BATCH`, as the sibling test above does. Every frame of a
+/// `run_script` call has a delta of 1/60 s (T12-024; the first frame of a call used to have none).
 #[test]
 fn firing_records_a_projectile_marker_and_its_impact_mark_fades_then_expires() {
     const FRAME_BATCH: usize = 8;
@@ -467,7 +612,10 @@ fn escape_pauses_resume_continues_and_quit_to_menu_drops_the_level() {
     // Resume (the first pause item).
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.is_playing());
+    let time = session(&a).stats().time;
     run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 20));
+    // (T12-024) Without this, a game in which no time passes would pass the next line as well.
+    assert!(session(&a).stats().time > time, "the world runs again");
     assert_eq!(session(&a).feet(), paused_at, "W was released by the pause");
     // Pause again and quit to the menu: the level is gone.
     run_script(&mut a, tap(KeyCode::Escape));
@@ -560,7 +708,7 @@ fn only_the_background_and_on_a_phone_a_lost_focus_hold_the_game() {
 /// (`SinglePlayerCampaign::on_player_death`, `ss2_game::rules::GameMode`) — the same path a fatal
 /// hit takes (`ss2_game::play::PlaySession::update`) — without needing a real enemy attack, and
 /// returns the number of lives that were spent.
-fn force_game_over(a: &mut App) -> u32 {
+pub(super) fn force_game_over(a: &mut App) -> u32 {
     let Some(Phase::Playing(playing)) = &mut a.phase else {
         panic!("not playing");
     };
@@ -944,7 +1092,7 @@ fn settle_wizard(a: &mut App) {
 }
 
 /// An app whose "Choose Game Folder..." opens a canned wizard that finds `dir`.
-fn app_choosing(dir: &Path, opened: &Arc<std::sync::Mutex<Vec<PathBuf>>>) -> App {
+pub(super) fn app_choosing(dir: &Path, opened: &Arc<std::sync::Mutex<Vec<PathBuf>>>) -> App {
     let mut a = app();
     let (dir, opened) = (dir.to_path_buf(), opened.clone());
     a.choose_folder = Some(Box::new(move || {
@@ -1142,6 +1290,7 @@ fn a_level_is_entered_in_steps_with_the_world_standing() {
         a.renderer.as_mut().unwrap(),
         p,
         ss2_world::scene::LevelScene::test_room().textures,
+        None,
     )
     .unwrap();
     p.entry = Some(entry);
@@ -1283,16 +1432,27 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
     )
     .unwrap();
     assert_eq!(a.renderer.as_ref().unwrap().render_scale(), 1.0);
+    // T04-151: a device that times its passes is steered by the GPU's time, which has not come back for a first frame, so the
+    // wall-clock time stands for nothing there; one that cannot is steered by the wall-clock time.
+    let timed = a.renderer.as_mut().unwrap().set_gpu_timing(true);
     // The render itself (there is no window, so it has nowhere to draw) may fail after this and set
     // `a.exit`/`a.failure`; this test only cares what happened to the render scale before that.
     let _ = a.frame(&FrameInfo {
         index: 0,
         delta: Duration::from_millis(50),
     });
-    assert!(
-        a.renderer.as_ref().unwrap().render_scale() < 1.0,
-        "a 50 ms frame against a 10 ms target steps the scale down"
-    );
+    let scale = a.renderer.as_ref().unwrap().render_scale();
+    if timed {
+        assert_eq!(
+            scale, 1.0,
+            "no GPU times yet: a long wall-clock frame says nothing"
+        );
+    } else {
+        assert!(
+            scale < 1.0,
+            "a 50 ms frame against a 10 ms target steps the scale down"
+        );
+    }
 }
 
 #[test]
@@ -1381,13 +1541,13 @@ fn fire_key(a: &mut App, pressed: bool) {
     );
 }
 
-/// Run frame pairs (the first frame of a script call has no time step, the second has) until the
-/// session reports an explosion, returning its direct damage; panics after 20 s of wall time.
+/// Run frames, one at a time (the session's list of explosions is the last frame's alone), until
+/// the session reports an explosion, returning its direct damage; panics after 20 s of wall time.
 fn run_until_explosion(a: &mut App) -> ss2_game::projectile::Explosion {
     let until = Instant::now() + Duration::from_secs(20);
     loop {
         assert!(Instant::now() < until, "nothing exploded");
-        run_script(a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(a, [ScriptStep::Frame]);
         if let Some(e) = session(a).last_explosions().first() {
             return *e;
         }
@@ -1432,7 +1592,7 @@ fn the_klodovik_gun_fires_its_blast_and_spends_one_klodovik() {
     let until = Instant::now() + Duration::from_secs(20);
     while klodoviks(&a) == 3 {
         assert!(Instant::now() < until, "nothing thrown");
-        run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
+        run_script(&mut a, [ScriptStep::Frame]);
     }
     fire_key(&mut a, false);
     let e = run_until_explosion(&mut a);
@@ -2034,6 +2194,9 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert_eq!(session(&a).stats().time, time, "the world stands");
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.level_end.is_none() && a.is_playing());
+    // (T12-024) And it goes on once "Continue" is chosen: the line above would hold in a world that never ran.
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 10));
+    assert!(session(&a).stats().time > time, "the world runs again");
 
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
     run_script(&mut a, tap(KeyCode::Enter));
@@ -2054,6 +2217,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2401,6 +2565,7 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2433,6 +2598,82 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
     );
     assert!(mine.team_out, "and it was acted on");
     assert!(a.state.scene == Scene::Playing, "the end takes the screen");
+    drop_saves(&dir);
+    drop_saves(&host_dir);
+}
+
+/// T08-113: "Game over" stays until the player rises, whether the word of it or the snapshot he is dead in comes first,
+/// and goes when he does although the word of that was lost with his connection.
+#[test]
+fn a_co_op_clients_game_over_goes_when_he_is_seen_to_rise() {
+    use ss2_game::coop::{CoopReplica, NetInput, PlayerSlot, held};
+    use ss2_game::play::coop_replication::{
+        NetEvent, apply_event, apply_snapshot, encode_snapshot,
+    };
+    let slot = PlayerSlot(1);
+    let (mut a, dir) = playing_with_saves("client-rises");
+    let (mut host, host_dir) = playing_with_saves("client-rises-host");
+    let Some(Phase::Playing(theirs)) = &mut host.phase else {
+        panic!("the host plays");
+    };
+    theirs.session.set_respawn_on_fire(true);
+    theirs.session.seat_player(slot, "Ann");
+    // Past the protection of who has just come, which ends some seconds after he first does something.
+    let jump = NetInput {
+        buttons: held::JUMP,
+        ..NetInput::default()
+    };
+    for _ in 0..600 {
+        theirs.session.step_seats(&[(slot, jump)], 1.0 / 60.0);
+    }
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let Some(Phase::Playing(mine)) = &mut a.phase else {
+        panic!("the client plays");
+    };
+    mine.session.become_replica(slot);
+    let mut tick = 0;
+    // The next snapshot, which must show him so, and whether his screen says "Game over" after it.
+    let mut over = |theirs: &PlaySession, alive: bool, word: bool| {
+        let Some(Phase::Playing(mine)) = &mut a.phase else {
+            panic!("the client plays on");
+        };
+        tick += 1;
+        apply_snapshot(&mut mine.session, tick, 0, &encode_snapshot(theirs, slot));
+        if word {
+            apply_event(&mut mine.session, &NetEvent::TeamOutOfLives.encode());
+        }
+        assert_eq!(mine.session.vitals().is_alive(), alive);
+        a.advance(1.0 / 60.0);
+        match &a.phase {
+            Some(Phase::Playing(mine)) => mine.team_out,
+            _ => panic!("the client plays on"),
+        }
+    };
+    let host = &mut theirs.session;
+    assert!(!over(host, true, false));
+    assert!(over(host, true, true), "his death is not here yet");
+    host.as_seat(slot, |s| s.hurt_by_world(1.0e6));
+    assert_eq!(host.player_info(slot).map(|p| p.alive), Some(false));
+    assert!(over(host, false, false));
+    assert!(over(host, false, false));
+    host.as_seat(slot, |s| s.set_vitals(100.0, 0.0));
+    assert!(!over(host, true, false), "he plays again");
+    // T08-114: he and the host are out of lives, then somebody joins who has some.
+    host.as_seat(slot, |s| s.game_mode_mut().set_lives_state(0, true));
+    host.game_mode_mut().set_lives_state(0, true);
+    assert!(over(host, true, true));
+    assert!(over(host, true, false));
+    assert!(host.seat_player(PlayerSlot(2), "Bob"));
+    assert!(!over(host, true, false), "Bob plays on for the team");
     drop_saves(&dir);
     drop_saves(&host_dir);
 }
@@ -2484,6 +2725,28 @@ fn continue_after_a_finished_level_starts_the_next_one_with_the_carry() {
     drop_saves(&dir);
 }
 
+/// T03-098: F6 hands the save to the save thread, as the automatic save does, so that the frame does not wait for packing
+/// and writing it: where the folder cannot be made, the thread reports it, not the key.
+#[test]
+fn a_quick_save_is_written_by_the_save_thread_not_on_the_frame() {
+    let folder = tempfile::tempdir().unwrap();
+    let blocker = folder.path().join("a file");
+    std::fs::write(&blocker, b"x").unwrap();
+    let saves = blocker.join("saves");
+    let mut a = app();
+    a.save_dir = Some(saves.clone());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    // The automatic save of the level's start met the same wall.
+    crate::save_writer::flush();
+    let _ = crate::save_writer::take_problems(&saves);
+    a.quick_save();
+    crate::save_writer::flush();
+    let told = crate::save_writer::take_problems(&saves);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("The game was not saved"), "{told:?}");
+}
+
 /// T08-022b: a damaged save gives way to the one before it, and the player is told.
 #[test]
 fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot() {
@@ -2505,6 +2768,8 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     until_playing(&mut a);
     a.quick_save();
     a.quick_save();
+    // T03-098: written by the save thread.
+    crate::save_writer::flush();
     std::fs::write(&quick, b"SS2RSAVE and junk").unwrap();
     a.quick_load();
     assert!(a.pending_load.is_some(), "the backup is being loaded");
@@ -2515,6 +2780,140 @@ fn a_damaged_save_loads_its_backup_and_one_without_a_backup_says_why_it_cannot()
     );
     until_playing(&mut a);
     crate::save_writer::flush();
+}
+
+/// T09-875: a game saved in the middle of a conversation says the rest of it when it is loaded: the HUD's lines are the app's,
+/// and a load used to start with none, so the rest of a briefing was lost with it.
+#[test]
+fn a_game_saved_in_a_conversation_says_the_rest_of_it_when_loaded() {
+    use ss2_game::entities::{ScriptMessage, Speaker};
+    let line = |text: &str| ScriptMessage {
+        player: ss2_sim::EntityId::from_u64(1),
+        speaker: Speaker::Netricsa,
+        sound: None,
+        text: text.to_string(),
+        stay: 3.0,
+        jingle: None,
+        clear: false,
+        puppet: None,
+    };
+    let said = |a: &App| a.hud.said_text();
+    let until = |a: &mut App, text: &str, frames: usize| {
+        for _ in 0..frames {
+            if said(a).contains(text) {
+                return true;
+            }
+            run_script(a, [ScriptStep::Frame]);
+        }
+        said(a).contains(text)
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("playing");
+    };
+    playing
+        .session
+        .gameplay_mut()
+        .say_again(vec![line("the first line"), line("the second line")]);
+    assert!(until(&mut a, "the first line", 30), "the first line is on");
+    a.quick_save();
+    crate::save_writer::flush();
+
+    a.quick_load();
+    until_playing(&mut a);
+    assert!(
+        // After the app's own "Game loaded", which is queued first.
+        until(&mut a, "the first line", 600),
+        "the line that was on is said again: {}",
+        said(&a)
+    );
+    assert!(
+        until(&mut a, "the second line", 900),
+        "and the one that waited: {}",
+        said(&a)
+    );
+    for _ in 0..900 {
+        if said(&a).starts_with("None") {
+            break;
+        }
+        run_script(&mut a, [ScriptStep::Frame]);
+    }
+    assert!(
+        said(&a).starts_with("None"),
+        "and then the conversation is over: {}",
+        said(&a)
+    );
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("playing");
+    };
+    assert!(playing.said.open().is_empty());
+}
+
+/// T08-022c: a save of another version, or of a level this game does not have, is refused in the menu with a plain
+/// sentence; the game being played goes on and the file is not touched.
+#[test]
+fn a_save_that_cannot_be_loaded_says_why_and_leaves_the_game_and_the_file_alone() {
+    use ss2_game::save_game::{FORMAT, SaveGame, SaveInfo};
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    let file = |name: &str, level: &str, format: u32| {
+        let path = folder.path().join(name);
+        let save = SaveGame {
+            info: SaveInfo {
+                level_id: level.to_string(),
+                format,
+                build: "99.0.0".to_string(),
+                ..SaveInfo::default()
+            },
+            weapons: None,
+            state: vec![1, 2, 3],
+        };
+        save.write(&path).unwrap();
+        path
+    };
+    let newer = file("newer.ss2save", TEST_ROOM_ID, FORMAT + 1);
+    let kept = std::fs::read(&newer).unwrap();
+    let said = a.load_save(Some(newer.clone())).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    assert_eq!(std::fs::read(&newer).unwrap(), kept);
+    // The same layout, a state this build cannot read, from a later version.
+    let state = file("state.ss2save", TEST_ROOM_ID, FORMAT);
+    let said = a.load_save(Some(state)).unwrap_err();
+    assert_eq!(said, "this save was made by a newer version of the game");
+    // A level that is not there.
+    let gone = file("gone.ss2save", "a_level_of_a_mod_that_is_gone", FORMAT);
+    let said = a.load_save(Some(gone)).unwrap_err();
+    assert!(said.contains("a_level_of_a_mod_that_is_gone"), "{said}");
+    // Nothing was given up for any of them.
+    assert!(a.is_playing() && a.pending_load.is_none());
+    crate::save_writer::flush();
+}
+
+/// T08-022c: the copy of the state that the frame takes gives the thread the save the frame would have encoded.
+#[test]
+fn a_save_encoded_by_the_thread_is_the_save_the_frame_would_have_made() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut a = app();
+    a.save_dir = Some(folder.path().to_path_buf());
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    crate::save_writer::flush();
+    a.write_save_with("later.ss2save", "", true).unwrap();
+    a.write_save_with("now.ss2save", "", false).unwrap();
+    crate::save_writer::flush();
+    let read = |name: &str| ss2_game::save_game::SaveGame::read(&folder.path().join(name)).unwrap();
+    let (later, now) = (read("later.ss2save"), read("now.ss2save"));
+    assert!(!now.state.is_empty());
+    assert_eq!(later.state, now.state);
+    assert_eq!(later.info, now.info);
 }
 
 /// T09-579: the carry of a finished level does not reach a new game or a picked level.
@@ -2839,6 +3238,7 @@ fn a_co_op_client_keeps_no_record_of_the_hosts_level() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2884,6 +3284,7 @@ fn a_client_whose_host_left_the_campaigns_end_keeps_its_own_autosave() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -2927,6 +3328,7 @@ fn the_other_seats_weapons_go_on_behind_the_hosts_pause_menu() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -2957,6 +3359,7 @@ fn a_co_op_client_that_backs_out_of_a_loading_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3019,6 +3422,7 @@ fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
         },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
@@ -3037,6 +3441,160 @@ fn until_picking(a: &mut App) {
     }
 }
 
+/// T08-113: a second co-op game in the same run is not the first one: nobody of that one "has left", nothing said there
+/// is on the screen, and the line that was being typed is not open.
+#[test]
+fn a_second_co_op_game_begins_without_the_first_ones_chat_and_team() {
+    let (mut a, dir) = playing_with_saves("second-co-op");
+    let host = |a: &mut App| {
+        a.coop_menu_args = Some(crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Host { port: 0 },
+            name: "Ann".into(),
+            dedicated: false,
+            max_players: None,
+            password: String::new(),
+        });
+        a.start_loading(TEST_ROOM_ID);
+        until_playing(a);
+        a.advance(1.0 / 60.0);
+        assert!(a.coop.is_some());
+    };
+    let shown = |a: &App| {
+        let mut list = DrawList::default();
+        a.chat.draw(&mut list);
+        list.texts.len()
+    };
+    host(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(
+        playing
+            .session
+            .seat_player(ss2_game::coop::PlayerSlot(1), "Bob")
+    );
+    a.advance(1.0 / 60.0);
+    assert!(shown(&a) > 0, "Bob has joined the game");
+    a.chat.open();
+    a.leave_game();
+    host(&mut a);
+    assert_eq!(shown(&a), 0);
+    assert!(!a.chat.is_open());
+    drop_saves(&dir);
+}
+
+/// T08-114: somebody with lives joins a host whose team has run out of them while his "Game over" screen is up: the game
+/// goes on, and nothing offers him to put it back to the chapter's start any more.
+#[test]
+fn a_joiner_ends_the_hosts_game_over_screen() {
+    let (mut a, dir) = playing_with_saves("join-ends-game-over");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
+    force_game_over(&mut a);
+    a.pause();
+    a.advance(1.0 / 60.0);
+    assert_eq!(a.menu.screen(), ss2_ui::ScreenId::GameOver);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(
+        playing
+            .session
+            .seat_player(ss2_game::coop::PlayerSlot(1), "Bob")
+    );
+    a.advance(1.0 / 60.0);
+    assert_eq!(a.menu.screen(), ss2_ui::ScreenId::PauseHost);
+    drop_saves(&dir);
+}
+
+/// T08-114: one run of the program hosts, joins, plays alone and hosts again: nothing of a game is in the next one.
+#[test]
+fn a_run_that_hosts_joins_plays_alone_and_hosts_again_mixes_nothing_up() {
+    use crate::coop_runtime::{CoopArgs, CoopRole};
+    use ss2_game::coop::PlayerSlot;
+    let (mut a, dir) = playing_with_saves("one-run");
+    a.leave_game();
+    let args = |role| CoopArgs {
+        role,
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    let play = |a: &mut App| {
+        a.state.scene = Scene::Playing;
+        a.start_loading(TEST_ROOM_ID);
+        until_playing(a);
+        a.advance(1.0 / 60.0);
+    };
+    let menu_role = |a: &mut App| {
+        a.pause();
+        let screen = a.menu.screen();
+        a.state.scene = Scene::Playing;
+        screen
+    };
+    let host = |a: &mut App| {
+        a.coop_from_menu = true;
+        a.coop_done = false;
+        a.coop_menu_args = Some(args(CoopRole::Host { port: 0 }));
+    };
+    // He hosts, with a guest, friendly fire and no lives left.
+    host(&mut a);
+    play(&mut a);
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("the host plays");
+    };
+    assert!(playing.session.seat_player(PlayerSlot(1), "Bob"));
+    playing.session.set_coop_friendly_fire(true);
+    playing.team_out = true;
+    a.advance(1.0 / 60.0);
+    assert_eq!(menu_role(&mut a), ss2_ui::ScreenId::PauseHost);
+    assert!(!a.coop_status.is_empty());
+    a.leave_game();
+    // He joins somebody who does not answer.
+    a.coop_from_menu = true;
+    let client = args(CoopRole::Client {
+        addr: "127.0.0.1:9".into(),
+    });
+    a.begin_coop_wait(&client);
+    a.advance(1.0 / 60.0);
+    assert!(a.coop.as_ref().is_some_and(|c| c.is_client()));
+    a.leave_game();
+    // He sets out to host, and backs out while the level loads.
+    host(&mut a);
+    a.state.scene = Scene::Playing;
+    a.start_loading(TEST_ROOM_ID);
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.phase.is_none(), "at the main menu");
+    // He plays alone.
+    play(&mut a);
+    assert!(a.coop.is_none(), "nobody can join a game of one's own");
+    assert!(!session(&a).friendly_fire_on());
+    assert!(!session(&a).game_over());
+    assert_eq!(session(&a).seated(), [PlayerSlot::HOST]);
+    assert!(a.coop_status.is_empty() && a.spectating.is_none());
+    assert!(!matches!(
+        menu_role(&mut a),
+        ss2_ui::ScreenId::PauseHost | ss2_ui::ScreenId::GameOver
+    ));
+    a.leave_game();
+    // And he hosts again.
+    host(&mut a);
+    play(&mut a);
+    assert!(a.coop.as_ref().is_some_and(|c| !c.is_client()));
+    assert_eq!(session(&a).seated(), [PlayerSlot::HOST]);
+    assert!(!session(&a).friendly_fire_on());
+    assert!(matches!(&a.phase, Some(Phase::Playing(p)) if !p.team_out));
+    drop_saves(&dir);
+}
+
 /// T09-855: a host back at the level list still services its connection.
 #[test]
 fn a_host_at_the_level_list_keeps_its_connection_going() {
@@ -3045,6 +3603,7 @@ fn a_host_at_the_level_list_keeps_its_connection_going() {
         role: crate::coop_runtime::CoopRole::Host { port: 0 },
         name: "Ann".into(),
         dedicated: false,
+        max_players: None,
         password: String::new(),
     };
     a.coop = Some(crate::coop_app::CoopApp::start(&args, TEST_ROOM_ID).unwrap());
@@ -3362,4 +3921,93 @@ fn a_button_let_go_that_did_not_go_down_on_the_menu_moves_no_focus() {
         .into()],
     );
     assert_eq!(a.menu.focused(), focus);
+}
+
+#[test]
+fn a_folder_dropped_on_the_wizard_is_checked_and_a_drop_without_a_wizard_does_nothing() {
+    let drop = |p: &str| -> ScriptStep { InputEvent::FileDropped(PathBuf::from(p)).into() };
+    // No wizard: nothing happens (and nothing panics).
+    let mut a = app();
+    assert!(a.wizard.is_none());
+    run_script(&mut a, [drop("D:/Serious Sam 2"), ScriptStep::Frame]);
+    assert!(a.wizard.is_none());
+    assert_eq!(a.menu.screen(), ScreenId::Main);
+    // A wizard: the drop starts a check of that folder (the canned host reports it usable).
+    let opened = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let dir = PathBuf::from("D:/Found/Serious Sam 2");
+    let mut a = app();
+    a.wizard = Some(canned_scene(
+        ss2_ui::data_wizard::DataWizard::new(None),
+        &dir,
+        &opened,
+    ));
+    settle_wizard(&mut a);
+    let dropped = PathBuf::from("D:/Dropped/Serious Sam 2");
+    run_script(&mut a, [drop("D:/Dropped/Serious Sam 2")]);
+    settle_wizard(&mut a);
+    let wizard = a.wizard.as_ref().unwrap().wizard();
+    assert_eq!(wizard.view(), ss2_ui::data_wizard::WizardView::Result);
+    assert_eq!(wizard.report().unwrap().dir, dropped);
+}
+
+/// T09-869: during a scene the team's marks and the names of the others stood where the player's own view had them, over
+/// a picture that is seen from elsewhere.
+#[test]
+fn a_scene_has_no_names_or_marks_of_the_players_own_view() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let Some(Phase::Playing(p)) = &mut a.phase else {
+        panic!("no level");
+    };
+    let record = ss2_sim::Record::new(1, "SCameraEntity");
+    let made = p.session.gameplay_mut().spawn_records(&[record]);
+    let camera = made.entities[0].1.expect("a camera");
+    let clip = ss2_format_ans::Animation {
+        name: "Default".into(),
+        first_frame: 0,
+        last_frame: 30,
+        seconds_per_frame: 1.0 / 30.0,
+        fps: 30.0,
+        translations: Vec::new(),
+        rotations: Vec::new(),
+        scalars: Vec::new(),
+        events: Vec::new(),
+    };
+    let world = p.session.gameplay_mut();
+    world.set_camera_animations(camera, vec![clip]);
+    let view = p.session.camera();
+    let ahead = view.position + view.forward() * 10.0;
+    p.ping_marks
+        .add(ss2_game::coop::PlayerSlot(1), "Ann", ahead, false);
+    p.ping_marks.update(0.0, &view, 1.5);
+    a.name_tags = vec![crate::name_tags::NameTag {
+        at: (0.5, 0.5),
+        text: "Bo".into(),
+        alpha: 1.0,
+        health: 1.0,
+    }];
+    let drawn = |a: &mut App| {
+        a.draw_list = Default::default();
+        a.draw_team_marks(ss2_ui::Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        });
+        a.draw_list.texts.len()
+    };
+    assert_eq!(drawn(&mut a), 3, "the mark, its words and the name");
+    let world = |a: &mut App, plays: bool| match &mut a.phase {
+        Some(Phase::Playing(p)) if plays => {
+            let started = p.session.gameplay_mut();
+            assert!(started.replica_camera_start(camera, "Default"));
+        }
+        Some(Phase::Playing(p)) => p.session.gameplay_mut().replica_camera_stop(),
+        _ => panic!("no level"),
+    };
+    world(&mut a, true);
+    assert_eq!(drawn(&mut a), 0);
+    world(&mut a, false);
+    assert_eq!(drawn(&mut a), 3);
 }

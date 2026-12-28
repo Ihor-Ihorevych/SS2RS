@@ -11,8 +11,27 @@ fn flight(from: Vec3, step: Vec3, foe: Vec3, towards_foe: bool, altitude: Option
         towards_foe,
         altitude,
         speed: 10.0,
+        period: MOVE_PERIOD,
         dt: 0.1,
     }
+}
+
+/// T09-870: the goal is one of the brain's move periods ahead, so a flier far from its foe comes down on its
+/// way to him, and not first straight down.
+#[test]
+fn a_flier_with_a_long_move_period_comes_down_on_its_way() {
+    let (from, foe) = (Vec3::new(0.0, 20.0, 0.0), Vec3::new(100.0, 0.0, 0.0));
+    let near = flight(from, Vec3::X, foe, true, Some(0.0));
+    let far = Flight {
+        period: 2.0,
+        ..near
+    };
+    let slope = |f: &Flight| {
+        let way = aim(f).point - from;
+        way.x / -way.y
+    };
+    assert!(slope(&near) < 0.1, "{}", slope(&near));
+    assert!(slope(&far) > 0.9, "{}", slope(&far));
 }
 
 #[test]

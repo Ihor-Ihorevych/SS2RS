@@ -18,6 +18,7 @@ Use `tracing` (`info!`, `warn!`, …) with the crate name as the target. Binarie
 
 - Crates are `ss2-*`; modules and files are `snake_case`; one clear responsibility per file.
 - Public items are documented. Tests live next to the code (`#[cfg(test)]`) or in `tests/`.
+- A test that drives the app lets time pass. `ss2_platform_api::run_script` gives every frame a delta of 1/60 s (also the first frame of each call; until T12-024 it was zero, so a test that called it once per frame played a world that stood still). Pass many frames in one call or use `run_frames(app, n)`; to see what the app does on a window's very first frame use `run_script_from_start`. Where a test needs a frame of another length (a loading stall, a zero step), call `app.frame(&FrameInfo { .. })` itself. A test that claims "nothing moves" (paused, behind a menu) must also show that something moves when it is not paused.
 - Keep GPU/window/OS types out of headless crates (`ss2-ui`, `ss2-core`, parsers, simulation).
 
 ## Performance
@@ -31,7 +32,7 @@ Hot paths (anything a frame or a tick runs many times) get a micro-benchmark in 
 - **No `HashMap` / `HashSet`** (iteration order varies between runs). Use `BTreeMap`/`BTreeSet` or a `Vec` with a stable order. Enforced by `disallowed-types` in each crate's `clippy.toml`.
 - **No wall-clock time** (`Instant`, `SystemTime`). Time is the simulation tick counter. Enforced the same way.
 - No dependence on thread scheduling order: parallel work must produce the same result regardless of which thread finishes first.
-- No platform-dependent math in the prediction path: avoid `f32` intrinsics whose results differ across CPUs/compilers; prefer the same operation order everywhere and test x86_64 against aarch64 (roadmap T07-026).
+- No platform-dependent math in the prediction path: avoid `f32` intrinsics whose results differ across CPUs/compilers; prefer the same operation order everywhere and test x86_64 against aarch64 (`crates/ss2-physics/tests/same_everywhere.rs`, T07-026).
 - No randomness except from a seeded generator that is part of the replicated state.
 
 If you must break a rule, add a local `#[allow(clippy::disallowed_types)]` with a comment explaining why it cannot affect simulation results, and say so in the PR.

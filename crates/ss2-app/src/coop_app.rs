@@ -57,12 +57,14 @@ pub(crate) struct CoopApp {
     /// The level of the game that runs (empty before a client has one).
     level: String,
     /// The announcement a client is loading the level of.
-    following: Option<u32>,
+    following: Option<(u32, u32)>,
     /// The clock of the last [`CoopApp::idle`].
     idle_at: u64,
     /// T08-043: the weapon and grenade presses of the last moments.
     keys: crate::coop_keys::CoopKeys,
     stats_log: f32,
+    /// How many guests the last of those lines told of.
+    stats_clients: usize,
     /// Seconds the connection has been refused or lost.
     ended_for: f32,
     /// A client: the host told that the level is over, so its silence is the statistics screen (T08-048).
@@ -89,6 +91,8 @@ pub(crate) struct CoopApp {
 
 /// How long a client waits for the host to tell its look before it asks again.
 const LOOK_SECONDS: f32 = 1.0;
+/// With nothing at all from the host for this long the connection is in trouble (he answers a ping every second).
+const HOST_SILENT_US: u64 = 2_500_000;
 
 impl CoopApp {
     /// Who the local player looks like ([`ss2_game::player_look`]).
@@ -119,10 +123,12 @@ impl CoopApp {
     /// The port cannot be bound or the host address cannot be resolved.
     pub(crate) fn start(args: &CoopArgs, level: &str) -> Result<Self, String> {
         let clock = AppClock::new();
+        let players = args.max_players.unwrap_or_else(coop_net::max_players);
+        let seats = coop_net::seats_for(players, args.dedicated);
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port, &args.password)?,
+                rt: coop_net::app_host(*port, &args.password, seats)?,
             },
             CoopRole::Client { addr } => Live::Client {
                 addr: addr.clone(),
@@ -157,7 +163,9 @@ impl CoopApp {
         let beacon = match &live {
             Live::Host { port, .. } => {
                 let locked = !args.password.is_empty();
-                crate::coop_discovery::HostBeacon::open(*port, locked)
+                // Its list says how many can play: not the empty seat of a dedicated server.
+                let players = seats - u8::from(args.dedicated);
+                crate::coop_discovery::HostBeacon::open(*port, locked, players)
             }
             Live::Client { .. } => None,
         };
@@ -170,6 +178,7 @@ impl CoopApp {
             idle_at: 0,
             keys: Default::default(),
             stats_log: 0.0,
+            stats_clients: 0,
             ended_for: 0.0,
             host_on_stats: false,
             host_note,
@@ -230,10 +239,12 @@ impl CoopApp {
             rt.adopt_announced();
             return None;
         }
-        if self.following == Some(a.counter) {
+        // T08-114: a host who was started again counts his levels anew.
+        let start = (rt.hosts_before(), a.counter);
+        if self.following == Some(start) {
             return None;
         }
-        self.following = Some(a.counter);
+        self.following = Some(start);
         Some(a.level)
     }
 
@@ -326,23 +337,31 @@ impl CoopApp {
                     }
                 }
                 coop_net::host_frame(rt, &self.clock, session, &local, dt);
+                // T03-107: a frame is part way into the next tick: the view is drawn that far on.
+                session.set_view_ahead(rt.ahead());
                 self.stats_log += dt;
                 if self.stats_log >= STATS_LOG_SECONDS {
                     self.stats_log = 0.0;
                     let s = rt.link().endpoint().stats();
-                    tracing::info!(
-                        clients = rt.clients().count(),
-                        full = s.full_snapshots,
-                        delta = s.delta_snapshots,
-                        out_per_sec = s.bytes_out_per_sec,
-                        "co-op host link"
-                    );
+                    let clients = rt.clients().count();
+                    // T08-133: a server may stand empty for weeks: it says so once.
+                    if clients > 0 || self.stats_clients > 0 {
+                        tracing::info!(
+                            clients,
+                            full = s.full_snapshots,
+                            delta = s.delta_snapshots,
+                            out_per_sec = s.bytes_out_per_sec,
+                            "co-op host link"
+                        );
+                    }
+                    self.stats_clients = clients;
                 }
             }
             Live::Client { rt, .. } => {
                 // T08-043: the host tick the player is looking at (what a shot is judged against).
                 if let Some(t) = rt.link().render_time_us() {
-                    local.view_tick = (t * u64::from(ss2_game::coop::TICK_HZ) / 1_000_000) as u32;
+                    // T08-010b: the nearest one, not the one before: that alone was half a tick of a running enemy.
+                    local.view_tick = ss2_game::play::coop_predict::tick_at_us(t);
                 }
                 // T08-067: the sequence of the shot this frame's weapon step may make, for the host to stamp its missile with.
                 // T08-070: unless the input carries the press of a predicted hand grenade, whose sequence it is.
@@ -350,6 +369,7 @@ impl CoopApp {
                     local.fire_seq = session.next_fire_seq();
                 }
                 coop_net::client_frame(rt, &self.clock, session, &local, dt);
+                session.set_view_ahead(rt.ahead());
                 // The other players and the puppets are drawn between the snapshots around that time.
                 if let Some(t) = rt.link().render_time_us() {
                     session.set_render_time_us(t);
@@ -409,12 +429,28 @@ impl CoopApp {
         }
     }
 
+    /// T08-118, for tools: what the host's transport has of the confirmations of `slot`: the newest tick confirmed and how
+    /// many of the last snapshots were.
+    #[cfg(test)]
+    pub(crate) fn host_acks(&self, slot: u8) -> Option<(Option<u32>, usize)> {
+        match &self.live {
+            Live::Host { rt, .. } => {
+                let ep = rt.link().endpoint();
+                Some((
+                    ep.acked_snapshot_tick(slot),
+                    ep.acked_snapshot_ticks(slot).len(),
+                ))
+            }
+            Live::Client { .. } => None,
+        }
+    }
+
     /// The lines of the `net_graph` overlay (T08-044): ping, loss, traffic, snapshot sizes and the prediction's corrections.
     pub(crate) fn net_lines(&self, session: &PlaySession) -> Vec<String> {
         match &self.live {
             Live::Host { port, rt } => {
                 let s = rt.link().endpoint().stats();
-                vec![
+                let mut lines = vec![
                     format!(
                         "net_graph: host, UDP {port}, {} client(s)",
                         rt.clients().count()
@@ -427,7 +463,16 @@ impl CoopApp {
                         "snapshots {} full, {} delta",
                         s.full_snapshots, s.delta_snapshots
                     ),
-                ]
+                ];
+                // T08-018b: what the snapshots hold, for the first client (host only: a client does not take
+                // its snapshot apart).
+                if let Some(slot) = rt.clients().next()
+                    && let Some(avg) = session.coop_snapshot_parts(ss2_game::coop::PlayerSlot(slot))
+                    && let Some(line) = ss2_game::play::coop_replication::parts::parts_line(&avg, 4)
+                {
+                    lines.push(format!("slot {slot}: {line}"));
+                }
+                lines
             }
             Live::Client { rt, .. } => {
                 let s = rt.link().endpoint().stats();
@@ -489,6 +534,11 @@ impl CoopApp {
         self.keys.note_grenade(seq);
     }
 
+    /// T09-892: the reload key went down on this client (sent with the next inputs).
+    pub(crate) fn note_reload(&mut self) {
+        self.keys.note_reload();
+    }
+
     /// T09-012: the mark key went down (sent with the next inputs, a host's own included).
     pub(crate) fn note_ping(&mut self) {
         self.keys.note_ping();
@@ -504,9 +554,28 @@ impl CoopApp {
         self.host_on_stats = true;
     }
 
+    /// The host's tick and how far into the next one the last frame ended, seconds; `None` when this process does not host
+    /// (T09-882: the drawing of what a tick moves is drawn on by it).
+    pub(crate) fn host_ahead(&self) -> Option<(u32, f32)> {
+        match &self.live {
+            Live::Host { rt, .. } => Some((rt.tick(), rt.ahead())),
+            _ => None,
+        }
+    }
+
+    /// Whether this process hosts: its world steps in ticks of 60 a second whatever its frames do (T09-881).
+    pub(crate) fn is_host(&self) -> bool {
+        matches!(self.live, Live::Host { .. })
+    }
+
     /// Whether this process is a client (the host owns its seat's weapons).
     pub(crate) fn is_client(&self) -> bool {
         matches!(self.live, Live::Client { .. })
+    }
+
+    /// Whether this is a host none of whose guests is there (T08-133).
+    pub(crate) fn nobody_connected(&self) -> bool {
+        matches!(&self.live, Live::Host { rt, .. } if rt.clients().next().is_none())
     }
 
     /// T08-099: where others can join the game this machine hosts; `None` on a client.
@@ -541,11 +610,27 @@ impl CoopApp {
         match rt.state() {
             ConnState::Connecting => Some((format!("Connecting to {addr}..."), true)),
             // T08-074: the sentence says what happened and what to do.
-            ConnState::Refused(r) => Some((ss2_ui::coop_addr::refused_text(r, addr), true)),
+            ConnState::Refused(r) => Some((
+                ss2_ui::coop_addr::refused_text_with_mods(r, addr, &crate::coop_net::mod_names()),
+                true,
+            )),
             ConnState::Lost(r) => Some((ss2_ui::coop_addr::lost_text(r), true)),
+            // T08-114: how long there is hope, so that nobody sits before a picture that never moves again.
+            ConnState::Connected(_) if rt.link().reconnect_left_us().is_some() => {
+                let left = rt
+                    .link()
+                    .reconnect_left_us()
+                    .unwrap_or(0)
+                    .div_ceil(1_000_000);
+                Some((format!("Reconnecting to the host... {left}"), false))
+            }
             ConnState::Connected(_) => match rt.link().snapshot_age_us() {
                 None => Some(("Waiting for the host's first snapshot...".into(), true)),
-                Some(age) if age > 1_500_000 && self.host_on_stats => {
+                // T08-113: a host who starts the level again, loads a game or chooses a level answers all the while.
+                Some(age)
+                    if age > 1_500_000
+                        && (self.host_on_stats || rt.link().silence_us() < HOST_SILENT_US) =>
+                {
                     Some(("Waiting for the host...".into(), false))
                 }
                 Some(age) if age > 1_500_000 => Some(("Reconnecting to the host...".into(), false)),
@@ -564,9 +649,9 @@ impl CoopApp {
             return None;
         };
         match rt.state() {
-            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => {
-                Some(ss2_ui::coop_addr::refused_text(r, addr))
-            }
+            ConnState::Refused(r) if self.ended_for > ENDED_AFTER => Some(
+                ss2_ui::coop_addr::refused_text_with_mods(r, addr, &crate::coop_net::mod_names()),
+            ),
             ConnState::Lost(r) if self.ended_for > ENDED_AFTER => {
                 Some(ss2_ui::coop_addr::lost_text(r))
             }
@@ -619,6 +704,65 @@ impl CoopApp {
     }
 }
 
+#[cfg(test)]
+impl CoopApp {
+    /// T08-119: what the host's loop cost since the last call; `None` for a client.
+    #[cfg(test)]
+    pub(crate) fn host_cost(&mut self) -> Option<coop_runtime::HostCost> {
+        match &mut self.live {
+            Live::Host { rt, .. } => Some(rt.take_cost()),
+            Live::Client { .. } => None,
+        }
+    }
+
+    /// T08-119: the bytes a second the host's link sends, over the last second; `None` for a client.
+    #[cfg(test)]
+    pub(crate) fn host_out_per_sec(&self) -> Option<u64> {
+        match &self.live {
+            Live::Host { rt, .. } => Some(rt.link().endpoint().stats().bytes_out_per_sec),
+            Live::Client { .. } => None,
+        }
+    }
+
+    /// T08-121: the host of a test is a dedicated server (nobody plays on its machine), as the app starts one.
+    pub(crate) fn serve_dedicated_for_test(&mut self) {
+        self.dedicated = true;
+    }
+
+    /// T08-116: a host over a link of the test's own, on the clock the test keeps (no socket, no search beacon, no
+    /// router): the app plays the level as a hosted game does.
+    pub(crate) fn host_for_test(
+        transport: Box<dyn ss2_transport::Transport>,
+        clock: AppClock,
+        name: &str,
+    ) -> Self {
+        Self {
+            beacon: None,
+            clock,
+            live: Live::Host {
+                port: 0,
+                rt: coop_net::host_with(AppTransport::Test(transport), ""),
+            },
+            level: String::new(),
+            following: None,
+            idle_at: 0,
+            keys: Default::default(),
+            stats_log: 0.0,
+            stats_clients: 0,
+            ended_for: 0.0,
+            host_on_stats: false,
+            host_note: None,
+            mapper: None,
+            router_line: None,
+            name: coop_runtime::sanitize_player_name(name, 0),
+            dedicated: false,
+            left: false,
+            look: String::new(),
+            look_in: 0.0,
+        }
+    }
+}
+
 impl Drop for CoopApp {
     fn drop(&mut self) {
         self.leave();
@@ -660,7 +804,23 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
     use ss2_ui::geometry::COVER;
     use ss2_ui::{CANVAS_H, CANVAS_W, Color, Quad, Rect, TextAlign, TextRun, Vec2};
     const STEP: f32 = 46.0;
-    let lines: Vec<&str> = text.lines().collect();
+    // T10-185: the renderer cuts a line off after its second row, and lays that one over the line below. So only a sentence
+    // that stands alone may take two rows; what is longer is broken here, into rows of the smaller letters.
+    const BIG_ROW: usize = 52;
+    const SMALL_ROW: usize = 74;
+    let alone = text.lines().count() < 2;
+    let mut lines: Vec<(String, f32)> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let length = line.chars().count();
+        if i == 0 && length <= BIG_ROW * if alone { 2 } else { 1 } {
+            lines.push((line.to_owned(), 48.0));
+        } else if length <= SMALL_ROW {
+            lines.push((line.to_owned(), 34.0));
+        } else {
+            let rows = ss2_ui::notice::wrap(line, SMALL_ROW);
+            lines.extend(rows.into_iter().map(|row| (row, 34.0)));
+        }
+    }
     let extra = lines.len().saturating_sub(1) as f32 * STEP;
     let first_y = CANVAS_H * 0.46 - extra / 2.0;
     let (y, h, alpha) = if cover {
@@ -677,14 +837,14 @@ pub(crate) fn draw_banner(list: &mut ss2_ui::DrawList, text: &str, cover: bool) 
         },
         color: Color([0.0, 0.0, 0.0, alpha]),
     });
-    for (i, line) in lines.iter().enumerate() {
+    for (i, (line, size)) in lines.into_iter().enumerate() {
         list.texts.push(TextRun {
             pos: Vec2 {
                 x: CANVAS_W / 2.0,
                 y: first_y + STEP * i as f32,
             },
-            text: (*line).to_owned().into(),
-            size: if i == 0 { 48.0 } else { 34.0 },
+            text: line.into(),
+            size,
             color: Color([1.0, 0.9, 0.5, 1.0]),
             align: TextAlign::Center,
             wrap: None,

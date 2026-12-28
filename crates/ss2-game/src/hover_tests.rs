@@ -159,6 +159,17 @@ fn the_jets_speed_the_front_and_the_side_by_their_own_numbers() {
         0.1,
     );
     assert!((v.z + 18.5).abs() < 1e-4 && (v.x - 8.0).abs() < 1e-4, "{v}");
+    // Aside, the deceleration is only for no key: turning round takes the acceleration (T09-895).
+    let v = jets(
+        &hover,
+        Vec3::new(10.0, 0.0, 0.0),
+        0.0,
+        (0.0, -1.0),
+        (20.0, 12.0, 12.0),
+        (30.0, 15.0),
+        0.1,
+    );
+    assert!((v.x - 9.0).abs() < 1e-4, "{v}");
     // It does not overshoot, and keeps its vertical speed.
     let v = jets(
         &hover,
@@ -170,6 +181,47 @@ fn the_jets_speed_the_front_and_the_side_by_their_own_numbers() {
         10.0,
     );
     assert!((v.z + 20.0).abs() < 1e-4 && (v.y - 4.0).abs() < 1e-6);
+}
+
+/// T09-895: a craft that nobody rides and that stops itself is given its own deceleration, and stops with it.
+#[test]
+fn an_unmanned_craft_still_stops_with_the_deceleration() {
+    let mut v = Vec3::new(0.0, 0.0, -20.0);
+    let (mut way, mut time) = (0.0, 0.0);
+    while v.length() > 0.0 && time < 5.0 {
+        v = jets(
+            &fighter(),
+            v,
+            0.0,
+            (0.0, 0.0),
+            (20.0, 12.0, 12.0),
+            (30.0, 15.0),
+            DT,
+        );
+        way -= v.z * DT;
+        time += DT;
+    }
+    // From 20 m/s with 15 m/s2: 1.33 s and 13.3 m, twice a ridden craft's.
+    assert!((time - 4.0 / 3.0).abs() < 0.03, "{time}");
+    assert!((way - 13.33).abs() < 0.4, "{way}");
+}
+
+/// T09-895: the keys are turned by the look and shared out on the craft's axes.
+#[test]
+fn the_keys_go_where_the_player_looks() {
+    let near =
+        |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-5 && (b - d).abs() < 1e-5;
+    let quarter = std::f32::consts::FRAC_PI_2;
+    // Looking where the craft points, a key is its own axis.
+    assert!(near(asked(0.0, Vec3::Z), (1.0, 0.0)));
+    assert!(near(asked(0.0, Vec3::X), (0.0, 1.0)));
+    // Looking a quarter turn to its left, forward is to its left and right is ahead.
+    assert!(near(asked(quarter, Vec3::Z), (0.0, -1.0)));
+    assert!(near(asked(quarter, Vec3::X), (1.0, 0.0)));
+    // Both keys are no longer than one, and a stick half pushed stays half.
+    let half = std::f32::consts::FRAC_1_SQRT_2;
+    assert!(near(asked(0.0, Vec3::new(1.0, 0.0, 1.0)), (half, half)));
+    assert!(near(asked(0.0, Vec3::new(0.0, 0.0, 0.5)), (0.5, 0.0)));
 }
 
 #[test]

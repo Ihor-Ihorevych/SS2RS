@@ -552,6 +552,42 @@ fn a_player_of_a_team_who_touches_an_active_portal_is_moved_to_its_chapter() {
     assert_eq!(s.feet() == host, !near, "only who touches it");
 }
 
+/// T08-125: a lone player sees no portal, whatever the scripts do; a team sees one that is switched on, from the moment
+/// there is a team.
+#[test]
+fn a_portal_is_in_the_ground_until_a_team_needs_it() {
+    use ss2_sim::{Record, Transform};
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let far = s.feet() + Vec3::new(40.0, 0.0, 0.0);
+    let portals = [9001, 9002].map(|id| Record {
+        placement: Some(Transform::from_translation(far.to_array())),
+        ..Record::new(id, "CPortalEntity")
+    });
+    let report = s.gameplay_mut().spawn_records(&portals);
+    let [on, off] = [0, 1].map(|i| report.entities[i].1.unwrap());
+    for id in [on, off] {
+        s.gameplay_mut().set_portal_anim_len(id, 1.0);
+    }
+    let look = |s: &PlaySession| [on, off].map(|id| s.gameplay().portal_open(id).unwrap());
+    s.step_portals(0.25);
+    assert_eq!(look(&s), [0.0, 0.0], "the level starts");
+    s.gameplay_mut()
+        .action_for_test(crate::macros::MacroValue::Entity(on), "Activate", &[]);
+    for _ in 0..8 {
+        s.step_portals(0.25);
+    }
+    assert_eq!(look(&s), [0.0, 0.0], "alone");
+    assert!(s.seat_player(PlayerSlot(1), "Ann"));
+    s.step_portals(0.25);
+    assert_eq!(look(&s), [0.25, 0.0], "it comes up for the two");
+    for _ in 0..8 {
+        s.step_portals(0.25);
+    }
+    assert_eq!(look(&s), [1.0, 0.0], "and the other one stays down");
+}
+
 // T09-322: whom the puppets hunt in a team.
 
 /// An evil puppet with a behaviour, near the local player.
@@ -733,6 +769,17 @@ fn a_teammate_who_leaves_lets_go_of_what_he_carried() {
     let mut s = team();
     give_a_prop(&mut s, 1);
     s.unseat_player(PlayerSlot(1));
+    assert_eq!(s.gameplay_mut().carried_prop(), None);
+}
+
+/// T08-114: so does one whose line is dead, before his seat is given up; not for another's silence.
+#[test]
+fn a_silent_teammate_lets_go_of_what_he_carried() {
+    let mut s = team();
+    give_a_prop(&mut s, 1);
+    crate::coop::CoopHost::let_go(&mut s, PlayerSlot(0));
+    assert!(s.gameplay_mut().carried_prop().is_some());
+    crate::coop::CoopHost::let_go(&mut s, PlayerSlot(1));
     assert_eq!(s.gameplay_mut().carried_prop(), None);
 }
 
@@ -1088,4 +1135,54 @@ fn a_death_explosion_is_no_hit_on_a_model_that_takes_no_range_damage() {
     let log = s.gameplay_mut().take_event_log();
     let damaged = log.iter().filter(|(name, _)| name == "Damaged").count();
     assert_eq!(damaged, 0, "{log:?}");
+}
+
+// ---- T08-114: leaving and coming back --------------------------------------------------------
+
+/// Who leaves and comes back while the same level is played has his board again, and never fewer
+/// lives than one who joins for the first time.
+#[test]
+fn a_player_who_comes_back_to_the_level_has_his_kills_and_a_full_set_of_lives() {
+    let mut s = team();
+    let max = s.game_mode.rules().max_lives();
+    for (left_with, back_with) in [(0, max), (max + 2, max + 2)] {
+        s.as_seat(PlayerSlot(1), |s| {
+            s.deaths = 4;
+            s.game_mode.set_lives_state(left_with, left_with == 0);
+        });
+        let info = s.seat_info[1].as_mut().unwrap();
+        (info.kills, info.score) = (7, 900);
+        let name = info.name.clone();
+        s.unseat_player(PlayerSlot(1));
+        // Another takes the seat meanwhile.
+        assert!(s.seat_player(PlayerSlot(1), "Other"));
+        assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 0);
+        assert!(s.seat_player(PlayerSlot(2), &name.to_uppercase()));
+        let board = s.player_stats(PlayerSlot(2)).unwrap();
+        assert_eq!((board.kills, board.score, board.deaths), (7, 900, 4));
+        assert_eq!(s.seat_lives(PlayerSlot(2)), (back_with, false));
+        assert!(s.player_info(PlayerSlot(2)).unwrap().alive);
+        s.unseat_player(PlayerSlot(2));
+        s.unseat_player(PlayerSlot(1));
+        assert!(s.seat_player(PlayerSlot(1), &name));
+        assert_eq!(s.player_stats(PlayerSlot(1)).unwrap().kills, 7, "again");
+    }
+}
+
+/// The scripts, the hunters and the triggers know of nobody who left.
+#[test]
+fn nothing_of_the_world_waits_for_a_player_who_left() {
+    let mut s = team();
+    let him = crate::entities::player_entity_id(1);
+    s.step_seats(&[], DT);
+    assert!(s.gameplay_mut().is_player(him));
+    s.unseat_player(PlayerSlot(1));
+    for _ in 0..3 {
+        s.step_seats(&[], DT);
+    }
+    let g = s.gameplay_mut();
+    assert!(!g.is_player(him));
+    assert_ne!(g.first_player(), Some(him));
+    assert_eq!(g.players_in_range(Vec3::ZERO, -1.0).len(), 1);
+    assert_eq!(g.entity_position(him), None);
 }

@@ -9,13 +9,15 @@ pub mod data_wizard;
 mod data_wizard_tests;
 pub mod devconsole;
 pub mod draw;
+pub mod finger;
 pub mod geometry;
 pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
 pub mod l10n;
-pub mod lobby;
 mod menu_strings;
+pub mod own_text;
+pub use menu_strings::menu_text as say_menu;
 
 pub use draw::*;
 pub use geometry::*;
@@ -45,6 +47,7 @@ pub mod session_screens;
 #[cfg(test)]
 mod session_screens_tests;
 pub mod settings_model;
+pub mod side_actions;
 pub mod single_setup;
 mod skin;
 pub mod slot_screen;

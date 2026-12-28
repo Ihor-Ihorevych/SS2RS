@@ -86,7 +86,13 @@ impl PlaySession {
         let from = camera.position;
         let along = camera.forward();
         let factor = self.difficulty().auto_aim().thousandths() as f32 / 1000.0;
-        let candidates = self.gameplay.auto_aim_candidates();
+        let mut candidates = self.gameplay.auto_aim_candidates();
+        // T08-010b: a remote player's shot is bent to where he saw them.
+        for c in &mut candidates {
+            let moved = self.lag_history.seen_from_now(c.key.1);
+            c.point += moved;
+            c.origin += moved;
+        }
         let reached = auto_aim::in_reach(&candidates, from, along, &self.auto_aim_angle, factor);
         let chosen = reached.iter().find(|c| {
             if Some(c.key.0) == ride || !ahead(c.point) {
@@ -132,12 +138,15 @@ impl PlaySession {
     }
 
     /// `aimed` with the middle and the size of its auto-aim box, which the original's ring is
-    /// drawn from.
+    /// drawn from; for a remote player's shot, where he saw it (T08-010b).
     fn in_aim_box(&self, mut aimed: AimedPuppet) -> AimedPuppet {
         if let Some(puppet) = self.gameplay.puppet(aimed.entity) {
             let (origin, rotation, min, max) = puppet.auto_aim_box();
             aimed.centre = origin + rotation * ((min + max) * 0.5);
             aimed.diagonal = (max - min).length();
+            let moved = self.lag_history.seen_from_now(puppet.collider_id());
+            aimed.centre += moved;
+            aimed.shoot_point += moved;
         }
         aimed
     }
@@ -154,7 +163,9 @@ impl PlaySession {
         if solid.is_empty() {
             return None;
         }
-        let missiles: Vec<_> = solid.iter().map(|(m, _)| *m).collect();
+        let mut missiles: Vec<_> = solid.iter().map(|(m, _)| *m).collect();
+        // T08-010b: where the shooter saw them, as the shot itself has it.
+        self.lag_history.missiles_as_seen(&mut missiles);
         let met = ray_hit(
             &crate::shot_down::WithMissiles::new(&self.physics, &missiles),
             camera.position,
@@ -163,7 +174,8 @@ impl PlaySession {
             &ignore_collider(None),
         )?
         .collider?;
-        let (missile, shooter) = solid.iter().find(|(m, _)| m.collider_id() == met)?;
+        let missile = missiles.iter().find(|m| m.collider_id() == met)?;
+        let (_, shooter) = solid.iter().find(|(m, _)| m.collider_id() == met)?;
         Some(AimedPuppet {
             entity: *shooter,
             health_ratio: 1.0,

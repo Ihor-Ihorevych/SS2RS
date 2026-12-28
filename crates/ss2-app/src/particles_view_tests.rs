@@ -57,6 +57,51 @@ fn the_volcano_smoke_settles_in_its_particles_longest_life() {
     assert_eq!(super::settle_time(&smoke), 8.0);
 }
 
+/// The effects of a level a saved game is laid over read no file again (T02-048).
+#[test]
+fn effects_begun_anew_keep_the_files_that_were_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Reads(ss2_vfs::MemoryVfs, AtomicUsize);
+
+    impl ss2_vfs::Vfs for Reads {
+        fn stat(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+            self.0.stat(path)
+        }
+
+        fn open(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+            if path.as_str().ends_with(".pfx") {
+                self.1.fetch_add(1, Ordering::Relaxed);
+            }
+            self.0.open(path)
+        }
+
+        fn list(&self, dir: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+            self.0.list(dir)
+        }
+    }
+
+    let mut files = ss2_vfs::MemoryVfs::new();
+    files.insert("content/broken.pfx", vec![1, 2, 3]).unwrap();
+    let vfs = Reads(files, AtomicUsize::new(0));
+    let paths = ["Content/Broken.pfx", "content/broken.pfx", "content/no.pfx"];
+    let paths = paths.map(str::to_owned).into();
+    let (scene, world) = (
+        ss2_world::scene::LevelScene::test_room(),
+        ss2_game::entities::GameplayWorld::new(),
+    );
+    let mut level = super::LevelParticles::load(&world, &vfs);
+    super::load_files(&mut level.files, &vfs, &paths);
+    assert_eq!(vfs.1.load(Ordering::Relaxed), 2, "each file once");
+    level.load_fight(&scene, &world, &vfs);
+    let read = vfs.1.load(Ordering::Relaxed);
+
+    let anew = level.begun_anew(&scene, &world, &vfs);
+    assert!(anew.files.contains_key("content/broken.pfx"));
+    assert!(anew.files.contains_key("content/no.pfx"));
+    assert_eq!(vfs.1.load(Ordering::Relaxed), read, "none again");
+}
+
 #[test]
 fn a_second_start_of_a_running_effect_plays_it_again() {
     use ss2_game::entities::EffectState::{Started, Stopped};

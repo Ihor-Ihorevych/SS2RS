@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <title>Combo weapons</title>
+  <!-- Original artwork of the SS2RS project. The finger's circle has radius 96; the rest is room for the shadow and the glow. -->
+  <defs>
+    <linearGradient id="face" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#54e0b8"/><stop offset="1" stop-color="#0d7d6c"/></linearGradient>
+    <linearGradient id="hot" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e2fff4"/><stop offset="0.75" stop-color="#3fe0ae"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff" stop-opacity="0.62"/><stop offset="1" stop-color="#fff" stop-opacity="0.06"/></linearGradient>
+    <radialGradient id="shadow"><stop offset="0.7" stop-color="#0a0410" stop-opacity="0.42"/><stop offset="0.85" stop-color="#0a0410" stop-opacity="0.13"/><stop offset="1" stop-color="#0a0410" stop-opacity="0"/></radialGradient>
+    <radialGradient id="glow"><stop offset="0.62" stop-color="#a5ffe0" stop-opacity="0.95"/><stop offset="0.8" stop-color="#a5ffe0" stop-opacity="0.45"/><stop offset="1" stop-color="#a5ffe0" stop-opacity="0"/></radialGradient>
+    <path id="cap" d="M38 128a90 90 0 1 1 180 0a90 90 0 1 1 -180 0Z"/>
+    <clipPath id="on-cap"><use href="#cap"/></clipPath>
+    <g id="icon" stroke-linecap="round" stroke-linejoin="round">
+      <g id="gun" transform="translate(134 94) scale(0.66) translate(-137 -136)">
+      <path d="M122 138C122 160 148 160 150 136" fill="none" stroke="#26111c" stroke-width="21"/><path d="M122 138C122 160 148 160 150 136" fill="none" stroke="#fff4d6" stroke-width="7"/>
+      <path d="M72 104L110 120L104 146Q98 158 100 182Q100 190 92 190H66Q58 190 60 182Q64 156 74 140Q66 124 72 104Z" fill="#d9782e" stroke="#26111c" stroke-width="14"/>
+      <path d="M66 86L82 92L92 80H210V113H168V134H92Q78 128 74 108Z" fill="#fff4d6" stroke="#26111c" stroke-width="14"/>
+      <path d="M112 82H150Q156 82 156 88V130Q156 136 150 136H112Q106 136 106 130V88Q106 82 112 82Z" fill="#ffd22e" stroke="#26111c" stroke-width="9"/>
+      <path d="M118 109H140M168 97H200" fill="none" stroke="#26111c" stroke-width="7"/>
+      </g>
+      <use href="#gun" transform="translate(256 68) scale(-1 1)"/>
+    </g>
+  </defs>
+  <g class="idle">
+    <circle cx="128" cy="136" r="118" fill="url(#shadow)"/>
+    <use href="#cap" y="7" fill="#064a41" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="-3" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <use href="#cap" y="6" fill="#064a41"/>
+    <g transform="translate(0 -3)">
+      <use href="#cap" fill="url(#face)"/>
+      <g clip-path="url(#on-cap)">
+
+        <path d="M20 20H236V84Q128 122 20 84Z" fill="url(#gloss)"/>
+        <use href="#cap" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="7"/>
+      </g>
+      <use href="#icon"/>
+    </g>
+  </g>
+  <g class="pressed" display="none">
+    <circle cx="128" cy="130" r="126" fill="url(#glow)"/>
+    <use href="#cap" y="5" fill="#26111c" stroke="#26111c" stroke-width="13" stroke-linejoin="round"/>
+    <g transform="translate(0 5)">
+      <use href="#cap" fill="url(#hot)"/>
+      <g clip-path="url(#on-cap)">
+
+        <use href="#cap" fill="none" stroke="#fff" stroke-width="13"/>
+      </g>
+      <use href="#icon" transform="translate(128 128) scale(1.0) translate(-128 -128)"/>
+    </g>
+  </g>
+</svg>

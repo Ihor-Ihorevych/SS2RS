@@ -55,8 +55,8 @@ fn places() -> (Rect, Rect, Rect, Rect) {
     (
         stretched(130.0, 180.0, 380.0, 130.0),
         stretched(160.0, 222.0, 320.0, 26.0),
-        stretched(170.0, 266.0, 130.0, 26.0),
-        stretched(340.0, 266.0, 130.0, 26.0),
+        crate::finger::taller(stretched(170.0, 266.0, 130.0, 26.0)),
+        crate::finger::taller(stretched(340.0, 266.0, 130.0, 26.0)),
     )
 }
 
@@ -166,6 +166,8 @@ impl NameEntry {
             WizardInput::Delete => self.field.delete(),
             WizardInput::Home => self.field.home(),
             WizardInput::End => self.field.end(),
+            // A dropped folder means nothing to a name.
+            WizardInput::Dropped(_) => {}
             WizardInput::Ui(UiInput::Nav(NavInput::Activate)) => return self.accept(),
             WizardInput::Ui(UiInput::Nav(NavInput::Back)) => return NameAnswer::Cancelled,
             WizardInput::Ui(UiInput::Nav(NavInput::Left)) => self.field.left(),

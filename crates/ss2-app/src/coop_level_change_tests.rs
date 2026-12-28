@@ -188,6 +188,32 @@ fn the_host_moves_to_the_next_level_and_the_replica_follows() {
     assert_eq!(cs.as_ref().unwrap().s.gameplay().alive_puppets().count(), 3);
 }
 
+/// T12-027: a client names the host tick its screen shows with every shot, and the host judges the shot against the
+/// world of that tick. The connection's ticks go on over a level change while each level's session is new, so the
+/// session must count with the connection: on the second level every named tick was "in the future" and no shot was
+/// judged as its shooter saw it.
+#[test]
+fn a_shot_on_the_second_level_is_judged_as_its_shooter_saw_it_too() {
+    let mut r = rig();
+    let mut a = session(&[1, 2]);
+    let old = r.join(&mut a, "1_1_jungle", &[1, 2]);
+    assert_eq!(a.net_tick(), r.host.tick());
+    assert!(a.rewound_puppet_positions(r.host.tick() - 6).is_some());
+
+    let mut b = session(&[5, 6]);
+    r.host.begin_level(&mut b, "1_2_ApproachingVillage");
+    let mut cs = Some(old);
+    r.run(&mut b, &mut cs, 40);
+    assert_eq!(b.net_tick(), r.host.tick(), "the tick on its snapshots");
+    assert_eq!(
+        b.rewound_puppet_positions(r.host.tick() - 6)
+            .map(|c| c.len()),
+        Some(2)
+    );
+    // Now, and what is still to come, are the live world.
+    assert!(b.rewound_puppet_positions(r.host.tick()).is_none());
+}
+
 /// (b) A restart of the same level is a new start: the counter rises and the client rebuilds its game.
 #[test]
 fn a_restart_of_the_same_level_is_followed_too() {

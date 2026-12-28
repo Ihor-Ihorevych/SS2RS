@@ -194,6 +194,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ctrlc"
+version = "3.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e3856ec917bc75acd6f710368fe26b352b5d274c20642d2c0a3ee620e27f818"
+dependencies = [
+ "dispatch2",
+ "nix",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -217,7 +228,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -227,6 +238,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags",
+ "block2",
+ "libc",
  "objc2",
 ]
 
@@ -912,7 +925,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "ss2-assets"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-core",
  "ss2-vfs",
@@ -921,11 +934,12 @@ dependencies = [
 
 [[package]]
 name = "ss2-audio"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "cpal",
  "lewton",
  "libc",
+ "ogg",
  "ss2-audio-api",
  "ss2-core",
  "ss2-vfs",
@@ -934,14 +948,14 @@ dependencies = [
 
 [[package]]
 name = "ss2-audio-api"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-core",
 ]
 
 [[package]]
 name = "ss2-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "directories",
  "glam",
@@ -955,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-ans"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-assets",
@@ -965,7 +979,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-bmf"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -974,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-cb"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-assets",
@@ -985,7 +999,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-ep"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -994,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-fnt"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -1004,7 +1018,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-fx"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -1013,7 +1027,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-mat"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-assets",
@@ -1023,7 +1037,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-mdl"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -1036,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-mtr"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -1045,17 +1059,18 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-rsc"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-assets",
  "ss2-core",
  "ss2-format-ep",
+ "ss2-meta",
 ]
 
 [[package]]
 name = "ss2-format-skl"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-assets",
  "ss2-core",
@@ -1064,7 +1079,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-tex"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "ss2-assets",
@@ -1074,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-format-wld"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-assets",
@@ -1103,10 +1118,11 @@ dependencies = [
 
 [[package]]
 name = "ss2-fuzzkit"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "arbitrary",
  "flate2",
+ "glam",
  "ss2-audio",
  "ss2-audio-api",
  "ss2-core",
@@ -1128,14 +1144,16 @@ dependencies = [
  "ss2-server",
  "ss2-sim",
  "ss2-testkit",
+ "ss2-transport",
  "ss2-ui",
  "ss2-vfs",
  "ss2-video",
+ "ss2-world",
 ]
 
 [[package]]
 name = "ss2-game"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "rmp-serde",
@@ -1165,7 +1183,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-meta"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-core",
  "ss2-meta-derive",
@@ -1173,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-meta-derive"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -1182,11 +1200,11 @@ dependencies = [
 
 [[package]]
 name = "ss2-net"
-version = "0.1.0"
+version = "0.1.2"
 
 [[package]]
 name = "ss2-physics"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-core",
@@ -1194,7 +1212,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-platform-api"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "directories",
  "serde",
@@ -1204,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-render-api"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "bytemuck",
  "serde",
@@ -1214,18 +1232,16 @@ dependencies = [
 
 [[package]]
 name = "ss2-server"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
+ "ctrlc",
  "serde",
- "ss2-core",
- "ss2-sim",
  "toml",
- "tracing",
 ]
 
 [[package]]
 name = "ss2-sim"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-format-ans",
@@ -1234,18 +1250,26 @@ dependencies = [
 
 [[package]]
 name = "ss2-testkit"
-version = "0.1.0"
+version = "0.1.2"
+
+[[package]]
+name = "ss2-transport"
+version = "0.1.2"
+dependencies = [
+ "ss2-net",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "ss2-ui"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ss2-core",
 ]
 
 [[package]]
 name = "ss2-vfs"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "crc32fast",
  "directories",
@@ -1261,7 +1285,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-video"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "ogg",
  "ss2-vfs",
@@ -1272,7 +1296,7 @@ dependencies = [
 
 [[package]]
 name = "ss2-world"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "ss2-core",

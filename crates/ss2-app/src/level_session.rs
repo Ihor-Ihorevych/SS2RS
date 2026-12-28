@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use ss2_core::crew::{both, stop_if_given_up};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_wld::World;
 use ss2_game::entities::GameplayError;
 use ss2_game::play::SpawnedLevel;
+use ss2_game::settings::AA_FXAA_LEVEL;
 use ss2_physics::controller::WalkConfig;
 use ss2_render::{
     CrumbField, CrumbInstance, CrumbLighting, CrumbPart, CrumbRun, CrumbTile, LayerTexture,
@@ -18,6 +20,7 @@ use ss2_render::{
 };
 use ss2_render_api::model_lod::MeshLod;
 use ss2_render_api::particles::ParticleBlend;
+use ss2_render_api::quality::QualityTier;
 use ss2_render_api::scene_data::{
     AlphaMode, MaterialData, MaterialLayer, MeshData, RefractionMaterial, TextureData,
 };
@@ -157,7 +160,10 @@ impl GameData {
         let levels =
             discover_levels(vfs.as_ref()).map_err(|e| format!("cannot list the levels: {e}"))?;
         Ok(Self {
-            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(vfs)),
+            // T03-098: what the main thread reads in a frame of play is counted.
+            vfs: Arc::new(ss2_vfs::LocalizedVfs::new(Arc::new(
+                crate::frame_reads::Watched(vfs),
+            ))),
             levels,
             root: None,
             crumbs_level: AtomicU8::new(CRUMBS_AS_INSTALLED),
@@ -177,6 +183,30 @@ impl GameData {
             .store(level.unwrap_or(CRUMBS_AS_INSTALLED), Ordering::Relaxed);
     }
 
+    /// The crumbs level of the last load ([`Self::set_crumbs_level`]).
+    pub(crate) fn crumbs_level(&self) -> Option<u8> {
+        Some(self.crumbs_level.load(Ordering::Relaxed))
+            .filter(|level| *level != CRUMBS_AS_INSTALLED)
+    }
+
+    /// The gameplay entities of `level` made again for another game in it (T02-049), by the code and from the file
+    /// [`Self::load_world`] makes them, with the file's bytes; `nav` is the navigation mesh of the game before.
+    pub(crate) fn spawn_again(
+        &self,
+        level: &LevelInfo,
+        nav: Option<ss2_world::nav::NavGraph>,
+    ) -> Result<(Vec<u8>, SpawnedLevel), String> {
+        let failed = |e: &dyn std::fmt::Display| format!("cannot load {}: {e}", level.id);
+        let wld_bytes = self.vfs.read(&level.wld).map_err(|e| failed(&e))?;
+        let parsed = ParsedWld::parse(&wld_bytes).map_err(|e| failed(&e))?;
+        stop_if_given_up();
+        let mut spawned = SpawnedLevel::from_parsed(&parsed).map_err(|e| failed(&e))?;
+        drop(parsed);
+        spawned.set_nav_graph(nav);
+        spawned.read_ahead(self.vfs.as_ref());
+        Ok((wld_bytes, spawned))
+    }
+
     /// The description text of the level `id` (its `.dsc` next to its `.nfo`, T10-052), empty without one.
     pub(crate) fn description_of(&self, id: &str) -> String {
         let read = || {
@@ -184,8 +214,12 @@ impl GameData {
             let (stem, _) = level.nfo.as_str().rsplit_once('.')?;
             let path = ss2_vfs::VfsPath::new(&format!("{stem}.dsc")).ok()?;
             let bytes = self.vfs.read(&path).ok()?;
-            let text = String::from_utf8_lossy(&bytes);
-            Some(text.trim_start_matches('\u{feff}').replace('\r', ""))
+            // T10-169: a description of another language is UTF-16 or has an 8-bit code page, and a Macintosh file has lone CRs.
+            Some(
+                ss2_vfs::decode_text(&bytes)
+                    .replace("\r\n", "\n")
+                    .replace('\r', "\n"),
+            )
         };
         read().unwrap_or_default()
     }
@@ -257,8 +291,7 @@ impl GameData {
     ) -> Result<LoadedWorld, String> {
         let failed = |e: &dyn std::fmt::Display| format!("cannot load {}: {e}", level.id);
         let options = LoadOptions {
-            crumbs_level: Some(self.crumbs_level.load(Ordering::Relaxed))
-                .filter(|level| *level != CRUMBS_AS_INSTALLED),
+            crumbs_level: self.crumbs_level(),
             ..LoadOptions::default()
         };
         let world_stage = |done| LoadProgress {
@@ -279,17 +312,14 @@ impl GameData {
                         .ok()
                 })
                 .flatten();
-            let mut world =
-                World::from_decoded(&parsed.container, &parsed.decoded).map_err(|e| failed(&e))?;
-            let nav_mesh = world.nav_mesh.take();
             // T07-059: what a mover carries is drawn and collided at its live placement, so it leaves the baked
             // batches and the static collision. A world that cannot be read for its records keeps everything baked.
             // T09-081: so are the static models a level script makes `Disappear`/`Appear`, which must be
             // drawn and collided only while they are there.
             // T09-277: so are the doors a script opens by a clip, whose hulls then move with it.
-            let (carried, animated) = world_records_in(&parsed)
-                .ok()
-                .map(|records| {
+            let carried = || {
+                let records = world_records_in(&parsed).ok();
+                records.map(|records| {
                     let macros = macro_world_in(&parsed);
                     let vfs = Some(self.vfs.as_ref() as &dyn Vfs);
                     let mut carried = ss2_game::entities::mover_child_serials(&records);
@@ -302,9 +332,16 @@ impl GameData {
                     animated.extend(ss2_game::entities::posed_hull_candidates(&records));
                     (carried, animated)
                 })
-                .unwrap_or_default();
+            };
+            let (carried, world) = both(carried, || {
+                World::from_decoded(&parsed.container, &parsed.decoded)
+            });
+            let mut world = world.map_err(|e| failed(&e))?;
+            let nav_mesh = world.nav_mesh.take();
+            let (carried, animated) = carried.unwrap_or_default();
             // The spawner holds the other reference: the decoded file goes when both are done with it.
             drop(parsed);
+            stop_if_given_up();
             progress(world_stage(1));
             let scene =
                 load_level_from_world(self.vfs.as_ref(), &level.wld, &world, &options, progress);
@@ -317,6 +354,7 @@ impl GameData {
             });
             Ok::<_, String>((scene, carried, animated, spawned))
         })?;
+        stop_if_given_up();
         let mut carried = carried;
         carried.extend(ss2_game::entities::animated_hull_serials(
             self.vfs.as_ref(),
@@ -437,11 +475,17 @@ struct AttachmentDraw {
 }
 
 /// What [`upload`] keeps on hand so attachments can be re-posed every frame ([`pose_attachments`]) without
-/// recreating any mesh: [`Renderer::set_world`] replaces the whole draw list, so the static batches (model meshes
-/// never move) are re-sent unchanged alongside the attachments' freshly computed instance matrices.
+/// recreating any mesh: the static batches and the items' stay as they were sent ([`Renderer::set_world_after`]), and
+/// only the attachments' freshly computed instance matrices follow them.
 pub(crate) struct WorldUpload {
     pub(crate) report: UploadReport,
+    /// [`pose_attachments`] sends them when somebody else sent a list, or when `sent` is `None`: whoever changes them
+    /// does either.
     pub(crate) static_batches: Vec<WorldBatch>,
+    /// What the list the renderer draws begins with, if [`pose_attachments`] was the last to send one (T03-104).
+    sent: Option<SentWorld>,
+    /// The first of `static_batches` that has changed since they were sent (T03-109).
+    changed: Option<usize>,
     attachments: Vec<AttachmentDraw>,
     /// The level's own animated placements, posed at time 0 (T04-048, same draws [`upload_skinned`]
     /// built): [`Renderer::set_skinned`] replaces the whole skinned pool too, so T09-040's puppet
@@ -457,6 +501,22 @@ pub(crate) struct WorldUpload {
     pub(crate) flares: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
     /// Those that stand now (T06-068: a flare goes with the model it hangs on).
     pub(crate) flares_shown: Vec<ss2_render_api::flares::Flare<TextureHandle>>,
+}
+
+impl WorldUpload {
+    /// [`WorldUpload::static_batches`] have changed from the one at `first` on: [`pose_attachments`] sends them.
+    pub(crate) fn changed_from(&mut self, first: usize) {
+        let first = self.changed.map_or(first, |before| before.min(first));
+        self.changed = Some(first);
+    }
+}
+
+/// The list that begins with [`WorldUpload::static_batches`] and the items' batches.
+struct SentWorld {
+    /// [`Renderer::world_serial`] after it was sent.
+    serial: u64,
+    /// Held, so that another list of items is never at the same place in memory.
+    items: Arc<[WorldBatch]>,
 }
 
 /// The lightmap a part of a lit placement is drawn with: the placement's `lightmap`, unless the part has no
@@ -503,30 +563,22 @@ fn drawn_blended(blend: ParticleBlend) -> bool {
 }
 
 /// Whether a part's mesh is to carry its second coordinates for `material`'s shade textures (RFC 0013 amendment 29):
-/// the part has them and the material reads a shade or add texture there, in its own look or in a shade pass's
-/// (T04-084).
+/// the part has them and the material reads a texture there, in its own look or in a pass's (T04-084; T04-154: of any
+/// program).
 pub(crate) fn reads_second_uvs(material: &MaterialData, part_has_them: bool) -> bool {
-    use ss2_render_api::scene_data::PassProgram;
     let reads = ss2_render_api::scene_data::ShadeMaterial::reads_second_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
-            || material.passes.iter().any(|p| match &p.program {
-                PassProgram::Shade(s) => reads(s),
-                _ => false,
-            }))
+            || material.passes.iter().any(|p| p.program.reads_second_uvs()))
 }
 
 /// Whether a part's material reads a shade or add texture on the part's third coordinates (T04-086), as
 /// [`reads_second_uvs`]; the part has them only together with its second ones.
 pub(crate) fn reads_third_uvs(material: &MaterialData, part_has_them: bool) -> bool {
-    use ss2_render_api::scene_data::PassProgram;
     let reads = ss2_render_api::scene_data::ShadeMaterial::reads_third_uvs;
     part_has_them
         && (material.shade.as_ref().is_some_and(reads)
-            || material.passes.iter().any(|p| match &p.program {
-                PassProgram::Shade(s) => reads(s),
-                _ => false,
-            }))
+            || material.passes.iter().any(|p| p.program.reads_third_uvs()))
 }
 
 /// Which extra texture coordinates a part's mesh was made with, for [`shade_look`] and [`pass_looks`]: a layer on a set
@@ -658,6 +710,37 @@ pub(crate) fn skinned_part_uvs(part: &SkinnedPart) -> MeshUvs {
     }
 }
 
+/// A layered material's look for the renderer (RFC 0013 amendment 15, T04-065) on `mesh` (made with the mask
+/// coordinates), drawn at `instances`.
+pub(crate) fn layered_batch(
+    mesh: MeshHandle,
+    look: &ss2_render_api::scene_data::LayeredMaterial,
+    textures: &[TextureHandle],
+    instances: Vec<Mat4>,
+    lightmap: Option<TextureHandle>,
+) -> LayeredBatch {
+    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
+        texture: textures[l.texture as usize],
+        colour: l.colour,
+        uv: l.uv,
+    };
+    LayeredBatch {
+        mesh,
+        mask: LayerTexture {
+            texture: textures[look.mask as usize],
+            colour: [0.5; 4],
+            uv: look.mask_uv,
+        },
+        layers: look.layers.map(|l| l.map(texture)),
+        turns: look.turns,
+        shades: look.shades.map(|l| l.map(texture)),
+        instances,
+        lightmap,
+        // T04-076: the layers' scrolling (lava, the fire place).
+        animation: look.animation.clone(),
+    }
+}
+
 /// A water material's look for the renderer (RFC 0013 amendment 16, T04-066, T04-076) on `mesh` (made with the mask
 /// coordinates, `has_mask_uvs`: a mask without its own coordinates would be read at one texel), drawn at `instances`.
 pub(crate) fn water_batch(
@@ -771,9 +854,10 @@ pub(crate) fn skinned_refraction(
 
 /// A material's later configs for the renderer (RFC 0013 amendment 26, T04-071), its textures looked up by `texture`:
 /// each drawn over the one before with its own blend type, as the original draws a preset. A texture that is missing
-/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A shade pass's textures on
+/// is drawn as the program's stand-in (a shade pass without its base texture is left out). A pass's textures on
 /// the part's second and third coordinates are kept when the mesh is made with them (`uvs`, as [`shade_look`]'s; T04-084,
-/// T04-086).
+/// T04-086, T04-154). A lightmapped specular or reflection pass on a mesh with third coordinates loses its texture on
+/// the second ones: the renderer has no room for the lightmap's beside them.
 pub(crate) fn pass_looks(
     material: &MaterialData,
     uvs: impl Into<MeshUvs>,
@@ -781,11 +865,12 @@ pub(crate) fn pass_looks(
 ) -> Vec<PassLook> {
     use ss2_render_api::scene_data::{PassProgram, TiledTexture};
     let uvs = uvs.into();
-    let tiled = |t: Option<TiledTexture>| {
-        let t = t?;
+    let tiled = |t: Option<TiledTexture>, lightmapped: bool| {
+        let t = t.filter(|t| !t.second_uv || (uvs.second && !(lightmapped && uvs.third)))?;
         Some(TiledTexture {
             texture: texture(t.texture)?,
             uv: t.uv,
+            second_uv: t.second_uv,
         })
     };
     material
@@ -814,8 +899,9 @@ pub(crate) fn pass_looks(
                         full_bright: s.full_bright,
                         blend: s.blend,
                         base_uv: s.base_uv,
-                        detail: tiled(s.detail),
-                        shade: tiled(s.shade),
+                        detail: tiled(s.detail, p.lightmapped),
+                        shade: tiled(s.shade, p.lightmapped),
+                        animation: s.animation.clone(),
                     })
                 }
                 PassProgram::Reflection(r) => {
@@ -823,9 +909,9 @@ pub(crate) fn pass_looks(
                         colour: r.colour,
                         cube: r.cube.and_then(&texture),
                         fresnel: r.fresnel,
-                        bump: tiled(r.bump),
+                        bump: tiled(r.bump, p.lightmapped),
                         bump_power: r.bump_power,
-                        shade: tiled(r.shade),
+                        shade: tiled(r.shade, p.lightmapped),
                         shade_strength: r.shade_strength,
                         height: r.height.and_then(|h| {
                             Some(ss2_render_api::scene_data::HeightMap {
@@ -836,13 +922,14 @@ pub(crate) fn pass_looks(
                         }),
                         full_bright: r.full_bright,
                         blend: r.blend,
+                        animation: r.animation.clone(),
                     })
                 }
                 PassProgram::NormalMapped(n) => PassLookProgram::NormalMapped(
                     ss2_render_api::scene_data::NormalMappedMaterial {
                         colour: n.colour,
                         base_uv: n.base_uv,
-                        normal: tiled(n.normal),
+                        normal: tiled(n.normal, p.lightmapped),
                         bump_strength: n.bump_strength,
                         specular_colour: n.specular_colour,
                         power: n.power,
@@ -967,14 +1054,10 @@ pub(crate) fn install_lod_bias(vfs: &dyn Vfs) -> f32 {
 }
 
 /// The anti-aliasing level the original runs with: `gfx_iAntiAliasing` in the install's options file, clamped to 0 to
-/// 4 as the original clamps it, or its shipped 2 when the file or the line is missing. `SS2_ANTI_ALIASING` overrides it
-/// (a diagnostic, to compare pictures).
+/// 4 as the original clamps it, or its shipped 2 when the file or the line is missing.
 pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
     /// What the install's `Sam2.ini` holds (the video options' middle step).
     const DEFAULT_LEVEL: i64 = 2;
-    let from_env = std::env::var("SS2_ANTI_ALIASING")
-        .ok()
-        .and_then(|v| v.trim().parse::<i64>().ok());
     let from_file = || {
         ss2_vfs::VfsPath::new(OPTIONS_FILE)
             .ok()
@@ -990,29 +1073,102 @@ pub(crate) fn anti_aliasing_level(vfs: &dyn Vfs) -> u32 {
     } else {
         from_file().unwrap_or(DEFAULT_LEVEL)
     };
-    from_env.unwrap_or(default).clamp(0, 4) as u32
+    default.clamp(0, 4) as u32
+}
+
+/// The anti-aliasing level of a player who has not chosen one (T04-150): the install's ([`anti_aliasing_level`]), but where
+/// multisampling costs too much or is not to be had, FXAA in its place, and nothing on the weakest devices. The install's level
+/// was chosen for a card of its own memory: on an integrated GPU 4x adds 30 to 80 % to the world's time (30 ms for 17
+/// at 1920x1080 on an Intel UHD), and dynamic resolution would pay for it with a blurred picture. `tier` is what the adapter
+/// suggests, `counts` the sample counts it offers. `SS2_ANTI_ALIASING` (0 to 5, 5 for FXAA) overrides it, a diagnostic to
+/// compare pictures.
+pub(crate) fn unchosen_anti_aliasing(tier: QualityTier, counts: &[u32], vfs: &dyn Vfs) -> u8 {
+    let from_env = std::env::var("SS2_ANTI_ALIASING")
+        .ok()
+        .and_then(|v| v.trim().parse::<u8>().ok());
+    from_env.map_or_else(
+        || affordable_anti_aliasing(tier, counts, anti_aliasing_level(vfs) as u8),
+        |level| level.min(AA_FXAA_LEVEL),
+    )
+}
+
+/// `level` (of the install) as a device of `tier` with these sample `counts` takes it ([`unchosen_anti_aliasing`]).
+pub(crate) fn affordable_anti_aliasing(tier: QualityTier, counts: &[u32], level: u8) -> u8 {
+    let multisamples = counts.iter().any(|&n| n > 1);
+    match tier {
+        _ if level == 0 => 0,
+        QualityTier::Low => 0,
+        QualityTier::Medium => AA_FXAA_LEVEL,
+        QualityTier::High | QualityTier::Ultra if multisamples => level,
+        QualityTier::High | QualityTier::Ultra => AA_FXAA_LEVEL,
+    }
 }
 
 /// The anti-aliasing level a phone starts with: none (the player can raise it on the options screen).
 const ANDROID_DEFAULT_LEVEL: i64 = 0;
 
 /// Make the renderer draw with the anti-aliasing level: the player's choice on the options screen when they have made
-/// one (`chosen`), else the original's option (see [`anti_aliasing_level`]). A level `n` means `1 << n` samples, which
+/// one (`chosen`), else what suits the device (see [`unchosen_anti_aliasing`]). A level `n` means `1 << n` samples, which
 /// the renderer lowers to what the device supports; the FXAA level draws without multisampling and smooths the picture. Call before the level is uploaded (a change drops the world).
 pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen: Option<u8>) {
+    let level = chosen.unwrap_or_else(|| {
+        let tier = renderer.report().default_quality_tier();
+        unchosen_anti_aliasing(tier, &renderer.msaa_counts(), vfs)
+    });
     // The options screen's FXAA word: no multisampling, a smoothing pass over the finished world instead (T04-029b).
-    if chosen == Some(ss2_game::settings::AA_FXAA_LEVEL) {
+    if level == AA_FXAA_LEVEL {
         renderer.set_msaa(1);
         renderer.set_fxaa(true);
         return;
     }
     renderer.set_fxaa(false);
-    let level = chosen.map_or_else(|| anti_aliasing_level(vfs), u32::from);
-    let wanted = 1u32 << level;
+    let wanted = 1u32 << level.min(4);
     let used = renderer.set_msaa(wanted);
     if used != renderer.msaa() || used != wanted {
         tracing::info!(wanted, used, "anti-aliasing samples");
     }
+}
+
+/// A diagnostic for a still (T04-151): `SS2_SHOT_QUALITY` draws it with the graphics settings of a tier, as the game does when
+/// the player has chosen none, to see what each setting costs on a chip. The value is `tier` (`auto` for the one this adapter
+/// gets at the start), then any `name=value` of the settings, comma between: `medium,render_scale=0.7,bloom=off`. Without the
+/// variable a still is drawn with the renderer's own values, as it always was.
+fn shot_quality(renderer: &Renderer) -> Option<ss2_render_api::quality::QualitySettings> {
+    use ss2_render_api::quality::QualitySettings;
+    let text = std::env::var("SS2_SHOT_QUALITY").ok()?;
+    let mut parts = text.split(',').map(str::trim).filter(|p| !p.is_empty());
+    let first = parts.next()?;
+    let tier = if first.eq_ignore_ascii_case("auto") {
+        renderer.report().default_quality_tier()
+    } else {
+        QualityTier::from_name(first)?
+    };
+    let mut quality = QualitySettings::preset(tier);
+    for part in parts {
+        let Some((name, value)) = part.split_once('=') else {
+            eprintln!("SS2_SHOT_QUALITY: {part:?} is not name=value");
+            continue;
+        };
+        if let Err(e) = quality.set(name.trim(), value) {
+            eprintln!("SS2_SHOT_QUALITY: {e}");
+        }
+    }
+    eprintln!("shot quality: {quality:?}");
+    Some(quality)
+}
+
+/// What of a quality the renderer holds (the rest, shadows and bloom, is the still's own): as `App` puts it to work.
+fn apply_shot_quality(
+    renderer: &mut Renderer,
+    quality: &ss2_render_api::quality::QualitySettings,
+    vfs: &dyn Vfs,
+) {
+    renderer.set_world_sampling(
+        ss2_render_api::texture_sampling::WorldSampling::from_quality(quality, 16),
+    );
+    renderer.set_view_distance(quality.view_distance);
+    renderer.set_lod_bias(crate::app::model_lod_bias(quality, Some(vfs)));
+    renderer.set_render_scale(quality.render_scale);
 }
 
 /// Put `scene` on the GPU as the renderer's world, replacing what was there: one mesh and one batch per model part,
@@ -1047,7 +1203,25 @@ pub(crate) struct TextureUpload {
     handles: Vec<TextureHandle>,
     /// How many there are.
     total: usize,
+    /// Which textures keep all their levels at any texture size (T04-157): the lens flares' and glows', which the texture size
+    /// option never cut (it was a clamp in the world's own sampler).
+    whole: Vec<bool>,
     report: UploadReport,
+}
+
+/// The textures of `scene` that are not drawn by the world's own passes but as lens flares and glows (a cube map is known by what it
+/// is).
+fn whole_textures(scene: &LevelScene) -> Vec<bool> {
+    let mut whole = vec![false; scene.textures.len()];
+    let mut mark = |texture: u32| {
+        if let Some(slot) = whole.get_mut(texture as usize) {
+            *slot = true;
+        }
+    };
+    for part in scene.flares.iter().flat_map(|f| &f.parts) {
+        mark(part.texture);
+    }
+    whole
 }
 
 impl TextureUpload {
@@ -1068,6 +1242,7 @@ impl TextureUpload {
             white,
             handles: Vec::with_capacity(scene.textures.len()),
             total: scene.textures.len(),
+            whole: whole_textures(scene),
             report: UploadReport::default(),
         })
     }
@@ -1084,10 +1259,12 @@ impl TextureUpload {
             return false;
         };
         let t = given.get(i).unwrap_or(own);
-        let handle = if renderer.supports(t.format) {
-            renderer.create_texture(t).ok()
-        } else {
+        let handle = if !renderer.supports(t.format) {
             None
+        } else if self.whole.get(i).copied().unwrap_or(false) {
+            renderer.create_texture_whole(t).ok()
+        } else {
+            renderer.create_texture(t).ok()
         };
         match handle {
             Some(_) => self.report.textures += 1,
@@ -1100,6 +1277,73 @@ impl TextureUpload {
     /// The share uploaded, 0 to 1.
     pub(crate) fn share(&self) -> f32 {
         self.handles.len() as f32 / self.total.max(1) as f32
+    }
+}
+
+/// T04-145: the vis groups, which are gone past their box's cull distance. In play the items and doors are added to
+/// them (`Renderer::add_vis_placements`).
+fn set_vis_groups(renderer: &mut Renderer, scene: &LevelScene) {
+    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
+    let placed: Vec<(Mat4, Option<usize>)> = scene
+        .instances
+        .iter()
+        .chain(&scene.movable.instances)
+        .map(|i| (i.transform.matrix(), group(i.entity)))
+        .chain(
+            scene
+                .skinned_instances
+                .iter()
+                .chain(&scene.movable.skinned_instances)
+                .map(|i| (i.transform.matrix(), group(i.entity))),
+        )
+        .collect();
+    let flares: Vec<_> = scene
+        .vis_flares
+        .iter()
+        .map(|&(p, g)| (p, Some(g)))
+        .collect();
+    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
+}
+
+impl WorldUpload {
+    /// What the renderer was sent of the level, in words.
+    #[cfg(test)]
+    pub(crate) fn fingerprint(&self, out: &mut dyn std::fmt::Write) -> std::fmt::Result {
+        write!(out, "{:?}", self.static_batches)?;
+        write!(out, "{:?}", self.base_skinned)?;
+        write!(out, "{:?} {:?}", self.flares, self.flares_shown)?;
+        self.scenery.fingerprint(out)
+    }
+
+    /// The renderer's world as [`upload`] left it, after a game was played in it (T02-049): what broke is whole, what
+    /// moved stands where the level has it, and nothing the game drew over the level is left. The meshes, the textures,
+    /// the lights, the sky, the crumbs and the cull distances of the level are set by the upload alone and stay.
+    ///
+    /// # Errors
+    /// The renderer refused some of it: its world is not this one any more. Upload the level then.
+    pub(crate) fn begin_again(
+        &mut self,
+        renderer: &mut Renderer,
+        scene: &LevelScene,
+    ) -> Result<(), String> {
+        let said = |e: ss2_render::RenderError| e.to_string();
+        renderer.set_viewmodel(None).map_err(said)?;
+        renderer
+            .set_viewmodel_particles(&Default::default())
+            .map_err(said)?;
+        renderer.set_particles(&Default::default()).map_err(said)?;
+        renderer.set_moving_refraction(&[]).map_err(said)?;
+        set_vis_groups(renderer, scene);
+        crate::scenery_render::mend(renderer, self)?;
+        self.sent = None;
+        pose_attachments(renderer, scene, self, &Arc::default(), Vec::new(), 0.0)?;
+        renderer
+            .set_skinned(self.base_skinned.clone())
+            .map_err(said)?;
+        // The water and the ground a mover carries are where the last game took them, whatever was sent above.
+        self.movers.resent();
+        self.flares_shown = self.flares.clone();
+        renderer.set_flares(&self.flares).map_err(said)
     }
 }
 
@@ -1165,27 +1409,7 @@ pub(crate) fn upload_world(
         .filter(|(_, c)| c.is_set())
         .collect();
     renderer.set_placement_culls(&own_culls);
-    // T04-145: the vis groups, which are gone past their box's cull distance.
-    let group = |entity: Option<u32>| entity.and_then(|e| scene.vis_members.get(&e).copied());
-    let placed: Vec<(Mat4, Option<usize>)> = scene
-        .instances
-        .iter()
-        .chain(&scene.movable.instances)
-        .map(|i| (i.transform.matrix(), group(i.entity)))
-        .chain(
-            scene
-                .skinned_instances
-                .iter()
-                .chain(&scene.movable.skinned_instances)
-                .map(|i| (i.transform.matrix(), group(i.entity))),
-        )
-        .collect();
-    let flares: Vec<_> = scene
-        .vis_flares
-        .iter()
-        .map(|&(p, g)| (p, Some(g)))
-        .collect();
-    renderer.set_vis_boxes(&scene.vis_boxes, &placed, &flares);
+    set_vis_groups(renderer, scene);
     renderer.set_vis_effects(scene.vis_effects.iter().map(|(&e, &g)| (e, g)));
     for (b, breakable) in scene.breakables.iter().enumerate() {
         let Some((transform, _, _)) = scene.placement(breakable.placement) else {
@@ -1236,17 +1460,9 @@ pub(crate) fn upload_world(
                 .enumerate()
                 .map(move |(p, part)| (level, p, part))
         }) {
-            // The part's index in the material lists of the placements (T04-077) is the finest level's; a coarser
-            // part takes the entry of the finest part with the same material, else its own material.
-            let list_part = if level == 0 {
-                p
-            } else {
-                model
-                    .parts
-                    .iter()
-                    .position(|q| q.material == part.material)
-                    .unwrap_or(usize::MAX)
-            };
+            // The part's index in the material lists of the placements (T04-077): the finest level's parts first, then
+            // each coarser level's (T04-158), so a placement's own values reach every level of detail alike.
+            let list_part = model.list_index(level, p);
             // What this part is drawn with: one group per material list of the placements without a lightmap, one per
             // lightmapped placement (RFC 0013 amendment 2), each with the part's material for that list (T04-077).
             let mut groups: Vec<(u32, Vec<Placed>, Option<TextureHandle>)> = shared
@@ -1294,26 +1510,14 @@ pub(crate) fn upload_world(
                             *masked.insert(m)
                         }
                     };
-                    let texture = |l: ss2_render_api::scene_data::MaterialLayer| LayerTexture {
-                        texture: textures[l.texture as usize],
-                        colour: l.colour,
-                        uv: l.uv,
-                    };
                     report.instances += count;
-                    layered.push(LayeredBatch {
+                    layered.push(layered_batch(
                         mesh,
-                        mask: LayerTexture {
-                            texture: textures[look.mask as usize],
-                            colour: [0.5; 4],
-                            uv: look.mask_uv,
-                        },
-                        layers: look.layers.map(|l| l.map(texture)),
-                        shades: look.shades.map(|l| l.map(texture)),
-                        instances: placed.iter().map(|s| s.0).collect(),
+                        look,
+                        &textures,
+                        placed.iter().map(|s| s.0).collect(),
                         lightmap,
-                        // T04-076: the layers' scrolling (lava, the fire place).
-                        animation: look.animation.clone(),
-                    });
+                    ));
                     layered_tags.push(placed.iter().map(|s| s.1).collect());
                     // T04-133: the configs after the ground's (the `1_x` caves' rock and stones, blended over it) are
                     // a surface of their own.
@@ -1464,23 +1668,25 @@ pub(crate) fn upload_world(
     water_tags.extend(carried_water.iter().map(|_| vec![None]));
     report.water += carried_water.len();
     water.extend(carried_water);
-    let scenery = SceneryDraws::new(
+    // T04-154: so does their layered ground.
+    let (carried_layered, carried_layered_numbers) =
+        crate::mover_render::build_layered(renderer, scene, &textures, layered.len())?;
+    layered_tags.extend(carried_layered.iter().map(|_| vec![None]));
+    report.layered += carried_layered.len();
+    layered.extend(carried_layered);
+    let mut scenery = SceneryDraws::new(
         scene,
         (&mut batches, &batch_tags),
         (&mut layered, &layered_tags),
         (&mut water, &water_tags),
         (&mut refraction, &refraction_tags),
     );
+    // T09-906: what broken trees turn into shakes and sways.
+    scenery.sway = crate::scenery_sway::Sway::new(renderer, scene, &textures);
     let attachments = prepare_attachments(renderer, scene, &textures, &mut report)?;
-    set_world_with_attachments(
-        renderer,
-        scene,
-        &batches,
-        &attachments,
-        &BTreeSet::new(),
-        &[],
-        0.0,
-    )?;
+    let mut all = batches.clone();
+    push_attachments(scene, &attachments, &BTreeSet::new(), 0.0, &mut all);
+    renderer.set_world(all).map_err(|e| e.to_string())?;
     let mut base_skinned = upload_skinned(renderer, scene, &textures, &mut report)?;
     // T07-059: the placements a mover carries ride in the same pool, right after the level's own animated ones.
     let movers = crate::mover_render::build(
@@ -1488,7 +1694,7 @@ pub(crate) fn upload_world(
         scene,
         &textures,
         &mut base_skinned,
-        &carried_water_numbers,
+        (&carried_water_numbers, &carried_layered_numbers),
     )?;
     report.mover_parts = scene.movable.len();
     renderer
@@ -1529,6 +1735,8 @@ pub(crate) fn upload_world(
         flares,
         report,
         static_batches: batches,
+        sent: None,
+        changed: None,
         attachments,
         base_skinned,
         movers,
@@ -1675,43 +1883,34 @@ fn prepare_attachments(
     Ok(draws)
 }
 
-/// Rebuild every attachment's current instance matrix at `time` and send the whole world: the static batches
-/// unchanged, `extra` (T09-061: a still-in-the-world item's own static batches, `crate::item_render::rebuild`)
-/// unchanged too, plus one extra batch per attached model part at its freshly posed place
-/// ([`ss2_render_api::skinning::attachment_transform`] on the placement's own palette). [`Renderer::set_world`]
-/// replaces the whole draw list, so the static batches are re-sent even though they do not move; there are no
-/// attachments to re-send in most levels, and model meshes are not recreated, only the matrices. Returns how many
-/// attachment parts were posed.
-///
-/// # Errors
-/// When the renderer refuses the batches (the scene was validated, so this means a GPU-side problem).
-fn set_world_with_attachments(
-    renderer: &mut Renderer,
+/// Add one batch per attached model part to `batches`, each at its place at `time` seconds
+/// ([`ss2_render_api::skinning::attachment_transform`] on the placement's own palette). Model meshes are not recreated,
+/// only the matrices. Returns how many attachment parts were posed.
+fn push_attachments(
     scene: &LevelScene,
-    static_batches: &[WorldBatch],
     attachments: &[AttachmentDraw],
     hidden: &BTreeSet<usize>,
-    extra: &[WorldBatch],
     time: f32,
-) -> Result<usize, String> {
-    if attachments.is_empty() {
-        let mut batches = static_batches.to_vec();
-        batches.extend_from_slice(extra);
-        renderer.set_world(batches).map_err(|e| e.to_string())?;
-        return Ok(0);
-    }
-    let mut batches = static_batches.to_vec();
-    batches.extend_from_slice(extra);
+    batches: &mut Vec<WorldBatch>,
+) -> usize {
     let mut posed = 0;
+    // The attachments of one placement follow each other, and hang on one pose.
+    let mut last: Option<(usize, Vec<Mat4>)> = None;
     // What hangs on a placement that is broken (T09-163) goes with it.
     for a in attachments
         .iter()
         .filter(|a| !hidden.contains(&a.skinned_instance))
     {
         let inst = &scene.skinned_instances[a.skinned_instance];
-        let model = &scene.skinned_models[inst.model as usize];
-        let palette = model.palette_of(&inst.animation, time);
-        let Some(world) = attachment_transform(inst.transform.matrix(), &palette, a.bone, a.offset)
+        let palette = match &last {
+            Some((instance, palette)) if *instance == a.skinned_instance => palette,
+            _ => {
+                let model = &scene.skinned_models[inst.model as usize];
+                let palette = model.palette_of(&inst.animation, time);
+                &last.insert((a.skinned_instance, palette)).1
+            }
+        };
+        let Some(world) = attachment_transform(inst.transform.matrix(), palette, a.bone, a.offset)
         else {
             continue;
         };
@@ -1729,52 +1928,54 @@ fn set_world_with_attachments(
             posed += 1;
         }
     }
-    renderer.set_world(batches).map_err(|e| e.to_string())?;
-    Ok(posed)
+    posed
 }
 
-/// Re-pose every attachment of `scene`'s animated placements at `time` seconds and resend the world
-/// ([`set_world_with_attachments`]), including `extra`'s own batches (T09-061: a still-in-the-world item's own
-/// static batches, unchanged since the last `crate::item_render::rebuild` — items never move, so they need no
-/// re-posing of their own, only to stay included in every resend an attachment forces); called every frame
-/// alongside [`pose_skinned`]. Returns how many attachment parts were drawn (0 when `upload`'s batches are not
-/// the renderer's current ones, or there are none and `extra` is empty too — nothing to resend).
+/// Make the renderer's world draw list the level's static batches, those of the `items` that lie still (T09-061,
+/// `crate::item_render::rebuild`), what `moves` this frame, and every attachment of `scene`'s animated placements at
+/// its place at `time` seconds; called every frame alongside [`pose_skinned`]. The static batches and the items stay in
+/// the renderer as they are while they are the same ones (T03-104). Returns how many attachment parts were drawn.
 ///
 /// # Errors
-/// As [`set_world_with_attachments`].
+/// When the renderer refuses the batches (the scene was validated, so this means a GPU-side problem).
 pub(crate) fn pose_attachments(
     renderer: &mut Renderer,
     scene: &LevelScene,
-    upload: &WorldUpload,
-    extra: &[WorldBatch],
+    upload: &mut WorldUpload,
+    items: &Arc<[WorldBatch]>,
+    mut moves: Vec<WorldBatch>,
     time: f32,
 ) -> Result<usize, String> {
-    if upload.attachments.is_empty() && extra.is_empty() {
-        return Ok(0);
-    }
-    set_world_with_attachments(
-        renderer,
+    let posed = push_attachments(
         scene,
-        &upload.static_batches,
         &upload.attachments,
         &upload.scenery.hidden,
-        extra,
         time,
-    )
-}
-
-/// Make the level's own static batches the renderer's whole world draw list: what [`pose_attachments`] does when it
-/// has something to add, for the frame after the last added batch is gone.
-///
-/// # Errors
-/// The renderer refused the batches.
-pub(crate) fn send_static_world(
-    renderer: &mut Renderer,
-    upload: &WorldUpload,
-) -> Result<(), String> {
-    renderer
-        .set_world(upload.static_batches.clone())
-        .map_err(|e| e.to_string())
+        &mut moves,
+    );
+    let level = upload.static_batches.len();
+    let sent = upload.sent.take();
+    let changed = upload.changed.take();
+    let result = match sent.filter(|s| s.serial == renderer.world_serial()) {
+        Some(_) if let Some(first) = changed => {
+            let own = upload.static_batches[first..].iter().chain(items.iter());
+            renderer.set_world_after(first, own.cloned().chain(moves).collect())
+        }
+        Some(s) if Arc::ptr_eq(&s.items, items) => {
+            renderer.set_world_after(level + items.len(), moves)
+        }
+        Some(_) => renderer.set_world_after(level, items.iter().cloned().chain(moves).collect()),
+        None => {
+            let own = upload.static_batches.iter().chain(items.iter()).cloned();
+            renderer.set_world(own.chain(moves).collect())
+        }
+    };
+    result.map_err(|e| e.to_string())?;
+    upload.sent = Some(SentWorld {
+        serial: renderer.world_serial(),
+        items: Arc::clone(items),
+    });
+    Ok(posed)
 }
 
 /// The box [`SkinnedDraw::bounds`] culls a model's draws with, in its own space (T04-048):
@@ -1801,8 +2002,14 @@ fn upload_skinned(
     textures: &[TextureHandle],
     report: &mut UploadReport,
 ) -> Result<Vec<SkinnedDraw>, String> {
+    let placed: BTreeSet<u32> = scene.skinned_instances.iter().map(|i| i.model).collect();
     let mut meshes = Vec::with_capacity(scene.skinned_models.len());
-    for model in &scene.skinned_models {
+    for (m, model) in (0..).zip(&scene.skinned_models) {
+        // One that no placement here uses is somebody else's to draw (`mover_render`, `scenery_sway`).
+        if !placed.contains(&m) {
+            meshes.push(Vec::new());
+            continue;
+        }
         let handles = model
             .parts
             .iter()
@@ -1822,7 +2029,7 @@ fn upload_skinned(
     for inst in &scene.skinned_instances {
         let m = inst.model as usize;
         let model = &scene.skinned_models[m];
-        let palette = model.palette_of(&inst.animation, 0.0);
+        let palette: Arc<[Mat4]> = model.palette_of(&inst.animation, 0.0).into();
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         for (p, (part, mesh)) in model.parts.iter().zip(&meshes[m]).enumerate() {
             // T04-077: with the materials this placement's own values make.
@@ -1873,6 +2080,27 @@ fn sample_time(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) ->
 /// What a placement's palette was made from: its model, its animation and the time into it ([`sample_time`]).
 /// The palette is a function of nothing else.
 type PoseKey = (u32, u32, u32);
+
+/// A moment of one of a model's animations: the animation (and whether it loops) and the time into it ([`sample_time`], as bits).
+/// [`SkinnedModelData::palette_of`] gives one palette for all that is the same moment.
+pub(crate) type Moment = (u32, u32);
+
+/// The moment `player` shows of `model` at `time` seconds.
+pub(crate) fn moment_of(model: &SkinnedModelData, player: &AnimationPlayer, time: f32) -> Moment {
+    // A loop goes from its last key to its first and a clip played once holds its last: one time is two poses (T09-881).
+    let loops = if player.mode == PlayMode::Loop {
+        LOOPING_MOMENT
+    } else {
+        0
+    };
+    (
+        player.animation | loops,
+        sample_time(model, player, time).to_bits(),
+    )
+}
+
+/// The bit of a [`Moment`]'s animation that says the clip loops (animation numbers never come near it).
+const LOOPING_MOMENT: u32 = 1 << 31;
 
 /// What [`pose_skinned_memo`] has put into the renderer's palettes, so that a placement whose pose has not changed
 /// since (one held at its first frame, one whose animation has ended) is not computed and sent again (T09-281).
@@ -1959,11 +2187,8 @@ pub(crate) fn pose_skinned_memo(
         if parts == 0 {
             continue;
         }
-        let key = (
-            inst.model,
-            inst.animation.animation,
-            sample_time(model, &inst.animation, time).to_bits(),
-        );
+        let (animation, at) = moment_of(model, &inst.animation, time);
+        let key = (inst.model, animation, at);
         if memo.written[draw] != Some(key) {
             let palette = memo
                 .frame
@@ -2011,7 +2236,8 @@ fn shot_hud(
     size: (u32, u32),
     shot: crate::cli::HudShot,
     level_id: &str,
-) -> ss2_render::UiFrame {
+    camera: &Camera,
+) -> (ss2_render::UiFrame, ss2_ui::DrawList) {
     use ss2_ui::hud::{
         AmmoShown, CounterShown, CrosshairShown, HudState, TimerShown, VehicleAmmoShown,
         VehicleShown,
@@ -2130,10 +2356,18 @@ fn shot_hud(
         }
     }
     // The first frame starts the first line; then the HUD runs for `age` seconds.
+    // A diagnostic (T08-120): `SS2_SHOT_TEAM` draws what the players of a team see over the shot.
+    let team = crate::coop_shot::TeamShot::from_env();
+    if let Some(team) = &team {
+        team.hud(&mut hud);
+    }
     hud.update(0.0, &state);
     hud.update(shot.age.unwrap_or(0.6), &state);
     hud.build(Some(renderer), Some(game.vfs()), size, &state);
-    hud.frame().clone()
+    let over = team.map_or_else(ss2_ui::DrawList::default, |team| {
+        team.overlay(camera, size, hud.strings())
+    });
+    (hud.frame().clone(), over)
 }
 
 /// `--shoot` of a level screenshot (T09-145): a player's bullet from `eye` towards `at`, which the prop it
@@ -2170,6 +2404,28 @@ fn shoot_a_prop(
     }
     gameplay.sync_deaths();
     eprintln!("--shoot hit {:?} at {:.2}", hit.collider, hit.point);
+}
+
+/// The camera of a shot, from the level's start or where `--eye` and `--look` put it (a cutscene's own is not
+/// counted).
+fn shot_camera(scene: &LevelScene, size: (u32, u32), view: &crate::cli::LevelView) -> Camera {
+    let mut camera = start_camera(scene);
+    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
+    // frames what the player sees.
+    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
+        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
+    }
+    if let Some(eye) = view.eye {
+        let eye = Vec3::from_array(eye);
+        camera.position = eye;
+        if let Some(look) = view.look {
+            let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
+            if forward != Vec3::ZERO {
+                camera.rotation = look_rotation(forward);
+            }
+        }
+    }
+    camera
 }
 
 /// `--level NAME --screenshot OUT`: load the level and render it offscreen from its start to a PNG.
@@ -2213,6 +2469,10 @@ pub(crate) fn take_level_screenshot(
     tracing::info!(level = %info.id, ?stages, "load stages began at (ms)");
     let mut renderer = Renderer::new_offscreen(size).map_err(|e| e.to_string())?;
     apply_anti_aliasing(&mut renderer, game.vfs(), None);
+    let shot_quality = shot_quality(&renderer);
+    if let Some(quality) = &shot_quality {
+        apply_shot_quality(&mut renderer, quality, game.vfs());
+    }
     let upload_started = std::time::Instant::now();
     // As the app does (T02-021): the texels go to the GPU and are dropped there.
     let textures = scene.take_textures();
@@ -2240,12 +2500,16 @@ pub(crate) fn take_level_screenshot(
     let mut shadow_casters = Vec::new();
     // T04-011: and how each is posed, for its shadow's outline.
     let mut shadow_poses = std::collections::BTreeMap::new();
+    // T04-145: the vis box of each item that is in a group, for the glows.
+    let mut item_groups = std::collections::BTreeMap::new();
     if !wld_bytes.is_empty() {
         match gameplay.spawn_level(&wld_bytes) {
             Ok(spawn_report) => {
                 // T07-059: the placements the scene set apart for the movers follow them from here on; `--at`
                 // lets the movers play first (a diagnostic), then they are moved to where they stand.
                 gameplay.register_mover_parts(&scene);
+                // T04-160: a wall that can break is drawn whole, not with the pieces it breaks into in the same place.
+                ss2_game::play::register_destruction(&mut gameplay, game.vfs(), &scene);
                 if view.at > 0.0 {
                     gameplay.play_all_movers(view.at);
                 }
@@ -2279,28 +2543,57 @@ pub(crate) fn take_level_screenshot(
                     particles_ran = view.script;
                 }
                 let mut puppet_cache = crate::puppet_render::PuppetModelCache::new();
-                let (after_puppets, mut puppet_draws, puppet_report) =
-                    crate::puppet_render::rebuild(
-                        &mut renderer,
-                        game.vfs(),
-                        &gameplay,
-                        &mut puppet_cache,
-                        &uploaded.base_skinned,
-                        0.0,
-                    );
+                let (mut draws, mut puppet_draws, puppet_report) = crate::puppet_render::rebuild(
+                    &mut renderer,
+                    game.vfs(),
+                    &gameplay,
+                    &mut puppet_cache,
+                    uploaded.base_skinned.len(),
+                    0.0,
+                );
                 // T07-055: the same per-door model resolution the interactive app runs, appended
                 // right after the puppets into the one skinned pool (`door_render` module docs),
                 // so a screenshot actually shows the level's doors too, not only its enemies and
                 // items — and turns their collision on, matching `App::redraw`'s own order.
-                let (draws, door_batches, _door_draws, door_report) = crate::door_render::rebuild(
+                // T04-145: and what stands in a vis group is judged as the app judges it.
+                let mut vis_things = crate::vis_things::VisThings::new(scene.vis_things.clone());
+                let (door_batches, _door_draws, door_report) = crate::door_render::rebuild(
                     &mut renderer,
                     game.vfs(),
                     &mut gameplay,
                     &mut crate::door_render::DoorModelCache::new(),
-                    &after_puppets,
+                    &mut draws,
+                    &mut vis_things,
                 );
                 gameplay.set_door_collision(true);
-                renderer.set_skinned(draws).map_err(|e| e.to_string())?;
+                // A diagnostic (T09-906): `SS2_SHOT_BROKEN=1` draws all that breaks at its next phase, standing still, and
+                // `SS2_SHOT_BROKEN=1,0.3` as it is that many seconds after it broke.
+                let broken = std::env::var("SS2_SHOT_BROKEN").ok();
+                let broken = broken.and_then(|v| {
+                    let (phase, after) = v.split_once(',').unwrap_or((&v, ""));
+                    Some((phase.parse::<usize>().ok()?, after.parse::<f32>().ok()))
+                });
+                if let Some((phase, after)) = broken {
+                    let (now, near) = (view.script, view.eye.map(Vec3::from_array));
+                    let near = near.unwrap_or(scene.start().position);
+                    let phases = vec![phase; scene.breakables.len()];
+                    let scenery = &mut uploaded.scenery;
+                    scenery.sway.break_all(&phases, after.map(|a| now - a));
+                    crate::scenery_render::show_phases(
+                        &mut renderer,
+                        &scene,
+                        &mut uploaded,
+                        Some(phases),
+                        near,
+                        now,
+                    )?;
+                    uploaded.scenery.sway.add(&scene, &mut draws);
+                }
+                draws.send(&mut renderer).map_err(|e| e.to_string())?;
+                uploaded
+                    .scenery
+                    .sway
+                    .pose(&mut renderer, &scene, view.script)?;
                 // The animation clock of a shot is the script time (0 without `--script`), the materials' too.
                 let mut memo = PoseMemo::default();
                 pose_skinned_memo(&mut renderer, &scene, view.script, &mut memo)?;
@@ -2338,6 +2631,17 @@ pub(crate) fn take_level_screenshot(
                             .map(|a| format!("{} {:?} {:?}", a.clip, a.mode, a.seconds))
                             .collect();
                         eprintln!("script clip: {id:?} at {at:?}: {clips:?}");
+                    }
+                    if let Some(p) = particles.as_mut() {
+                        let seen_from = view.eye.map_or(scene.start().position, Vec3::from_array);
+                        p.settle_static_clips(
+                            &mut gameplay,
+                            &scene,
+                            &script_draw,
+                            view.script,
+                            seen_from,
+                            game.vfs(),
+                        );
                     }
                 }
                 crate::puppet_render::pose(
@@ -2382,17 +2686,25 @@ pub(crate) fn take_level_screenshot(
                     game.vfs(),
                     &gameplay,
                     &mut item_cache,
+                    &mut vis_things,
                 );
+                // As seen from the shot's camera (a cutscene's own is not asked: they all draw).
+                let mut vis_drawn = Vec::new();
+                if view.script == 0.0 || view.eye.is_some() {
+                    renderer.vis_groups_drawn(&shot_camera(&scene, size, &view), &mut vis_drawn);
+                }
+                item_groups.clone_from(&item_draws.groups);
                 let mut world_batches = uploaded.static_batches.clone();
                 world_batches.extend(door_batches);
                 world_batches.extend(item_batches);
                 // T09-273: the turning items as they are `--at` seconds after they were made.
-                item_cache.turning(&item_draws, 0.0, &mut Vec::new());
+                item_cache.turning(&item_draws, 0.0, &mut Vec::new(), &[]);
                 let mut glass = item_draws.glass.clone();
                 world_batches.extend(item_cache.turning(
                     &item_draws,
                     f64::from(view.at),
                     &mut glass,
+                    &vis_drawn,
                 ));
                 renderer
                     .set_moving_refraction(&glass)
@@ -2420,22 +2732,7 @@ pub(crate) fn take_level_screenshot(
             Err(e) => tracing::warn!(error = %e, "gameplay entities not spawned"),
         }
     }
-    let mut camera = start_camera(&scene);
-    // The field of view the game's main view has at the shot's aspect (`player_view::main_view_fov_y`), so a shot
-    // frames what the player sees.
-    if let ss2_render_api::Projection::Perspective { fov_y, .. } = &mut camera.projection {
-        *fov_y = ss2_game::player_view::main_view_fov_y(size.0 as f32 / size.1 as f32);
-    }
-    if let Some(eye) = view.eye {
-        let eye = Vec3::from_array(eye);
-        camera.position = eye;
-        if let Some(look) = view.look {
-            let forward = (Vec3::from_array(look) - eye).normalize_or_zero();
-            if forward != Vec3::ZERO {
-                camera.rotation = look_rotation(forward);
-            }
-        }
-    }
+    let mut camera = shot_camera(&scene, size, &view);
     // T09-107: with `--script S`, a cutscene camera that plays at that moment is the view (the letterbox
     // and fade drawn over it) unless `--eye` places the camera.
     let mut overlay = None;
@@ -2467,6 +2764,9 @@ pub(crate) fn take_level_screenshot(
         let particles = particles.get_or_insert_with(|| {
             crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
         });
+        if let Some(quality) = &shot_quality {
+            particles.set_density(quality.particle_density);
+        }
         let started = std::time::Instant::now();
         let settle = particles.settle_time().clamp(2.0, SHOT_SETTLE_MAX);
         let steps = if particles_ran > 0.0 {
@@ -2492,7 +2792,11 @@ pub(crate) fn take_level_screenshot(
         }
         // T05-100: the blob shadows under the puppets (`SS2_NO_SHADOWS` leaves them out to compare,
         // `SS2_BLOB_SHADOWS` gives the puppets the low setting's disc).
+        let shadows_off = shot_quality
+            .as_ref()
+            .is_some_and(|q| q.shadows == ss2_render_api::quality::ShadowQuality::Off);
         if std::env::var_os("SS2_NO_SHADOWS").is_none()
+            && !shadows_off
             && let Ok(physics) = ss2_world::collision::build_static(&scene)
         {
             let ground = crate::blob_shadow::ground_in(&physics);
@@ -2504,7 +2808,13 @@ pub(crate) fn take_level_screenshot(
             let outlines = std::env::var_os("SS2_BLOB_SHADOWS")
                 .is_none()
                 .then(|| {
-                    crate::outline_shadow::style(ss2_render_api::quality::ShadowQuality::Medium)
+                    crate::outline_shadow::style(
+                        shot_quality
+                            .as_ref()
+                            .map_or(ss2_render_api::quality::ShadowQuality::Medium, |q| {
+                                q.shadows
+                            }),
+                    )
                 })
                 .flatten()
                 .map(|style| crate::blob_shadow::Outlines {
@@ -2515,19 +2825,22 @@ pub(crate) fn take_level_screenshot(
             let runs = crate::blob_shadow::BlobShadows::default().runs(
                 &mut renderer,
                 &shadow_casters,
-                &ground,
+                (&ground, 0),
                 &camera,
                 aspect,
                 outlines.as_ref(),
             );
             particles.set_shadows(runs);
         }
-        particles.draw(&mut renderer, Some(game.vfs()), &camera);
+        particles.draw(&mut renderer, Some(game.vfs()), &camera, &item_groups);
         eprintln!("particles: {} live", particles.live_particles());
     }
     let fog = scene.fog_at(camera.position);
     renderer.set_fog(fog).map_err(|e| e.to_string())?;
-    let blooms = scene.blooms_at(camera.position);
+    let mut blooms = scene.blooms_at(camera.position);
+    if shot_quality.as_ref().is_some_and(|q| !q.bloom) {
+        blooms.clear();
+    }
     renderer.set_blooms(&blooms).map_err(|e| e.to_string())?;
     renderer.set_bloom_bias(bloom_bias(game.vfs()));
     // T04-107: the install's display gamma ramp (`SS2_GAMMA`, `SS2_BRIGHTNESS` and `SS2_CONTRAST` replace one value for a comparison).
@@ -2540,6 +2853,22 @@ pub(crate) fn take_level_screenshot(
     renderer.set_gamma_ramp(crate::display_ramp::with_env_override(
         crate::display_ramp::from_install(game.vfs()),
     ));
+    // T04-158: `SS2_SHOT_FLICKER=<folder>` walks the camera through the level instead of taking the picture.
+    if let Some(folder) = std::env::var_os("SS2_SHOT_FLICKER") {
+        while renderer.prepare_pipelines() {}
+        let mut rig = crate::flicker::Rig {
+            renderer: &mut renderer,
+            scene: &scene,
+            gameplay: &mut gameplay,
+            particles: particles.as_mut(),
+            vfs: game.vfs(),
+            item_groups: &item_groups,
+            casters: &shadow_casters,
+            poses: &shadow_poses,
+            size,
+        };
+        return crate::flicker::run(&mut rig, &camera, Path::new(&folder), &info.id);
+    }
     // T04-049: the player's view-model weapon, the same fixed default the interactive app starts a level with.
     let weapon = view
         .hud
@@ -2548,11 +2877,17 @@ pub(crate) fn take_level_screenshot(
     let mut right = crate::viewmodel::load_weapon_viewmodel(&mut renderer, game.vfs(), weapon);
     // T09-037: the Uzi and the Colt are held in both hands.
     let mut left = ss2_game::weapon_switch::is_doubled(weapon)
-        .then(|| crate::viewmodel::load_hand_viewmodel(&mut renderer, game.vfs(), weapon, true))
+        .then(|| crate::viewmodel::load_left_viewmodel(&mut renderer, game.vfs(), weapon))
         .flatten();
     let two = left.is_some();
+    // A diagnostic: `SS2_SHOT_FIRED=0.4` draws the weapon as it is that many seconds after a shot (T09-890).
+    let fired = std::env::var("SS2_SHOT_FIRED").ok();
+    let fired = fired.and_then(|v| v.parse::<f32>().ok());
     for upload in [&mut right, &mut left].into_iter().flatten() {
         upload.set_hands(two, None);
+        if fired.is_some() {
+            upload.note_fired(0.0, 0.0);
+        }
         // T09-803: the plasma rifle shows the rounds of `--ammo`.
         if let Some(rounds) = view.hud.and_then(|h| h.ammo) {
             upload.set_rounds(rounds, 10.0);
@@ -2561,11 +2896,17 @@ pub(crate) fn take_level_screenshot(
     let vm = crate::viewmodel::pose_hands(
         right.as_ref(),
         left.as_ref(),
-        0.0,
+        fired.unwrap_or(0.0),
         &ss2_game::player_view::PlayerView::new(),
     );
     // No weapon in hand while a cutscene camera is the view.
-    let vm = vm.filter(|_| overlay.is_none());
+    let mut vm = vm.filter(|_| overlay.is_none());
+    // A diagnostic (T04-164): `SS2_SHOT_POWER_UPS=3,5` shows them as a player with these power-ups sees them.
+    if let (Some(vm), Ok(numbers)) = (&mut vm, std::env::var("SS2_SHOT_POWER_UPS")) {
+        let active = ss2_game::power_up_looks::numbered(&numbers);
+        let looks = crate::power_up_look::PowerUpLooks::load(&mut renderer, game.vfs());
+        looks.dress_draws(&looks.worn(&active), &mut vm.draws);
+    }
     renderer.set_viewmodel(vm).map_err(|e| e.to_string())?;
     // T10-003: `--hud` draws the HUD over the shot, with the values the flags give and the level's own script
     // lines queued on it (none while a cutscene camera is the view).
@@ -2577,16 +2918,14 @@ pub(crate) fn take_level_screenshot(
             size,
             shot,
             &info.id,
+            &camera,
         )),
         _ => None,
     };
+    // As behind the game's loading screen.
+    while renderer.prepare_pipelines() {}
     let image = match &hud_frame {
-        Some(frame) => renderer.render_world_with_frame_to_image(
-            &camera,
-            &ss2_ui::DrawList::default(),
-            frame,
-            SKY,
-        ),
+        Some((frame, over)) => renderer.render_world_with_frame_to_image(&camera, over, frame, SKY),
         None => renderer.render_world_to_image(&camera, overlay.as_ref(), SKY),
     }
     .map_err(|e| e.to_string())?;
@@ -2602,6 +2941,7 @@ pub(crate) fn take_level_screenshot(
         let mut total = 0.0f64;
         let mut worst = 0.0f64;
         let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
         renderer.set_gpu_timing(true);
         for _ in 0..n {
             let started = std::time::Instant::now();
@@ -2618,10 +2958,18 @@ pub(crate) fn take_level_screenshot(
                     None => passes.push((pass.name.clone(), vec![ms])),
                 }
             }
+            frames.extend(renderer.gpu_frame_ms());
         }
         for (name, times) in &mut passes {
             times.sort_by(f64::total_cmp);
             eprintln!("gpu {name}: {:.3} ms", times[times.len() / 10]);
+        }
+        frames.sort_by(f64::total_cmp);
+        if !frames.is_empty() {
+            eprintln!(
+                "gpu frame from first to last command: {:.3} ms",
+                frames[frames.len() / 10]
+            );
         }
         eprintln!(
             "shot timing: {n} frames at {}x{}, {:.3} ms mean, {worst:.3} ms worst (with read-back)",
@@ -2666,6 +3014,10 @@ mod weapon_frames;
 mod fight_frames;
 
 #[cfg(test)]
+#[path = "pose_scan_tests.rs"]
+pub(crate) mod pose_scan;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use ss2_render::RenderError;
@@ -2689,9 +3041,6 @@ mod tests {
     #[test]
     fn the_anti_aliasing_level_is_the_original_s_option_clamped() {
         let mut vfs = MemoryVfs::new();
-        if std::env::var_os("SS2_ANTI_ALIASING").is_some() {
-            return;
-        }
         assert_eq!(anti_aliasing_level(&vfs), 2);
         vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 3;\r\n".to_vec())
             .unwrap();
@@ -2702,6 +3051,23 @@ mod tests {
         vfs.insert(OPTIONS_FILE, b"gfx_iAntiAliasing = 0;\r\n".to_vec())
             .unwrap();
         assert_eq!(anti_aliasing_level(&vfs), 0);
+    }
+
+    #[test]
+    fn anti_aliasing_nobody_chose_is_what_the_device_can_afford() {
+        let all = [2, 4, 8];
+        let of = affordable_anti_aliasing;
+        assert_eq!(of(QualityTier::High, &all, 2), 2, "a card of its own");
+        assert_eq!(of(QualityTier::Medium, &all, 2), AA_FXAA_LEVEL);
+        assert_eq!(of(QualityTier::Low, &all, 2), 0);
+        assert_eq!(
+            of(QualityTier::High, &[], 2),
+            AA_FXAA_LEVEL,
+            "OpenGL multisamples nothing"
+        );
+        for tier in QualityTier::ALL {
+            assert_eq!(of(tier, &all, 0), 0, "{tier:?}: off in the install is off");
+        }
     }
 
     #[test]
@@ -2938,6 +3304,69 @@ mod tests {
         );
     }
 
+    /// T04-154: a specular pass's map on the second coordinates is kept where the mesh has them, and its modifiers go
+    /// with it.
+    #[test]
+    fn a_pass_keeps_its_map_on_the_second_coordinates_and_its_modifiers() {
+        use ss2_render_api::material_animation::ShadeAnimation;
+        use ss2_render_api::scene_data::{
+            MaterialPass, PassProgram, ShadeMaterial, SpecularMaterial, TiledTexture,
+        };
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((16, 16)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        let white = renderer
+            .create_texture(&ss2_render_api::scene_data::TextureData::solid([255; 4]))
+            .unwrap();
+        let mut material = MaterialData::FALLBACK;
+        material.passes = vec![MaterialPass {
+            texture: Some(0),
+            alpha: AlphaMode::Opaque,
+            program: PassProgram::Specular(SpecularMaterial {
+                colour: [0.5; 4],
+                specular_colour: [0.5; 3],
+                power: 8.0,
+                gloss: 1.0,
+                full_bright: false,
+                blend: ParticleBlend::Opaque,
+                base_uv: ShadeMaterial::IDENTITY_UV,
+                detail: None,
+                shade: Some(TiledTexture {
+                    texture: 0,
+                    uv: [1.0, 1.0, 0.0, 0.0],
+                    second_uv: true,
+                }),
+                animation: Some(Arc::new(ShadeAnimation {
+                    tracks: Vec::new(),
+                    base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+                })),
+            }),
+            replaces_base: false,
+            double_sided: false,
+            lightmapped: true,
+        }];
+        assert!(reads_second_uvs(&material, true));
+        assert!(!reads_second_uvs(&material, false));
+        assert!(!reads_third_uvs(&material, true));
+        let shade_kept = |second, third| {
+            let looks = pass_looks(&material, MeshUvs { second, third }, |_| Some(white));
+            let PassLookProgram::Specular(s) = &looks[0].program else {
+                panic!("a specular pass");
+            };
+            assert!(s.animation.is_some());
+            s.shade.is_some_and(|t| t.second_uv)
+        };
+        assert!(shade_kept(true, false));
+        assert!(!shade_kept(false, false), "no such coordinates");
+        assert!(!shade_kept(true, true), "no room beside the lightmap's");
+    }
+
     #[test]
     fn the_test_room_uploads_one_batch_per_part_and_draws() {
         let _gpu = crate::test_frames::gpu_guard();
@@ -3096,9 +3525,7 @@ mod tests {
             for b in &players {
                 for &ta in &times {
                     for &tb in &times {
-                        let same = a.animation == b.animation
-                            && sample_time(model, a, ta).to_bits()
-                                == sample_time(model, b, tb).to_bits();
+                        let same = moment_of(model, a, ta) == moment_of(model, b, tb);
                         if same {
                             assert_eq!(
                                 model.palette_of(a, ta),
@@ -3119,6 +3546,60 @@ mod tests {
         let looping = AnimationPlayer::looping(0, 0.0);
         assert_ne!(key(&looping, 0.5), key(&looping, 1.0));
         assert_eq!(key(&looping, 0.5), key(&looping, 0.5 + duration));
+    }
+
+    /// T03-104: the level's batches and the items that lie still are sent once; a frame sends what moves alone, and
+    /// draws what a list sent whole draws. An item picked up, or broken scenery, sends the rest again.
+    #[test]
+    fn a_frame_sends_what_moves_and_the_level_stays() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let room = LevelScene::test_room();
+        let camera = start_camera(&room);
+        let mut worlds = Vec::new();
+        for _ in 0..2 {
+            let mut renderer = match Renderer::new_offscreen((160, 90)) {
+                Ok(r) => r,
+                Err(RenderError::NoAdapter(reason)) => {
+                    eprintln!("SKIPPED (no GPU adapter): {reason}");
+                    return;
+                }
+                Err(e) => panic!("{e}"),
+            };
+            let uploaded = upload(&mut renderer, &room).unwrap();
+            worlds.push((renderer, uploaded));
+        }
+        let ahead = camera.position + camera.rotation * Vec3::new(0.0, 0.0, -4.0);
+        let one = |upload: &WorldUpload, x: f32| WorldBatch {
+            instances: vec![Mat4::from_scale_rotation_translation(
+                Vec3::splat(0.3),
+                Quat::from_rotation_y(x),
+                ahead + camera.rotation * Vec3::new(x, 0.0, 0.0),
+            )],
+            ..upload.static_batches[0].clone()
+        };
+        let lying: Arc<[WorldBatch]> = [one(&worlds[0].1, -1.0), one(&worlds[0].1, 1.0)].into();
+        let fewer: Arc<[WorldBatch]> = lying[..1].into();
+        let (mut sent_whole, mut serial) = (0, None);
+        let mut last = Vec::new();
+        for (items, x) in [(&lying, 0.0), (&lying, 0.4), (&fewer, 0.4), (&fewer, 0.8)] {
+            let mut pictures = Vec::new();
+            for (n, (renderer, uploaded)) in worlds.iter_mut().enumerate() {
+                if n == 1 {
+                    uploaded.sent = None;
+                }
+                let moves = vec![one(uploaded, x)];
+                pose_attachments(renderer, &room, uploaded, items, moves, 0.0).unwrap();
+                if n == 0 && serial.replace(renderer.world_serial()) != serial {
+                    sent_whole += 1;
+                }
+                let image = renderer.render_world_to_image(&camera, None, SKY).unwrap();
+                pictures.push(image.pixels);
+            }
+            assert!(pictures[0] == pictures[1], "with the thing at {x}");
+            assert!(pictures[0] != last, "it moved, or an item went");
+            last = pictures.swap_remove(0);
+        }
+        assert_eq!(sent_whole, 1, "the level is sent once");
     }
 
     /// T09-281: posing through a memo shows what posing without one shows, whatever the order of the moments, after
@@ -3220,7 +3701,7 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             0.0,
         );
         assert!(
@@ -3228,11 +3709,11 @@ mod tests {
             "at least one of Branchester's enemies should draw with a real model"
         );
         assert!(
-            draws.len() > uploaded.base_skinned.len(),
+            draws.next() > uploaded.base_skinned.len(),
             "the puppets' own draws are appended after the level's own"
         );
-        renderer.set_skinned(draws.clone()).unwrap();
-        assert_eq!(renderer.skinned_count(), draws.len());
+        draws.send(&mut renderer).unwrap();
+        assert_eq!(renderer.skinned_count(), draws.next());
 
         // Kill one puppet whose model was resolved.
         let drawn = world
@@ -3265,7 +3746,7 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             0.0,
         );
         assert!(
@@ -3274,11 +3755,11 @@ mod tests {
         );
         assert_eq!(report2.total, report.total - 1);
         assert_eq!(
-            draws2.len(),
-            draws.len(),
+            draws2.next(),
+            draws.next(),
             "the corpse's own draws replace the living puppet's, part for part"
         );
-        renderer.set_skinned(draws2.clone()).unwrap();
+        draws2.send(&mut renderer).unwrap();
 
         // Past the corpse's own cleanup budget: the next rebuild finally drops its draw too.
         let cleaned = world.tick_corpses(ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1);
@@ -3289,14 +3770,14 @@ mod tests {
             game.vfs(),
             &world,
             &mut cache,
-            &uploaded.base_skinned,
+            uploaded.base_skinned.len(),
             ss2_game::entities::CORPSE_CLEANUP_SECONDS + 0.1,
         );
         assert!(
-            draws3.len() < draws2.len(),
+            draws3.next() < draws2.next(),
             "fewer draws once the corpse's own cleanup budget is spent"
         );
-        renderer.set_skinned(draws3).unwrap();
+        draws3.send(&mut renderer).unwrap();
     }
 
     /// Data-gated, headless (an offscreen renderer, no window): the real `2_3_branchester`'s own
@@ -3330,8 +3811,13 @@ mod tests {
         assert!(world.item_count() > 0, "the level has recognised items");
 
         let mut cache = crate::item_render::ItemModelCache::new();
-        let (batches, item_draws, report) =
-            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        let (batches, item_draws, report) = crate::item_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &mut Default::default(),
+        );
         assert!(
             report.resolved > 0,
             "at least one of Branchester's items should draw with a real model"
@@ -3340,10 +3826,10 @@ mod tests {
         let placed = |batches: &[ss2_render::WorldBatch]| -> Vec<_> {
             batches.iter().flat_map(|b| b.instances.clone()).collect()
         };
-        let turning = cache.turning(&item_draws, 0.0, &mut Vec::new());
+        let turning = cache.turning(&item_draws, 0.0, &mut Vec::new(), &[]);
         assert_ne!(
             placed(&turning),
-            placed(&cache.turning(&item_draws, 0.6, &mut Vec::new())),
+            placed(&cache.turning(&item_draws, 0.6, &mut Vec::new(), &[])),
             "the items turn"
         );
         let mut batches = batches;
@@ -3373,15 +3859,20 @@ mod tests {
             "the picked-up item is no longer in the world"
         );
 
-        let (batches2, item_draws2, report2) =
-            crate::item_render::rebuild(&mut renderer, game.vfs(), &world, &mut cache);
+        let (batches2, item_draws2, report2) = crate::item_render::rebuild(
+            &mut renderer,
+            game.vfs(),
+            &world,
+            &mut cache,
+            &mut Default::default(),
+        );
         assert!(
             !item_draws2.has_model(drawn_id),
             "the picked-up item's draw is removed"
         );
         assert_eq!(report2.total, report.total - 1);
         let mut batches2 = batches2;
-        batches2.extend(cache.turning(&item_draws2, 0.0, &mut Vec::new()));
+        batches2.extend(cache.turning(&item_draws2, 0.0, &mut Vec::new(), &[]));
         let total_instances: usize = batches.iter().map(|b| b.instances.len()).sum();
         let total_instances2: usize = batches2.iter().map(|b| b.instances.len()).sum();
         assert!(

@@ -41,11 +41,14 @@ use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_game::entities::{GameplayWorld, MacroAnimMode, MacroAnimation};
-use ss2_render_api::skinning::BoneTransform;
+use ss2_render_api::skinning::{BoneTransform, attachment_transform};
 use ss2_sim::EntityId;
 use ss2_world::scene::{
     AnimationPlayer, LevelScene, PlayMode, SkeletalAnimation, SkinnedModelData,
 };
+
+use crate::puppet_effects::SlotAt;
+use crate::puppet_render::{Playing, Running, pass_of};
 
 /// A static model's blend time: the engine's default for its plays and stops, seconds.
 pub(crate) const STATIC_MODEL_FADE: f32 = 0.2;
@@ -247,8 +250,8 @@ impl ScriptQueue {
     }
 
     /// Write into `out` what [`Self::palette`] of `model` over the placement's own player `base` at `now` is
-    /// made of, and nothing else: the animation and the time into it of the base, then for every state its mix
-    /// factor and the animation, time and weight of each clip that counts. Two palettes with the same
+    /// made of, and nothing else: the animation and the time into it of the base (and whether it loops), then for every state its mix
+    /// factor and the animation, time, whether it loops and weight of each clip that counts. Two palettes with the same
     /// numbers are the same palette, whichever queue they came from (T09-770). `None` when there is no
     /// palette (the same cases as `palette`), with the queue left as `palette` would leave it.
     pub(crate) fn signature(
@@ -263,6 +266,9 @@ impl ScriptQueue {
             Some(anim) => out.extend([
                 base.animation,
                 sample_at(anim, now - base.start, base.mode == PlayMode::Loop).to_bits(),
+                // A loop goes from its last key to its first, a clip played once holds its last (T09-881): the same time
+                // is not the same pose.
+                u32::from(base.mode == PlayMode::Loop),
             ]),
             None => out.push(u32::MAX),
         }
@@ -288,6 +294,7 @@ impl ScriptQueue {
                 out.extend([
                     index_bits(clip.anim),
                     sample_at(anim, elapsed, clip.end == ClipEnd::Loop).to_bits(),
+                    u32::from(clip.end == ClipEnd::Loop),
                     weight.to_bits(),
                 ]);
                 counted += 1;
@@ -404,8 +411,71 @@ pub(crate) fn pace(clip: &MacroAnimation) -> f32 {
     }
 }
 
+/// Seconds into `clip` now, at its own speed and not wrapped.
+fn seconds_into(world: &GameplayWorld, clip: &MacroAnimation) -> f32 {
+    let since = world.macro_clock_seconds() - GameplayWorld::macro_tick_seconds(clip.started_tick);
+    (since * pace(clip) + clip.offset).max(0.0)
+}
+
+/// The clips level scripts and authored starts have running on `id` (T09-905): one played once is among them until it has
+/// faded out over `fade` seconds.
+pub(crate) fn running(
+    world: &GameplayWorld,
+    id: EntityId,
+    fade: f32,
+) -> impl Iterator<Item = Running<'_>> {
+    world.macro_animations(id).iter().filter_map(move |clip| {
+        let since = seconds_into(world, clip);
+        let last = clip.seconds.unwrap_or(0.0);
+        (clip_weight(clip.mode.into(), since, last, fade) > 0.0).then_some(Running {
+            clip: &clip.clip,
+            since,
+            looped: clip.mode == MacroAnimMode::Loop,
+        })
+    })
+}
+
+/// What the static models of the level that `wanted` asks for by model file play now, one entry per clip (T09-905). One
+/// that is broken or made to disappear plays nothing.
+pub(crate) fn static_playing(
+    world: &GameplayWorld,
+    wanted: impl Fn(&str) -> bool,
+) -> Vec<Playing<'_>> {
+    let mut out = Vec::new();
+    for id in world.script_animated() {
+        let Some((model, _)) = world.static_model_sound(id).filter(|(m, _)| wanted(m)) else {
+            continue;
+        };
+        let (Some(_), Some(position)) = (world.static_model_motion(id), world.entity_position(id))
+        else {
+            continue;
+        };
+        for clip in world.macro_animations(id) {
+            let since = seconds_into(world, clip);
+            let looped = clip.mode == MacroAnimMode::Loop;
+            out.push(Playing {
+                id,
+                ep_path: model,
+                clip: &clip.clip,
+                phase: match clip.seconds.filter(|s| *s > 0.0) {
+                    Some(length) if looped => since.rem_euclid(length),
+                    Some(length) => since.min(length),
+                    None => since,
+                },
+                looped,
+                pass: pass_of(since, clip.seconds.unwrap_or(0.0), looped),
+                position,
+                evil: false,
+                alive: false,
+                wading: None,
+            });
+        }
+    }
+    out
+}
+
 /// The time of the last key of `anim`'s tracks (its duration when it has none).
-fn last_key_time(anim: &SkeletalAnimation) -> f32 {
+pub(crate) fn last_key_time(anim: &SkeletalAnimation) -> f32 {
     let last = anim
         .tracks
         .iter()
@@ -444,10 +514,11 @@ pub(crate) fn base_pose(
 
 /// What a character plays of its own, in the original's three groups: the clip it stands or
 /// moves with, over its arms and chest the upper-body override of its moving-animation scheme,
-/// and over both the clip of an attack or a behaviour's action (T09-276). Each moves only the
-/// bones it has keys for.
+/// and over both the clip of an attack or a behaviour's action (T09-276). Under all of them lies
+/// the clip it plays as long as it lives (T09-900). Each moves only the bones it has keys for.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Layers {
+    pub life: Option<AnimationPlayer>,
     pub player: AnimationPlayer,
     pub body: Option<AnimationPlayer>,
     pub action: Option<Action>,
@@ -481,6 +552,7 @@ impl Action {
 impl From<&AnimationPlayer> for Layers {
     fn from(player: &AnimationPlayer) -> Self {
         Self {
+            life: None,
             player: *player,
             body: None,
             action: None,
@@ -491,7 +563,21 @@ impl From<&AnimationPlayer> for Layers {
 impl Layers {
     /// The parent-relative pose they give `model` at `time`.
     pub(crate) fn pose(&self, model: &SkinnedModelData, time: f32) -> Vec<BoneTransform> {
-        let mut pose = base_pose(model, &self.player, time);
+        let mut pose = match &self.life {
+            Some(life) => {
+                let mut pose = base_pose(model, life, time);
+                lay_over(
+                    &mut pose,
+                    model,
+                    self.player.animation as usize,
+                    time - self.player.start,
+                    self.player.mode == PlayMode::Loop,
+                    1.0,
+                );
+                pose
+            }
+            None => base_pose(model, &self.player, time),
+        };
         if let Some(body) = &self.body {
             lay_over(
                 &mut pose,
@@ -895,6 +981,41 @@ impl ScriptDraw {
     /// Where the animated placement of static model entity `id` stands, once [`Self::pose_static`] has built the index.
     pub(crate) fn placement(&self, id: EntityId) -> Option<Mat4> {
         self.targets.as_ref()?.placement(id)
+    }
+
+    /// Where the slot `at` of the animated placement of static model entity `id` is as it was posed last (T09-905): with
+    /// the clips on it and the motion of what carries it, and without its stretch, which its effects do not take. `None`
+    /// for one that is not animated, is broken or has no such attachment. `models` are the level's skinned models.
+    pub(crate) fn slot_matrix(
+        &self,
+        models: &[SkinnedModelData],
+        world: &GameplayWorld,
+        id: EntityId,
+        slot: &SlotAt,
+        now: f32,
+    ) -> Option<Mat4> {
+        let target = self.targets.as_ref()?.by_entity.get(&id)?;
+        let stands = world.static_model_motion(id)? * target.transform;
+        let plain = |on: Mat4| {
+            let (_, rotation, position) = (on * slot.local).to_scale_rotation_translation();
+            Mat4::from_rotation_translation(rotation, position)
+        };
+        let Some(name) = slot.attachment.as_deref() else {
+            return Some(plain(stands));
+        };
+        let model = models.get(target.model)?;
+        let at = model
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(name))?;
+        // Asked for a few placements a frame: the queue is copied, not kept posed for them.
+        let palette = self
+            .anims
+            .queues
+            .get(&id)
+            .and_then(|queue| queue.clone().palette(model, &target.base, now))
+            .unwrap_or_else(|| model.palette_of(&target.base, now));
+        attachment_transform(stands, &palette, at.bone, at.local_matrix()).map(plain)
     }
 
     /// Forget the placement index (the level was uploaded again); queues survive.

@@ -296,7 +296,7 @@ fn render_model(
                         AlphaMode::Blend => Some(0.5),
                     },
                     transform: Mat4::IDENTITY,
-                    palette: palette.clone(),
+                    palette: palette.as_slice().into(),
                     bounds: ss2_render_api::Aabb::new(Vec3::splat(-1e4), Vec3::splat(1e4)),
                     lightmap: None,
                     shade: None,

@@ -6,8 +6,10 @@ use super::*;
 use crate::notice::NoticeView;
 use crate::profile_screen::ProfileView;
 
-/// What the keys of the list do besides Enter and Esc (the original binds the same two to buttons of a pad).
-const KEY_HINT: &str = "INS new     DEL delete";
+/// What the list does besides choosing and going back, by the keys (the original binds the same two to buttons of a pad).
+const SIDES: [&str; 2] = ["INS new", "DEL delete"];
+/// The caption while a click chooses the profile to delete.
+const DELETE_WHICH: &str = "DELETE WHICH PROFILE?";
 
 impl MenuSkin {
     /// Draw the profile list `view` into `out` (canvas units, appended).
@@ -23,6 +25,8 @@ impl MenuSkin {
         let left = HAlign::Left;
         let caption = if view.hub.is_some() {
             crate::profile_hub::CAPTION
+        } else if view.deleting {
+            DELETE_WHICH
         } else {
             "PROFILE SELECTION"
         };
@@ -33,7 +37,9 @@ impl MenuSkin {
         // The page of the player's settings: its links, the main menu's way (centred text, the focused one pulsing).
         for link in view.hub.iter().flatten() {
             let color = if link.focused { pulse } else { IDLE_TEXT };
-            let (centre, top) = (HAlign::Center, link.rect.y / SY);
+            // A link taller than the original's (a finger) keeps its words in the middle.
+            let top = (link.rect.y + (link.rect.h - 25.0 * SY) / 2.0) / SY;
+            let centre = HAlign::Center;
             let text = &self.say("ProfileOptions", link.label);
             Self::text(out, zurich, ZURICH_SCALE, text, 320.0, top, centre, color);
         }
@@ -52,42 +58,30 @@ impl MenuSkin {
             let room = r.w * 0.7;
             Self::line(out, zurich, &row.label, at, text_height, left, color, room);
             if !row.right.is_empty() {
+                let right = self.say("ProfileSelection", &row.right);
                 let x = (r.x + r.w - 8.0 * SX) / SX;
                 let y = (at.y + 2.0 * SY) / SY;
                 let end = HAlign::Right;
-                Self::text(out, verdana, small, &row.right, x, y, end, PALE_BLUE);
+                Self::text(out, verdana, small, &right, x, y, end, PALE_BLUE);
             }
         }
         // The arrows at the ends of the list (the original's two arrow buttons, centred over and under it).
         if view.more_above {
             let up = HAlign::Center;
-            Self::text(out, verdana, small, "^", 320.0, 97.0, up, PALE_BLUE);
+            Self::more_mark(out, verdana, "^", 320.0, 97.0, up);
         }
         if view.more_below {
             let down = HAlign::Center;
-            Self::text(out, verdana, small, "v", 320.0, 384.0, down, PALE_BLUE);
+            Self::more_mark(out, verdana, "v", 320.0, 384.0, down);
         }
 
         // The button bar: back at the left, the choice at the right, what else the keys do between them.
-        let (bar_y, key, right) = (414.0, 20.0, 591.5);
-        let (end, start, middle) = (HAlign::Right, HAlign::Left, HAlign::Center);
-        image(
-            out,
-            MenuImage::Enter,
-            shaped(right - key, bar_y, key, key),
-            WHITE,
-        );
-        let at = right - key - 4.0;
-        let text = &self.say("ProfileSelection", "select");
-        Self::text(out, verdana, small, text, at, bar_y + 2.0, end, PALE_BLUE);
-        image(out, MenuImage::Esc, shaped(54.5, bar_y, key, key), WHITE);
-        let at = 54.5 + key + 4.0;
-        let text = &self.say("ProfileSelection", "back");
-        Self::text(out, verdana, small, text, at, bar_y + 2.0, start, PALE_BLUE);
+        self.draw_choose("ProfileSelection", "select", 591.5, out);
+        self.draw_back("ProfileSelection", "back", 54.5, out);
         if view.hub.is_none() {
-            let hint = KEY_HINT;
-            let at = bar_y + 2.0;
-            Self::text(out, verdana, small, hint, 320.0, at, middle, PALE_BLUE);
+            for (side, text) in Side::ALL.into_iter().zip(SIDES) {
+                self.draw_side("ProfileSelection", side, text, out);
+            }
         }
 
         if let Some(question) = &view.question {

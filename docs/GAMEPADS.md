@@ -10,7 +10,7 @@ loop receives `GamepadConnected`, `GamepadDisconnected`, `GamepadButton` and `Ga
 |---|---|
 | Buttons are the **standard layout** (`South` is `A` on Xbox, `Cross` on PlayStation) | `button_from_gilrs`: the face buttons, bumpers, sticks, D-pad, Start, Select and Guide; the analog trigger "buttons", `C`, `Z` and unknown buttons have no place and map to nothing |
 | Sticks run -1 to 1, **up and right positive**; triggers 0 to 1 | `gilrs` already reports up as positive; triggers come from the analog value of `LeftTrigger2` and `RightTrigger2` (or from the `Z` axes on pads that report them so) |
-| Values are **dead-zone filtered** | a **radial** dead zone on each stick (default 0.15): inside the circle the stick reads exactly 0, outside it the length is stretched so that the edge reads 0 and full deflection reads 1, the direction is kept, and a square pad's corner is limited to the unit circle; triggers have their own (default 0.05) |
+| Values are **dead-zone filtered** | a dead zone on each axis of a stick, as the original has it (the options' "Controller dead zone", 5000 to 25000 of 32767, 15000 at its default of 50 %, as the original's slider; it holds at once, in menus and in play): inside it the axis reads exactly 0, outside it the value is stretched in a straight line so that the edge reads 0 and full deflection reads 1; triggers have their own (default 0.05) |
 | A pad that disconnects **releases** everything | the translator sends a release for every held button and a zero for every non-zero axis, then `GamepadDisconnected` |
 
 Also: a **pad that was not announced** is announced before its first input; a connect for a pad that is already known says nothing; a button
@@ -26,7 +26,28 @@ NaN and infinite values are ignored; a silly configured dead zone is limited to 
 - **The mapping database:** `gilrs` carries the SDL game controller database (hundreds of pads). Extra mappings in the SDL `gamecontrollerdb` format
   can be passed to `GamepadSource::new`, and the window loop passes the standard **`SDL_GAMECONTROLLERCONFIG`** environment variable.
 - **Rumble:** `rumble` plays a strong and a weak motor effect and keeps it until the next one; it returns `false` for a pad that is not there or
-  cannot rumble. It is not reachable from a `PlatformApp` yet (the source lives in the window loop): T03-033 wires it.
+  cannot rumble. Nothing calls it yet: the source lives in the window loop and a `PlatformApp` cannot reach it.
+
+## Android (T03-111)
+
+`gilrs` has no Android half, and `winit` passes a pad's sticks and triggers on to nobody (its buttons it reports as keys without a
+name). Android puts all input of an app into **one queue**: a pad's buttons are key events (`KEYCODE_BUTTON_*`), its sticks, triggers and
+D-pad one motion event that carries every axis.
+
+- `gamepad::android_pads` (pure, tested on every platform) turns both into the same `PadEvent`s, so the layout, the dead zones and the
+  releases are the ones above. Sticks: `X`/`Y` and `Z`/`RZ` (Android's down is positive, it is turned round); triggers: `LTRIGGER`/`RTRIGGER` or
+  `BRAKE`/`GAS`, whichever the pad uses; the D-pad: `HAT_X`/`HAT_Y` or the four D-pad keys. A pad without analog triggers fires with the keys
+  `L2`/`R2`; one with them has those keys ignored, or a light touch would be a whole pull. Back and Menu from a pad are Select and Start.
+- `gamepad::android_queue` reads the queue in the window loop's `new_events`, just before `winit` empties it, and **only while the system lists a
+  gamepad** (`SystemUi::pads`, asked once a second through `InputDevice`; or once a pad's button came through `winit`). Fingers and an attached
+  keyboard wait in the same queue, so then they are passed on from here too. Without a pad nothing is different from before.
+- A pad that is no longer listed (switched off, out of reach, battery) lets go of everything and pauses the game, as on a PC. Input that was
+  thrown away during a long load (`system_ui::answer_input`) lets go of everything too: the end of a press may have been in it.
+- **The touch controls** are not shown while the pad is used. The first finger that lands brings them back and does nothing else; one that
+  has been on the screen all along does not.
+- Pads that Android has no layout for (some cheap copies report the right stick as `RX`/`RY`) are not worked out by us: their right stick
+  stays still.
+- `adb logcat -s SS2RS` has a line with the name, the sources and the kind of triggers of every pad that was found.
 
 ## How it was tested
 
@@ -47,10 +68,31 @@ points and re-ran them to see them fail.
   a `PadEvent` is tested only for the events that can be built; its other arms are plain field copies checked by the compiler.
 - **Triggers reported as `Z` axes** are treated as 0 to 1 (negative reads 0); a pad that reports them as -1 to 1 with -1 at rest would read as a
   half-pressed trigger. I do not know of one that `gilrs` maps this way.
-- Linux and macOS (only Windows ran it); **Android's native pads** (`GameActivity`, T03-021).
+- Linux and macOS (only Windows ran it). **Android** was written without a phone or a pad at hand: the mapping is tested, the reading of the
+  queue is only compiled.
+
+## What the app does with a pad
+
+- **The pad is one of three devices.** The app remembers which one was used last (`ss2_app::app::device`): the button bar, the hints and the
+  prompts of a level name its buttons and change with the first press on another. The mouse pointer is hidden while a pad is used. A mouse has to
+  be moved 8 pixels, clicked or scrolled to take over, so one that is nudged neither comes back nor moves the focus.
+- **Pulled out in play:** when the pad in the player's hands goes (a cable, a battery), everything it held is let go and the pause menu opens; a
+  pad put in later, the same or another, goes on. A pad that goes while the keyboard is used, or a second one on the table, changes nothing.
+- **The screen stays on** (Windows, T03-113): the system does not count a pad as somebody being there, so each input of a pad starts its count again
+  (`ss2_platform::awake`). A pad left on the table lets the screen go dark as usual.
+- **Two pads** both play the one player: the last word on a stick or a trigger counts.
+- **The sticks** move and look in proportion to how far they are pushed; a full push of the right stick turns as fast as a held look key, 10 radians
+  a second times the options' sensitivity, and "Invert look" holds for it too. Forward has to be pushed past 0.7 to sprint. A stick held through a
+  pause goes on after it.
+- **The triggers** are pressed at half their way and released at 0.3, and can be bound like buttons.
+- **Aim help:** the original helps no pad in particular. It has the "Auto aim" option, on by default, which bends the shots of every device towards an
+  enemy near the crosshair and never turns the view; it is ported (`ss2_game::auto_aim`, T09-236) and works the same with a pad.
+- **Standard buttons:** `docs/PLAYING.md` has the table. Start always opens and closes the pause menu and cannot be bound.
+- **What needs a binding of the player's own** on a pad: the weapon slots, the last weapon, choosing the left hand's weapon, quick save and quick
+  load (the pause menu saves and loads), flying. The keyboard-only parts are the developer console and the cheats page it opens.
 
 ## Not covered
 
-- The app (`ss2-app`) still polls `gilrs` itself; moving it onto `window::run` is T03-033.
-- **Dead zones in the settings** (a slider, per stick), **stick curves and aim assist** (T03-025), **gyro**, **hot-plug UI** and **per-pad bindings**.
-- Several pads as several players (the events carry a `GamepadId`; what to do with them is a gameplay decision).
+- **Stick curves and aim assist** (T03-025), **gyro**, **rumble in play** (the original has five patterns and plays none of them: no level places a
+  `CStaticVibrationEntity`, the only thing that would) and **per-pad bindings**.
+- Several pads as several players (the events carry a `GamepadId`; the game has one local player).

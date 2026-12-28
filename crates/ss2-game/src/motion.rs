@@ -52,7 +52,9 @@
 
 use ss2_format_cb::{Medium, VelocityAdjuster};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
+
+use crate::level_files;
 
 /// `MA_WALK`.
 pub const MA_WALK: u32 = 1;
@@ -437,9 +439,7 @@ impl Motion {
     /// Read the movement record of the parameter file at `path`.
     #[must_use]
     pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
-        let path = VfsPath::new(path).ok()?;
-        let bytes = vfs.read(&path).ok()?;
-        Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
+        Self::from_params(&*level_files::params(vfs, path).ok()?)
     }
 }
 
@@ -461,8 +461,7 @@ fn enemy_size_of(root: &ParamObject) -> u32 {
 /// one too, though no [`Motion`]); `None` when it cannot be read.
 #[must_use]
 pub fn read_enemy_size(vfs: &dyn Vfs, path: &str) -> Option<u8> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, path).ok()?;
     Some(u8::try_from(enemy_size_of(&params.root)).unwrap_or(u8::MAX))
 }
 

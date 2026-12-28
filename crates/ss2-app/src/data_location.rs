@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use ss2_ui::data_wizard::{DataWizard, WizardCandidate, WizardCommand, WizardReport};
 use ss2_vfs::{
     CandidateSource, Discovery, Environment, LoadedChoice, Os, RememberedChoice, Startup,
-    ValidationSummary, WizardReason, check_install, choice_file, discover, forget_choice,
-    load_choice, resolve_startup, save_choice, summarize,
+    ValidationSummary, WizardReason, check_install, choice_file, correct_pick, discover,
+    forget_choice, load_choice, resolve_startup, save_choice, summarize,
 };
 
 /// Where the remembered choice lives: next to `settings.toml`, in the config folder.
@@ -21,9 +21,9 @@ pub fn store_path(config_dir: &Path) -> PathBuf {
 
 /// Decide at start-up whether the game data folder is known and still good (see [`ss2_vfs::resolve_startup`]). `explicit` is `--data`.
 ///
-/// On a phone (T03-080) a start-up that would show the wizard first looks at the folders where a player puts the install in the main
-/// storage and in the app's own folder ([`phone_candidate`]); the first one that passes the check is used and remembered, so the
-/// player who copied `SeriousSam2` to the phone is not asked anything.
+/// On a phone (T03-080) a start-up that would show the wizard first looks for the install in the phone's storage, on its memory card
+/// and in the app's own folder ([`phone_candidate`]); when it passes the check it is used and remembered, so the player who copied
+/// the folder to the phone is not asked anything.
 pub fn startup(env: &dyn Environment, explicit: Option<&Path>, store: &Path) -> Startup {
     let first = resolve_startup(env, explicit, store);
     let Startup::NeedsWizard(reason) = &first else {
@@ -56,12 +56,13 @@ pub fn startup(env: &dyn Environment, explicit: Option<&Path>, store: &Path) -> 
     }
 }
 
-/// The folder of a phone's usual places (the main storage, the app's folder) that discovery found first, if any.
+/// The folder on a phone (in its storage, on its card, the app's own) to play from, if discovery found one: the one with the most
+/// archives, so that half a copy does not stand in the way of a whole one (T03-121), and the first of equals.
 pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
     found
         .candidates
         .iter()
-        .find(|c| {
+        .filter(|c| {
             c.sources.iter().any(|s| {
                 matches!(
                     s,
@@ -69,6 +70,7 @@ pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
                 )
             })
         })
+        .min_by_key(|c| std::cmp::Reverse(c.archives))
         .map(|c| c.dir.clone())
 }
 
@@ -115,6 +117,17 @@ pub fn wizard_report(summary: &ValidationSummary) -> WizardReport {
         headline: summary.headline.clone(),
         lines: summary.lines.clone(),
     }
+}
+
+/// Check what the player picked (typed, pasted or dropped): the folder it stands for ([`correct_pick`]: the file's folder, the game's
+/// folder one level down or up), checked like any other, with a first line saying what was changed.
+pub fn validate_pick(pick: &Path) -> WizardReport {
+    let picked = correct_pick(pick);
+    let mut report = wizard_report(&summarize(&check_install(&picked.dir)));
+    if let Some(note) = picked.note {
+        report.lines.insert(0, format!("NOTE: {note}"));
+    }
+    report
 }
 
 /// What the app does after a command.
@@ -165,9 +178,7 @@ impl<'a> Host<'a> {
                 let found = discover(self.env, self.remembered().as_deref());
                 Answer::Candidates(wizard_candidates(&found))
             }
-            WizardCommand::Validate(dir) => {
-                Answer::Report(wizard_report(&summarize(&check_install(&dir))))
-            }
+            WizardCommand::Validate(dir) => Answer::Report(validate_pick(&dir)),
             WizardCommand::Accept(dir) => {
                 let choice = RememberedChoice {
                     dir: dir.clone(),

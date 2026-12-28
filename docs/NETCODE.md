@@ -85,7 +85,13 @@ Steps marked **(built)** are the modules above; **(planned)** steps have a task 
   `Vec`. Do not read the clock; time is the tick counter. Randomness only from a seeded generator whose state is part of the
   replicated state.
 - Code that **predicts** (the player's movement) must give the **same result on the client and on the server** for the same inputs and
-  state, on x86_64 and aarch64: the same operations in the same order, no platform-specific math (roadmap T07-026 tests this).
+  state, on x86_64 and aarch64: the same operations in the same order, no platform-specific math. The one exception is the sine
+  and cosine of the view's angles, which the system's library rounds. **Measured (T07-026, 2026-12-27):** 20 players run, jump and
+  are thrown through a yard for ten seconds each. Linux x86_64, Linux aarch64 and macOS aarch64 are off the Windows x86_64 run
+  by the same amounts: 5 of the 20 players get to places that differ in some digit, the farthest by 0.06 mm after ten seconds without
+  a word from the host. With two of three angles turned by a last digit on purpose, 2 of 7,600 half seconds were off by more than
+  1 mm, the worst by 7 mm (a foot that just catches an edge, or just does not); from 2 cm on the client is put right. So
+  players on different systems need no tolerance of their own. `crates/ss2-physics/tests/same_everywhere.rs` keeps it so.
 
 ### What to replicate (proposed in RFC 0005; not yet a rule)
 
@@ -158,7 +164,11 @@ second). No snapshot layout changed by that task. Details and gaps: `docs/JOIN.m
 
 **Secrets and music for joiners (T08-076, snapshot VERSION 8).** The progress block of every snapshot (whole or partial) holds one more `u32`, the secrets found so far; a replica sets its counter to it (never above the level's own total), so the HUD and the statistics agree with the host for a joiner, after a level change and when a secret is found while the client plays (the next snapshot, at most a tick later). The key event `Music` (tag 33) carries the host's music state (current slot, each slot's track and volume); it is sent when the state changes and again with every roster (about every 2 s, because events before a client's first snapshot are dropped), and a replica's own fight watch is off: it follows the host (`WorldMusic::apply_sync`).
 
-**Sounds (T06-015b).** No sound is replicated as audio: the host sends what happened and every machine plays it from its own data. The sounds of the level's sound entities are commanded by scripts, which a client does not run, so the commands the host's app takes are forwarded (event tag 34), and the loops that play are told again with every roster (tag 35) for a client that came in later. Doors, movement and alive loops of enemies and their footsteps follow replicated state; weapon shots, voices, bursts, breaks and pickups are events (T08-037, T08-063); a prop's hard landing is tag 36. `ss2_audio_api::replication` (`docs/AUDIO_REPLICATION.md`) is not used by the game.
+**A game that goes on (T08-113).** Nothing on the wire is new; what changed is what each side does with it. (1) A level is announced once and the reliable stream forgets an event after 10 s, but a silent client's seat is held for 60 s: when a client is back in its seat (`HostLinkEvent::Rejoined`) the host announces the level again, and gives it its whole time to load. An announcement a client has already followed changes nothing, and announcements are not cut by the client's limit of events per frame. (2) The host's ticks stand still while it loads, shows its statistics or its list of levels, or has a long frame; the labels of a client's inputs go on by its own clock. The host takes none more than 30 ticks ahead (`InputConfig::max_ahead_ticks`), so a client whose labels are further ahead than that starts them again from the host's tick (it was 600: the keys were dead for as long as the host had stood still, up to 10 s). (3) From a change of level until a client says it is ready, the inputs that come from it are of the old level and are dropped. (4) Told once and true whatever the world looks like, and so not dropped before a client's first snapshot: the end of a level and of the campaign; for a client that had a world and comes back also the chat and the turn of its own view. (5) What is told again every second (loops, the mission) is told again too when there is none any more. (6) What the host remembers of a seat to tell a death, a wound or a respawn goes with the player who leaves it.
+
+**Bad moments (T08-114).** Nothing on the wire is new. (1) *A machine that stood still is no jitter.* The delay the others are drawn with counts only what the line does: a snapshot that is late because the host's world stood, or because this machine did, is told by the arrivals after it (from a line that held things up they come in a heap, from a host that stood they come evenly from then on; three even ones settle it), the answers to pings that lay in our own socket are not counted, and the jitter of the round trips is a median. (2) *Another host.* A client that has its seat back asks the host's clock (a ping) before it takes anything else from him: one that is more than 2 s behind what it should be, twice, is that of a program started since. Then the event numbers, the clock and the number of the level start of the one before are forgotten (`ClientEvent::AnotherHost`), whatever his tick is. Until the clock is known only a tick that went back tells it. (3) *A return that is no `Rejoined` of a held seat.* A client that could not hear the host while he heard it gives him up and says hello again: the host takes that as a return too and tells the level again. (4) *Goodbyes* (a client's, a host's) are sent three times: the one who says it is gone and cannot repeat it. (5) *A silent guest* lets go of what he holds after 10 s (`CoopHost::let_go`): a prop, a vehicle on the ground, its gun; an aircraft he keeps, he would fall. (6) *A held seat has a name.* A new program of the same player (another token, the same name) gets the seat that is held for him; the old body leaves first (`docs/RECONNECT.md`).
+
+**Sounds (T06-015b).** No sound is replicated as audio: the host sends what happened and every machine plays it from its own data. The sounds of the level's sound entities are commanded by scripts, which a client does not run, so the commands the host's app takes are forwarded (event tag 34), and the loops that play are told again with every roster (tag 35) for a client that came in later. Doors, movement and alive loops of enemies and their footsteps follow replicated state; weapon shots, voices, bursts, breaks and pickups are events (T08-037, T08-063); a prop's hard landing is tag 36. What stands in the level and sounds by itself (trees in the wind, lamps, machines, lava), what is heard as it breaks, a door's animation and a shot's flight need nothing of their own: every machine takes them from its own data and from what it is told anyway (what broke, which door moves, which shot flies) (T06-069). `ss2_audio_api::replication` (`docs/AUDIO_REPLICATION.md`) is not used by the game.
 
 **Script clips (T08-077).** Clips scripts (and rides and tools) start on static models and characters are event tag 37: an entry per entity with all its clips (name, mode, the host's start tick, age, offset, length, speed; none means stopped), sent when an entity's set changes and retold with the roster (at most 6 events a turn, the rest the next turn; a character whose clips are all over is not retold) for a client that came in later. The level's authored auto-start loops are not sent: a replica starts them itself. A replica's macro clock runs with its input ticks, so the clips play on and fire their own animation sounds; being told the same clip again starts nothing over. A level change or chapter restore makes the replica's world anew.
 
@@ -264,19 +274,30 @@ the predicted path, and side effects such as sounds triggered by predicted movem
 - **Determinism tests** for the sim-safe crates: run the same script twice, compare; the entity store gets an iteration-order test
   (RFC 0005).
 - **Fuzzing** (`docs/FUZZING.md`) covers parsers that take untrusted bytes; the packet decoders will join it when the wire format exists.
-- **A real network** is not tested anywhere yet: the socket-level conditioner (T08-017b) and the transport (RFC 0006) are missing.
-  Every number in these pages comes from a simulation.
+- **A real network**: `net-tool proxy` (T08-017b, `docs/NET_TOOL.md`) puts a `LinkConfig` on the real UDP traffic of unmodified
+  builds, and `--bad-network` does it inside one process. Most numbers in these pages still come from a simulation.
 
 ### Hit fairness (T08-064)
 
 A client sees the puppets about 100 ms in the past (interpolation delay) plus the trip of its input to the host. It stamps every
 input with `NetInput::view_tick`: the host tick of the render time its link derives (`CoopLink::render_time_us`: newest snapshot
 tick, plus the time since it arrived, minus the interpolation delay; the same time `set_render_time_us` draws at), not the newest
-snapshot tick. The host steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
+snapshot tick. The host's ticks go on over a level change, while each level is a new `PlaySession`: the runtime tells the session the
+tick of every step (`CoopHost::set_host_tick`, T12-027), so that `view_tick` and the history are of one clock on every level. The host
+steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
 `PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (16 ticks kept, at most
 15 = 250 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
+
+**What is drawn and what is judged (T08-123).** The render time of a client (`NetClientLink::render_time_us`) runs evenly now
+(`RenderSlew`: it follows the time found afresh each frame by at most a quarter of the time that passed, and is taken at once when it is
+200 ms off), and `view_tick` is made from that same time, so the drawn place and the judged one are still of one tick; on an even link
+the two clocks are the same number, frame for frame. A puppet whose guess was wrong, or whose last record was lost, slides to its
+right place (`Ease`, time constant 0.1 s) instead of stepping; for that quarter of a second what the guest sees is the right place
+plus the part that is left of the slide (2 m at first for a rhino that stopped, 0.9 m after 0.1 s, under 0.2 m after 0.25 s), and a shot at it
+is judged at the right place: it can pass that far beside it. It happens to an enemy a few times in a hundred seconds of play on a
+phone's link, and not on an even one.
 
 **Projectiles a shot can shoot down (T09-786).** `LagHistory` also keeps, for the same 16 ticks, where each solid projectile in flight was. Inside `with_rewound_world` a hitscan shot, beam or saw of a remote seat (`fire_weapon_shot_from`) meets those projectiles at the positions of its `view_tick` (`LagHistory::missiles_as_seen`), and one that was made after that tick is not there for it; the damage it deals goes to the live projectile. Not rewound: the blasts of a remote player's rockets (they are judged where the blast is, as the other blasts) and the ray bullets of a ride. Nothing is sent: the host already has the history.
 
@@ -357,8 +378,9 @@ rewound casts with 4 seats and 100 puppets took 0.33 s in a debug build (0.33 ms
 | Event | Effect | Handled by |
 |---|---|---|
 | a packet is lost | nothing visible: inputs and events repeat, the next snapshot replaces the state | redundancy |
-| snapshots arrive late | remote entities extrapolate for up to 100 ms, then hold still (`Sample::Stale`: show a connection warning) | `SnapshotBuffer` |
-| the delay rises (jitter) | the picture holds for the difference, then continues | `RenderClock` |
+| snapshots arrive late | remote entities extrapolate for up to 150 ms, then hold still where the guess ended (`Sample::Stale`: show a connection warning; T08-123: they held at the newest snapshot, which snapped a runner back by the whole guess) | `SnapshotBuffer` |
+| the delay rises, or a snapshot comes early or late (jitter) | the clock the picture is drawn at runs on evenly: it follows the one found afresh each frame by at most a quarter of the time that passed (T08-123: found afresh it stepped by the jitter, a running enemy 1 to 1.5 m in one frame, and a shot was judged against the same stepping time) | `RenderSlew` (`NetClientLink::render_time_us`) |
+| the last record of an enemy that stopped is lost (the guess ran on, the host tells again after 7 snapshots) | the drawn place slides to the right one over about a quarter of a second, not in one frame; a step of 5 m or more is a teleport and is not eased; a step is judged by the speed of the run times the time that passed, so a hitch of the machine (one long frame) is no surprise (T08-123) | `Ease` (`RemoteWorld::ease_puppets`) |
 | an entity teleports or respawns | a jump, not a streak | `SnapshotFlags::teleport` |
 | an event is older than the log keeps | skipped, not waited for | `EventReceiver` |
 | a client floods or forges inputs | refused and counted; a kick policy can use the count | `InputBuffer`, T08-021 |

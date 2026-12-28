@@ -27,6 +27,11 @@ fn iterations() -> usize {
         .unwrap_or(3000)
 }
 
+/// Only the targets whose name starts with `SS2_FUZZKIT_ONLY`, for a long sweep of a few.
+fn chosen(target: &Target) -> bool {
+    std::env::var("SS2_FUZZKIT_ONLY").map_or(true, |only| target.name.starts_with(&only))
+}
+
 thread_local! {
     static WATCHING: Cell<bool> = const { Cell::new(false) };
 }
@@ -105,7 +110,7 @@ fn every_target_survives_its_seeds_and_a_few_thousand_damaged_inputs() {
     let n = iterations();
     let mut failures = Vec::new();
     let mut slowest = (Duration::ZERO, "");
-    for (t, target) in TARGETS.iter().enumerate() {
+    for (t, target) in TARGETS.iter().enumerate().filter(|(_, t)| chosen(t)) {
         let seeds: Vec<Vec<u8>> = (target.seeds)().into_iter().map(|s| s.bytes).collect();
         assert!(!seeds.is_empty(), "target `{}` has no seeds", target.name);
         let mut rng = Rng::new(0xF00D_0000 + t as u64);
@@ -335,13 +340,8 @@ fn the_audio_and_state_seeds_are_valid() {
         ss2_audio_api::replication::AudioEvent::decode(&seed("audio_event", name))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
     }
-    ss2_game::campaign::CarryOver::from_bytes(&seed("game_state_bytes", "carry_empty"))
-        .expect("carry");
-    ss2_game::campaign::UnlockSet::from_bytes(&seed("game_state_bytes", "unlocks_empty"))
-        .expect("unlocks");
     ss2_game::difficulty::CampaignDifficulty::from_bytes(&seed("game_state_bytes", "difficulty"))
         .expect("difficulty");
-    ss2_game::campaign::CampaignNote::from_bytes(&seed("game_state_bytes", "note")).expect("note");
 }
 
 #[test]
@@ -361,10 +361,13 @@ fn the_text_seeds_are_valid() {
         ss2_vfs::parse_library_folders(&text("locate_text", "library_folders")).len(),
         2
     );
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "v4_port")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "v6_port")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "name")).is_ok());
-    assert!(ss2_ui::lobby::parse_address(&text("lobby_text", "bad")).is_err());
+    for name in ["v4_port", "v6_port", "name", "tunnel"] {
+        assert!(
+            ss2_ui::coop_addr::parse_address(&text("address_text", name), 25600).is_ok(),
+            "{name}"
+        );
+    }
+    assert!(ss2_ui::coop_addr::parse_address(&text("address_text", "bad"), 25600).is_err());
 }
 
 // ---- the committed corpus equals what the builders write ---------------------------------------------------------------

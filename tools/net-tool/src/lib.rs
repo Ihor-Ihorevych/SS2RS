@@ -12,6 +12,7 @@
 //! What it does **not** do: record a session (there is no simulation to record yet) or play one back
 //! (the playback driver is T08-025b), and the scenario is one steady one-way stream, not a game's traffic.
 
+pub mod proxy;
 pub mod soak;
 
 use std::collections::BTreeMap;
@@ -234,10 +235,11 @@ pub fn preset(name: &str) -> Option<LinkConfig> {
         "perfect" => LinkConfig::default(),
         "lan" => LinkConfig::lan(),
         "broadband" => LinkConfig::broadband(),
-        "mobile" => LinkConfig::mobile(),
-        "bad_wifi" => LinkConfig::bad_wifi(),
+        "mobile" | "lte" => LinkConfig::mobile(),
+        "bad_wifi" | "wifi" => LinkConfig::bad_wifi(),
         "satellite" => LinkConfig::satellite(),
-        "acceptance_100ms_2pct" => LinkConfig::acceptance_100ms_2pct(),
+        // `bad` is the word `ss2-app --bad-network` takes for it.
+        "acceptance_100ms_2pct" | "bad" => LinkConfig::acceptance_100ms_2pct(),
         _ => return None,
     })
 }

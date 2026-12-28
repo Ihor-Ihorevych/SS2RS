@@ -122,6 +122,7 @@ fn samples() -> Vec<NetEvent> {
             stay: 1.0,
             jingle: Some(s()),
             clear: true,
+            puppet: Some(entity),
         }),
         NetEvent::Roster(vec![(slot, s())]),
         NetEvent::Looks(vec![(slot, s())]),
@@ -284,7 +285,7 @@ fn the_event_layout_is_pinned() {
     assert!((1..=highest).eq(tags.iter().copied()), "{tags:?}");
     assert_eq!(
         (LAYOUT, hash),
-        (12, 0x3278_79ab_3403_9c5e),
+        (13, 0x8b61_9ff0_0808_09cb),
         "the bytes of the events changed: raise `LAYOUT` and pin the new pair"
     );
 }

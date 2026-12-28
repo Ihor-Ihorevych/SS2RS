@@ -29,6 +29,118 @@ fn forward() -> PlayInput {
     }
 }
 
+/// T03-107: the walker steps in substeps of 1/120 s, so on a frame that ends between two the view stood where the last one left it.
+/// The frame is drawn on from there along the way the body was going; for a co-op game, stepped in ticks, by what the frame is
+/// past the last one ([`PlaySession::set_view_ahead`]). The game itself does not see it.
+#[test]
+fn the_view_is_drawn_on_along_the_way_of_the_body_and_the_game_does_not_see_it() {
+    let mut s = session();
+    run(&mut s, &forward(), 1.0);
+    // A frame of 1/144 s: a substep and a bit, or none.
+    let mut leads = Vec::new();
+    for _ in 0..24 {
+        s.update(&forward(), 1.0 / 144.0);
+        let eye = s.camera().position;
+        leads.push((s.rendered_camera(16.0 / 9.0).position - eye).length());
+    }
+    assert!(
+        leads.iter().any(|l| *l > 1.0e-4),
+        "a frame between two substeps is drawn on: {leads:?}"
+    );
+    assert!(
+        leads.iter().all(|l| *l < 0.08),
+        "by less than a substep's way: {leads:?}"
+    );
+    // A tick of 1/60 s is two whole substeps: nothing is left over, and what is asked for is what is added.
+    let mut s = session();
+    run(&mut s, &forward(), 1.0);
+    let eye = s.camera().position;
+    let still = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        (still - eye).length() < 1.0e-5,
+        "no lead after a whole tick"
+    );
+    let feet = s.feet();
+    s.set_view_ahead(0.008);
+    let ahead = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        (ahead - eye).length() > 0.01 && (ahead - eye).length() < 0.1,
+        "{:?}",
+        ahead - eye
+    );
+    assert_eq!(s.feet(), feet, "the body itself is where it was");
+    assert_eq!(
+        s.camera().position,
+        eye,
+        "and so is the eye the game aims from"
+    );
+    s.set_view_ahead(f32::NAN);
+    assert!((s.rendered_camera(16.0 / 9.0).position - eye).length() < 1.0e-5);
+}
+
+/// T09-882: a walker a lift carries is drawn on along the lift's way as well, as far as the frame is past the step: a view that
+/// stood where the tick left it while the lift's own picture went on would step at 60 a second at any frame rate.
+#[test]
+fn the_view_of_a_walker_that_a_platform_carries_is_drawn_on_with_the_platform() {
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 1.0);
+    s.set_view_ahead(0.01);
+    let still = s.rendered_camera(16.0 / 9.0).position;
+    // A platform that took him 5 m a second to the east in the last step.
+    s.ridden = Vec3::new(5.0, 0.0, 0.0);
+    let carried = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        ((carried - still) - Vec3::new(0.05, 0.0, 0.0)).length() < 1.0e-4,
+        "{:?}",
+        carried - still
+    );
+    // Not in a game that is stepped to the end of every frame, which asks for no lead.
+    s.set_view_ahead(0.0);
+    assert!((s.rendered_camera(16.0 / 9.0).position - still).length() < 1.0e-4);
+    // And the game's own place is where it was.
+    assert!((s.camera().position - still).length() < 1.0e-4);
+}
+
+/// T09-891: the option "View bobbing" takes the lean of the view as the player goes sideways, and that only.
+#[test]
+fn the_view_leans_as_the_player_goes_sideways_unless_he_chose_not() {
+    let mut s = session();
+    let sideways = PlayInput {
+        movement: Vec3::new(1.0, 0.0, 0.0),
+        ..PlayInput::default()
+    };
+    run(&mut s, &sideways, 0.5);
+    let lean = |s: &PlaySession| s.rendered_camera(16.0 / 9.0).right().y.abs();
+    assert!(lean(&s) > 0.005, "{}", lean(&s));
+    s.set_view_bobbing(false);
+    assert!(lean(&s) < 1.0e-5, "{}", lean(&s));
+}
+
+/// T09-891: the option "Use auto jump" is the player's at this machine; the legs of a guest, whose choice nothing tells the
+/// host, keep it.
+#[test]
+fn a_player_climbs_what_is_in_his_way_by_himself_unless_he_chose_not() {
+    let highest = |auto_jump: bool| {
+        let mut s = session();
+        s.set_auto_jump(auto_jump);
+        // In front of the room's high step (1 m), which he can only jump onto.
+        s.walker.position = Vec3::new(-3.0, 0.0, 1.0);
+        (0..180).fold(0.0f32, |top, _| {
+            s.update(&forward(), 1.0 / 60.0);
+            top.max(s.feet().y)
+        })
+    };
+    let (with, without) = (highest(true), highest(false));
+    assert!(with > without + 0.4, "{with} against {without}");
+
+    let mut s = session();
+    let guest = crate::coop::PlayerSlot(1);
+    assert!(s.seat_player(guest, "Guest"));
+    s.set_auto_jump(false);
+    assert!(!s.walk_now().auto_jump);
+    assert_eq!(s.as_seat(guest, |s| s.walk_now().auto_jump), Some(true));
+}
+
 #[test]
 fn a_started_shaker_shakes_the_rendered_camera_and_not_the_player_s_own_eye() {
     // T09-255: the thunder of `1_7`.
@@ -640,6 +752,33 @@ fn a_loaded_game_knows_what_its_props_are_made_of() {
         .surfaces()
         .met(Some(ColliderId(7)), PhysMaterialId::default());
     assert_eq!(met.bounce, 0.9);
+}
+
+/// T02-049: the navigation mesh is in a saved game, as the build that wrote it read the level. Another game in the level
+/// begins with the level's own, whatever was loaded in between.
+#[test]
+fn the_next_game_in_a_level_has_its_mesh_and_not_a_saved_games() {
+    let mesh = |width| {
+        let mesh = crate::navigation::tests::mesh_of(&[(0, 0, width, 4)]);
+        ss2_world::nav::NavGraph::new(mesh)
+    };
+    let level = |width| {
+        let mut s = session();
+        s.gameplay.set_nav_graph(Some(mesh(width)));
+        s
+    };
+    let old = level(8).save_state().expect("encodes");
+    let mut played = level(4);
+    played.load_state(&old).expect("loads");
+    let nav = |s: PlaySession| s.into_ground().expect("the collision is sound").nav;
+    assert_eq!(nav(played), Some(mesh(4)));
+    // A game nothing was loaded in, before its first step and after.
+    assert_eq!(nav(level(4)), Some(mesh(4)));
+    let mut played = level(4);
+    for _ in 0..3 {
+        played.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(nav(played), Some(mesh(4)));
 }
 
 /// The enemies look at the player and wait out their reaction delay (T09-096): the next update
@@ -2203,7 +2342,7 @@ fn a_shot_leaves_from_its_attachment_taken_through_the_puppets_model() {
 }
 
 #[test]
-fn a_projectile_is_aimed_at_the_players_eye_and_leads_him_by_the_blasts_prediction() {
+fn a_projectile_is_aimed_at_the_player_and_leads_him_by_the_blasts_prediction() {
     let aim_for = |prediction: f32| {
         let mut s = session();
         let who = shooter_facing_the_player(&mut s, 102);
@@ -2223,12 +2362,12 @@ fn a_projectile_is_aimed_at_the_players_eye_and_leads_him_by_the_blasts_predicti
         );
         let v = s.projectiles().velocity(ProjectileId(0)).unwrap();
         let at = s.projectiles().positions().next().unwrap();
-        (v, s.camera().position - at)
+        (v, s.shoot_target() - at)
     };
-    let (v0, to_eye0) = aim_for(0.0);
+    let (v0, to_him) = aim_for(0.0);
     assert!((v0.length() - 40.0).abs() < 1e-3, "{}", v0.length());
     assert!(
-        v0.normalize().dot(to_eye0.normalize()) > 0.9999,
+        v0.normalize().dot(to_him.normalize()) > 0.9999,
         "straight at him"
     );
     let (v1, _) = aim_for(1.0);
@@ -2333,6 +2472,85 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     assert!((s.walker.velocity - before).y > 2.0);
 }
 
+/// T09-880: a guided shot is not told whom it was fired at. It looks for him itself, a search period after
+/// its launch, and finds him only once he is within its seeking distance.
+#[test]
+fn an_enemy_s_guided_shot_looks_for_the_player_itself() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 107);
+    let mut class = flat_class(20.0);
+    class.homing = true;
+    class.seeking_angular_velocity_deg = 90.0;
+    class.min_power_seeking_ratio = 1.0;
+    class.seek.frequency = 0.1;
+    class.seek.cone_deg = 30.0;
+    class.seek.max_distance = 6.0;
+    s.fire_enemy_shot(who, EnemyShot::Projectile(class, 1), ShotAim::STAND_IN);
+    let id = s.projectiles().views().next().expect("it left").id;
+    assert_eq!(s.projectiles().homing_target(id), None, "none is given");
+    let mut found_at = None;
+    for _ in 0..60 {
+        let Some(at) = s.projectiles().position(id) else {
+            break;
+        };
+        if s.projectiles().homing_target(id).is_some() {
+            found_at = Some(at.distance(s.camera().position));
+            break;
+        }
+        s.update(&PlayInput::default(), DT);
+    }
+    let found_at = found_at.expect("it finds him on its way");
+    assert!((2.0..=6.0).contains(&found_at), "found at {found_at} m");
+}
+
+/// T09-884: a leap's touch lands on the one it touched, whoever that is, once, and on nobody else.
+#[test]
+fn a_leap_hurts_whom_it_touched_and_not_the_foe_it_was_meant_for() {
+    use crate::enemy_attacks::Blow;
+    use crate::foe::Foe;
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 105);
+    let beside = s.gameplay.puppet(who).unwrap().position + Vec3::X * 1.2;
+    let other = spawn_test_puppet(&mut s, 106, beside);
+    s.gameplay.puppet_mut(who).unwrap().blackboard.foe = Some(Foe::Player(0));
+    s.gameplay.puppet_mut(other).unwrap().max_health = 1000.0;
+    s.gameplay.puppet_mut(other).unwrap().health = 1000.0;
+    let two = PlayerSlot(1);
+    assert!(s.seat_player(two, "Two"));
+    s.step_seats(&[(two, crate::coop::NetInput::default())], 1.0 / 60.0);
+    for _ in 0..200 {
+        s.step_seats(&[], 1.0 / 60.0);
+    }
+    s.foe_slots = vec![PlayerSlot(0), two];
+    let healths = |s: &mut PlaySession| {
+        let mut of = |slot| s.as_player(slot, |s| s.health()).unwrap();
+        let players = [of(PlayerSlot(0)), of(two)];
+        (players, s.gameplay.puppet(other).unwrap().health)
+    };
+    let touch = |s: &mut PlaySession, by| {
+        let geometry = AttackGeometry::Touch {
+            by,
+            blow: Blow::STAND_IN,
+        };
+        s.take_enemy_attack(&crate::ai::AttackEvent {
+            attacker: who,
+            kind: AttackKind::Melee { damage: 10.0 },
+            geometry,
+        });
+    };
+    let ([first, second], enemy) = healths(&mut s);
+    touch(&mut s, Foe::Player(1));
+    assert_eq!(healths(&mut s), ([first, second - 10.0], enemy));
+    touch(&mut s, Foe::Puppet(other));
+    // Six times as much between two evil characters, of which two players leave two thirds.
+    assert_eq!(healths(&mut s), ([first, second - 10.0], enemy - 40.0));
+    touch(&mut s, Foe::Player(0));
+    assert_eq!(
+        healths(&mut s),
+        ([first - 10.0, second - 10.0], enemy - 40.0)
+    );
+}
+
 /// T09-822: an enemy's own swing lands on whoever its sphere meets, not on its foe alone.
 #[test]
 fn an_enemys_blow_hits_the_other_enemy_beside_it_as_well_as_the_player() {
@@ -2386,6 +2604,168 @@ fn an_enemys_blow_hits_every_player_in_its_reach() {
     s.land_enemy_blow(who, 10.0, AttackGeometry::Blow(blow));
     let after = [health(&mut s, PlayerSlot(0)), health(&mut s, two)];
     assert_eq!(after, [before[0] - 10.0, before[1] - 10.0]);
+}
+
+/// A session whose player stands, or crouches down.
+fn session_posed(crouch: bool) -> PlaySession {
+    let mut s = session();
+    let input = PlayInput {
+        crouch,
+        ..PlayInput::default()
+    };
+    run(&mut s, &input, 0.5);
+    let low = s.player_hull().height < crate::player_hull::PLAYER_HULL_HEIGHT;
+    assert_eq!(low, crouch);
+    s
+}
+
+/// T09-885: an enemy aims as high over the feet of a crouched player as of a standing one, so that crouching gets him
+/// out of the way of most of a shot.
+#[test]
+fn an_enemy_s_shot_goes_as_high_over_a_crouched_player_as_over_a_standing_one() {
+    use crate::player_hull::{PLAYER_HULL_CROUCH_HEIGHT, PLAYER_SHOOT_TARGET};
+    for crouch in [false, true] {
+        let mut s = session_posed(crouch);
+        let who = shooter_facing_the_player(&mut s, 100);
+        s.fire_enemy_shot(
+            who,
+            EnemyShot::Projectile(flat_class(40.0), 1),
+            ShotAim::STAND_IN,
+        );
+        let shot = s.projectiles().views().next().expect("a shot");
+        let to = s.feet() - shot.position;
+        let time = to.x.hypot(to.z) / shot.velocity.x.hypot(shot.velocity.z);
+        let height = (shot.position + shot.velocity * time).y - s.feet().y;
+        assert!((height - PLAYER_SHOOT_TARGET).abs() < 0.01, "{height}");
+        // No lower than the top of a crouched player.
+        assert!(height > PLAYER_HULL_CROUCH_HEIGHT - 0.01, "{height}");
+    }
+}
+
+/// T09-885: what the enemies look at to see a player stays up when he ducks: nothing low hides him.
+#[test]
+fn a_crouched_player_is_looked_for_where_a_standing_one_would_be() {
+    for crouch in [false, true] {
+        let mut s = session_posed(crouch);
+        let hunted = s.huntable_players();
+        let height = hunted[0].1.y - s.feet().y;
+        assert!((height - 1.755).abs() < 0.01, "{height}");
+    }
+}
+
+/// T09-868: a character that shoots while its body is turned away (a tank driving round the player) hits him: the
+/// shot may bend from where the barrel points on the turned upper body, not from where the body faces.
+#[test]
+fn a_shot_bends_from_where_its_barrel_points() {
+    // How far from the player the shot of a shooter goes that stands `aside` degrees off him with its barrel turned
+    // `back` of them.
+    let off = |aside: f32, back: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let target = s.shoot_target();
+        let puppet = s.gameplay.puppet_mut(who).unwrap();
+        puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(aside.to_radians());
+        let aim = ShotAim {
+            spec: crate::aim::AimSpec {
+                decline_heading: 45.0,
+                decline_pitch: 45.0,
+                ..crate::aim::AimSpec::STAND_IN
+            },
+            origin: Some(Placement::new(
+                Vec3::new(0.0, 1.6, 0.0),
+                Quat::from_rotation_y(-back.to_radians()),
+            )),
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(flat_class(40.0), 1), aim);
+        let view = s.projectiles().views().next().expect("shot");
+        view.velocity
+            .angle_between(target - view.position)
+            .to_degrees()
+    };
+    assert!(off(90.0, 60.0) < 1.0, "{}", off(90.0, 60.0));
+    // A barrel that stays with the body does not get there.
+    assert!(off(90.0, 0.0) > 40.0);
+    assert!(off(170.0, 60.0) > 50.0);
+}
+
+/// T09-868: a character's look follows its foe as it turns, and with it the angle its upper body takes; a rider's and a
+/// dead one's do not.
+#[test]
+fn a_character_looks_at_its_foe_while_its_body_is_turned_away() {
+    let mut s = session();
+    let who = shooter_facing_the_player(&mut s, 100);
+    let hull = s.hit_hull();
+    s.gameplay.set_player_hull(0, hull);
+    let limits = crate::spine_look::LookLimits {
+        max_heading: 1.0,
+        max_pitch: 0.5,
+        speed: std::f32::consts::FRAC_PI_2,
+    };
+    let puppet = s.gameplay.puppet_mut(who).unwrap();
+    puppet.model_transform *= ss2_core::math::Mat4::from_rotation_y(-std::f32::consts::FRAC_PI_2);
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::Y * 1.6,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        look: Some(limits),
+    });
+    let mut bends = Vec::new();
+    for tick in 0..=60 {
+        s.gameplay.turn_looks(tick as f32 / 30.0);
+        let puppet = s.gameplay.puppet(who).unwrap();
+        let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
+        let body = crate::facing::heading_of(rotation * Vec3::NEG_Z);
+        bends.push(puppet.look.unwrap().aiming(&limits, body).bend.0);
+    }
+    assert_eq!(bends[0], 0.0, "ahead at first");
+    assert!((bends[6] - 0.2 * limits.speed).abs() < 0.02, "{}", bends[6]);
+    assert!((bends[60] - 1.0).abs() < 1e-5, "no farther than its limit");
+    s.gameplay.puppet_mut(who).unwrap().fixed_mount = true;
+    s.gameplay.turn_looks(2.1);
+    assert_eq!(s.gameplay.puppet(who).unwrap().look, None);
+}
+
+/// T09-868: an enemy that its own shot kills is nobody's kill: no score, and none for one another enemy's shot killed.
+#[test]
+fn an_enemy_killed_by_an_enemys_blast_gives_the_player_no_score() {
+    let score = |by_player: bool| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let puppet = s.gameplay.puppet_mut(who).unwrap();
+        puppet.kill_score = 50;
+        puppet.health = 10.0;
+        let (own, at) = (puppet.target_id(), puppet.position + Vec3::Y);
+        s.projectiles.spawn(ProjectileSpawn {
+            class: splash_class(400.0, 1.0, 0.03),
+            position: at,
+            direction: Vec3::Y,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: if by_player { PLAYER_TARGET } else { own },
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        for _ in 0..5 {
+            s.update(&PlayInput::default(), DT);
+        }
+        assert!(s.gameplay.puppet(who).is_none_or(|p| !p.alive), "killed");
+        s.game_mode().score()
+    };
+    assert!(score(true) > 0);
+    assert_eq!(score(false), 0);
 }
 
 // ---- T09-015: weapons ----------------------------------------------------------------------
@@ -3747,6 +4127,10 @@ fn a_switch_in_view_is_used_and_prompted_but_not_through_a_wall() {
     let z = s.camera().position.z;
     let near = usable_at(&mut s, 1, Vec3::new(0.0, 0.0, z - 1.5));
     assert!(s.usable_in_view(), "a switch two metres ahead is prompted");
+    assert_eq!(s.use_prompt(), Some(UsePrompt::Use));
+    // T09-883: its box is looked for once, however often the prompt asks.
+    assert!(s.usable_in_view());
+    assert_eq!(s.usage_boxes.borrow().keys().collect::<Vec<_>>(), [&near]);
     assert_eq!(s.use_object(), Some(near));
 
     // Another one behind the wall, within the usage distance, is neither prompted nor used.

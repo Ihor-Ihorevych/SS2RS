@@ -234,6 +234,11 @@ impl StaticBreakable {
         self.setup.phases.get(self.phase).map(|p| p.model.as_str())
     }
 
+    /// The models of all its phases, as placed first.
+    pub fn models(&self) -> impl Iterator<Item = &str> + '_ {
+        self.setup.phases.iter().map(|p| p.model.as_str())
+    }
+
     /// Whether it cannot break and is here only to tell of a hit (module docs).
     fn only_tells(&self) -> bool {
         self.setup.only_tells()
@@ -256,6 +261,12 @@ impl StaticBreakable {
             .phases
             .get(self.phase)
             .is_some_and(|p| p.custom.is_some())
+    }
+
+    /// Who dealt the last hit (`GetLastDamager`).
+    #[must_use]
+    pub fn last_damager(&self) -> Option<TargetId> {
+        self.last_damager
     }
 
     /// The box around what is there (the last one once nothing is).
@@ -317,6 +328,11 @@ impl DamageTarget for StaticBreakable {
 
     fn blast_points_at(&self, centre: Vec3) -> Vec<Vec3> {
         vec![self.nearest(centre)]
+    }
+
+    /// The nearest of its one blast point: the default's list is not made for each kicker and each model (T03-100).
+    fn kick_point_at(&self, centre: Vec3) -> Vec3 {
+        self.nearest(centre)
     }
 
     fn takes_area_damage(&self) -> bool {
@@ -656,8 +672,13 @@ impl GameplayWorld {
             return 0;
         }
         let (placement, disabled) = (s.placement, s.disabled);
-        for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
-            self.break_static(child, every_phase);
+        // T08-116: a replica's models are taken to the phase the host lists for each of them; a
+        // cascade of its own would break a child once more than the host did (one break of
+        // two phases cascades once, two breaks cascade twice).
+        if !self.replica_mode {
+            for child in self.scenery.children.get(&id).cloned().unwrap_or_default() {
+                self.break_static(child, every_phase);
+            }
         }
         let mut made = 0;
         if !disabled {
@@ -769,6 +790,10 @@ impl GameplayWorld {
         } else if self.is_static_model(id) {
             self.scenery.unheard.push(id);
         }
+    }
+
+    pub(super) fn static_tells_next_hit(&self, id: EntityId) -> bool {
+        self.scenery.roster.get(&id).is_some_and(|s| s.report)
     }
 
     /// The static models whose reported damage has happened since the last call.

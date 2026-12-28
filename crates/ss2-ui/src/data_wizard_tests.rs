@@ -1378,3 +1378,153 @@ fn the_wheel_and_a_dragging_finger_reach_the_folders_below_the_fifth() {
     assert!(shows(&w, 0));
     assert!(!found(5).scrollable() && !manual().scrollable());
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Dropping a folder on the window (T10-037)
+
+fn dropped(w: &mut DataWizard, path: &str) -> Option<WizardCommand> {
+    w.handle(WizardInput::Dropped(PathBuf::from(path)))
+}
+
+#[test]
+fn a_drop_on_the_list_checks_that_folder_and_back_returns_to_the_list() {
+    let mut w = found(2);
+    assert_eq!(
+        dropped(&mut w, "D:/Games/Serious Sam 2"),
+        Some(WizardCommand::Validate(PathBuf::from(
+            "D:/Games/Serious Sam 2"
+        )))
+    );
+    assert_eq!(w.view(), WizardView::Validating);
+    w.set_report(report(false, 0, &["ERROR: nope"]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None); // Choose another folder
+    assert_eq!(w.view(), WizardView::Candidates);
+}
+
+#[test]
+fn a_drop_on_the_path_screen_fills_the_field_and_checks() {
+    let mut w = manual();
+    typed(&mut w, "old text");
+    assert_eq!(
+        dropped(&mut w, "D:/Games/Sam2.exe"),
+        Some(WizardCommand::Validate(PathBuf::from("D:/Games/Sam2.exe")))
+    );
+    assert_eq!(w.field().text(), "D:/Games/Sam2.exe");
+    w.set_report(report(false, 0, &[]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None);
+    assert_eq!(w.view(), WizardView::Manual);
+    assert_eq!(w.field().text(), "D:/Games/Sam2.exe", "kept for correcting");
+}
+
+#[test]
+fn a_drop_on_a_result_checks_the_new_folder_and_keeps_where_to_go_back_to() {
+    let mut w = result(false);
+    assert_eq!(
+        dropped(&mut w, "E:/Other"),
+        Some(WizardCommand::Validate(PathBuf::from("E:/Other")))
+    );
+    w.set_report(report(false, 0, &[]));
+    assert_eq!(nav(&mut w, NavInput::Activate), None);
+    assert_eq!(
+        w.view(),
+        WizardView::Candidates,
+        "the first screen, not the result"
+    );
+}
+
+#[test]
+fn a_drop_while_checking_searching_or_done_does_nothing() {
+    // Searching.
+    let mut w = DataWizard::new(None);
+    assert_eq!(w.start(), WizardCommand::Search);
+    assert_eq!(dropped(&mut w, "D:/a"), None);
+    assert_eq!(w.view(), WizardView::Searching);
+    // Checking: of two dropped at once the first is taken.
+    let mut w = found(1);
+    assert!(dropped(&mut w, "D:/first").is_some());
+    assert_eq!(dropped(&mut w, "D:/second"), None);
+    assert_eq!(w.view(), WizardView::Validating);
+    w.set_report(report(true, 0, &[]));
+    // Done.
+    assert!(matches!(
+        nav(&mut w, NavInput::Activate),
+        Some(WizardCommand::Accept(_))
+    ));
+    assert_eq!(w.view(), WizardView::Done);
+    assert_eq!(dropped(&mut w, "D:/late"), None);
+    assert_eq!(w.view(), WizardView::Done);
+}
+
+#[test]
+fn the_screens_say_the_folder_can_be_dropped() {
+    let w = found(2);
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the game's folder"))
+    );
+    let w = found(0);
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the game's folder"))
+    );
+    let w = manual();
+    assert!(
+        texts(&w.draw())
+            .iter()
+            .any(|t| t.contains("drag the folder"))
+    );
+}
+
+/// What a thumb needs, in canvas units, on the phone of T03-106 (7.5 mm at 395 pixels to the inch).
+const THUMB: f32 = 116.6;
+
+#[test]
+fn with_a_finger_the_first_start_has_rows_and_buttons_a_thumb_presses() {
+    crate::finger::with_press(Some(THUMB), || {
+        let mut w = found(7);
+        let rows = w.row_rects();
+        // Fewer folders show, the page scrolls to the rest, and the three actions stay under them.
+        assert!(w.scrollable());
+        assert!(rows.len() < 5 + 3, "{}", rows.len());
+        for (_, r) in &rows {
+            assert!(r.h >= THUMB * 0.96, "{r:?}");
+            assert!(r.y + r.h <= CANVAS_H, "{r:?} leaves the screen");
+        }
+        for pair in rows.windows(2) {
+            assert!(
+                pair[0].1.y + pair[0].1.h <= pair[1].1.y + 0.01,
+                "rows overlap"
+            );
+        }
+        // A drag moves the folders, and the last one comes into view.
+        for _ in 0..20 {
+            w.pan(-60.0);
+        }
+        let shown: Vec<usize> = w.row_rects().into_iter().map(|(i, _)| i).collect();
+        assert!(shown.contains(&6), "{shown:?}");
+        // The page for a typed path, with the buttons under the field.
+        let m = manual();
+        let rects = m.row_rects();
+        for (_, r) in &rects {
+            assert!(r.h >= THUMB * 0.96, "{r:?}");
+        }
+        assert!(
+            rects[0].1.y + rects[0].1.h < rects[1].1.y,
+            "the field ends above the buttons"
+        );
+        let mut list = DrawList::default();
+        m.draw_into(&mut list);
+        assert!(!list.texts.is_empty());
+    });
+}
+
+#[test]
+fn without_a_finger_the_first_start_is_as_it_was() {
+    let w = found(7);
+    let rows = w.row_rects();
+    assert_eq!(rows.len(), 5 + 3);
+    assert_eq!(rows[0].1.h, 76.0);
+    assert_eq!(rows[1].1.y - rows[0].1.y, 86.0);
+}

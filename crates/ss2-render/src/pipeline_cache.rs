@@ -6,6 +6,9 @@
 //! the file. The one `unsafe` call that creates the cache sits in [`crate::pipeline_cache_open`], and takes only a
 //! [`Checked`], which only [`decode`] can make.
 //!
+//! PC drivers mostly keep such a cache themselves; wgpu's documentation says that on Android they leave it to the
+//! application.
+//!
 //! A missing, damaged, foreign, old or oversized file is never an error for the game: it is ignored (the cache starts
 //! empty) and written anew after the pipelines are built. DX12, Metal and GL have no such cache in wgpu, so there
 //! nothing here runs and nothing is written.
@@ -23,8 +26,8 @@
 //! | rest | payload: exactly what `PipelineCache::get_data` returned |
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 /// The first bytes of the file.
 const MAGIC: [u8; 8] = *b"SS2PLCH\0";
@@ -36,12 +39,14 @@ pub(crate) const MAX_FILE_BYTES: usize = 64 << 20;
 /// The longest key or driver string a header may name.
 const MAX_TEXT: usize = 256;
 
-/// Who a cache is for: the adapter class and the driver. A cache of another identity is not used.
+/// Who a cache is for: the adapter class, the driver and this version of the game. A cache of another identity is not
+/// used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CacheIdentity {
     /// `wgpu::util::pipeline_cache_key`: vendor and device, and the file's name.
     pub key: String,
-    /// The driver's name and its own version line.
+    /// Our version, the driver's name and its own version line. A cache only grows (nothing can take what an older
+    /// version's shaders left out of it), so every version begins its own.
     pub driver: String,
 }
 
@@ -49,7 +54,12 @@ impl CacheIdentity {
     /// The identity of `info`, or `None` where wgpu keeps no pipeline cache (anything but Vulkan).
     pub(crate) fn of(info: &wgpu::AdapterInfo) -> Option<Self> {
         let key = wgpu::util::pipeline_cache_key(info)?;
-        let driver = format!("{}|{}", info.driver, info.driver_info);
+        let driver = format!(
+            "{}|{}|{}",
+            env!("CARGO_PKG_VERSION"),
+            info.driver,
+            info.driver_info
+        );
         Some(Self { key, driver })
     }
 
@@ -231,6 +241,59 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Where the file of one identity lies, and the other name it has while it is on trial.
+///
+/// A driver may crash over a cache that is whole in every way we can check. The game would then crash at every start, and
+/// nothing a player does in it could mend that. So a file is renamed while pipelines are made with it, at the start and
+/// behind the first loading screen, and has its name back when they are: after a crash there is no file under that name,
+/// and the next start begins without one. In the menu it has its name, for that is where an app is closed.
+struct Shelf {
+    path: PathBuf,
+}
+
+impl Shelf {
+    fn on_trial(&self) -> PathBuf {
+        self.path.with_extension("trying")
+    }
+
+    /// Whether the last run ended while its file was on trial; that file is thrown away.
+    fn throw_away_what_failed(&self) -> bool {
+        std::fs::remove_file(self.on_trial()).is_ok()
+    }
+
+    fn begin_trial(&self) -> std::io::Result<()> {
+        std::fs::rename(&self.path, self.on_trial())
+    }
+
+    fn end_trial(&self) -> std::io::Result<()> {
+        std::fs::rename(self.on_trial(), &self.path)
+    }
+
+    /// `file` is the newest: it replaces the one on trial.
+    fn put(&self, file: &[u8]) -> std::io::Result<()> {
+        write_replacing(&self.path, file)?;
+        let _ = std::fs::remove_file(self.on_trial());
+        Ok(())
+    }
+}
+
+/// The caches in use and the devices they belong to: a pipeline is made in one place (`guarded.rs`), which knows the
+/// device only.
+static IN_USE: Mutex<Vec<(wgpu::Device, Weak<Inner>)>> = Mutex::new(Vec::new());
+
+fn in_use() -> MutexGuard<'static, Vec<(wgpu::Device, Weak<Inner>)>> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The cache of `device`, when it has one.
+pub(crate) fn of(device: &wgpu::Device) -> Option<PipelineStore> {
+    let inner = in_use()
+        .iter()
+        .find(|(d, _)| d == device)
+        .and_then(|(_, inner)| inner.upgrade())?;
+    Some(PipelineStore { inner })
+}
+
 /// The pipeline cache of one device and where it is kept. Cloning shares it.
 #[derive(Clone)]
 pub(crate) struct PipelineStore {
@@ -240,129 +303,202 @@ pub(crate) struct PipelineStore {
 struct Inner {
     cache: wgpu::PipelineCache,
     identity: CacheIdentity,
-    path: PathBuf,
-    /// The checksum of the payload that was loaded, so that an unchanged cache is not written again.
-    loaded: Option<u64>,
-    /// Whether the cache was already handed to the writer by this renderer.
-    saved: AtomicBool,
+    shelf: Shelf,
+    /// How many pipelines were made since the cache was last written.
+    made: AtomicU32,
+    /// The checksum of what the file holds, so that an unchanged cache is not written again. Held while writing.
+    on_disk: Mutex<Option<u64>>,
+    /// Whether the cache was started from a file.
+    #[cfg(test)]
+    loaded: bool,
+    /// Whether the file it was started from is on trial now.
+    on_trial: AtomicBool,
+    /// Whether every pipeline was made with it once: there is nothing left to try.
+    proven: AtomicBool,
+}
+
+impl Drop for Inner {
+    fn drop(&mut self) {
+        let gone: Vec<_> = {
+            let mut all = in_use();
+            let (gone, kept) = all.drain(..).partition(|(_, i)| i.strong_count() == 0);
+            *all = kept;
+            gone
+        };
+        // The devices go after the lock: a device's end may drop more.
+        drop(gone);
+    }
 }
 
 impl PipelineStore {
     /// Open the cache of `device` kept in `dir`: the file is read and checked, and the wgpu cache is made from what
-    /// passed. `None` (nothing is cached) when there is no folder, the device lacks the feature, or the backend has no
-    /// pipeline cache.
+    /// passed. From then on every pipeline of `device` is made with it ([`of`]). `None` (nothing is cached) when the
+    /// device lacks the feature or the backend has no pipeline cache.
     pub(crate) fn open(
         device: &wgpu::Device,
         info: &wgpu::AdapterInfo,
-        dir: Option<&Path>,
+        dir: &Path,
     ) -> Option<Self> {
-        let dir = dir?;
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
             return None;
         }
         let identity = CacheIdentity::of(info)?;
-        let path = dir.join(identity.file_name());
-        let started = std::time::Instant::now();
-        let file = read_limited(&path);
-        let checked = match file.as_deref() {
-            None => {
-                tracing::debug!(target: "ss2_render", path = %path.display(), "no pipeline cache yet");
-                None
-            }
-            Some(bytes) => match decode(&identity, bytes) {
-                Ok(checked) => Some(checked),
-                Err(why) => {
-                    tracing::info!(
-                        target: "ss2_render",
-                        path = %path.display(),
-                        ?why,
-                        "the pipeline cache file is not used; it is written anew"
-                    );
-                    None
-                }
-            },
+        let shelf = Shelf {
+            path: dir.join(identity.file_name()),
         };
-        let loaded = checked.map(|c| checksum(c.bytes()));
-        let cache = crate::pipeline_cache_open::create(device, checked);
-        tracing::info!(
-            target: "ss2_render",
-            loaded = checked.map(|c| c.bytes().len()),
-            millis = started.elapsed().as_secs_f32() * 1000.0,
-            "pipeline cache opened"
-        );
-        Some(Self {
-            inner: Arc::new(Inner {
-                cache,
-                identity,
-                path,
-                loaded,
-                saved: AtomicBool::new(false),
-            }),
+        if shelf.throw_away_what_failed() {
+            tracing::warn!(
+                "the game ended while the driver worked with its pipeline cache; it begins without one this time"
+            );
+        }
+        let file = read_limited(&shelf.path);
+        let checked = file.as_deref().and_then(|bytes| {
+            decode(&identity, bytes)
+                .inspect_err(|why| {
+                    tracing::info!("the pipeline cache is not used ({why:?}); it is written anew");
+                })
+                .ok()
+        });
+        let checked = checked.filter(|_| {
+            shelf
+                .begin_trial()
+                .inspect_err(|e| tracing::warn!("the pipeline cache is not used: {e}"))
+                .is_ok()
+        });
+        let started = std::time::Instant::now();
+        let cache = crate::guarded::attempt(device, || {
+            crate::pipeline_cache_open::create(device, checked)
         })
+        .inspect_err(|e| tracing::warn!("there is no pipeline cache: {e}"))
+        .ok()?;
+        match checked {
+            Some(c) => tracing::info!(
+                "pipeline cache: {} KB read in {:.1} ms",
+                c.bytes().len() / 1024,
+                started.elapsed().as_secs_f32() * 1000.0
+            ),
+            None => tracing::info!("pipeline cache: empty"),
+        }
+        let inner = Arc::new(Inner {
+            cache,
+            identity,
+            shelf,
+            made: AtomicU32::new(0),
+            on_disk: Mutex::new(checked.map(|c| checksum(c.bytes()))),
+            #[cfg(test)]
+            loaded: checked.is_some(),
+            on_trial: AtomicBool::new(checked.is_some()),
+            proven: AtomicBool::new(checked.is_none()),
+        });
+        in_use().push((device.clone(), Arc::downgrade(&inner)));
+        Some(Self { inner })
     }
 
-    /// The cache to put in every pipeline descriptor.
-    pub(crate) fn cache(&self) -> &wgpu::PipelineCache {
+    /// The cache to put in the descriptor of a pipeline that is made now.
+    pub(crate) fn for_a_pipeline(&self) -> &wgpu::PipelineCache {
+        self.inner.made.fetch_add(1, Ordering::Relaxed);
         &self.inner.cache
     }
 
-    /// Write the cache to its file, once per store: the data is asked for and written by a thread of its own, to a
-    /// temporary file that is then renamed over the old one, so a crash or a second game never leaves half a file.
-    /// Nothing is written when the cache holds what was loaded.
-    ///
-    /// Returns the thread, for a caller that must wait for the file (the tests); the renderer lets it go.
-    pub(crate) fn save_in_background(&self) -> Option<std::thread::JoinHandle<()>> {
-        if self.inner.saved.swap(true, Ordering::AcqRel) {
-            return None;
+    /// The pipelines of the start are made, and nobody knows when the next ones are: the file has its name back, and what
+    /// is new is written.
+    pub(crate) fn started(&self) {
+        self.inner.end_trial();
+        self.save_in_background(false);
+    }
+
+    /// More pipelines are about to be made: the file is on trial until [`Self::all_made`]. For every step of a loading
+    /// screen; it does something once.
+    pub(crate) fn go_on(&self) {
+        let inner = &self.inner;
+        if inner.proven.load(Ordering::Relaxed) || inner.on_trial.load(Ordering::Relaxed) {
+            return;
+        }
+        // Not while it is written.
+        let _writing = inner.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.on_trial.store(true, Ordering::Relaxed);
+        if let Err(e) = inner.shelf.begin_trial() {
+            tracing::debug!("the pipeline cache is not put on trial: {e}");
+        }
+    }
+
+    /// All pipelines are made: the file has proved itself, and what is new is written.
+    pub(crate) fn all_made(&self) {
+        self.save_in_background(true);
+    }
+
+    /// Write what the driver learned, on a thread of its own. Nothing happens when no pipeline was made since the last time.
+    fn save_in_background(&self, all_made: bool) {
+        let made = self.inner.made.swap(0, Ordering::Relaxed);
+        if made == 0 && self.inner.proven.load(Ordering::Relaxed) {
+            return;
         }
         let inner = Arc::clone(&self.inner);
-        let spawned = std::thread::Builder::new()
+        let thread = std::thread::Builder::new()
             .name("ss2-pipeline-cache".into())
-            .spawn(move || inner.save());
-        match spawned {
-            Ok(handle) => Some(handle),
-            Err(e) => {
-                tracing::warn!(target: "ss2_render", error = %e, "the pipeline cache is not written: no thread");
-                None
-            }
+            .spawn(move || inner.save(all_made));
+        if let Err(e) = thread {
+            tracing::warn!("the pipeline cache is not written: {e}");
         }
     }
 
     /// Whether the cache was started from a file (tests).
     #[cfg(test)]
     pub(crate) fn was_loaded(&self) -> bool {
-        self.inner.loaded.is_some()
+        self.inner.loaded
     }
 
     /// Where the cache is kept (tests).
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {
-        &self.inner.path
+        &self.inner.shelf.path
+    }
+
+    /// Whom the cache is for (tests).
+    #[cfg(test)]
+    pub(crate) fn identity(&self) -> &CacheIdentity {
+        &self.inner.identity
     }
 }
 
 impl Inner {
-    fn save(&self) {
-        let Some(data) = self.cache.get_data() else {
-            return;
-        };
-        if data.is_empty() || Some(checksum(&data)) == self.loaded {
+    fn end_trial(&self) {
+        if self.on_trial.swap(false, Ordering::Relaxed)
+            && let Err(e) = self.shelf.end_trial()
+        {
+            tracing::debug!("the pipeline cache is not put back: {e}");
+        }
+    }
+
+    fn save(&self, all_made: bool) {
+        let mut on_disk = self.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
+        if all_made {
+            self.proven.store(true, Ordering::Relaxed);
+        } else if self.on_trial.load(Ordering::Relaxed) {
+            // The next pipelines are being made already; what they and the start brought is written after them.
             return;
         }
-        let file = encode(&self.identity, &data);
-        match write_replacing(&self.path, &file) {
-            Ok(()) => tracing::info!(
-                target: "ss2_render",
-                bytes = data.len(),
-                path = %self.path.display(),
-                "pipeline cache written"
-            ),
-            Err(e) => tracing::warn!(
-                target: "ss2_render",
-                path = %self.path.display(),
-                error = %e,
-                "the pipeline cache is not written"
-            ),
+        let data = self.cache.get_data().unwrap_or_default();
+        let now = checksum(&data);
+        if data.is_empty() || Some(now) == *on_disk {
+            // What was read is all there is, and it has proved itself.
+            self.end_trial();
+            return;
+        }
+        match self.shelf.put(&encode(&self.identity, &data)) {
+            Ok(()) => {
+                *on_disk = Some(now);
+                self.on_trial.store(false, Ordering::Relaxed);
+                tracing::info!("pipeline cache: {} KB written", data.len() / 1024);
+            }
+            Err(e) => {
+                // A full disk, say: what was there is still good.
+                self.end_trial();
+                tracing::warn!(
+                    "the pipeline cache is not written to {}: {e}",
+                    self.shelf.path.display()
+                );
+            }
         }
     }
 }
@@ -547,7 +683,10 @@ mod tests {
         info.driver_info = "581.57".into();
         let id = CacheIdentity::of(&info).expect("vulkan");
         assert!(id.key.contains("vulkan"));
-        assert_eq!(id.driver, "NVIDIA|581.57");
+        assert_eq!(
+            id.driver,
+            format!("{}|NVIDIA|581.57", env!("CARGO_PKG_VERSION"))
+        );
         for backend in [
             wgpu::Backend::Dx12,
             wgpu::Backend::Metal,
@@ -571,6 +710,32 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(left.len(), 1, "{left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_was_on_trial_when_the_game_ended_is_thrown_away() {
+        let dir = std::env::temp_dir().join(format!("ss2-plc-trial-{}", std::process::id()));
+        let shelf = Shelf {
+            path: dir.join("cache.bin"),
+        };
+        assert!(!shelf.throw_away_what_failed(), "nothing was tried yet");
+        shelf.put(b"first").unwrap();
+        // A trial that ends well.
+        shelf.begin_trial().unwrap();
+        assert!(!shelf.path.exists(), "it has another name for so long");
+        shelf.end_trial().unwrap();
+        assert!(!shelf.throw_away_what_failed());
+        assert_eq!(std::fs::read(&shelf.path).unwrap(), b"first");
+        // One that ends with something newer.
+        shelf.begin_trial().unwrap();
+        shelf.put(b"second").unwrap();
+        assert!(!shelf.throw_away_what_failed());
+        assert_eq!(std::fs::read(&shelf.path).unwrap(), b"second");
+        // One in which the game crashed: the next start finds nothing.
+        shelf.begin_trial().unwrap();
+        assert!(shelf.throw_away_what_failed());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

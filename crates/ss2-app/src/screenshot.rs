@@ -29,9 +29,30 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         renderer.set_ui_scale(scale);
     }
     // A diagnostic: `SS2_SHOT_TOUCH=1` draws the touch controls (T03-094) at rest over bands of colour, `SS2_SHOT_TOUCH=held` with a
-    // finger on every one; the `SS2_TOUCH_*` settings apply.
+    // finger on every one, `SS2_SHOT_TOUCH=edit` the screen they are arranged on, `SS2_SHOT_TOUCH=usual` without
+    // combo weapons and with the sniper rifle (T03-105); the `SS2_TOUCH_*` settings apply.
     if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
-        return touch_shot(what == "held", &mut renderer, size, out);
+        return touch_shot(&what, &mut renderer, size, out);
+    }
+    // A diagnostic (T03-106): `SS2_TOUCH=1` lays the menus out for a finger, on a display of `SS2_PPI` pixels to the inch (395,
+    // a phone's, unless said), as the app does with the touch controls on.
+    let touch = crate::touch_overlay::TouchPrefs::from(
+        None,
+        &|name| std::env::var(name).ok(),
+        cfg!(target_os = "android"),
+    );
+    if touch.enabled
+        && let Some(canvas) = crate::window_canvas(size.0, size.1)
+    {
+        let ppi = std::env::var("SS2_PPI")
+            .ok()
+            .and_then(|v| v.trim().parse::<f32>().ok())
+            .unwrap_or(395.0);
+        ss2_ui::finger::set_press(Some(ss2_ui::finger::units_of_mm(
+            ss2_ui::finger::AIM_MM,
+            ppi,
+            canvas.scale,
+        )));
     }
     let game = data_dir(None).and_then(|dir| GameData::open(&dir)).ok();
     let mut view = MenuView::default();
@@ -39,18 +60,32 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         view.load(&mut renderer, game.vfs());
     }
     // A diagnostic: `SS2_SHOT_LANGUAGE=deu` writes the menus in that language (T10-085).
-    let strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
+    let mut strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
         |_| ss2_ui::l10n::StringTable::new(),
         |locale| crate::strings::load(game.as_ref().map(GameData::vfs), &locale),
     );
+    // A diagnostic: `SS2_SHOT_TABLE=file` reads one more translation table over them, as a pack's would be read (T10-169).
+    if let Some(bytes) =
+        std::env::var_os("SS2_SHOT_TABLE").and_then(|file| std::fs::read(file).ok())
+    {
+        strings.add_table(&ss2_core::text::decode_text(&bytes));
+    }
     view.set_strings(strings.clone());
     view.set_window(size);
+    // A diagnostic: `SS2_SHOT_PAD=1` shows the screen as a player with a pad sees it (T10-166).
+    view.set_pad(std::env::var("SS2_SHOT_PAD").is_ok());
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());
+    // A diagnostic: `SS2_SHOT_ASK=update` or `restart` shows the updater's question over the screen (T12-029).
+    match std::env::var("SS2_SHOT_ASK").as_deref() {
+        Ok("update") => menu.ask(ss2_ui::question::Question::UpdateGame),
+        Ok("restart") => menu.ask(ss2_ui::question::Question::RestartProgram),
+        _ => {}
+    }
     // A diagnostic: `SS2_SHOT_SLOTS=save` or `load` draws the save list over made-up saves, `movies` the Extras page (`SS2_SHOT_SLOTS_ASK=1` with
     // the overwrite question up), the first one's level picture from the install.
     if let Ok(mode) = std::env::var("SS2_SHOT_SLOTS") {
-        return slots_shot(&mode, game, &mut renderer, &mut view, out);
+        return slots_shot(&mode, game, &mut renderer, &mut view, &strings, out);
     }
     // A diagnostic: `SS2_SHOT_PROFILES=list` draws the profile list over made-up profiles; `new`, `rename`, `delete`, `short` (an
     // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it; `settings` the page of the player's settings
@@ -70,7 +105,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     // A diagnostic: `SS2_SHOT_SETUP=1` draws the single player set-up screen (T10-164), `warn` with the multipliers
     // changed and the warning shown.
     if let Ok(what) = std::env::var("SS2_SHOT_SETUP") {
-        return setup_shot(&what, &mut renderer, &mut view, out);
+        return setup_shot(&what, &mut renderer, &mut view, &strings, out);
     }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
@@ -221,9 +256,10 @@ fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
     Some(list)
 }
 
-/// The touch controls of a co-op game over a sky, a jungle and a cave, `held` with a finger on every one of them.
+/// The touch controls of a co-op game with combo weapons over a sky, a jungle and a cave: `held` with a finger on every one of
+/// them, `edit` on the screen they are arranged on.
 fn touch_shot(
-    held: bool,
+    what: &str,
     renderer: &mut Renderer,
     size: (u32, u32),
     out: &Path,
@@ -236,7 +272,12 @@ fn touch_shot(
     let settings = crate::touch_overlay::TouchPrefs::from(None, &env, true).settings;
     let mut controls = TouchControls::new(settings, size.0, size.1);
     controls.set_team(true);
-    if held {
+    controls.set_combo((what != "usual").then_some(true));
+    if what == "usual" {
+        // As in a game with sprinting allowed and the sniper rifle in hand.
+        controls.set_second_fire(Some(ss2_platform::touch_controls::SecondFire::Scope));
+    }
+    if what == "held" {
         for (finger, shape) in (0..).zip(controls.overlay()) {
             let at = shape.center;
             match shape.kind {
@@ -246,11 +287,34 @@ fn touch_shot(
                     controls.event(finger, TouchPhase::Moved, pushed, 0.1);
                 }
                 ShapeKind::StickThumb { .. } => {}
-                ShapeKind::Button { .. } => controls.event(finger, TouchPhase::Started, at, 0.0),
+                ShapeKind::Button { .. } | ShapeKind::Scope { .. } => {
+                    controls.event(finger, TouchPhase::Started, at, 0.0);
+                }
             }
         }
     }
-    let shapes = controls.overlay();
+    let mut shapes = controls.overlay();
+    let mut panel = None;
+    if what == "edit" {
+        // The grenade button on its way to another place.
+        let mut editor = ss2_platform::touch_edit::TouchEditor::new(
+            settings,
+            &ss2_platform::touch_controls::TouchLayout::default(),
+            size.0,
+            size.1,
+        );
+        let grenade = editor.overlay().into_iter().find(|s| {
+            matches!(s.kind, ShapeKind::Button { button, .. }
+                if button == ss2_platform::touch_controls::TouchButton::Grenade)
+        });
+        if let Some(at) = grenade.map(|s| s.center) {
+            editor.event(0, TouchPhase::Started, at);
+            let to = Point::new(at.x - at.y * 0.3, at.y);
+            editor.event(0, TouchPhase::Moved, to);
+        }
+        shapes = editor.overlay();
+        panel = Some(editor.panel());
+    }
     let mut art = crate::touch_art::TouchArt::default();
     art.prepare(renderer, &shapes);
     let (w, h) = (size.0 as f32, size.1 as f32);
@@ -279,6 +343,9 @@ fn touch_shot(
     let image_of = |image| art.handle(image);
     let mut frame = HudFrame::default();
     crate::touch_overlay::fill(&shapes, &image_of, &mut frame);
+    if let Some(panel) = &panel {
+        crate::touch_overlay::edit_panel(panel, &mut frame);
+    }
     hud.add_overlay(&frame, size, &image_of);
     let image = renderer.render_frame_to_image(hud.frame(), theme::BACKGROUND);
     save_png(out, &image.map_err(|e| e.to_string())?)
@@ -385,9 +452,10 @@ fn coop_shot(
         ]);
     }
     if what == "problem" {
-        screen.show_join_problem(
-            "The host did not answer. Check the address and that the host is running.",
-        );
+        screen.show_join_problem(&ss2_ui::coop_addr::refused_text(
+            "no answer from the host",
+            "192.168.1.7:25600",
+        ));
     }
     let mut list = DrawList::default();
     screen.draw(&mut list);
@@ -509,8 +577,20 @@ fn statistics_shot(renderer: &mut Renderer, view: &mut MenuView, out: &Path) -> 
         },
         cheated: std::env::var("SS2_SHOT_CHEATED").is_ok(),
     });
-    // `SS2_SHOT_PLAYERS=3` adds the block of a co-op game, seen by a player who waits for the host (T10-077).
-    if let Ok(count) = std::env::var("SS2_SHOT_PLAYERS") {
+    // A diagnostic (T08-120): `SS2_SHOT_TEAM=8:long:` fills the block with that team, with five-digit scores.
+    if let Some(team) = crate::coop_shot::TeamShot::from_env() {
+        let players = (0..team.players)
+            .map(|i| StatisticsPlayer {
+                name: team.names[i].clone(),
+                score: 98_765 - 11_111 * i as i64,
+                kills: 1_234 - 100 * i as u32,
+                deaths: 10_000 + i as u32,
+                local: i == 1.min(team.players - 1),
+            })
+            .collect();
+        screen = screen.with_players(players);
+        screen.wait_for_host();
+    } else if let Ok(count) = std::env::var("SS2_SHOT_PLAYERS") {
         let player = |i: u32| StatisticsPlayer {
             name: ["Serious Sam", "Netricsa", "Hugo"][i as usize % 3].to_owned(),
             score: 4_100 - i64::from(i) * 350,
@@ -538,6 +618,7 @@ fn setup_shot(
     what: &str,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    strings: &ss2_ui::l10n::StringTable,
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::single_setup::{SetupOptions, SetupScreen};
@@ -553,6 +634,7 @@ fn setup_shot(
     };
     let mut list = DrawList::default();
     SetupScreen::new(options, "Approaching the Village").draw(&mut list);
+    ss2_ui::own_text::say_list(strings, &mut list);
     let image = if view.build_list(&list) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
@@ -566,6 +648,7 @@ fn slots_shot(
     game: Option<GameData>,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    strings: &ss2_ui::l10n::StringTable,
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::data_wizard::WizardInput;
@@ -583,6 +666,15 @@ fn slots_shot(
         let mut entry = SlotEntry::new(file, name, id, level);
         entry.age = age.to_string();
         entry.date = "2026-12-15 14:03 UTC".to_string();
+        // What a game played with mods says (T10-186).
+        entry.details = [
+            "NORMAL   played 1:12:34",
+            "score 12500",
+            "kills 37/120   secrets 1/4",
+            "mods: Renovation, Extra",
+        ]
+        .map(str::to_string)
+        .to_vec();
         entry
     };
     let mut entries = vec![
@@ -637,7 +729,7 @@ fn slots_shot(
         let installed = ss2_vfs::scan_installed_mods(&dir).map_err(|e| e.to_string())?;
         let mut page = SlotScreen::new(
             SlotMode::Mods,
-            crate::app::mods_flow::entries(&installed, &[], &[]),
+            crate::app::mods_flow::entries(&installed, &[], &[], strings),
         );
         if std::env::var("SS2_SHOT_SLOTS_DOWN").is_ok() {
             page.handle(UiInput::Nav(NavInput::Down));
@@ -659,10 +751,17 @@ fn slots_shot(
             entry.age = ping.to_string();
             entry
         };
-        screen = SlotScreen::new(
-            SlotMode::Players,
-            vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")],
-        );
+        let mut rows = vec![row(1, "Ann", "34 ms"), row(2, "Bo", "81 ms")];
+        // A diagnostic (T08-120): `SS2_SHOT_TEAM=8:long:` fills the page with that many names.
+        if let Some(team) = crate::coop_shot::TeamShot::from_env() {
+            rows = team
+                .rows()
+                .iter()
+                .filter(|r| !r.local)
+                .map(|r| row(r.slot, &r.name, &crate::scoreboard::cells(r)[3]))
+                .collect();
+        }
+        screen = SlotScreen::new(SlotMode::Players, rows);
         // The longest line there is: both addresses (made-up ones).
         let near = std::net::Ipv4Addr::new(192, 168, 100, 120);
         let far = std::net::Ipv4Addr::new(203, 0, 113, 200);
@@ -711,6 +810,25 @@ pub fn save_interactive(dir: &Path, image: &ImageRgba8) -> Result<PathBuf, Strin
     save_interactive_at(dir, image, timestamp)
 }
 
+/// [`save_interactive`] on a thread of its own, which says in the log what became of it (T03-098): encoding and writing
+/// a picture of the window held the frame of the key for a few hundred milliseconds. `None` when the thread cannot start
+/// (the picture is lost, with a line in the log).
+pub fn save_interactive_later(
+    dir: PathBuf,
+    image: ImageRgba8,
+) -> Option<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("ss2-screenshot".into())
+        .spawn(move || match save_interactive(&dir, &image) {
+            Ok(path) => tracing::info!(path = %path.display(), "saved screenshot"),
+            Err(error) => tracing::warn!(%error, "cannot save screenshot"),
+        })
+        .inspect_err(
+            |error| tracing::warn!(%error, "cannot start the thread that saves a screenshot"),
+        )
+        .ok()
+}
+
 fn save_interactive_at(dir: &Path, image: &ImageRgba8, timestamp: u128) -> Result<PathBuf, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     for sequence in 1..=u32::MAX {
@@ -746,6 +864,26 @@ fn write_png(file: File, image: &ImageRgba8, out: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T03-098: the picture is written by a thread, whole.
+    #[test]
+    fn a_screenshot_is_written_by_a_thread() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("screenshots");
+        let image = ImageRgba8 {
+            width: 2,
+            height: 1,
+            pixels: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        };
+        save_interactive_later(folder.clone(), image)
+            .expect("a thread")
+            .join()
+            .unwrap();
+        let files: Vec<_> = std::fs::read_dir(&folder).unwrap().collect();
+        assert_eq!(files.len(), 1);
+        let png = std::fs::read(files[0].as_ref().unwrap().path()).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+    }
 
     #[test]
     fn same_time_captures_get_distinct_pngs_without_overwriting() {

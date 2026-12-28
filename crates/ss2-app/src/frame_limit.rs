@@ -13,14 +13,22 @@ const SPIN: Duration = Duration::from_micros(1500);
 /// The most frames a second of a window without the focus (the original's `gfx_iMaxFPSInactive`).
 const UNFOCUSED_FPS: u32 = 20;
 
+/// The most frames a second of a minimised window that others wait for (a co-op host): nothing is drawn, so nothing paces the
+/// frames (no picture is presented, and a picture is what the vertical sync waits for), and without a limit the loop would
+/// spin a core. The host's own tick is 60 a second (`ss2_game::coop::TICK_HZ`) and a frame catches up with five of them.
+const HIDDEN_HOST_FPS: u32 = 60;
+
 /// The limit in force: `max_fps` of the options (`0`: none), held to [`UNFOCUSED_FPS`] while the window has no focus.
 /// `keeps_rate` is a run others wait for or one that is measured (a co-op host, a dedicated server, `--smoke-frames`,
-/// `SS2_FRAME_STATS=1`): the focus does not slow it.
-pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool) -> u32 {
+/// `SS2_FRAME_STATS=1`): the focus does not slow it, but a `hidden` (minimised) window, which has nothing to draw, is held
+/// to [`HIDDEN_HOST_FPS`] even then, and to [`UNFOCUSED_FPS`] if the system says it still has the focus.
+pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool, hidden: bool) -> u32 {
+    let held_to = |limit: u32, to: u32| if limit == 0 { to } else { limit.min(to) };
     match max_fps {
+        _ if hidden && keeps_rate => held_to(max_fps, HIDDEN_HOST_FPS),
+        _ if hidden => held_to(max_fps, UNFOCUSED_FPS),
         _ if focused || keeps_rate => max_fps,
-        0 => UNFOCUSED_FPS,
-        limit => limit.min(UNFOCUSED_FPS),
+        limit => held_to(limit, UNFOCUSED_FPS),
     }
 }
 
@@ -68,14 +76,26 @@ mod tests {
 
     #[test]
     fn a_window_without_the_focus_is_held_to_20_frames_a_second() {
-        assert_eq!(in_force(0, false, false), 20);
-        assert_eq!(in_force(144, false, false), 20);
-        assert_eq!(in_force(15, false, false), 15, "a lower limit stays");
-        assert_eq!(in_force(0, true, false), 0);
-        assert_eq!(in_force(144, true, false), 144);
+        assert_eq!(in_force(0, false, false, false), 20);
+        assert_eq!(in_force(144, false, false, false), 20);
+        assert_eq!(in_force(15, false, false, false), 15, "a lower limit stays");
+        assert_eq!(in_force(0, true, false, false), 0);
+        assert_eq!(in_force(144, true, false, false), 144);
         // A host, a server, a smoke or a measuring run.
-        assert_eq!(in_force(0, false, true), 0);
-        assert_eq!(in_force(60, false, true), 60);
+        assert_eq!(in_force(0, false, true, false), 0);
+        assert_eq!(in_force(60, false, true, false), 60);
+    }
+
+    /// T03-101: a minimised window draws nothing and nothing waits for a picture, so a co-op host with no limit chosen (the
+    /// default) ran its loop flat out behind the task bar.
+    #[test]
+    fn a_minimised_window_never_spins_even_when_it_hosts_a_game() {
+        // The host, whatever the options say, and a window the system still calls focused.
+        assert_eq!(in_force(0, false, true, true), 60);
+        assert_eq!(in_force(144, true, true, true), 60);
+        assert_eq!(in_force(30, false, true, true), 30, "a lower limit stays");
+        assert_eq!(in_force(0, true, false, true), 20);
+        assert_eq!(in_force(0, false, false, true), 20);
     }
 
     #[test]

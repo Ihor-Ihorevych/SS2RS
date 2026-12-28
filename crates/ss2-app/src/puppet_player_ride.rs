@@ -66,12 +66,13 @@ impl PlayerBody {
             None => (model.skinned.default_player(), time as f32),
         };
         self.palette = model.skinned.palette_of(&player, at);
+        let palette: Arc<[Mat4]> = self.palette.as_slice().into();
         for i in 0..parts {
             renderer
                 .set_skinned_transform(first + i, self.transform)
                 .map_err(|e| e.to_string())?;
             renderer
-                .set_bone_palette(first + i, &self.palette)
+                .set_bone_palette_shared(first + i, &palette)
                 .map_err(|e| e.to_string())?;
         }
         self.shown = true;

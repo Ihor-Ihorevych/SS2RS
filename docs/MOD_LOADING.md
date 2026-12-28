@@ -146,13 +146,20 @@ refused the same way, with the module named, because this engine cannot run a ga
 A mod can carry a `ReplaceHistory.txt` (`Content/<Mod>/`, in its archive or on disk): pairs `"old path" "new path"`. The original
 reads it and serves the new file where the old one is asked for; Renovation uses it to point the game's databases at its own
 copies (588 pairs). `LayeredVfs::set_redirects` does the same here: the old path is served from the new path when that file
-exists, and from itself otherwise; a later mod's pair wins.
+exists, and from itself otherwise; a later mod's pair wins. A loose copy is found whatever the case of its name (T13-001c: `replacehistory.TXT` on a case-sensitive disk).
 
 Saves remember the mods they were made with (`SaveInfo.mods`, ids in load order, empty for the plain game and for older
 saves). Loading a save made with other mods than the running ones says so on the HUD and loads anyway, so the two kinds of
-saves are never silently mixed. Co-op: the mod ids are part of the handshake hash (`mod_hash`), so a host with a mod refuses a
-client without it (and the reverse) with "your mods do not match the server's"; only the ids are compared, not versions or
-file contents.
+saves are never silently mixed. Co-op (T13-006): the handshake's `mod_hash` is a hash of the mods in load order, each by its id and a
+digest of its files (`ActiveMod::content`): for every mounted archive its name and `ArchiveVfs::fingerprint` (the path, size
+and CRC-32 of every entry, read from the archive's directory that is already in memory, never from the contents, so a mod of
+gigabytes costs nothing extra and the digest is made once, when the mod is mounted), then the pairs of its
+`ReplaceHistory.txt`. Another version of a mod, another file in it or another order is another hash; no mod is 0, as before,
+so players without mods still join a 0.1.1 host. A host and a guest with other mods refuse each other, and the guest reads
+which mods it has on and what to do (ask the host which mods are on and pick the same ones; the refusal does not carry the
+host's list, which needs a change of the messages and waits for the next network version). The LAN list marks a game with
+other mods ("OTHER MODS") before the guest tries. A 0.1.1 build with a mod on computes the older id-only hash, so it and a
+newer build with a mod refuse each other; with no mod on they play together.
 
 ## How it was verified
 
@@ -161,6 +168,26 @@ See the pull request for the commands run. Unit and property tests (`modload.rs`
 (skipped without `SS2_DATA_DIR`) run on the real install's mods: the scan finds `insamnity2`, `sam2renovation` and the base game
 with the archive counts of the spec, every mod mounts, and the overlay counts equal the spec's measurements (Renovation 3,194 files,
 1,963 replacing base files; InSamnity! 2 399 replacing; 168 files provided by both, all different).
+
+## What Renovation has that the engine does not read (T13-003b)
+
+Measured by reading the mod's archive and its `ReplaceHistory.txt` (743 pairs, 26 of them for native `Bin/*.module` files) against the
+install's own files, and the engine's code for who asks for what. What the engine asks for by path (the databases of
+entities, tools, behaviours and materials, fonts, `GlobalGameParameters.rsc`, `HudParams.rsc`, `PlayerCrosshairs.rsc`) is served from
+the mod through the redirects and through the paths the mod's own files name, so it is read: 117 `.ep`, 30 `.ctl`, 5 `.cb` (BoneSnake,
+BoneSnake_Big, Clown, Kamikaze, SciFi_JetPack) and 12 `.mat` files differ from the base game's, and the 5 changed fonts (the
+Zurich and Verdana families) reach whatever loads them. What the engine **did not ask for** when this was measured, because it had the value in code, and what became of it:
+
+| Mod file | What it changes for a player | Engine |
+|---|---|---|
+| `Menus/*.rsc` (136 redirects, 74 differ from the base) and `Databases/MenuLayout.rsc` | the look of the menu screens and three more screens (`CMSRenovationOptions`, `CMSAchievements`, `CMSModSelection`) | the menus are laid out in code from the original's numbers (`ss2-ui` `menu_skin`), so the layout, the added screens and the menu cursor picture are not used; the fonts do come through |
+| `Databases/Cameras.rsc` | the camera behind the player comes nearer and higher as they look up, and the look goes to 90 degrees up, not 70; the range of `3rdPersonCamera` (-45 to 45) and the camera of the hover bike | read since T13-003d (`ss2_game::ride_cameras`), for rides and for the player; not looked at with Renovation on |
+| `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | read since T04-164 (`ss2_game::power_up_looks`), for the base game too: a player with a power-up wears its material and has its sparks; not looked at with Renovation on |
+| `Databases/SimpleHudBarParams*.rsc` | only its font | no code reads the file |
+| `GlobalGameParameters.rsc`: the default crosshair picture entry | `Crosshair01` instead of the console crosshair | the crosshair comes from `PlayerCrosshairs.rsc`, which is read |
+| `Sam2Renovation.ini`, the 26 `.module` redirects | the mod's own engine settings and program code | never part of a data mod |
+
+What is left is the menus: the menu code would have to follow the files. It is written down as T13-003c.
 
 ## Not done
 

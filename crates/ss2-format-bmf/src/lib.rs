@@ -10,8 +10,12 @@
 //! its vertices (usually streams of the render vertex buffers), triangles, per-triangle collision
 //! surface ids with the surface table, and the flat collision tree ([`CollisionMesh`]).
 //!
+//! A surface's **morph shapes** ([`Surface::morphs`], `bmf.md` "Morph maps") are read too: where a
+//! blink, a mouth or a closed hand moves which of its vertices.
+//!
 //! What is **not** done here: materials are only identified ([`MaterialRef`]; the material loader
-//! is T02-018), morph maps are not read, and the editor-side records after `EDOB` are skipped.
+//! is T02-018), the tangents of a morph shape are not read, and the editor-side records after
+//! `EDOB` are skipped.
 //!
 //! ```
 //! # #[allow(dead_code)]
@@ -71,6 +75,26 @@ pub enum MaterialRef {
     External(String),
 }
 
+/// A shape some vertices of a surface can be moved towards (`bmf.md`, "Morph maps"): closed eyes, a
+/// mouth, a hand closed around a weapon. An animation says how far, by the shape's name
+/// (`ans.md`, "Morph weights").
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MorphShape {
+    /// The shape's name (an `IDENT` of the file the mesh was read from), for example
+    /// `morph.exp.Blink Left`. Names of different files can be compared, ids cannot.
+    pub name: String,
+    /// `true`: [`MorphShape::positions`] and [`MorphShape::normals`] are added to the vertex, times
+    /// the weight. `false`: they are the place and the normal themselves (14 of the 648 shapes of
+    /// the retail files, none of which an animation asks for).
+    pub relative: bool,
+    /// The vertices the shape moves, all below the surface's vertex count.
+    pub vertices: Vec<u32>,
+    /// One position per entry of [`MorphShape::vertices`].
+    pub positions: Vec<[f32; 3]>,
+    /// One normal per entry of [`MorphShape::vertices`].
+    pub normals: Vec<[f32; 3]>,
+}
+
 /// One draw call: a triangle list with its vertex streams.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Surface {
@@ -111,6 +135,11 @@ pub struct Surface {
     /// "Materials"). `None` for no master (−1), and for a stored index that is outside the
     /// surface's section or names the surface itself.
     pub master: Option<usize>,
+    /// The shapes the surface can take (`.22`); empty for most.
+    pub morphs: Vec<MorphShape>,
+    /// Why each of its shapes that is not in [`Surface::morphs`] was left out, for a message: a broken shape does not
+    /// cost the surface.
+    pub broken_morphs: Vec<String>,
 }
 
 impl Surface {
@@ -288,8 +317,39 @@ struct RawSurface {
     bone_palette: Vec<i64>,
     #[meta(name = "20", default)]
     master: MasterIndex,
+    #[meta(name = "22", default)]
+    morphs: RawMorphs,
     #[meta(name = "23", default)]
     name: u32,
+}
+
+#[derive(MetaDeserialize)]
+#[meta(class = "CSurfaceMorphMap")]
+struct RawMorph {
+    #[meta(name = "1")]
+    name: u32,
+    #[meta(name = "2")]
+    relative: i64,
+    #[meta(name = "3")]
+    vertices: Vec<i64>,
+    #[meta(name = "4")]
+    positions: Vec<collision::RawVector>,
+    #[meta(name = "5")]
+    normals: Vec<collision::RawVector>,
+}
+
+/// `CRenderMeshSurface.22`: the shapes, or why one cannot be read. Never an error: a surface is drawn without them.
+#[derive(Default)]
+struct RawMorphs(Vec<std::result::Result<RawMorph, String>>);
+
+impl ss2_meta::FromValue for RawMorphs {
+    fn from_value(value: &ss2_meta::Value, types: &ss2_meta::TypeSystem) -> Result<Self> {
+        let ss2_meta::Value::List(shapes) = value else {
+            return Ok(Self(vec![Err("the morph shapes are no list".to_string())]));
+        };
+        let read = |v| RawMorph::from_value(v, types).map_err(|e| e.to_string());
+        Ok(Self(shapes.iter().map(read).collect()))
+    }
 }
 
 /// `CRenderMeshSurface.20`: a section-local surface index, −1 (also when absent) for none.
@@ -591,6 +651,14 @@ impl Mesh {
         }
 
         let material = material_ref(container, decoded, s.material);
+        let (mut morphs, mut broken_morphs) = (Vec::new(), Vec::new());
+        for morph in &s.morphs.0 {
+            let read = morph.as_ref().map_err(Clone::clone);
+            match read.and_then(|m| morph_shape(container, m, vertices)) {
+                Ok(m) => morphs.push(m),
+                Err(why) => broken_morphs.push(why),
+            }
+        }
         Ok(Surface {
             indices,
             positions,
@@ -605,8 +673,44 @@ impl Mesh {
             material,
             name: ident(container, s.name),
             master: None,
+            morphs,
+            broken_morphs,
         })
     }
+}
+
+/// The shape `raw` of a surface with `vertex_count` vertices, or what is wrong with it.
+fn morph_shape(
+    container: &Container<'_>,
+    raw: &RawMorph,
+    vertex_count: usize,
+) -> std::result::Result<MorphShape, String> {
+    let name = ident(container, raw.name);
+    let (n, p, q) = (raw.vertices.len(), raw.positions.len(), raw.normals.len());
+    if (p, q) != (n, n) {
+        return Err(format!(
+            "the morph shape `{name}` moves {n} vertices and has {p} positions and {q} normals"
+        ));
+    }
+    let vertices = raw
+        .vertices
+        .iter()
+        .map(|&v| {
+            u32::try_from(v)
+                .ok()
+                .filter(|&v| (v as usize) < vertex_count)
+                .ok_or_else(|| {
+                    format!("the morph shape `{name}` moves vertex {v} of {vertex_count}")
+                })
+        })
+        .collect::<std::result::Result<_, _>>()?;
+    Ok(MorphShape {
+        name,
+        relative: raw.relative != 0,
+        vertices,
+        positions: raw.positions.iter().map(|v| v.to_array()).collect(),
+        normals: raw.normals.iter().map(|v| v.to_array()).collect(),
+    })
 }
 
 /// The `.bmf` loader: register it with `AssetManager::register_loader` to load [`Mesh`]es.
@@ -649,6 +753,17 @@ mod tests {
         /// One surface per entry, all on the same streams, with this master index (`.20`); the
         /// surfaces are named `Surface0`, `Surface1`, ... (`.23`).
         masters: Vec<i32>,
+        morphs: Vec<Morph>,
+    }
+
+    /// A morph shape of the synthetic file, every value as it is stored (`bmf.md`, "Morph maps").
+    #[derive(Clone)]
+    struct Morph {
+        name: &'static str,
+        relative: i32,
+        vertices: Vec<u32>,
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
     }
 
     fn path(code: u32, buffer: u32, offset: u32) -> Vec<u8> {
@@ -764,9 +879,26 @@ mod tests {
                 ("16", 19),
                 ("18", 17),
                 ("20", 1),
+                ("22", 45),
                 ("23", 43),
             ],
         ));
+        b.type_block(TypeBlock::class(
+            44,
+            "CSurfaceMorphMap",
+            1,
+            5,
+            None,
+            &[("1", 43), ("2", 0), ("3", 46), ("4", 40), ("5", 40)],
+        ));
+        b.type_block(TypeBlock::short(
+            45,
+            "CStaticArray<CSurfaceMorphMap>",
+            0,
+            6,
+            44,
+        ));
+        b.type_block(TypeBlock::short(46, "CStaticArray<ULONG>", 0, 6, 2));
         b.type_block(TypeBlock::short(
             20,
             "CStaticArray<CRenderMeshSurface>",
@@ -878,10 +1010,29 @@ mod tests {
         }
         let surface = surface.finish();
         let lod_name = b.identifier("Rendering 1");
+        let mut morphs = ObjectBytes::new().array_header(b"STAR", spec.morphs.len() as u32);
+        for m in &spec.morphs {
+            let name = b.identifier(m.name);
+            let vectors = |list: &[[f32; 3]]| {
+                ObjectBytes::new()
+                    .array_header(b"STAR", list.len() as u32)
+                    .raw(&f32s(list.as_flattened()))
+                    .finish()
+            };
+            morphs = morphs
+                .u32(name)
+                .i32(m.relative)
+                .array_header(b"STAR", m.vertices.len() as u32);
+            for v in &m.vertices {
+                morphs = morphs.u32(*v);
+            }
+            morphs = morphs.raw(&vectors(&m.positions)).raw(&vectors(&m.normals));
+        }
+        let morphs = morphs.finish();
         let mut surfaces = ObjectBytes::new().array_header(b"STAR", spec.masters.len() as u32);
         for (i, master) in spec.masters.iter().enumerate() {
             let name = b.identifier(&format!("Surface{i}"));
-            surfaces = surfaces.raw(&surface).i32(*master).u32(name);
+            surfaces = surfaces.raw(&surface).i32(*master).raw(&morphs).u32(name);
         }
         let lod = ObjectBytes::new()
             .f32(-1.0)
@@ -1284,6 +1435,7 @@ mod tests {
                 skin: None,
                 material: Some(5),
                 masters: vec![-1],
+                morphs: Vec::new(),
             },
             idx,
             vtx,
@@ -1389,6 +1541,93 @@ mod tests {
         assert_eq!(s.bone_indices.as_ref().unwrap()[1], [1, 2, 0, 0]);
     }
 
+    fn blink() -> Morph {
+        Morph {
+            name: "morph.exp.Blink Left",
+            relative: 1,
+            vertices: vec![3, 1],
+            positions: vec![[0.0, -0.5, 0.25], [0.0, -1.0, 0.0]],
+            normals: vec![[0.0, 0.0, 1.0], [0.5, 0.0, 0.0]],
+        }
+    }
+
+    #[test]
+    fn morph_shapes_are_read_with_their_names() {
+        let (mut spec, idx, vtx) = quad();
+        let absolute = Morph {
+            name: "morph.Morph",
+            relative: 0,
+            vertices: vec![0],
+            positions: vec![[7.0, 8.0, 9.0]],
+            normals: vec![[0.0, 1.0, 0.0]],
+        };
+        spec.morphs = vec![blink(), absolute];
+        let mesh = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+        let s = &mesh.lods[0].surfaces[0];
+        assert_eq!(s.name, "Surface0", "the member after the shapes");
+        let [blink, other] = s.morphs.as_slice() else {
+            panic!("{} shapes", s.morphs.len());
+        };
+        assert_eq!(blink.name, "morph.exp.Blink Left");
+        assert!(blink.relative && !other.relative);
+        assert_eq!(blink.vertices, [3, 1]);
+        assert_eq!(blink.positions, [[0.0, -0.5, 0.25], [0.0, -1.0, 0.0]]);
+        assert_eq!(blink.normals[1], [0.5, 0.0, 0.0]);
+        assert_eq!(other.positions, [[7.0, 8.0, 9.0]]);
+        // A surface without shapes, and the vertices stay as the file has them.
+        let plain = Mesh::from_bytes(&mesh_file(&quad().0, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+        assert!(plain.lods[0].surfaces[0].morphs.is_empty());
+        assert_eq!(plain.lods[0].surfaces[0].positions, s.positions);
+    }
+
+    #[test]
+    fn a_broken_morph_shape_is_left_out_with_a_reason_and_the_mesh_stays() {
+        let (spec, idx, vtx) = quad();
+        let plain = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+        // Between two good ones, which stay.
+        let err = |morph: Morph| {
+            let spec = Spec {
+                morphs: vec![blink(), morph, blink()],
+                ..quad().0
+            };
+            let mesh = Mesh::from_bytes(&mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx)).unwrap();
+            let s = &mesh.lods[0].surfaces[0];
+            let whole = &plain.lods[0].surfaces[0];
+            assert_eq!(
+                (&s.positions, &s.indices),
+                (&whole.positions, &whole.indices)
+            );
+            assert_eq!(s.morphs.len(), 2);
+            assert_eq!(s.broken_morphs.len(), 1);
+            s.broken_morphs[0].clone()
+        };
+        let mut far = blink();
+        far.vertices[0] = spec.vertices;
+        assert!(err(far).contains("vertex 4 of 4"));
+        let mut short = blink();
+        short.positions.pop();
+        assert!(err(short).contains("1 positions"));
+        let mut short = blink();
+        short.normals.pop();
+        assert!(err(short).contains("1 normals"));
+        // A member of another type than the shapes' is a reason too, not an error.
+        let file = mesh_file(&quad().0, 0xFFFF_FFFF, &idx, &vtx);
+        let types = Container::parse(&file)
+            .unwrap()
+            .decode_objects()
+            .unwrap()
+            .types;
+        let read = |v| {
+            <RawMorphs as ss2_meta::FromValue>::from_value(&v, &types)
+                .unwrap()
+                .0
+        };
+        let number = ss2_meta::Value::I32(7);
+        assert!(matches!(read(number.clone())[..], [Err(_)]));
+        let list = ss2_meta::Value::List(vec![number]);
+        assert!(matches!(read(list)[..], [Err(_)]));
+    }
+
     #[test]
     fn a_skinned_surface_may_have_an_empty_palette() {
         // mdl.md: 36 skinned surfaces of the models carry bone streams and an empty palette.
@@ -1437,7 +1676,8 @@ mod tests {
 
     #[test]
     fn nothing_panics_on_damaged_files() {
-        let (spec, idx, vtx) = quad();
+        let (mut spec, idx, vtx) = quad();
+        spec.morphs = vec![blink()];
         let good = mesh_file(&spec, 0xFFFF_FFFF, &idx, &vtx);
         for len in (0..good.len()).step_by(7) {
             let _ = Mesh::from_bytes(&good[..len]);

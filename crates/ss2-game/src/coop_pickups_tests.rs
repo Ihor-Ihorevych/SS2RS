@@ -110,10 +110,66 @@ fn seat_a_takes_a_health_pack_and_seat_b_still_can() {
     assert_eq!(take(&mut host, B).0, 0);
 }
 
+/// T08-125: after the team died and the host made the world again, a client still knows whose screen it is: what he takes
+/// from then on goes from it, and what a teammate takes stays.
+#[test]
+fn in_a_world_made_again_a_taken_pack_goes_from_the_takers_screen() {
+    let (mut host, mut client_a, mut client_b, at) = team();
+    // The copies of the level the three make their worlds from again have the pack too; they are from before anybody
+    // had a seat.
+    for s in [&mut host, &mut client_a, &mut client_b] {
+        let mut level = s.gameplay().clone();
+        level.set_local_slot(0);
+        s.level_boot = Some(Box::new(level));
+    }
+    send(&host, &mut client_a, 10, A);
+    send(&host, &mut client_b, 10, B);
+    host.gameplay = host.level_boot.as_deref().unwrap().clone();
+    host.world_epoch = host.world_epoch.wrapping_add(1);
+    host.coop_views_resync_all();
+    let taken = host.as_player(A, |s| {
+        s.vitals = PlayerVitals::spawn(50.0, 0.0);
+        s.collect_pickups(None).len()
+    });
+    assert_eq!(taken, Some(1));
+    send(&host, &mut client_a, 11, A);
+    send(&host, &mut client_b, 11, B);
+    assert_eq!(client_a.replica_progress().1, 2, "he follows the new world");
+    assert!(!sees(&client_a, at), "A took it");
+    assert!(sees(&client_b, at), "B did not");
+}
+
+/// T08-125: an item that was gone before a client came is not on his screen, though the first snapshot made for him was
+/// lost: it is whole again until he confirms one, for only a whole one tells him what was gone before.
+#[test]
+fn a_client_whose_first_snapshot_was_lost_sees_no_item_that_was_gone() {
+    let (mut host, _, mut client, at) = team();
+    take_for_all(&mut host);
+    assert!(!sees(&host, at) && sees(&client, at));
+    let snapshot = |tick: u32, acked: &[u32]| {
+        host.coop_set_client_ack(B.0, tick, acked);
+        encode_snapshot_budgeted(&host, B)
+    };
+    let _lost = snapshot(10, &[]);
+    for tick in [12, 14] {
+        let bytes = snapshot(tick, &[]);
+        apply_snapshot(&mut client, tick, 0, &bytes);
+    }
+    assert!(!sees(&client, at));
+    // Once he has confirmed one they are partial.
+    assert_ne!(snapshot(16, &[12, 14])[3], 0);
+}
+
 /// T10-151: with the host's option off the first one to take an item takes it from everybody.
 #[test]
 fn with_the_option_off_the_first_taker_takes_it_for_all() {
     let (mut host, .., at) = team();
+    take_for_all(&mut host);
+    assert!(!sees(&host, at), "gone for B too");
+}
+
+/// A takes the pack where the host's option says that it is gone for everybody then.
+fn take_for_all(host: &mut PlaySession) {
     let rules = host.game_mode_mut().rules_mut();
     let toggles = crate::rules::GameRuleToggles {
         health_armor_stay: false,
@@ -125,7 +181,6 @@ fn with_the_option_off_the_first_taker_takes_it_for_all() {
         s.collect_pickups(None).len()
     });
     assert_eq!(taken, Some(1));
-    assert!(!sees(&host, at), "gone for B too");
 }
 
 /// T10-151: disabled Serious Bombs are hidden on every machine, nobody can take one, and one that is owned is lost.
@@ -253,4 +308,124 @@ fn a_loaded_game_gives_a_newcomer_the_pickups_of_the_one_who_is_gone() {
             assert_eq!(take(&mut next), Some(packs), "{name} {seated_first}");
         }
     }
+}
+
+/// A spawner and the health pack it copies.
+fn pack_spawner() -> [ss2_sim::Record; 2] {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let spawner = Record {
+        placement: Some(Transform::from_translation([6.0, 0.0, -9.0])),
+        ..Record::new(300, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(300))
+    .member("SSpawnerEntity", "1", RecordValue::Int(1))
+    .member("SSpawnerEntity", "2", RecordValue::Int(100_000))
+    .member("SSpawnerEntity", "3", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "4", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "5", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "23", RecordValue::Float(0.0))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(301)))
+    .member("SSpawnerEntity", "200", RecordValue::Int(3));
+    [spawner, item_record(301, [-20.0, 0.5, -20.0])]
+}
+
+/// T08-116: a pack a spawner made and one seat took stays for the others, and a player who joins later still gets it.
+#[test]
+fn a_spawned_pack_that_stays_is_still_the_spawners_for_a_late_joiner() {
+    let records = pack_spawner();
+    let (mut host, _) = pair();
+    let (_, mut late) = pair();
+    run(&mut host, 2);
+    assert!(host.seat_player(A, "A"));
+    assert!(host.seat_player(B, "B"));
+    host.step_seats(&[], DT);
+    late.become_replica(B);
+    for s in [&mut host, &mut late] {
+        s.gameplay_mut().spawn_records(&records);
+    }
+    let id = host.gameplay().spawner_ids().next().expect("a spawner");
+    let made = host.gameplay_mut().trigger_spawner_spawn_one(id);
+    assert!(made.is_some(), "the spawner makes a pack");
+    run(&mut host, 30);
+    let at = host
+        .gameplay()
+        .replica_capture()
+        .items
+        .iter()
+        .find(|i| !i.spawner.is_null())
+        .map(|i| i.position)
+        .expect("the spawned pack");
+    let took = host.as_player(A, |s| {
+        s.teleport(at);
+        s.vitals = PlayerVitals::spawn(50.0, 0.0);
+        s.collect_pickups(None).len()
+    });
+    assert_eq!(took, Some(1), "A takes it");
+    let packs = host.gameplay().item_count();
+    // The pack is still there for B, and the host still says whose copy it is.
+    let capture = host.gameplay().replica_capture();
+    let net = capture
+        .items
+        .iter()
+        .find(|i| i.position == at)
+        .expect("the pack stays");
+    assert!(!net.spawner.is_null(), "a pick does not make it nobody's");
+    send(&host, &mut late, 10, B);
+    assert_eq!(
+        late.gameplay().item_count(),
+        packs,
+        "a late joiner gets the pack too"
+    );
+}
+
+/// T08-116: the host says that something is gone which the client never had; the client numbers what it makes itself, so
+/// that the host's number may be the one of another thing the client made. That one stays.
+#[test]
+fn a_gone_id_the_client_never_had_takes_nothing_else_with_it() {
+    let records = pack_spawner();
+    let (mut host, _) = pair();
+    let (_, mut client) = pair();
+    for s in [&mut host, &mut client] {
+        s.gameplay_mut().spawn_records(&records);
+    }
+    let spawner = host.gameplay().spawner_ids().next().expect("a spawner");
+    let first = host
+        .gameplay_mut()
+        .trigger_spawner_spawn_one(spawner)
+        .expect("a first pack");
+    let second = host
+        .gameplay_mut()
+        .trigger_spawner_spawn_one(spawner)
+        .expect("a second pack");
+    // The client hears of the second pack only; it numbers it as the first one is numbered on the host.
+    let mut told = host.gameplay().replica_capture();
+    told.items.retain(|b| b.id == second);
+    told.puppets.clear();
+    told.partial = true;
+    assert_eq!(told.items.len(), 1);
+    let before = client.gameplay().item_count();
+    client.gameplay_mut().replica_apply(&told);
+    assert_eq!(client.gameplay().item_count(), before + 1);
+    let there = client.gameplay().replica_local_id(second.to_u64());
+    assert_eq!(
+        there.index(),
+        first.index(),
+        "the two worlds number the pack alike, which is what this is about"
+    );
+    assert!(
+        client.gameplay().replica_local_id(first.to_u64()).is_null(),
+        "the first pack has no counterpart here"
+    );
+    let gone = WorldNet {
+        partial: true,
+        destroyed: vec![first],
+        ..WorldNet::default()
+    };
+    client.gameplay_mut().replica_apply(&gone);
+    assert_eq!(
+        client.gameplay().item_count(),
+        before + 1,
+        "the second pack is still there"
+    );
 }

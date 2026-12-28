@@ -169,6 +169,30 @@ fn a_specified_server_is_checked_and_joined() {
     ));
 }
 
+/// T13-006: a game of the same build that plays with other mods says so in its row, before the guest tries.
+#[test]
+fn a_found_game_with_other_mods_says_so_before_the_join() {
+    let mut m = menu();
+    enter_at(&mut m, 0);
+    m.set_found_games(vec![game("10.0.0.2:25600", Build::OtherMods)]);
+    assert_eq!(m.view().list[0].right, "Jungle   1/4   OTHER MODS");
+    assert_eq!(
+        nav(&mut m, NavInput::Activate),
+        None,
+        "the host would refuse"
+    );
+    let notice = m
+        .view()
+        .notice
+        .expect("the guest is told why")
+        .lines
+        .join(" ");
+    assert!(
+        notice.contains("Different mods") && notice.contains("MODS page"),
+        "{notice}"
+    );
+}
+
 #[test]
 fn a_found_game_is_listed_and_selecting_it_joins() {
     let mut m = menu();
@@ -220,10 +244,10 @@ fn the_pointer_reaches_the_arrows_and_the_button_bar() {
     assert_eq!(m.view().caption, "MULTIPLAYER");
     enter_at(&mut m, 5); // round to the first entry, whatever had the focus
     m.open(Page::Hosts);
-    click(&mut m, specify_rect(), 0.5);
+    click(&mut m, Side::First.rect(), 0.5);
     assert!(m.typing());
     nav(&mut m, NavInput::Back);
-    click(&mut m, create_rect(), 0.5);
+    click(&mut m, Side::Second.rect(), 0.5);
     assert_eq!(m.view().caption, "SESSION SETTINGS");
 }
 
@@ -362,4 +386,81 @@ fn a_refused_join_asks_for_the_password_and_goes_to_the_same_address() {
     );
     m.ask_join_password("pw");
     assert!(m.view().notice.is_some(), "it was wrong");
+}
+
+/// What a thumb needs, in canvas units, on the phone of T03-106 (7.5 mm at 395 pixels to the inch).
+const THUMB: f32 = 116.6;
+
+#[test]
+fn with_a_finger_the_list_of_hosts_has_rows_a_thumb_presses_and_a_tap_near_a_row_counts() {
+    crate::finger::with_press(Some(THUMB), || {
+        let mut m = menu();
+        m.open(Page::Hosts);
+        let games: Vec<FoundGame> = (0..9)
+            .map(|i| game(&format!("10.0.0.{i}:25600"), Build::Same))
+            .collect();
+        m.set_found_games(games);
+        assert!(
+            m.scrollable(),
+            "nine hosts do not fit when the rows are as tall as a thumb"
+        );
+        let view = m.view();
+        assert!(
+            view.list.len() < 9 && view.list.len() >= 3,
+            "{}",
+            view.list.len()
+        );
+        for row in &view.list {
+            assert!(row.rect.h >= THUMB * 0.96, "{:?}", row.rect);
+            assert!(
+                row.rect.y + row.rect.h <= 900.0,
+                "{:?} reaches the bar",
+                row.rect
+            );
+        }
+        for pair in view.list.windows(2) {
+            assert!(
+                pair[0].rect.y + pair[0].rect.h <= pair[1].rect.y + 0.01,
+                "rows overlap"
+            );
+        }
+        // The bar's buttons are as tall.
+        assert!(Side::First.rect().h >= THUMB && Side::Second.rect().h >= THUMB);
+        // A drag scrolls the rows (the page is dragged, nothing is pressed).
+        let first = view.list[0].label.clone();
+        let before = m.view().list[0].rect;
+        m.pan(-2.0 * THUMB);
+        let after = m.view();
+        assert_ne!(after.list.first().map(|r| r.rect.y), Some(f32::NAN));
+        assert_eq!(
+            after.list[0].rect.y, before.y,
+            "the first row of the view stays on top"
+        );
+        let _ = first;
+        // A tap a little above the first row of the view counts for that row; one far away for nothing.
+        let top = after.list[0].rect;
+        let near = Vec2 {
+            x: top.x + 50.0,
+            y: top.y - 20.0,
+        };
+        let snapped = m.snap_tap(near, 62.0);
+        assert!(top.contains(snapped), "{snapped:?} not in {top:?}");
+        let far = Vec2 { x: 100.0, y: 60.0 };
+        assert_eq!(m.snap_tap(far, 62.0), far);
+    });
+}
+
+#[test]
+fn without_a_finger_the_list_of_hosts_is_as_it_was() {
+    let mut m = menu();
+    m.open(Page::Hosts);
+    m.set_found_games(
+        (0..9)
+            .map(|i| game(&format!("10.0.0.{i}:25600"), Build::Same))
+            .collect(),
+    );
+    let view = m.view();
+    assert_eq!(view.list.len(), 9);
+    assert!(!m.scrollable());
+    assert_eq!(view.list[1].rect.y - view.list[0].rect.y, 20.0 * SY);
 }

@@ -681,6 +681,131 @@ fn a_camera_named_clip_and_stop() {
     assert_eq!(count(&world, "AnimationFinished"), 1);
 }
 
+/// A level with a character, a marker 20 m ahead of it, and `statements` run on it.
+fn patroller(statements: Vec<MacroStatement>) -> (GameplayWorld, EntityId) {
+    let (mut world, ids) = spawn(&[puppet(1)]);
+    world.set_puppet_model_clips(PARAMS, clips(&[("Doors_Opening", 2.5)]), 0.5);
+    world.insert_marker(
+        EntityId::new(1001, 0),
+        crate::markers::PathMarker {
+            position: Vec3::new(0.0, 0.0, -20.0),
+            rotation: ss2_core::math::Quat::IDENTITY,
+            next: None,
+            back: None,
+            number: 1,
+        },
+    );
+    run(&mut world, ids[0], statements);
+    (world, ids[0])
+}
+
+/// T09-863: the dropships of `1_1_jungle` and `1_4_approachingcity` stop their patrol and open
+/// their doors in the same step. The patrol's end belongs to the wait it began, not to the doors':
+/// the troops come when the doors are open.
+#[test]
+fn a_patrol_stopped_for_a_clip_does_not_end_the_wait_for_the_clip() {
+    let (mut world, _) = patroller(vec![
+        call("m", "PatrolMarkers", vec![], true),
+        MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(0.5))),
+        call("m", "StopPatrolingMarkers", vec![], false),
+        call("m", "PlayAnimWait", vec![text("Doors_Opening")], false),
+        done("Open"),
+    ]);
+    // 0.5 s, then 2.5 - 0.5 = 2 s of doors: 150 ticks.
+    ticks(&mut world, 140);
+    assert_eq!(count(&world, "Open"), 0, "the doors are still opening");
+    ticks(&mut world, 15);
+    assert_eq!(count(&world, "Open"), 1);
+}
+
+/// T09-863: a patrol that is taken up again in the step it was stopped holds its script.
+#[test]
+fn a_patrol_stopped_and_ordered_again_in_one_step_holds_its_script() {
+    let (mut world, id) = patroller(vec![
+        call("m", "PatrolMarkers", vec![], true),
+        call("m", "StopPatrolingMarkers", vec![], false),
+        call("m", "ContinuePatrolingMarkers", vec![], false),
+        done("Arrived"),
+    ]);
+    ticks(&mut world, 30);
+    assert_eq!(count(&world, "Arrived"), 0, "it is still on its way");
+    act(&mut world, id, "StopPatrolingMarkers", &[]);
+    ticks(&mut world, 3);
+    assert_eq!(count(&world, "Arrived"), 1);
+}
+
+/// T09-863: `1_4_approachingcity`'s third dropship flies on while its doors close: the end of the
+/// flight does not end the wait for the doors.
+#[test]
+fn the_end_of_a_patrol_does_not_end_the_wait_for_a_clip_begun_after_it() {
+    let (mut world, id) = patroller(vec![
+        call("m", "PatrolMarkers", vec![], true),
+        call("m", "PlayAnimWait", vec![text("Doors_Opening")], false),
+        done("Closed"),
+    ]);
+    ticks(&mut world, 30);
+    act(&mut world, id, "StopPatrolingMarkers", &[]);
+    ticks(&mut world, 60);
+    assert_eq!(count(&world, "Closed"), 0);
+    ticks(&mut world, 35);
+    assert_eq!(count(&world, "Closed"), 1);
+}
+
+/// T09-863: the other way round: the end of a clip does not end the wait for a patrol.
+#[test]
+fn the_end_of_a_clip_does_not_end_the_wait_for_a_patrol_ordered_after_it() {
+    let (mut world, id) = patroller(vec![
+        call("m", "PlayAnimWait", vec![text("Doors_Opening")], true),
+        call("m", "PatrolMarkers", vec![], false),
+        done("Arrived"),
+    ]);
+    ticks(&mut world, 180);
+    assert_eq!(count(&world, "Arrived"), 0);
+    act(&mut world, id, "StopPatrolingMarkers", &[]);
+    ticks(&mut world, 3);
+    assert_eq!(count(&world, "Arrived"), 1);
+}
+
+/// T09-863: a character made to disappear on its way never arrives, and its script goes on.
+#[test]
+fn a_patrol_of_a_character_that_disappears_does_not_hold_its_script_for_ever() {
+    let (mut world, id) = patroller(vec![
+        call("m", "PatrolMarkers", vec![], false),
+        done("WentOn"),
+    ]);
+    ticks(&mut world, 30);
+    assert_eq!(count(&world, "WentOn"), 0);
+    act(&mut world, id, "Disappear", &[]);
+    ticks(&mut world, 3);
+    assert_eq!(count(&world, "WentOn"), 1);
+}
+
+/// T09-863: a camera stopped and started again in one step is waited for.
+#[test]
+fn a_camera_started_again_as_it_is_stopped_is_waited_for() {
+    let (mut world, ids) = spawn(&[camera(1)]);
+    world.set_camera_clips(ids[0], vec![("Camera".into(), 2.0), ("Other".into(), 3.0)]);
+    run(
+        &mut world,
+        ids[0],
+        vec![
+            call("m", "PlayAnimWait", vec![], true),
+            MacroStatement::Wait(BoolExpr::Time(ObjExpr::Float(0.5))),
+            call("m", "Stop", vec![], false),
+            call("m", "PlayAnimWait", vec![text("Other")], false),
+            done("Shown"),
+        ],
+    );
+    ticks(&mut world, 200);
+    assert_eq!(
+        count(&world, "Shown"),
+        0,
+        "0.5 s and 3 s of the second clip"
+    );
+    ticks(&mut world, 20);
+    assert_eq!(count(&world, "Shown"), 1);
+}
+
 #[test]
 fn the_user_break_flag_is_kept() {
     let (mut world, ids) = spawn(&[camera(1)]);

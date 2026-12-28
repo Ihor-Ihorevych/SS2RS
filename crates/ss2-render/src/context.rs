@@ -13,6 +13,8 @@ use crate::bloom::BloomGpu;
 use crate::fxaa::FxaaGpu;
 use crate::gamma::{GammaGpu, GammaRamp};
 use crate::gpu_timer::GpuTimer;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 use ss2_ui::scale::ScreenMetrics;
 use ss2_ui::{Canvas, Color, DrawList, Vec2};
 use wgpu::util::DeviceExt;
@@ -53,7 +55,14 @@ pub enum RenderError {
     /// handle from before the world was dropped.
     #[error("world error: {0}")]
     World(String),
+    /// The graphics card has no room for what was asked of it (T04-157): the text says what it was. Nothing of it was made. The
+    /// level cannot be sent, or the texture detail has to be lowered: [`NO_ROOM`] starts its text.
+    #[error("the graphics card has no room: {0}")]
+    OutOfMemory(String),
 }
+
+/// How the text of a [`RenderError::OutOfMemory`] begins, for an owner that only has the text.
+pub const NO_ROOM: &str = "the graphics card has no room";
 
 /// What recovery has done so far (for a log line, an overlay or a test).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +74,22 @@ pub struct RenderStats {
     /// Frames not drawn because the surface was outdated or lost.
     pub frames_skipped: u32,
 }
+
+/// What the GPU memory holds ([`Renderer::gpu_memory`], T03-108).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct GpuMemory {
+    /// Live allocations.
+    pub allocations: usize,
+    /// Their bytes.
+    pub allocated_bytes: u64,
+    /// The bytes of the memory blocks they live in, free parts included.
+    pub reserved_bytes: u64,
+    /// Allocations by label: the label, how many, their bytes; the largest first.
+    pub by_label: Vec<(String, usize, u64)>,
+}
+
+/// Reads a picture of the install again by the name it was made with ([`Renderer::create_image_named`]).
+pub type ImageReloader = Arc<dyn Fn(&str) -> Option<ImageRgba8> + Send + Sync>;
 
 /// An RGBA8 image (row-major, tightly packed, 4 bytes per pixel).
 #[derive(Debug, Clone, PartialEq)]
@@ -100,9 +125,8 @@ fn ui_pipelines(
     device: &wgpu::Device,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    cache: Option<&wgpu::PipelineCache>,
 ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
         label: Some("ui"),
         source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
             "shader.wgsl",
@@ -110,35 +134,35 @@ fn ui_pipelines(
         )),
     });
     let make_pipeline = |label: &str, fragment: &str, blend: wgpu::BlendState| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
-                    })],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache,
-            })
+        device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+                })],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     };
     let straight = make_pipeline("ui", "fs_main", wgpu::BlendState::ALPHA_BLENDING);
     let premultiplied = make_pipeline(
@@ -169,6 +193,8 @@ pub struct Renderer {
     /// A white texel, bound for flat quads.
     white: wgpu::BindGroup,
     images: ImageStore,
+    /// Reads a named picture again ([`Renderer::create_image_named`]); the new renderer of a rebuilt device has the same one.
+    image_reloader: Option<ImageReloader>,
     uniform: wgpu::Buffer,
     vertices: wgpu::Buffer,
     vertex_capacity: u64,
@@ -176,6 +202,17 @@ pub struct Renderer {
     world: WorldGpu,
     /// Samples per pixel the world is drawn with ([`Renderer::set_msaa`]); 1 is no multisampling.
     msaa: u32,
+    /// The most samples the card has had room for (T04-157): lowered when the world's targets were refused, and kept, so that
+    /// the owner's wish for more is not asked again every frame.
+    msaa_cap: u32,
+    /// The most the world's render scale may be for the same reason (1.0: no limit).
+    scale_cap: f32,
+    /// The world's targets were refused even at the smallest picture, and the player was told.
+    out_of_room_said: bool,
+    /// The size the render-scale target was refused at.
+    scaled_refused: Option<(u32, u32)>,
+    /// What was said to the player about running short of memory, not yet taken ([`Renderer::take_memory_notes`]).
+    memory_notes: Vec<String>,
     /// The world samplers' anisotropy and skipped mips ([`Renderer::set_world_sampling`]).
     sampling: WorldSampling,
     /// The bloom chain and the blooms of the next frames ([`Renderer::set_blooms`]).
@@ -183,6 +220,13 @@ pub struct Renderer {
     blooms: Vec<Bloom>,
     /// The video option scaling every bloom ([`Renderer::set_bloom_bias`]).
     bloom_bias: f32,
+    /// A test draws the bloom the way it was drawn before T04-156 (an intermediate texture, copied at the end) to see that
+    /// the picture is the same.
+    bloom_copies: bool,
+    /// Whether the outline pass drawn last was timed and so begins the next picture's commands (T04-159).
+    outline_stamped: bool,
+    /// The same for the picture being encoded.
+    picture_outlined: bool,
     /// The display gamma ramp pass and the ramp in force ([`Renderer::set_gamma_ramp`]).
     gamma: GammaGpu,
     gamma_ramp: GammaRamp,
@@ -198,6 +242,12 @@ pub struct Renderer {
     ui_insets: ss2_ui::hud::Insets,
     /// How long the last frame waited for the window's next picture ([`Renderer::picture_wait`]).
     picture_wait: std::time::Duration,
+    /// Whether the pictures of a window wait for [`Renderer::show_held_picture`] ([`Renderer::hold_pictures`]), and the one
+    /// that does, with whether the surface is to be configured after it.
+    hold_pictures: bool,
+    held: Option<(wgpu::SurfaceTexture, bool)>,
+    /// Whether an offscreen renderer draws its frames too ([`Renderer::set_offscreen_frames`]).
+    offscreen_frames: bool,
     /// The offscreen target the world (and bloom) are drawn into when `render_scale < 1.0`, its bind group (for
     /// the upscale pass) and the size it was made at; remade when that size changes.
     scaled_target: Option<(
@@ -219,8 +269,7 @@ pub struct Renderer {
     blit_vertices: wgpu::Buffer,
     instance: wgpu::Instance,
     config: GpuConfig,
-    /// The adapter's identity and its pipeline cache, when there is one (T05-008).
-    adapter_info: wgpu::AdapterInfo,
+    /// What the driver learned about our pipelines, kept between runs where there is such a thing (T05-008).
     pipeline_store: Option<PipelineStore>,
     lost: LostSignal,
     report: gpu::DeviceReport,
@@ -247,15 +296,10 @@ fn to_wgpu_color(c: Color) -> wgpu::Color {
 }
 
 impl Renderer {
-    /// The pipeline cache and the adapter it is for (tests, T05-008).
+    /// The pipeline cache of this device (T05-008).
     #[cfg(test)]
-    pub(crate) fn pipeline_store_for_tests(&self) -> Option<PipelineStore> {
-        self.pipeline_store.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn adapter_info_for_tests(&self) -> &wgpu::AdapterInfo {
-        &self.adapter_info
+    pub(crate) fn pipeline_store(&self) -> Option<&PipelineStore> {
+        self.pipeline_store.as_ref()
     }
 
     /// Whether textures can be transparent black past their edge on this device (else they hold the edge).
@@ -305,17 +349,16 @@ impl Renderer {
     /// Create a renderer drawing into an offscreen RGBA8 texture. Tries a hardware adapter and
     /// then a software fallback; returns [`RenderError::NoAdapter`] if neither exists.
     pub fn new_offscreen(size: (u32, u32)) -> Result<Renderer, RenderError> {
-        Self::new_offscreen_with_config(size, GpuConfig::from_env())
+        Self::new_offscreen_with(size, &GpuConfig::from_env())
     }
 
-    /// [`Renderer::new_offscreen`] with the GPU configuration given instead of read from the environment: for a caller
-    /// that keeps a pipeline cache folder of its own ([`GpuConfig::pipeline_cache_dir`], T05-008).
-    pub fn new_offscreen_with_config(
+    /// [`Renderer::new_offscreen`] with the configuration given instead of read from the environment.
+    pub(crate) fn new_offscreen_with(
         size: (u32, u32),
-        gpu_config: GpuConfig,
+        gpu_config: &GpuConfig,
     ) -> Result<Renderer, RenderError> {
-        let instance = gpu::make_instance(&gpu_config, None);
-        let gpu = pollster::block_on(gpu::request_gpu(&instance, None, None, &gpu_config))?;
+        let instance = gpu::make_instance(gpu_config, None);
+        let gpu = pollster::block_on(gpu::request_gpu(&instance, None, None, gpu_config))?;
         let texture = capture_texture(&gpu.device, gpu.format, (size.0.max(1), size.1.max(1)))?;
         Ok(Self::build(gpu, Target::Offscreen { texture }, size))
     }
@@ -333,15 +376,9 @@ impl Renderer {
             config,
             alpha_mode: _,
             surface_usage: _,
-            adapter_info,
             pipeline_store,
         } = gpu;
-        // T05-008: the pipeline cache of this device, from its file; inside the scopes, so that a refusal is logged.
-        let pipeline_store = pipeline_store.or_else(|| {
-            PipelineStore::open(&device, &adapter_info, config.pipeline_cache_dir.as_deref())
-        });
-        let cache = pipeline_store.as_ref().map(PipelineStore::cache);
-        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniform = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewport"),
             contents: bytemuck::cast_slice(&[size.0.max(1) as f32, size.1.max(1) as f32, 0.0, 0.0]),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -418,7 +455,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&bgl), Some(&texture_layout), Some(&sampler_layout)],
             immediate_size: 0,
         });
-        let (pipeline, pipeline_premultiplied) = ui_pipelines(&device, &layout, format, cache);
+        let (pipeline, pipeline_premultiplied) = ui_pipelines(&device, &layout, format);
         let white_texture = device.create_texture_with_data(
             &queue,
             &wgpu::TextureDescriptor {
@@ -440,18 +477,18 @@ impl Renderer {
         );
         let white = texture_group(&device, &texture_layout, &white_texture, "white texel");
         let vertex_capacity = 6 * 256;
-        let vertices = device.create_buffer(&wgpu::BufferDescriptor {
+        let vertices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("quad vertices"),
             size: vertex_capacity * std::mem::size_of::<Vertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let text = TextPainter::new(&device, &queue, format);
-        let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default(), cache);
-        let bloom = BloomGpu::new(&device, format, cache);
-        let gamma = GammaGpu::new(&device, format, cache);
+        let world = WorldGpu::new(&device, &queue, format, 1, 0, Default::default());
+        let bloom = BloomGpu::new(&device, format);
+        let gamma = GammaGpu::new(&device, format);
         let timer = GpuTimer::new(&device, &queue);
-        let blit_vertices = device.create_buffer(&wgpu::BufferDescriptor {
+        let blit_vertices = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("render-scale upscale quad"),
             size: 6 * std::mem::size_of::<Vertex>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -471,16 +508,25 @@ impl Renderer {
             samplers,
             white,
             images: ImageStore::default(),
+            image_reloader: None,
             uniform,
             vertices,
             vertex_capacity,
             text,
             world,
             msaa: 1,
+            msaa_cap: u32::MAX,
+            scale_cap: 1.0,
+            out_of_room_said: false,
+            scaled_refused: None,
+            memory_notes: Vec::new(),
             sampling: WorldSampling::default(),
             bloom,
             blooms: Vec::new(),
             bloom_bias: crate::bloom::DEFAULT_BLOOM_BIAS,
+            bloom_copies: false,
+            outline_stamped: false,
+            picture_outlined: false,
             gamma,
             gamma_ramp: GammaRamp::default(),
             color_correction: None,
@@ -488,6 +534,9 @@ impl Renderer {
             ui_scale: 1.0,
             ui_insets: ss2_ui::hud::Insets::default(),
             picture_wait: std::time::Duration::ZERO,
+            hold_pictures: false,
+            held: None,
+            offscreen_frames: false,
             scaled_target: None,
             fxaa: false,
             fxaa_gpu: None,
@@ -496,7 +545,6 @@ impl Renderer {
             blit_vertices,
             instance,
             config,
-            adapter_info,
             pipeline_store,
             lost,
             report,
@@ -506,6 +554,9 @@ impl Renderer {
             gpu_problems: 0,
         };
         renderer.gpu_problems += scopes.end("starting the renderer").len() as u32;
+        if let Some(store) = &renderer.pipeline_store {
+            store.started();
+        }
         renderer
     }
 
@@ -547,6 +598,36 @@ impl Renderer {
         self.stats
     }
 
+    /// Which targets of the world's picture are held now (its depth, its multisampled colour, the weapon's own depth), for the tests
+    /// that must say something on a backend whose allocator reports nothing.
+    #[cfg(test)]
+    pub(crate) fn held_world_targets(&self) -> (bool, bool, bool) {
+        self.world.held_targets()
+    }
+
+    /// What the GPU memory is holding now, from the allocator's own report (T03-108): the number of live allocations and their
+    /// bytes, the bytes reserved in blocks, and the allocations by label (count and bytes), the largest first. Waits for the
+    /// GPU's work to finish first, so that what was let go of is gone. `None` for a backend that does not report its memory.
+    pub fn gpu_memory(&self) -> Option<GpuMemory> {
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let report = self.device.generate_allocator_report()?;
+        let mut by_label: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
+        for a in &report.allocations {
+            let label = if a.name.is_empty() { "--" } else { &a.name };
+            let e = by_label.entry(label.to_owned()).or_default();
+            e.0 += 1;
+            e.1 += a.size;
+        }
+        let mut by_label: Vec<_> = by_label.into_iter().map(|(l, (n, b))| (l, n, b)).collect();
+        by_label.sort_by_key(|a| std::cmp::Reverse(a.2));
+        Some(GpuMemory {
+            allocations: report.allocations.len(),
+            allocated_bytes: report.total_allocated_bytes,
+            reserved_bytes: report.total_reserved_bytes,
+            by_label,
+        })
+    }
+
     fn now_ms(&self) -> u64 {
         u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
@@ -561,7 +642,10 @@ impl Renderer {
         };
         match self.tracker.device_lost(self.now_ms()) {
             Verdict::GiveUp => Err(RenderError::DeviceLost(reason)),
-            _ => self.rebuild_device(&reason).map(|()| true),
+            _ => {
+                std::thread::sleep(self.tracker.settle());
+                self.rebuild_device(&reason).map(|()| true)
+            }
         }
     }
 
@@ -570,16 +654,23 @@ impl Renderer {
     /// nothing is lost but the frame in flight.
     fn rebuild_device(&mut self, reason: &str) -> Result<(), RenderError> {
         tracing::warn!("rebuilding the GPU device: {reason}");
+        self.held = None;
         let surface = match &self.target {
             Target::Window { surface, .. } => Some(surface),
             _ => None,
         };
-        let gpu = pollster::block_on(gpu::request_gpu(
-            &self.instance,
-            surface,
-            None,
-            &self.config,
-        ))?;
+        // T03-102: the picture stands while the driver comes back; a single try ended the game when it was not there yet.
+        let had_card = !self.report.is_software();
+        let gpu = gpu::make_patiently(std::thread::sleep, || {
+            let gpu = pollster::block_on(gpu::request_gpu(
+                &self.instance,
+                surface,
+                None,
+                &self.config,
+            ))?;
+            gpu::same_kind(had_card, &gpu.report)?;
+            Ok(gpu)
+        })?;
         let offscreen = if matches!(self.target, Target::Offscreen { .. }) {
             let size = (self.size.0.max(1), self.size.1.max(1));
             Some(capture_texture(&gpu.device, gpu.format, size)?)
@@ -612,6 +703,7 @@ impl Renderer {
         let mut fresh = Self::build(gpu, target, self.size);
         // Every image is uploaded again, and every render target drawn again from its recipe.
         fresh.images = self.images.clone_cpu();
+        fresh.image_reloader = self.image_reloader.clone();
         fresh.restore_images()?;
         fresh.tracker = self.tracker.clone();
         fresh.stats = self.stats;
@@ -620,6 +712,7 @@ impl Renderer {
         fresh.started = self.started;
         // The world is not kept on the CPU: it is dropped, and its owner uploads it again.
         // Multisampling is kept when the new device has it for this format, else it falls back as `set_msaa` does.
+        fresh.hold_pictures = self.hold_pictures;
         fresh.msaa = fresh.supported_samples(self.msaa);
         fresh.set_fxaa(self.fxaa);
         fresh.ui_scale = self.ui_scale;
@@ -632,7 +725,6 @@ impl Renderer {
             fresh.msaa,
             self.world.generation() + 1,
             self.sampling,
-            fresh.pipeline_store.as_ref().map(PipelineStore::cache),
         );
         fresh.world.set_refraction_mip(self.world.refraction_mip());
         fresh.world.set_view_distance(self.world.view_distance());
@@ -655,6 +747,7 @@ impl Renderer {
     /// goes to the background and hands out a new one on its return (T03-008); a renderer with no window surface
     /// is left as it is.
     pub fn release_surface(&mut self) {
+        self.held = None;
         self.target = match std::mem::replace(&mut self.target, Target::Detached) {
             Target::Window { config, .. } => {
                 tracing::info!("the window surface was released");
@@ -706,6 +799,7 @@ impl Renderer {
     }
 
     fn reconfigure_surface_if_sized(&mut self) {
+        self.held = None;
         if self.size.0 > 0
             && self.size.1 > 0
             && let Target::Window { surface, config } = &self.target
@@ -715,6 +809,8 @@ impl Renderer {
     }
 
     fn reconfigure_surface(&mut self) {
+        // A surface is not configured while one of its pictures is out.
+        self.held = None;
         if let Target::Window { surface, config } = &self.target {
             surface.configure(&self.device, config);
             self.stats.surface_reconfigures += 1;
@@ -744,10 +840,17 @@ impl Renderer {
 
     /// Resize the drawing surface. A 0x0 size (minimized window) is remembered but not applied.
     pub fn resize(&mut self, width: u32, height: u32) {
+        if self.size != (width, height) {
+            // What the card could not hold at the old size (T04-157) is asked for again at the new one, at the next level.
+            self.msaa_cap = u32::MAX;
+            self.scale_cap = 1.0;
+            self.out_of_room_said = false;
+        }
         self.size = (width, height);
         if width == 0 || height == 0 {
             return;
         }
+        self.held = None;
         match &mut self.target {
             Target::Window { surface, config } => {
                 config.width = width;
@@ -812,6 +915,7 @@ impl Renderer {
                 .iter()
                 .any(|(f, counts)| *f == name && counts.contains(&n))
         };
+        let wanted = wanted.min(self.msaa_cap);
         let mut n = wanted.clamp(1, 16).next_power_of_two().min(16);
         if n > wanted {
             n /= 2;
@@ -865,8 +969,8 @@ impl Renderer {
             samples,
             self.world.generation() + 1,
             sampling,
-            self.pipeline_store.as_ref().map(PipelineStore::cache),
         );
+        world.set_texture_room(self.world.texture_room());
         world.set_refraction_mip(self.world.refraction_mip());
         world.set_view_distance(self.world.view_distance());
         world.set_lod_bias(self.world.lod_bias());
@@ -886,18 +990,25 @@ impl Renderer {
             return Err(format!("{file} is not a shader of the renderer"));
         };
         let previous = crate::shader_source::set(file, Some(source));
+        let failed_before = crate::guarded::failures();
         let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
-        let ui = ui_pipelines(&self.device, &self.ui_layout, self.format, cache);
+        let ui = ui_pipelines(&self.device, &self.ui_layout, self.format);
         let world = self.new_world(self.msaa, self.sampling);
         // The pipelines that are otherwise built when first needed.
         while world.prepare_pipelines(&self.device) {}
-        let bloom = BloomGpu::new(&self.device, self.format, cache);
-        let gamma = GammaGpu::new(&self.device, self.format, cache);
-        let fxaa = FxaaGpu::new(&self.device, self.format, cache);
+        let bloom = BloomGpu::new(&self.device, self.format);
+        let gamma = GammaGpu::new(&self.device, self.format);
+        let fxaa = FxaaGpu::new(&self.device, self.format);
         if let Some(error) = pollster::block_on(scope.pop()) {
             crate::shader_source::set(file, previous);
             return Err(crate::shader_source::first_error_line(&error.to_string()).to_owned());
+        }
+        // What the guarded creations caught (a pipeline the shader does not fit) did not reach the scope.
+        if crate::guarded::failures() != failed_before {
+            crate::shader_source::set(file, previous);
+            return Err(
+                crate::shader_source::first_error_line(&crate::guarded::last_failure()).to_owned(),
+            );
         }
         (self.pipeline, self.pipeline_premultiplied) = ui;
         self.world = world;
@@ -923,8 +1034,7 @@ impl Renderer {
     pub fn set_fxaa(&mut self, on: bool) {
         self.fxaa = on;
         if on && self.fxaa_gpu.is_none() {
-            let cache = self.pipeline_store.as_ref().map(PipelineStore::cache);
-            self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format, cache));
+            self.fxaa_gpu = Some(FxaaGpu::new(&self.device, self.format));
         }
     }
 
@@ -933,8 +1043,11 @@ impl Renderer {
     /// handler that panics. The game goes on; what failed is not drawn. For the start-up and the level load (T04-001b).
     pub fn checked<T>(&mut self, what: &str, work: impl FnOnce(&mut Renderer) -> T) -> T {
         let scopes = crate::gpu_errors::begin(&self.device);
+        let failed_before = crate::guarded::failures();
         let out = work(self);
-        self.gpu_problems += scopes.end(what).len() as u32;
+        // What the guarded creations caught (T04-153) is counted too.
+        let guarded = crate::guarded::failures() - failed_before;
+        self.gpu_problems += scopes.end(what).len() as u32 + guarded as u32;
         out
     }
 
@@ -956,6 +1069,13 @@ impl Renderer {
         }
         self.timing = on;
         true
+    }
+
+    /// The GPU time of a recent frame from its first command to its last, gaps between the passes and what has no
+    /// timer of its own included (T04-159), once [`Renderer::set_gpu_timing`] is on and a frame has come back from the
+    /// GPU; `None` before that and on a device without timestamp queries.
+    pub fn gpu_frame_ms(&self) -> Option<f64> {
+        self.timer.as_ref().and_then(GpuTimer::latest_frame_ms)
     }
 
     /// The GPU time of each pass of a recent frame (passes with one name added up, in the order they ran), once
@@ -993,8 +1113,18 @@ impl Renderer {
         self.scaled_target.as_ref().map(|(_, _, _, s)| *s)
     }
 
+    /// The size of the texture FXAA smooths: the picture's own size, which is the scaled size when the render scale is below 1
+    /// (T04-151), or `None` before a picture was smoothed (test only).
+    #[cfg(test)]
+    pub(crate) fn fxaa_scene_size_for_tests(&self) -> Option<(u32, u32)> {
+        self.fxaa_gpu
+            .as_ref()
+            .and_then(FxaaGpu::scene_size_for_tests)
+    }
+
     /// Switch vsync on or off (windowed only).
     pub fn set_vsync(&mut self, vsync: bool) {
+        self.held = None;
         match &mut self.target {
             Target::Window { surface, config } => {
                 config.present_mode = present_mode(vsync);
@@ -1005,6 +1135,34 @@ impl Renderer {
             Target::Parked { config } => config.present_mode = present_mode(vsync),
             _ => {}
         }
+    }
+
+    /// Whether a finished picture of the window waits for [`Renderer::show_held_picture`] instead of being shown at once
+    /// (T03-118). For a desktop that lets the graphics driver wait, without end, for a window nobody sees (Wayland): there
+    /// the caller knows when the next picture is wanted. While one waits nothing is drawn, as with a minimised window. With
+    /// vertical sync off nothing waits and the pictures are shown at once.
+    pub fn hold_pictures(&mut self, hold: bool) {
+        self.hold_pictures = hold;
+    }
+
+    /// Whether a finished picture waits to be shown.
+    pub fn holds_a_picture(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// Show the picture that waits, if there is one.
+    pub fn show_held_picture(&mut self) {
+        if let Some((picture, reconfigure)) = self.held.take() {
+            self.queue.present(picture);
+            if reconfigure {
+                self.reconfigure_surface();
+            }
+        }
+    }
+
+    /// Whether the pictures come with the screen (vertical sync).
+    fn waits_for_the_screen(&self) -> bool {
+        matches!(&self.target, Target::Window { config, .. } if config.present_mode == present_mode(true))
     }
 
     /// Draw `list` into the window. Does nothing (returns `Ok`) while the window is 0x0 or
@@ -1055,6 +1213,13 @@ impl Renderer {
         drawn.map(drop)
     }
 
+    /// Draw the frames of an offscreen renderer into its texture, as those of a window are drawn, instead of refusing them
+    /// (RFC 0013 amendment 63, T03-104): for a tool that measures frames without a window. Off at first. Nothing is
+    /// shown and nothing waits for the GPU; [`Renderer::finish_gpu_work`] does between two frames.
+    pub fn set_offscreen_frames(&mut self, on: bool) {
+        self.offscreen_frames = on;
+    }
+
     /// Give the GPU what was written for a picture that was not drawn (T03-046). What the world is sent every frame
     /// waits for the next submission and is let go of only after it: a hidden or minimised window has none, and the
     /// memory of a game that goes on behind it grew by half a megabyte a frame.
@@ -1078,54 +1243,71 @@ impl Renderer {
         if self.size.0 == 0 || self.size.1 == 0 {
             return Ok(false);
         }
-        let Target::Window { surface, .. } = &self.target else {
-            return Err(RenderError::Surface(
-                "render() needs a windowed renderer".into(),
-            ));
-        };
-        let asked = Instant::now();
-        let picture = surface.get_current_texture();
-        self.picture_wait = asked.elapsed();
+        // The picture before this one has not been wanted yet.
+        if self.held.is_some() {
+            return Ok(false);
+        }
         // A suboptimal picture is drawn and presented, and the surface configured after: configuring while
         // the picture is held panics.
         let mut suboptimal = false;
-        let frame = match picture {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(false);
+        let (view, frame) = match &self.target {
+            Target::Window { surface, .. } => {
+                let asked = Instant::now();
+                let picture = surface.get_current_texture();
+                self.picture_wait = asked.elapsed();
+                let frame = match picture {
+                    wgpu::CurrentSurfaceTexture::Success(frame) => frame,
+                    wgpu::CurrentSurfaceTexture::Timeout
+                    | wgpu::CurrentSurfaceTexture::Occluded => {
+                        return Ok(false);
+                    }
+                    wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
+                        suboptimal = true;
+                        frame
+                    }
+                    wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                        return self.surface_unusable().map(|()| false);
+                    }
+                    wgpu::CurrentSurfaceTexture::Validation => {
+                        return Err(RenderError::Surface("surface validation error".into()));
+                    }
+                };
+                let view = frame
+                    .texture
+                    .create_view(&wgpu::TextureViewDescriptor::default());
+                (view, Some(frame))
             }
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
-                suboptimal = true;
-                frame
+            Target::Offscreen { texture } if self.offscreen_frames => {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                (view, None)
             }
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                return self.surface_unusable().map(|()| false);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err(RenderError::Surface("surface validation error".into()));
+            _ => {
+                return Err(RenderError::Surface(
+                    "render() needs a windowed renderer".into(),
+                ));
             }
         };
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("frame"),
-            });
+        let mut encoder = self.picture_encoder("frame");
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         // GPU time per pass (T04-019b): the finished frames are read first, then this one's passes take their slots.
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
             Some(timer) => {
                 timer.collect(&self.device);
-                timer.begin_frame()
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
             }
             None => None,
         };
         // With a gamma ramp in force the whole picture is drawn aside and written through the ramp (T04-107).
         let ramp = self.active_ramp();
-        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, size));
+        let drawn = ramp.map_or_else(
+            || view.clone(),
+            |_| self.gamma.scene(&self.device, size, &view),
+        );
         let ui_clear = self.encode_world(&mut encoder, &drawn, size, world, clear);
         self.draw(&drawn, &mut encoder, scene, ui_clear, size, &canvas, true)?;
         if let Some(ramp) = ramp {
@@ -1146,7 +1328,13 @@ impl Renderer {
             timer.submitted();
         }
         drop(timed);
-        self.queue.present(frame);
+        if let Some(frame) = frame {
+            if self.hold_pictures && self.waits_for_the_screen() {
+                self.held = Some((frame, std::mem::take(&mut suboptimal)));
+            } else {
+                self.queue.present(frame);
+            }
+        }
         if suboptimal {
             // Nothing of the old picture may be held.
             drop((view, drawn));
@@ -1304,12 +1492,12 @@ impl Renderer {
                     config: self.config.clone(),
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     surface_usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    adapter_info: self.adapter_info.clone(),
                     pipeline_store: self.pipeline_store.clone(),
                 };
                 let mut temporary = Self::build(gpu, Target::Offscreen { texture }, size);
                 // The images are made again in the temporary renderer's own format.
                 temporary.images = self.images.clone_cpu();
+                temporary.image_reloader = self.image_reloader.clone();
                 temporary.gamma_ramp = self.gamma_ramp;
                 temporary.color_correction = self.color_correction;
                 temporary.restore_images()?;
@@ -1337,19 +1525,24 @@ impl Renderer {
             _ => capture_texture(&self.device, format, (w, h))?,
         };
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("capture"),
-            });
+        let mut encoder = self.picture_encoder("capture");
         let size = (self.size.0.max(1), self.size.1.max(1));
         let canvas = self.ui_canvas(size);
         let timed = match self.timer.as_mut().filter(|_| self.timing) {
-            Some(timer) => timer.begin_frame(),
+            Some(timer) => {
+                let scope = timer.begin_frame();
+                if scope.is_some() {
+                    timer.start_frame(&mut encoder, self.picture_outlined);
+                }
+                scope
+            }
             None => None,
         };
         let ramp = self.active_ramp();
-        let drawn = ramp.map_or_else(|| view.clone(), |_| self.gamma.scene(&self.device, (w, h)));
+        let drawn = ramp.map_or_else(
+            || view.clone(),
+            |_| self.gamma.scene(&self.device, (w, h), &view),
+        );
         let ui_clear = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
         self.draw(
             &drawn,
@@ -1406,7 +1599,7 @@ impl Renderer {
                 "capture readback buffer is too large for {w}x{h}"
             )));
         }
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let readback = self.device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: readback_size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -1477,34 +1670,42 @@ impl Renderer {
         // Render scale (roadmap T04-020b): below 1.0 the world, the view model and the bloom are drawn into an
         // offscreen target at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the
         // default) they go straight into `view`, exactly as before the setting existed.
-        if self.render_scale < 0.999 && size.0 > 0 && size.1 > 0 {
-            let world_size = scaled_size(size, self.render_scale);
-            self.ensure_scaled_target(world_size);
+        let scale = self.render_scale.min(self.scale_cap);
+        if scale < 0.999
+            && size.0 > 0
+            && size.1 > 0
+            && self.ensure_scaled_target(scaled_size(size, scale))
+        {
+            let world_size = scaled_size(size, scale);
             let target_view = self
                 .scaled_target
                 .as_ref()
                 .expect("made just above")
                 .1
                 .clone();
-            self.encode_world_pass(encoder, &target_view, world_size, camera, clear);
             if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
-                // Upscaled to the window's size first, then smoothed there.
-                let scene = fxaa.scene(&self.device, size);
-                self.blit_scaled_target(encoder, &scene, size);
+                // Smoothed at the size it was drawn at (T04-151): the pass reads and writes the pixels of the picture
+                // that exist, a share of the window's own (a third of them at 0.6), and the upscale carries the result.
+                let scene = fxaa.scene(&self.device, world_size, &target_view);
+                let own = fxaa.has_scene();
+                self.encode_world_pass(encoder, &scene, world_size, camera, clear, own);
                 if let Some(fxaa) = &self.fxaa_gpu {
-                    fxaa.encode(&self.device, &self.queue, encoder, view);
+                    fxaa.encode(&self.device, &self.queue, encoder, &target_view);
                 }
             } else {
-                self.blit_scaled_target(encoder, view, size);
+                // The scaled target is a texture of its own: the bloom may add onto it.
+                self.encode_world_pass(encoder, &target_view, world_size, camera, clear, true);
             }
+            self.blit_scaled_target(encoder, view, size);
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
-            let scene = fxaa.scene(&self.device, size);
-            self.encode_world_pass(encoder, &scene, size, camera, clear);
+            let scene = fxaa.scene(&self.device, size, view);
+            let own = fxaa.has_scene();
+            self.encode_world_pass(encoder, &scene, size, camera, clear, own);
             if let Some(fxaa) = &self.fxaa_gpu {
                 fxaa.encode(&self.device, &self.queue, encoder, view);
             }
         } else {
-            self.encode_world_pass(encoder, view, size, camera, clear);
+            self.encode_world_pass(encoder, view, size, camera, clear, false);
         }
         None
     }
@@ -1512,7 +1713,9 @@ impl Renderer {
     /// The world, then the view model on top of it, then the bloom (if any) into `view` at `size`, with no
     /// render-scale upscale: either straight into `view`, or into the bloom's own scene texture with the bloom result
     /// copied to `view`. The view model is drawn before the bloom, as the original queues the held weapon before its
-    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20).
+    /// post-processing effects, so its glowing parts glow too (RFC 0013 amendment 20). `readable`: `view` is a texture of
+    /// its own that passes can read (not the window's picture), in the frame's format: the bloom then needs no texture of
+    /// its own and no copy of its result (T04-156), which for a frame stored without sRGB decoding gives the same picture.
     fn encode_world_pass(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1520,8 +1723,20 @@ impl Renderer {
         size: (u32, u32),
         camera: &Camera,
         clear: wgpu::Color,
+        readable: bool,
     ) {
-        if self.blooms.is_empty() {
+        let onto = readable && !self.format.is_srgb() && !self.bloom_copies;
+        let bloomed = !self.blooms.is_empty() && self.bloom.ready(&self.device, size, onto);
+        let target = if bloomed && !onto {
+            self.bloom.scene().clone()
+        } else {
+            view.clone()
+        };
+        if !self.world.targets_fit(&self.device, &target, size) {
+            self.out_of_room(encoder, view, clear);
+            return;
+        }
+        if !bloomed {
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -1533,9 +1748,30 @@ impl Renderer {
             );
             self.world
                 .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
+        } else if onto {
+            // The world goes into `view`, the blooms run on it and add onto it.
+            self.world.encode(
+                &self.device,
+                &self.queue,
+                encoder,
+                view,
+                size,
+                camera,
+                clear,
+            );
+            self.world
+                .encode_viewmodel(&self.device, &self.queue, encoder, view, size);
+            self.bloom.encode_onto(
+                (&self.device, &self.queue),
+                encoder,
+                view,
+                size,
+                &self.blooms,
+                self.bloom_bias,
+            );
         } else {
             // The world goes into the bloom's own texture, the blooms run on it, and the result is copied to `view`.
-            let scene = self.bloom.scene(&self.device, size).clone();
+            let scene = self.bloom.scene().clone();
             self.world.encode(
                 &self.device,
                 &self.queue,
@@ -1548,7 +1784,7 @@ impl Renderer {
             self.world
                 .encode_viewmodel(&self.device, &self.queue, encoder, &scene, size);
             self.bloom.encode(
-                &self.device,
+                (&self.device, &self.queue),
                 encoder,
                 view,
                 size,
@@ -1557,33 +1793,63 @@ impl Renderer {
             );
         }
         self.world.encode_glare(&self.device, encoder, view);
+        self.world.flush(&self.queue);
+    }
+
+    /// The commands of a picture of the world: they start with the outlines that wait to be drawn, if any do.
+    fn picture_encoder(&mut self, label: &str) -> wgpu::CommandEncoder {
+        let outlined = std::mem::take(&mut self.outline_stamped);
+        match self.world.take_outlines() {
+            Some(encoder) => {
+                self.picture_outlined = outlined;
+                encoder
+            }
+            None => {
+                self.picture_outlined = false;
+                self.device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
+            }
+        }
     }
 
     /// Make (or remake, if `size` changed) the offscreen target the world is rendered into at less than full
     /// resolution.
-    fn ensure_scaled_target(&mut self, size: (u32, u32)) {
+    ///
+    /// `false` when the card has no room for it (T04-157): the world is then drawn straight into the picture, at its full
+    /// size, which needs no target of its own. The size that was refused is not tried again until another one is asked for.
+    fn ensure_scaled_target(&mut self, size: (u32, u32)) -> bool {
         if self
             .scaled_target
             .as_ref()
             .is_none_or(|(_, _, _, s)| *s != size)
         {
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("render-scale target"),
-                size: wgpu::Extent3d {
-                    width: size.0,
-                    height: size.1,
-                    depth_or_array_layers: 1,
+            if self.scaled_refused == Some(size) {
+                return false;
+            }
+            let Some(texture) = crate::guarded::texture(
+                &self.device,
+                &wgpu::TextureDescriptor {
+                    label: Some("render-scale target"),
+                    size: wgpu::Extent3d {
+                        width: size.0,
+                        height: size.1,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    // COPY_SRC: the refraction reads a copy of the picture (T04-078).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            });
+            ) else {
+                self.scaled_target = None;
+                self.scaled_refused = Some(size);
+                return false;
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let bind_group = texture_group(
                 &self.device,
@@ -1593,6 +1859,65 @@ impl Renderer {
             );
             self.scaled_target = Some((texture, view, bind_group, size));
         }
+        true
+    }
+
+    /// The world's targets do not fit the card (T04-157): clear the picture, and make the next ones cost less, one step at a
+    /// time: fewer samples per pixel (the owner uploads the level again, as after any change of the count), then a smaller
+    /// world picture. What is done is told once ([`Renderer::take_memory_notes`]). With nothing left to give up the picture
+    /// is the interface alone.
+    fn out_of_room(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        clear: wgpu::Color,
+    ) {
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("no room"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }));
+        let note = if self.msaa > 1 {
+            self.msaa_cap = (self.msaa / 2).max(1);
+            let was = self.msaa;
+            self.set_msaa(self.msaa_cap);
+            Some(format!(
+                "The graphics card is short of memory: anti-aliasing went from {was}x to {}x. Lower the texture size or the resolution on the options screen to get it back.",
+                self.msaa
+            ))
+        } else if self.render_scale.min(self.scale_cap) > 0.5 {
+            self.scale_cap = (self.render_scale.min(self.scale_cap) - 0.2).max(0.5);
+            Some(format!(
+                "The graphics card is short of memory: the 3D picture is drawn at {:.0} % of the window. Lower the resolution on the options screen to get it back.",
+                self.scale_cap * 100.0
+            ))
+        } else if !self.out_of_room_said {
+            self.out_of_room_said = true;
+            Some("The graphics card has no memory left for the 3D picture. Lower the resolution and the texture size on the options screen.".to_owned())
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            tracing::error!("{note}");
+            self.memory_notes.push(note);
+        }
+    }
+
+    /// What was told to the log about running short of graphics memory and is meant for the player too, once each, oldest
+    /// first (T04-157). The renderer has made the picture cheaper already.
+    pub fn take_memory_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.memory_notes)
     }
 
     /// Draw the offscreen render-scale target (made by [`Renderer::ensure_scaled_target`]) into `dst`
@@ -1707,7 +2032,7 @@ impl Renderer {
         let needed = plan.vertices.len() as u64;
         if needed > self.vertex_capacity {
             self.vertex_capacity = needed.next_power_of_two();
-            self.vertices = self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.vertices = self.device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("quad vertices"),
                 size: self.vertex_capacity * std::mem::size_of::<Vertex>() as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -1821,6 +2146,63 @@ impl Renderer {
         self.world.texture_memory()
     }
 
+    /// The bytes the level's textures may take together on the card (T04-157): a texture that would take the total past
+    /// it is sent without its top mip levels (the texture detail option does the same for every texture), the rest of the
+    /// level goes on. `None` (the start): no limit. It holds for the textures uploaded from now on; the owner of the level
+    /// sets it before the level is sent. Kept when the world is dropped.
+    pub fn set_texture_room(&mut self, room: Option<u64>) {
+        self.world.set_texture_room(room);
+    }
+
+    /// What a test says the card has (the report's `video_memory`).
+    #[cfg(test)]
+    pub(crate) fn pretend_video_memory(&mut self, bytes: Option<u64>) {
+        self.report.video_memory = bytes;
+    }
+
+    /// The size of the picture the renderer draws, in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// Give the level's textures the room a card with the memory it has leaves them at this picture size, sample count and render
+    /// scale ([`texture_room`](crate::texture_room), T04-157). A card whose memory is not known (a chip that shares the main memory)
+    /// leaves the room as it is, so nothing is held back that need not be. Call it before the level's textures are sent, after the
+    /// anti-aliasing is set. Returns the room set.
+    pub fn fit_textures_to_card(&mut self) -> Option<u64> {
+        let memory = self.report.video_memory?;
+        // The targets of the picture may take half of the card at the most: with more samples than that, fewer (a 4K window with
+        // four samples takes 0.5 GiB of targets, which a card of 1 GiB does not have next to the level's textures).
+        let was = self.msaa;
+        while self.msaa > 1
+            && crate::video_memory::targets_estimate(
+                self.size,
+                self.render_scale.min(self.scale_cap),
+                self.msaa,
+            ) > memory / 2
+        {
+            self.msaa_cap = (self.msaa / 2).max(1);
+            self.set_msaa(self.msaa_cap);
+        }
+        if self.msaa != was {
+            let note = format!(
+                "The graphics card has {} MiB: anti-aliasing is {}x instead of {was}x at this window size.",
+                memory >> 20,
+                self.msaa
+            );
+            tracing::warn!("{note}");
+            self.memory_notes.push(note);
+        }
+        let room = crate::video_memory::texture_room(
+            memory,
+            self.size,
+            self.render_scale.min(self.scale_cap),
+            self.msaa,
+        );
+        self.set_texture_room(Some(room));
+        Some(room)
+    }
+
     /// Wait until the GPU has done everything it was given so far. For a loading screen: in play it would hold the
     /// frame for as long as the GPU is behind (RFC 0013 amendment 55, T03-046).
     pub fn finish_gpu_work(&self) {
@@ -1829,15 +2211,26 @@ impl Renderer {
         }
     }
 
-    /// Build the pipelines of one more kind of material pass, which are otherwise built when a model that needs them
-    /// is first drawn and hold that frame. `false` when there is nothing left to build. For a loading screen: call it
-    /// until then, as often as a frame has time for.
+    /// [`WorldGpu::drawn_as_plain`].
+    #[cfg(test)]
+    pub(crate) fn drawn_as_plain(&self) -> usize {
+        self.world.drawn_as_plain()
+    }
+
+    /// Build one more of the pipelines that are otherwise built when a model that needs them is first drawn and hold that
+    /// frame (a material pass's), or without which the same picture takes the GPU longer (a plain material's, T04-155).
+    /// `false` when there is nothing left to build. For a loading screen: call it until then, as often as a frame has time
+    /// for.
+    ///
+    /// When nothing is left, what the driver learned is written for the next run (T05-008).
     pub fn prepare_pipelines(&self) -> bool {
+        let store = self.pipeline_store.as_ref();
+        if let Some(store) = store {
+            store.go_on();
+        }
         let more = self.world.prepare_pipelines(&self.device);
-        if !more && let Some(store) = &self.pipeline_store {
-            // T05-008: everything is built, so what the driver learned is written for the next run (on a thread of
-            // its own, once).
-            store.save_in_background();
+        if !more && let Some(store) = store {
+            store.all_made();
         }
         more
     }
@@ -1852,13 +2245,42 @@ impl Renderer {
     /// sRGB, so a texel drawn at full light shows its own bytes either way.
     pub fn create_texture(&mut self, texture: &TextureData) -> Result<TextureHandle, RenderError> {
         self.world
-            .create_texture(&self.device, &self.queue, texture)
+            .create_texture(&self.device, &self.queue, texture, false)
+    }
+
+    /// [`Self::create_texture`] for a texture that is not drawn by the world's own passes but as a glow, a lens flare or a
+    /// particle (T04-157): the texture detail option never cut those (it was a clamp in the world's sampler), so they keep all
+    /// their levels. Only what the card has no room for is cut from them. A cube map keeps its levels in either case.
+    pub fn create_texture_whole(
+        &mut self,
+        texture: &TextureData,
+    ) -> Result<TextureHandle, RenderError> {
+        self.world
+            .create_texture(&self.device, &self.queue, texture, true)
     }
 
     /// Replace what the world draws. Nothing changes if it returns an error (a stale or unknown handle, a
     /// non-finite matrix, tint or cutoff).
     pub fn set_world(&mut self, batches: Vec<WorldBatch>) -> Result<(), RenderError> {
         self.world.set_world(&self.device, &self.queue, batches)
+    }
+
+    /// [`Self::set_world`] with the first `known` batches that are drawn now and `rest` after them (RFC 0013 amendment 63,
+    /// T03-104): for what moves with the world and is given in every frame, without the level's own batches being copied
+    /// and compared for it. Nothing changes if it returns an error: that of [`Self::set_world`], or that fewer are drawn.
+    pub fn set_world_after(
+        &mut self,
+        known: usize,
+        rest: Vec<WorldBatch>,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_world_after(&self.device, &self.queue, known, rest)
+    }
+
+    /// A number that is another one after every [`Self::set_world`] and every new world, and the same after
+    /// [`Self::set_world_after`]: whether that would go on from the list its caller means.
+    pub fn world_serial(&self) -> u64 {
+        self.world.world_serial()
     }
 
     /// Replace the ground crumbs the world draws (RFC 0013 amendment 14, T04-064): fields of small instanced meshes,
@@ -1929,6 +2351,21 @@ impl Renderer {
     /// number).
     pub fn set_layered(&mut self, batches: Vec<crate::LayeredBatch>) -> Result<(), RenderError> {
         self.world.set_layered(&self.device, batches)
+    }
+
+    /// Move instance `instance` of layered batch `batch` (as numbered in the list given to [`Self::set_layered`]) to the
+    /// model-to-world `transform` from the next frame on (T04-154: a door or bridge a mover carries).
+    ///
+    /// # Errors
+    /// When there is no such instance (a batch without instances is not drawn) or the matrix is not finite.
+    pub fn set_layered_transform(
+        &mut self,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_layered_transform(&self.queue, batch, instance, transform)
     }
 
     /// Replace the water surfaces the world draws (RFC 0013 amendment 16, T04-066); their meshes are made with
@@ -2079,6 +2516,14 @@ impl Renderer {
         self.world.set_vis_boxes(boxes, placements, flares);
     }
 
+    /// More placements (by model-to-world matrix) and the vis box each is in, for the items, props and doors made after
+    /// the level was sent (RFC 0013 amendment 60, T04-145): they are judged like the placements of
+    /// [`Renderer::set_vis_boxes`], whose boxes they name. Give a placement that stays where it is; one that moves is
+    /// drawn as long as it is not in the list. Call it before the batches that hold the placements are set.
+    pub fn add_vis_placements(&mut self, placements: &[(ss2_core::math::Mat4, Option<usize>)]) {
+        self.world.add_vis_placements(placements);
+    }
+
     /// Which vis box's group the effect of each entity (by its serial) is in, for [`Renderer::hidden_vis_effects`]; the
     /// boxes are those of [`Renderer::set_vis_boxes`]. Replaces the earlier list.
     pub fn set_vis_effects(&mut self, effects: impl IntoIterator<Item = (u32, usize)>) {
@@ -2167,7 +2612,21 @@ impl Renderer {
     /// changes if it returns an error (a stale or unknown handle, a palette whose length is not the mesh's bone
     /// count, a non-finite value).
     pub fn set_skinned(&mut self, draws: Vec<SkinnedDraw>) -> Result<(), RenderError> {
-        self.world.set_skinned(&self.device, &self.queue, draws)
+        self.world.set_skinned(&self.device, draws)
+    }
+
+    /// [`Self::set_skinned`] for a list whose first `known` draws are the ones drawn now, which stay where they were
+    /// moved to and as they were posed last: `draws[i]` becomes skinned instance `known + i`. A level's own animated
+    /// placements stay so while its characters come and go (T03-104).
+    ///
+    /// # Errors
+    /// The ones of [`Self::set_skinned`], and fewer than `known` draws; nothing changes then.
+    pub fn set_skinned_after(
+        &mut self,
+        known: usize,
+        draws: &[SkinnedDraw],
+    ) -> Result<(), RenderError> {
+        self.world.set_skinned_after(&self.device, known, draws)
     }
 
     /// Pose skinned instance `instance` from the next frame on: one bone-to-model matrix per bone of its mesh
@@ -2178,7 +2637,7 @@ impl Renderer {
         instance: usize,
         palette: &[Mat4],
     ) -> Result<(), RenderError> {
-        self.world.set_bone_palette(&self.queue, instance, palette)
+        self.world.set_bone_palette(instance, &palette.into())
     }
 
     /// [`Self::set_bone_palette`] for a palette that is given to many instances (one model in one pose) and
@@ -2192,7 +2651,7 @@ impl Renderer {
         instance: usize,
         palette: &std::sync::Arc<[Mat4]>,
     ) -> Result<(), RenderError> {
-        self.world.set_bone_palette_shared(instance, palette)
+        self.world.set_bone_palette(instance, palette)
     }
 
     /// Move skinned instance `instance` to the model-to-world `transform` from the next frame on.
@@ -2201,8 +2660,7 @@ impl Renderer {
         instance: usize,
         transform: Mat4,
     ) -> Result<(), RenderError> {
-        self.world
-            .set_skinned_transform(&self.queue, instance, transform)
+        self.world.set_skinned_transform(instance, transform)
     }
 
     /// How many static batch looks GPU objects have been made for, for the tests.
@@ -2221,6 +2679,12 @@ impl Renderer {
     #[cfg(test)]
     pub(crate) fn instances_made(&self) -> u64 {
         self.world.instances_made
+    }
+
+    /// How many skinned draws are drawn with a shape of their mesh, for the tests.
+    #[cfg(test)]
+    pub(crate) fn shaped_draws(&self) -> usize {
+        self.world.shaped_draws()
     }
 
     /// How many skinned draws GPU objects have been made for, for the tests.
@@ -2245,8 +2709,7 @@ impl Renderer {
     /// `ss2_render::viewmodel`, RFC 0013 amendment 20). Nothing changes if it returns an error (an out-of-range field of view or near
     /// plane, or a draw with a stale or unknown mesh, a wrong-length palette or a non-finite value).
     pub fn set_viewmodel(&mut self, viewmodel: Option<ViewModel>) -> Result<(), RenderError> {
-        self.world
-            .set_viewmodel(&self.device, &self.queue, viewmodel)
+        self.world.set_viewmodel(&self.device, viewmodel)
     }
 
     /// Fog the world from the next frame on (`None`: no fog; RFC 0013 amendment 4). The sky is not fogged unless
@@ -2305,7 +2768,7 @@ impl Renderer {
             .set_viewmodel_particles(&self.device, &self.queue, frame)
     }
 
-    /// Draw the outlines of skinned instances as they are posed now, in white on black, each into its own tile of `side`
+    /// Draw the outlines of skinned instances as the next picture poses them, white on black, each into a tile of `side`
     /// pixels of one texture, for shadows (RFC 0013 amendment 39, T04-011). As many as fit are drawn, the first ones;
     /// `None`: nothing was. The texture is good until the next call or until the world is dropped.
     pub fn draw_outlines(
@@ -2313,8 +2776,17 @@ impl Renderer {
         side: u32,
         outlines: &[crate::Outline],
     ) -> Result<Option<crate::OutlineAtlas>, RenderError> {
-        self.world
-            .draw_outlines(&self.device, &self.queue, side, outlines)
+        let stamp = self
+            .timer
+            .as_ref()
+            .filter(|_| self.timing)
+            .map(GpuTimer::outline_stamp);
+        let atlas =
+            self.world
+                .draw_outlines(&self.device, &self.queue, side, outlines, stamp.as_ref())?;
+        // The frame this belongs to starts with the pass, which wrote the start of the frame's time.
+        self.outline_stamped = atlas.is_some() && stamp.is_some();
+        Ok(atlas)
     }
 
     /// Draw `lines` (typically `DebugDraw::lines()`, roadmap T04-018b, `docs/DEBUG_DRAW.md`) from the next frame
@@ -2337,6 +2809,11 @@ impl Renderer {
         }
         self.blooms = blooms.to_vec();
         Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_bloom_copies_for_tests(&mut self, on: bool) {
+        self.bloom_copies = on;
     }
 
     /// Scale every bloom by `bias`, the original's video option `efx_fBloomBias` (clamped to 0..=10, as the original
@@ -2383,12 +2860,57 @@ impl Renderer {
     /// Drop every mesh, texture and batch of the world, the skinned meshes and instances, and the sky.
     pub fn clear_world(&mut self) {
         self.world.clear();
+        // The targets of the picture go with the level (T04-157): the menu draws no world, and the next level makes them again.
+        self.bloom.release();
+        self.scaled_target = None;
     }
 
     /// Changes whenever the world is dropped: by [`Renderer::clear_world`], or by a GPU device rebuild after
     /// which the owner of the level must upload it again. Handles from another generation are refused.
     pub fn world_generation(&self) -> u64 {
         self.world.generation()
+    }
+
+    /// The bytes of pixels the renderer keeps on the CPU for the images it was given (T03-110): what a rebuilt device is
+    /// filled from.
+    #[must_use]
+    pub fn image_pixel_bytes(&self) -> u64 {
+        self.images.pixel_bytes()
+    }
+
+    /// Say how a picture made by [`Renderer::create_image_named`] is read again, by its name. `None` (the start) makes those
+    /// pictures keep their pixels like any other.
+    pub fn set_image_reloader(&mut self, reloader: Option<ImageReloader>) {
+        self.image_reloader = reloader;
+    }
+
+    /// [`Renderer::create_image`] for a picture that can be read again from the install by `name`
+    /// ([`Renderer::set_image_reloader`]): the renderer keeps no copy of the pixels (91 MiB of interface pictures at the
+    /// highest quality) and reads them again only when it has to fill a new device. Without a reloader it keeps them as
+    /// `create_image` does. A picture that cannot be read then is a transparent one of the same size.
+    pub fn create_image_named(
+        &mut self,
+        image: &ImageRgba8,
+        name: &str,
+    ) -> Result<ImageHandle, RenderError> {
+        if self.image_reloader.is_none() {
+            return self.create_image(image);
+        }
+        let (w, h) = (image.width, image.height);
+        self.check_image_size((w, h))?;
+        let expected = w as usize * h as usize * 4;
+        if image.pixels.len() != expected {
+            return Err(RenderError::Image(format!(
+                "a {w}x{h} image needs {expected} bytes of RGBA8, got {}",
+                image.pixels.len()
+            )));
+        }
+        let handle = self
+            .images
+            .insert((w, h), Source::Named(name.into()))
+            .ok_or_else(|| RenderError::Image("out of image handles".into()))?;
+        self.make_gpu_image_from(handle, Some(image));
+        Ok(handle)
     }
 
     /// Make an image the renderer can draw: `image` is uploaded and a copy of its pixels is kept, so that it
@@ -2439,7 +2961,8 @@ impl Renderer {
         };
         let Source::Pixels(kept) = &mut entry.source else {
             return Err(RenderError::Image(
-                "a render target is drawn into, not updated".into(),
+                "a render target is drawn into, and a picture read from the install is not updated"
+                    .into(),
             ));
         };
         if entry.size != (w, h) {
@@ -2651,6 +3174,11 @@ impl Renderer {
         if let Source::Pixels(pixels) = &entry.source {
             return Ok((**pixels).clone());
         }
+        if let Source::Named(name) = &entry.source {
+            return self
+                .reload(name, entry.size)
+                .ok_or_else(|| RenderError::Image(format!("{name} cannot be read again")));
+        }
         let size = entry.size;
         let Some(gpu) = &entry.gpu else {
             return Err(RenderError::Image("the image has no GPU texture".into()));
@@ -2678,10 +3206,27 @@ impl Renderer {
         })
     }
 
+    /// The picture `name` read again, if the reloader gives one of the size `size`.
+    fn reload(&self, name: &str, size: (u32, u32)) -> Option<ImageRgba8> {
+        let image = (self.image_reloader.as_ref()?)(name)?;
+        ((image.width, image.height) == size
+            && image.pixels.len() == size.0 as usize * size.1 as usize * 4)
+            .then_some(image)
+    }
+
     /// Make the GPU objects of image `handle` (its content is uploaded, or left transparent for a target).
     fn make_gpu_image(&mut self, handle: ImageHandle) {
+        self.make_gpu_image_from(handle, None);
+    }
+
+    /// The GPU objects of an image; `given` are the pixels of a picture that has just been made by name (no reading again).
+    fn make_gpu_image_from(&mut self, handle: ImageHandle, given: Option<&ImageRgba8>) {
         let Some(entry) = self.images.get(handle) else {
             return;
+        };
+        let reloaded: Option<ImageRgba8> = match (&entry.source, given) {
+            (Source::Named(name), None) => self.reload(name, entry.size),
+            _ => None,
         };
         let (w, h) = entry.size;
         let extent = wgpu::Extent3d {
@@ -2689,14 +3234,26 @@ impl Renderer {
             height: h,
             depth_or_array_layers: 1,
         };
+        let named = given.or(reloaded.as_ref());
+        let blank;
         let texture = match &entry.source {
-            Source::Pixels(image) => {
+            Source::Pixels(_) | Source::Named(_) => {
+                let pixels: &[u8] = match (&entry.source, named) {
+                    (Source::Pixels(image), _) => &image.pixels,
+                    (_, Some(image)) => &image.pixels,
+                    _ => {
+                        // Read again and not found: transparent, so that the picture is left out and nothing else is.
+                        blank = vec![0u8; w as usize * h as usize * 4];
+                        &blank
+                    }
+                };
                 let format = if self.format.is_srgb() {
                     wgpu::TextureFormat::Rgba8UnormSrgb
                 } else {
                     wgpu::TextureFormat::Rgba8Unorm
                 };
-                self.device.create_texture_with_data(
+                crate::guarded::texture_with_data(
+                    &self.device,
                     &self.queue,
                     &wgpu::TextureDescriptor {
                         label: Some("image"),
@@ -2708,22 +3265,31 @@ impl Renderer {
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                         view_formats: &[],
                     },
-                    wgpu::util::TextureDataOrder::LayerMajor,
-                    &image.pixels,
+                    pixels,
                 )
             }
-            Source::Target(_) => self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("render target"),
-                size: extent,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[],
-            }),
+            Source::Target(_) => crate::guarded::texture(
+                &self.device,
+                &wgpu::TextureDescriptor {
+                    label: Some("render target"),
+                    size: extent,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[],
+                },
+            ),
+        };
+        // A refused image is left out of the picture (its draws are skipped, as for an image without a texture).
+        let Some(texture) = texture else {
+            if let Some(entry) = self.images.get_mut(handle) {
+                entry.gpu = None;
+            }
+            return;
         };
         let bind_group = texture_group(&self.device, &self.texture_layout, &texture, "image");
         if let Some(entry) = self.images.get_mut(handle) {
@@ -2785,7 +3351,7 @@ pub(crate) fn capture_texture(
             "capture size {width}x{height} exceeds the texture limit of {limit}"
         )));
     }
-    Ok(device.create_texture(&wgpu::TextureDescriptor {
+    Ok(device.noted_texture(&wgpu::TextureDescriptor {
         label: Some("capture texture"),
         size: wgpu::Extent3d {
             width,

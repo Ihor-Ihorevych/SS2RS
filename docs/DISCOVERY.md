@@ -41,7 +41,7 @@ A UDP service that answers a **spoofed** source address with more bytes than it 
   trust the list.
 - **The relay or rendezvous server** for invite codes over the internet, **NAT traversal and hole punching**, and a master server: none exists. The codes here are addresses, so they work for a host that can be reached directly.
 - **IPv6 multicast and Android multicast locks.** The sockets are IPv4 broadcast only, and nothing was tried between two machines.
-- **The lobby screen.** The co-op Join form lists the games; the lobby UI is T10-018.
+- **A lobby screen.** The co-op Join form lists the games; there is no lobby room (the lobby UI of T10-018 was removed in T10-018b).
 - **Server name hygiene beyond control characters** (profanity, impersonation of another server's name): a name is shown as the server sent it.
 
 ## How it was tested
@@ -55,6 +55,6 @@ stays bounded and that a code that reads encodes back to the same address: **60 
 
 ## Not covered (follow-up T08-019b)
 
-- **The dedicated server** `ss2-app --dedicated` answers searches as any host does (T08-004); the older `ss2-server` program does not (T08-020b).
+- **The dedicated server** `ss2-app --dedicated` answers searches as any host does (T08-004); `ss2-server` starts it (T08-131).
 - **The relay or rendezvous server, NAT traversal, hole punching, a master server** (the roadmap line lists them; each is its own piece).
 - **Invite codes that carry the host's key fingerprint** (RFC 0006 pins it "learned from the invite or the discovery step"): a short code cannot hold a 32-byte fingerprint, so an invite *link* or a rendezvous lookup is needed.

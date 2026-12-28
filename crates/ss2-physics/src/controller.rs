@@ -328,6 +328,9 @@ const LEVEL_GROUND: f32 = 0.999_998;
 /// The least share of the ground acceleration left on a steep climb, so that a slope the body can
 /// stand on (60 degrees) is still climbed, slowly.
 const CLIMB_LEAST: f32 = 0.1;
+/// The most time [`Walker::lead_after`] carries the drawn feet on beyond the last substep: a tick of the co-op game (1/60 s), a
+/// substep over.
+pub const LEAD_LONGEST: f32 = 1.0 / 60.0 + SUBSTEP;
 /// The longest frame [`Walker::step`] simulates; longer frames are cut to this.
 pub const MAX_FRAME: f32 = 0.1;
 /// The radius of [`floor_beside`]'s sphere, as a share of the body's.
@@ -609,6 +612,9 @@ pub struct FootstepEvent {
 /// The longest move of the ground under a walker that still carries it in one step, metres
 /// (T07-056); a bigger jump of a platform (it restarted its path) leaves the walker where it is.
 pub const MAX_CARRY: f32 = 3.0;
+/// Ground that goes faster than this did not move but was put somewhere else (a path that starts over): a body
+/// that leaves it takes nothing along (T07-100), metres per second.
+pub const FASTEST_GROUND: f32 = 60.0;
 
 /// A walking body.
 #[derive(Default, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -622,6 +628,9 @@ pub struct Walker {
     pub grounded: bool,
     /// Time not yet simulated (less than one substep).
     carry: f32,
+    /// How far the last substep moved the feet (T03-107), for [`Self::lead`]; not saved.
+    #[serde(skip)]
+    moved: Vec3,
     /// Crouched (T09-007): the body is [`WalkConfig::crouch_height`] tall and the eyes are at
     /// [`WalkConfig::crouch_eye_height`] instead of the standing values.
     crouched: bool,
@@ -677,6 +686,16 @@ pub struct Walker {
     /// wish, spent by a jump from the ground. Holding the key gives one jump, not a hop on every
     /// landing. A walker loaded from an older save starts unarmed until the key is first let go.
     jump_armed: bool,
+    /// A jump wish of a frame in which no substep ran (T03-107: above 120 frames a second a frame is shorter than a substep),
+    /// kept for the next frame's substep; not saved.
+    #[serde(skip)]
+    jump_pending: bool,
+    /// The velocity of the moving ground the feet are on (T07-100, [`Self::set_ground_velocity`]). While the body
+    /// stands, [`Self::velocity`] is relative to it; the body takes it along when it leaves that ground.
+    ground_velocity: Vec3,
+    /// The body came down from the air in the last step: its velocity is still the world's, not yet relative to
+    /// the ground it stands on now.
+    landed: bool,
     /// How far above (+) or below (-) its place the eye still is after a step, metres.
     eye_step: f32,
     /// While a swimmer or diver is moved: the horizontal direction its lying capsule points in
@@ -694,6 +713,7 @@ impl Walker {
     /// 0, steers once its keys have been down that long.
     pub fn launch(&mut self, velocity: Vec3, air: AirControl) {
         self.velocity = velocity;
+        self.ground_velocity = Vec3::ZERO;
         self.grounded = false;
         self.air_control = Some(air.sanitised());
         self.since_jump = 0.0;
@@ -713,6 +733,7 @@ impl Walker {
             velocity: Vec3::ZERO,
             grounded: false,
             carry: 0.0,
+            moved: Vec3::ZERO,
             crouched: false,
             ground_material: PhysMaterialId::default(),
             ground_collider: None,
@@ -735,9 +756,41 @@ impl Walker {
             jumped_from_water: false,
             auto_jumped: None,
             jump_armed: true,
+            jump_pending: false,
+            ground_velocity: Vec3::ZERO,
+            landed: false,
             eye_step: 0.0,
             lying: None,
         }
+    }
+
+    /// How far on the feet are by now, beyond where the last substep left them (T03-107): the body moves in substeps of
+    /// [`SUBSTEP`], and a frame ends somewhere between two of them. A picture drawn at [`Self::position`] stands still on a
+    /// frame that ran no substep and jumps on the next, which shows as judder whenever the frame rate is not a multiple of 120
+    /// (144, 75, a real 60 with a frame now and then late). This is that part of the way, from the last substep's own move
+    /// (so a wall or a slope that stopped it makes none), at most the one substep's it has run into. For drawing only: nothing in
+    /// the game reads it.
+    #[must_use]
+    pub fn lead(&self) -> Vec3 {
+        self.lead_after(0.0)
+    }
+
+    /// [`Self::lead`] for a frame that ends `extra` seconds after the time this walker has been stepped to, as in a co-op game, where
+    /// the game is stepped in ticks of 1/60 s and a frame is part way into the next one. At most [`LEAD_LONGEST`] is carried on.
+    #[must_use]
+    pub fn lead_after(&self, extra: f32) -> Vec3 {
+        let seconds = (self.carry + extra.max(0.0)).min(LEAD_LONGEST);
+        let part = seconds / SUBSTEP;
+        if part <= 0.0 || !self.moved.is_finite() {
+            return Vec3::ZERO;
+        }
+        let mut by = self.moved * part;
+        // On the ground a rise steeper than a slope you can walk is a step up, which the eye's own blend smooths: not carried on.
+        let flat = Vec3::new(by.x, 0.0, by.z).length();
+        if self.grounded && by.y.abs() > flat {
+            by.y = 0.0;
+        }
+        by
     }
 
     /// Where the eyes are: [`WalkConfig::eye_height`], [`WalkConfig::crouch_eye_height`] while
@@ -871,15 +924,7 @@ impl Walker {
         // settles that; the original has no crush damage of its own in the game code (what
         // hurts is a killer volume the level parents to the mover).
         let rise = if delta.y > 0.0 {
-            // The ground is already up in the feet: look for the ceiling with a ray up the
-            // body's axis from just over the risen ground, and let the feet go no higher than
-            // the body fits under it.
-            let from = self.position + Vec3::Y * (delta.y + SKIN);
-            Ray::new(from, Vec3::Y)
-                .and_then(|ray| world.raycast(&ray, height + delta.y, &walk_filter()))
-                .map_or(delta.y, |hit| {
-                    (from.y + hit.distance - height - self.position.y).clamp(0.0, delta.y)
-                })
+            self.room_to_rise(world, delta.y, height)
         } else {
             delta.y
         };
@@ -888,6 +933,125 @@ impl Walker {
         if sideways != Vec3::ZERO {
             self.slide(world, cfg, sideways, height, true);
         }
+    }
+
+    /// How far of `rise` the body can be lifted by ground that has already come up into its feet: a ray up the
+    /// body's axis from just over the risen ground finds the ceiling, and the feet go no higher than the body
+    /// fits under it.
+    fn room_to_rise(&self, world: &dyn SpatialQuery, rise: f32, height: f32) -> f32 {
+        let from = self.position + Vec3::Y * (rise + SKIN);
+        Ray::new(from, Vec3::Y)
+            .and_then(|ray| world.raycast(&ray, height + rise, &walk_filter()))
+            .map_or(rise, |hit| {
+                (from.y + hit.distance - height - self.position.y).clamp(0.0, rise)
+            })
+    }
+
+    /// Say how fast the ground under the feet moves, before every step (T07-100); zero on ground that stands
+    /// still. In the original a body's velocity is the world's, so one that jumps or walks off a platform goes on
+    /// with it; here [`Self::velocity`] is relative to the ground while the body stands, so the ground's is
+    /// added when the feet leave it (at the end of [`Self::step`], or here when something else threw the body
+    /// up) and taken off when they come down on moving ground. More than [`FASTEST_GROUND`] counts as none.
+    pub fn set_ground_velocity(&mut self, velocity: Vec3) {
+        if !self.grounded {
+            self.take_along(false);
+            return;
+        }
+        let known =
+            velocity.is_finite() && velocity.length_squared() <= FASTEST_GROUND * FASTEST_GROUND;
+        self.ground_velocity = if known { velocity } else { Vec3::ZERO };
+        if std::mem::take(&mut self.landed) {
+            self.velocity.x -= self.ground_velocity.x;
+            self.velocity.z -= self.ground_velocity.z;
+        }
+    }
+
+    /// The feet have left the ground: its velocity goes into the body's. A jump's own speed up replaces the
+    /// ground's unless that is faster, as in the original (`jumped`); whatever else lifted the body adds to it.
+    fn take_along(&mut self, jumped: bool) {
+        let ground = std::mem::take(&mut self.ground_velocity);
+        self.landed = false;
+        self.velocity.x += ground.x;
+        self.velocity.z += ground.z;
+        self.velocity.y = if jumped {
+            self.velocity.y.max(ground.y)
+        } else {
+            self.velocity.y + ground.y
+        };
+    }
+
+    /// The floor between `above` over the feet and `below` under them, and how high feet that stand on it are. Felt
+    /// with a thin foot, not a ray: the floors of lifts are planks with gaps between them (T07-100).
+    fn floor_near(
+        &self,
+        world: &dyn SpatialQuery,
+        cfg: &WalkConfig,
+        above: f32,
+        below: f32,
+    ) -> Option<(Hit, f32)> {
+        let foot = cfg.radius * FLOOR_PROBE_SHARE;
+        let from = self.position + Vec3::Y * (above + SKIN);
+        let down = Vec3::NEG_Y * (above + below);
+        let hit = cast_sphere(world, from + Vec3::Y * foot, foot, down)
+            .filter(|hit| hit.normal.y > cfg.max_slope_cos)?;
+        let feet = from.y - hit.distance + SKIN;
+        Some((hit, feet))
+    }
+
+    /// A body that was put somewhere and is said to stand there ([`Self::grounded`]) finds what it stands on, within
+    /// `reach` over and under its feet, so that a floor that moves carries it from the first step on (T07-100).
+    /// Its velocity stays. Whether there is a floor.
+    pub fn find_floor(&mut self, world: &dyn SpatialQuery, cfg: &WalkConfig, reach: f32) -> bool {
+        let Some((hit, feet)) = self
+            .floor_near(world, cfg, reach, reach + 2.0 * SKIN)
+            .filter(|(hit, _)| self.grounded && !hit.started_overlapping)
+        else {
+            return false;
+        };
+        self.position.y = feet;
+        self.ground_collider = hit.collider;
+        self.ground_material = hit.material;
+        self.ground_normal = hit.normal;
+        true
+    }
+
+    /// The ground a body in the air left has risen by `rise` since the last step (T07-100): when that brings it up
+    /// under the feet, the body stands on it again instead of sinking into it (a jump on a lift that goes up as fast
+    /// as he jumps). `is_ground` knows its colliders. Whether it did.
+    pub fn picked_up(
+        &mut self,
+        world: &dyn SpatialQuery,
+        cfg: &WalkConfig,
+        rise: f32,
+        is_ground: impl Fn(ColliderId) -> bool,
+    ) -> bool {
+        if self.grounded || self.pose != WaterPose::Land || !(rise > 0.0 && rise <= MAX_CARRY) {
+            return false;
+        }
+        let Some((hit, feet)) = self
+            .floor_near(world, cfg, rise, 2.0 * SKIN)
+            .filter(|(hit, _)| hit.collider.is_some_and(is_ground))
+        else {
+            return false;
+        };
+        let height = if self.crouched {
+            cfg.crouch_height
+        } else {
+            cfg.height
+        };
+        let up = feet - self.position.y;
+        if up > 0.0 {
+            self.position.y += self.room_to_rise(world, up, height);
+        }
+        self.grounded = true;
+        self.landed = true;
+        self.velocity.y = 0.0;
+        self.ground_collider = hit.collider;
+        self.ground_material = hit.material;
+        self.ground_normal = hit.normal;
+        self.air_control = None;
+        self.air_peak_y = None;
+        true
     }
 
     /// Advance by `dt` seconds. A non-finite or non-positive `dt` does nothing; more than
@@ -907,6 +1071,7 @@ impl Walker {
         self.landed_fall_height = None;
         self.jumped_from_water = false;
         self.auto_jumped = None;
+        self.landed = false;
         self.carry += dt.min(MAX_FRAME);
         // The jump press is taken once per frame, by the first substep that stands on ground, and
         // only when the key has been let go since the last jump (T07-088: the original re-arms the
@@ -915,11 +1080,22 @@ impl Walker {
         if !input.jump {
             self.jump_armed = true;
         }
-        let mut jump = input.jump;
+        // T03-107: a press that came in a frame with no substep in it is taken by the next frame's first (a tap of 8 ms at 500
+        // frames a second was lost three times in four).
+        let mut jump = input.jump || self.jump_pending;
+        // Not a held key that already jumped (armed again only by letting go): that would hop once more as it is let go.
+        self.jump_pending = jump && self.jump_armed && self.carry < SUBSTEP;
         let elapsed = (self.carry / SUBSTEP).floor() * SUBSTEP;
         while self.carry >= SUBSTEP {
             self.carry -= SUBSTEP;
+            let from = self.position;
             self.substep(world, cfg, gravity, input, &mut jump);
+            self.moved = self.position - from;
+        }
+        // The ground's own move of this frame was made before the step ([`Self::ride`]), so what it gives the body
+        // counts from here.
+        if !self.grounded {
+            self.take_along(self.since_jump < elapsed);
         }
         // The eye moves to the height of the pose it ended in (T07-018).
         let target = self.pose_eye(cfg);
@@ -1240,6 +1416,8 @@ impl Walker {
             if !was_grounded {
                 // Landing puts the air control back (T07-089; the original's reset on landing).
                 self.air_control = None;
+                // Off the ground and back on it within one step: the velocity never became the world's.
+                self.landed = self.ground_velocity == Vec3::ZERO;
             }
             if !was_grounded && let Some(peak) = self.air_peak_y.take() {
                 let fall = peak - self.position.y;

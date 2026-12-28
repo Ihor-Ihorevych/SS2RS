@@ -14,6 +14,7 @@
 //! pixels, which the app turns into the renderer's own commands.
 
 pub mod damage;
+mod fold;
 mod frame;
 pub mod messages;
 mod metrics;
@@ -71,6 +72,10 @@ const MESSAGE_BOX: (f32, f32) = (400.0, 60.0);
 const MESSAGE_SCALE: f32 = 0.175;
 /// What the HUD writes while the left hand's weapon is chosen; the original gives this text no key.
 const CHOOSE_LEFT: &str = "Choose left weapon";
+/// What the sprint switch says, off and on (T09-892).
+const SPRINT_ALWAYS: [&str; 2] = ["Sprint always: OFF", "Sprint always: ON"];
+/// Seconds that is written.
+pub const SPRINT_ALWAYS_STAY: f32 = 3.0;
 
 /// The pickup line (`ItemPicked.tfx`): where it is centred and its font scale.
 const PICKUP_CENTER: (f32, f32) = (320.0, 280.0);
@@ -512,6 +517,8 @@ pub struct Hud {
     extra_life: Option<(String, f32)>,
     /// Seconds since the player began to choose the left hand's weapon, while the choice lasts.
     choose_left: Option<f32>,
+    /// What the sprint switch was set to and the seconds since, while that is written ([`Self::sprint_always`]).
+    sprint_always: Option<(bool, f32)>,
     /// The "Saving..." text while it is up: its text and the seconds since the save (`CSavingHudElement`).
     saving: Option<(String, f32)>,
     /// Seconds since the last life was added and whether the score gave it (`en_tmLifeAdded`,
@@ -543,6 +550,7 @@ impl Hud {
             effects: TextEffects::default(),
             extra_life: None,
             choose_left: None,
+            sprint_always: None,
             saving: None,
             life_added: None,
             flash_clock: 0.0,
@@ -572,6 +580,7 @@ impl Hud {
         self.damage.clear();
         self.extra_life = None;
         self.choose_left = None;
+        self.sprint_always = None;
         self.saving = None;
         self.life_added = None;
         self.last = [None; SHAKING];
@@ -611,6 +620,12 @@ impl Hud {
     /// `ChangeLeftWeapon.tfx`, from the effect's beginning each time the choice starts.
     pub fn set_choosing_left(&mut self, choosing: bool) {
         self.choose_left = choosing.then(|| self.choose_left.unwrap_or(0.0));
+    }
+
+    /// The sprint switch was set: "Sprint always: ON" or "OFF" is written by the effect and in the place of
+    /// "Choose left weapon", for [`SPRINT_ALWAYS_STAY`] seconds.
+    pub fn sprint_always(&mut self, on: bool) {
+        self.sprint_always = Some((on, 0.0));
     }
 
     /// The lives number shown: one lower than the real count until [`LIVES_PULSE_DELAY`] seconds after a life was
@@ -683,6 +698,12 @@ impl Hud {
         }
         if let Some(age) = &mut self.choose_left {
             *age += dt;
+        }
+        if let Some((_, age)) = &mut self.sprint_always {
+            *age += dt;
+            if *age > SPRINT_ALWAYS_STAY {
+                self.sprint_always = None;
+            }
         }
         let stay = self.extra_life_stay();
         if let Some((_, age)) = &mut self.extra_life {
@@ -1219,12 +1240,23 @@ impl Hud {
     }
 
     fn choose_left_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
-        let (Some(age), Some(fx)) = (self.choose_left, &self.effects.choose_left) else {
+        // One line for both: the one written last.
+        let sprint = self
+            .sprint_always
+            .map(|(on, age)| (SPRINT_ALWAYS[usize::from(on)], age));
+        let choose = self.choose_left.map(|age| (CHOOSE_LEFT, age));
+        let (Some((text, age)), Some(fx)) = (
+            sprint
+                .into_iter()
+                .chain(choose)
+                .min_by(|a, b| a.1.total_cmp(&b.1)),
+            &self.effects.choose_left,
+        ) else {
             return;
         };
         if let Some(s) = fx.at(age, false) {
             let look = Look::of(fx, s, age, false, res);
-            paragraph(m, out, CHOOSE_LEFT, &look);
+            paragraph(m, out, text, &look);
         }
     }
 

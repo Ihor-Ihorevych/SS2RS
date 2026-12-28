@@ -300,7 +300,7 @@ fn fire(app: &mut App, count: u64) {
 }
 
 /// What a player would notice of the game `app` is playing, one named line each.
-fn seen(app: &mut App) -> Vec<(&'static str, String)> {
+pub(super) fn seen(app: &mut App) -> Vec<(&'static str, String)> {
     let playing = playing(app);
     let session = &playing.session;
     let gameplay = session.gameplay();
@@ -566,6 +566,8 @@ fn round_trip_from(
 
     let started = Instant::now();
     press(&mut a, KeyCode::F6);
+    // T03-098: written by the save thread.
+    crate::save_writer::flush();
     let quick = folder.path().join(saves::QUICK_SAVE);
     assert!(quick.is_file(), "F6 saves");
     eprintln!(

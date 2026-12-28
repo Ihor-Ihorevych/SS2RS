@@ -15,8 +15,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::Effect;
+use ss2_format_mdl::DestructionConfig;
 use ss2_format_tex::Texture;
 use ss2_game::entities::{EffectState, GameplayWorld};
 use ss2_game::shaker::ShakingParams;
@@ -34,8 +36,10 @@ use ss2_world::scene::LevelScene;
 
 use crate::combat_particles::{CombatParticles, Fight, Play};
 use crate::item_particles::ItemParticles;
+use crate::load_ahead::{Prepared, key_of, memo};
+use crate::power_up_look::{PowerUpEffects, Sparks};
 use crate::projectile_render::GlowRun;
-use crate::puppet_effects::{PuppetEffectsView, SlotPlace};
+use crate::puppet_effects::{ClipsOf, PuppetEffectsView, SlotPlace};
 use crate::puppet_render::Playing;
 
 /// Effect files read so far, by lower-case path (`None`: it could not be read).
@@ -67,6 +71,8 @@ pub(crate) struct LevelParticles {
     breath: crate::cold_breath::ColdBreath,
     /// What the puppets' animations play at their slots.
     puppets: PuppetEffectsView,
+    /// What the power-ups of the players play (T04-164).
+    power_ups: PowerUpEffects,
     /// The glows of the items in the world.
     items: ItemParticles,
     /// Seeds the next one-shot effect's random numbers.
@@ -93,9 +99,32 @@ impl LevelParticles {
     /// Read the effect file of every effect entity of `gameplay` (each distinct file once) and make one stopped effect
     /// per entity; files that cannot be read are logged and skipped.
     pub(crate) fn load(gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
+        Self::load_knowing(EffectFiles::new(), gameplay, vfs)
+    }
+
+    /// The effects of the same level for the state `gameplay` has come to since they were loaded (a saved game or a
+    /// chapter was laid over it) or for another game in it (T02-049), with those of its fights. What was read is not
+    /// read again: that took half a second of the frame a saved game appears in (T02-048). Nor are the pictures that
+    /// are on the GPU, as long as the renderer's world is the one they are in ([`Self::keep_up`]).
+    pub(crate) fn begun_anew(
+        self,
+        scene: &LevelScene,
+        gameplay: &GameplayWorld,
+        vfs: &dyn Vfs,
+    ) -> Self {
+        let mut anew = Self::load_knowing(self.files, gameplay, vfs);
+        anew.combat = self.combat.begun_anew();
+        anew.puppets = self.puppets.begun_anew();
+        anew.pictures = self.pictures;
+        anew.textures_for = self.textures_for;
+        anew.load_fight(scene, gameplay, vfs);
+        anew
+    }
+
+    /// [`Self::load`] with the effect files `files` read already.
+    fn load_knowing(mut files: EffectFiles, gameplay: &GameplayWorld, vfs: &dyn Vfs) -> Self {
         let mut system = ParticleSystem::new(SystemConfig::default());
         system.set_bias(crate::level_session::particle_bias(vfs));
-        let mut files = EffectFiles::new();
         let mut entities = Vec::new();
         let mut settle = 0.0f32;
         for path in gameplay.spawn_effect_particle_files() {
@@ -103,6 +132,10 @@ impl LevelParticles {
         }
         // T09-015h: and the beam gun's miss effect, which the weapon starts the same way.
         for path in ss2_game::beam_gun::effect_files(vfs) {
+            load_file(&mut files, vfs, &path);
+        }
+        // T04-164: and the power-ups' of the players.
+        for path in ss2_game::power_up_looks::effect_files(vfs) {
             load_file(&mut files, vfs, &path);
         }
         for setup in gameplay.particle_effects() {
@@ -143,6 +176,7 @@ impl LevelParticles {
             combat: CombatParticles::default(),
             breath: Default::default(),
             puppets: PuppetEffectsView::default(),
+            power_ups: PowerUpEffects::default(),
             items,
             next_seed: 1 << 32,
             synced: false,
@@ -191,13 +225,53 @@ impl LevelParticles {
             .into_iter()
             .map(|(params, _)| params);
         self.combat.load(scene, puppets, &mut play);
+        // T03-109: the first breath in a cold level was read in the frame it was drawn.
+        if !gameplay.freezing_zones().is_empty() {
+            crate::cold_breath::prepare(&mut self.files, vfs);
+        }
         self.prepare_puppets(gameplay, vfs);
     }
 
-    /// Read what the animations of the level's puppets play at their slots (T09-014).
+    /// Read what the animations of the level's puppets (T09-014) and static models (T09-905) play at their slots.
     pub(crate) fn prepare_puppets(&mut self, gameplay: &GameplayWorld, vfs: &dyn Vfs) {
-        for (params, _) in gameplay.puppet_kinds() {
-            self.puppets.prepare(&params, &mut self.files, vfs);
+        let kinds = gameplay.puppet_kinds();
+        let mut kinds: Vec<String> = kinds.into_iter().map(|(params, _)| params).collect();
+        let models = gameplay.animated_static_models().into_iter();
+        kinds.extend(models.map(str::to_owned));
+        self.puppets.prepare_all(kinds, &mut self.files, vfs);
+    }
+
+    /// The static models' part of what [`Self::follow_puppets`] is to follow (T09-905): the clips that play something.
+    pub(crate) fn static_clips<'a>(&self, gameplay: &'a GameplayWorld) -> Vec<Playing<'a>> {
+        crate::script_anim::static_playing(gameplay, |model| self.puppets.plays(model))
+    }
+
+    /// For a still of a level whose scripts have run (T09-905): two seconds of what the static models' clips start, as
+    /// `draw` has posed them at `time`. Nothing is run when none starts anything.
+    pub(crate) fn settle_static_clips(
+        &mut self,
+        gameplay: &mut GameplayWorld,
+        scene: &LevelScene,
+        draw: &crate::script_anim::ScriptDraw,
+        time: f32,
+        eye: Vec3,
+        vfs: &dyn Vfs,
+    ) {
+        self.prepare_puppets(gameplay, vfs);
+        if self.static_clips(gameplay).is_empty() {
+            return;
+        }
+        for _ in 0..120 {
+            let world = &*gameplay;
+            let models = &scene.skinned_models;
+            let place = |id, at: &crate::puppet_effects::SlotAt| {
+                draw.slot_matrix(models, world, id, at, time)
+            };
+            let fade = crate::script_anim::STATIC_MODEL_FADE;
+            let clips = |id| crate::script_anim::running(world, id, fade).collect();
+            let playing = self.static_clips(world).into_iter();
+            let _ = self.follow_puppets(playing, &place, &clips, eye, vfs);
+            self.update(gameplay, 1.0 / 60.0, eye);
         }
     }
 
@@ -207,11 +281,19 @@ impl LevelParticles {
         &mut self,
         playing: impl Iterator<Item = Playing<'a>>,
         place: &SlotPlace<'_>,
+        clips: &ClipsOf<'_>,
         eye: Vec3,
         vfs: &dyn Vfs,
     ) -> Vec<(Vec3, ShakingParams)> {
+        let (system, files) = (&mut self.system, &mut self.files);
         self.puppets
-            .follow(playing, place, eye, &mut self.system, &mut self.files, vfs)
+            .follow(playing, place, clips, eye, system, files, vfs)
+    }
+
+    /// Play the effects of the power-ups the seen players have ([`PowerUpEffects::follow`]); before [`Self::update`] too.
+    pub(crate) fn follow_power_ups(&mut self, wanted: &[Sparks<'_>], vfs: &dyn Vfs) {
+        self.power_ups
+            .follow(wanted, &mut self.system, &mut self.files, vfs);
     }
 
     /// Draw what the gameplay says of the fight this frame ([`CombatParticles::update`]); call it before
@@ -353,14 +435,15 @@ impl LevelParticles {
     /// level has some 70, up to 2 ms each on a PC, which the frame an effect first shows would wait for (T03-046).
     pub(crate) fn missing_pictures(&mut self, renderer: &Renderer) -> BTreeSet<String> {
         self.keep_up(renderer);
-        self.files
-            .values()
-            .flatten()
-            .flat_map(|effect| &effect.particle_effects)
-            .filter_map(|p| p.texture.texture.as_deref())
-            .map(str::to_ascii_lowercase)
-            .filter(|path| !self.pictures.contains_key(path))
-            .collect()
+        let mut paths = picture_paths(&self.files, &self.items);
+        paths.retain(|path| !self.pictures.contains_key(path));
+        paths
+    }
+
+    /// Read what a hit on the model at `model`, which is of `material`, looks like (T03-109).
+    pub(crate) fn prepare_surface(&mut self, vfs: &dyn Vfs, model: &str, material: Option<String>) {
+        self.combat
+            .prepare_surface(vfs, model, material, &mut self.files);
     }
 
     /// Read and upload the picture at `path` now.
@@ -369,9 +452,15 @@ impl LevelParticles {
         picture(&mut self.pictures, renderer, Some(vfs), path);
     }
 
-    /// Read the effects the model at `model` plays as it breaks.
-    pub(crate) fn prepare_break(&mut self, vfs: &dyn Vfs, model: &str) {
-        self.combat.prepare_break(vfs, model, &mut self.files);
+    /// Read the effects the model at `model` plays as it breaks, by its destruction configuration.
+    pub(crate) fn prepare_break(
+        &mut self,
+        vfs: &dyn Vfs,
+        model: &str,
+        config: Option<&DestructionConfig>,
+    ) {
+        self.combat
+            .prepare_break(vfs, model, config, &mut self.files);
     }
 
     /// Forget the uploads of a renderer world that is gone.
@@ -391,12 +480,26 @@ impl LevelParticles {
 
     /// Hand this frame's particles, as `camera` sees them, to `renderer` (loading the textures they need the first
     /// time).
-    pub(crate) fn draw(&mut self, renderer: &mut Renderer, vfs: Option<&dyn Vfs>, camera: &Camera) {
+    ///
+    /// `item_groups` is the vis box of each item that is in one ([`crate::item_render::ItemDraws::groups`]): the glow
+    /// of an item past its box's distance is left out like the item.
+    pub(crate) fn draw(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: Option<&dyn Vfs>,
+        camera: &Camera,
+        item_groups: &BTreeMap<EntityId, usize>,
+    ) {
         self.keep_up(renderer);
         let hidden = renderer.hidden_vis_effects(camera);
         for e in &self.entities {
             let off = e.serial.is_some_and(|s| hidden.contains(&s));
             self.system.set_hidden(e.handle, off);
+        }
+        if !item_groups.is_empty() {
+            let mut drawn = Vec::new();
+            renderer.vis_groups_drawn(camera, &mut drawn);
+            self.items.hide(&mut self.system, item_groups, &drawn);
         }
         self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);
@@ -490,8 +593,16 @@ fn owner_of(gameplay: &GameplayWorld, id: EntityId) -> Owner {
     }
 }
 
+/// The name a picture is set aside under by a plan, with its path.
+const PICTURE: &str = "picture";
+
+/// Read the picture at `path` for the [`picture`] of a step to come.
+pub(crate) fn plan_picture(vfs: &dyn Vfs, path: &str, out: &mut Prepared) {
+    out.put(PICTURE, &key_of(path), read_texture(vfs, path));
+}
+
 /// The picture at `path` on the GPU, read the first time (a failure is logged once: drawn white).
-fn picture(
+pub(crate) fn picture(
     pictures: &mut BTreeMap<String, Option<TextureHandle>>,
     renderer: &mut Renderer,
     vfs: Option<&dyn Vfs>,
@@ -501,8 +612,8 @@ fn picture(
         .entry(path.to_ascii_lowercase())
         .or_insert_with(|| {
             vfs.ok_or_else(|| "no game data".to_string())
-                .and_then(|vfs| read_texture(vfs, path))
-                .and_then(|data| renderer.create_texture(&data).map_err(|e| e.to_string()))
+                .and_then(|vfs| memo(PICTURE, &key_of(path), || read_texture(vfs, path)))
+                .and_then(|data| renderer.create_texture_whole(&data).map_err(|e| e.to_string()))
                 .inspect_err(|e| {
                     tracing::warn!(texture = %path, error = %e, "particle texture not loaded (drawn white)");
                 })
@@ -514,14 +625,31 @@ fn picture(
 pub(crate) fn load_file(files: &mut EffectFiles, vfs: &dyn Vfs, path: &str) -> Option<Arc<Effect>> {
     files
         .entry(path.to_ascii_lowercase())
-        .or_insert_with(|| match read_effect(vfs, path) {
-            Ok(fx) => Some(Arc::new(fx)),
-            Err(e) => {
-                tracing::warn!(effect = %path, error = %e, "particle effect not loaded");
-                None
-            }
-        })
+        .or_insert_with(|| kept_effect(path, read_effect(vfs, path)))
         .clone()
+}
+
+/// [`load_file`] for every one of `paths`, on the threads of the load if it is one (T02-048).
+pub(crate) fn load_files(files: &mut EffectFiles, vfs: &dyn Vfs, paths: &BTreeSet<String>) {
+    let mut seen = BTreeSet::new();
+    let unread: Vec<&String> = paths
+        .iter()
+        .filter(|path| {
+            let key = path.to_ascii_lowercase();
+            !files.contains_key(&key) && seen.insert(key)
+        })
+        .collect();
+    let read = |path: &&String| read_effect(vfs, path);
+    in_order(&unread, KEPT, read, |path, effect| {
+        files.insert(path.to_ascii_lowercase(), kept_effect(path, effect));
+    });
+}
+
+/// What is kept of the effect file `path`: an unreadable one is told of once.
+fn kept_effect(path: &str, read: Result<Effect, String>) -> Option<Arc<Effect>> {
+    read.map(Arc::new)
+        .map_err(|e| tracing::warn!(effect = %path, error = %e, "particle effect not loaded"))
+        .ok()
 }
 
 fn read_effect(vfs: &dyn Vfs, path: &str) -> Result<Effect, String> {
@@ -556,6 +684,45 @@ fn settle_time(effect: &Effect) -> f32 {
         .map(|p| p.member_8.max(0.0) + ss2_particles::effect::particle_max_life(p))
         .filter(|t| t.is_finite())
         .fold(0.0, f32::max)
+}
+
+#[cfg(test)]
+impl LevelParticles {
+    /// The effect files that were read.
+    pub(crate) const fn files(&self) -> &EffectFiles {
+        &self.files
+    }
+
+    /// Everything that was read for the level, with the effect `files` or without, written out, to be compared
+    /// (T02-048).
+    pub(crate) fn fingerprint(
+        &self,
+        files: bool,
+        out: &mut dyn std::fmt::Write,
+    ) -> std::fmt::Result {
+        for e in &self.entities {
+            write!(out, "{:?}", (e.entity, e.handle, e.serial, e.lasts))?;
+        }
+        if files {
+            write!(out, "{:?}", self.files)?;
+        }
+        self.combat.fingerprint(out)?;
+        self.puppets.fingerprint(out)?;
+        self.items.fingerprint(out)
+    }
+}
+
+/// The pictures of the effects in `files` and of those that an item's model keeps in itself (T03-109: the glow of the
+/// helicopter's rockets is in no file of its own, and its picture was read in the frame it first showed).
+pub(crate) fn picture_paths(files: &EffectFiles, items: &ItemParticles) -> BTreeSet<String> {
+    files
+        .values()
+        .flatten()
+        .chain(items.effects())
+        .flat_map(|effect| &effect.particle_effects)
+        .filter_map(|p| p.texture.texture.as_deref())
+        .map(str::to_ascii_lowercase)
+        .collect()
 }
 
 #[cfg(test)]

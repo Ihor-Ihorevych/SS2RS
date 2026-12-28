@@ -13,10 +13,12 @@ use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_render_api::material_animation::LayeredAnimation;
-use wgpu::util::DeviceExt;
 
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::drawing::Drawing;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// One texture of a [`LayeredBatch`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +41,8 @@ pub struct LayeredBatch {
     pub mask: LayerTexture,
     /// The layers, bottom first; a missing one is skipped. The first must be there.
     pub layers: [Option<LayerTexture>; 5],
+    /// How far the second and the third layer are turned about (0.5, 0.5) before their tiling, in degrees (T04-148).
+    pub turns: [f32; 2],
     /// The shade textures, over the layers' coordinates.
     pub shades: [Option<LayerTexture>; 2],
     /// Model-to-world matrices.
@@ -96,6 +100,8 @@ impl AnimatedLayered {
 }
 
 struct GpuLayered {
+    /// Its number in the list given to `set_layered` (a batch without instances is not kept).
+    source: usize,
     mesh: u32,
     material: wgpu::BindGroup,
     params: wgpu::Buffer,
@@ -111,8 +117,9 @@ pub(super) struct LayeredGpu {
     batches: Vec<GpuLayered>,
 }
 
-/// Floats of the material uniform: 5 colours, 5 tilings, 2 shade tilings, the mask tiling, presence, parameters.
-const UNIFORM_FLOATS: usize = 4 * (5 + 5 + 2 + 1 + 1 + 1);
+/// Floats of the material uniform: 5 colours, 5 tilings, 2 shade tilings, the mask tiling, presence, parameters, the turns
+/// of the second and the third layer.
+const UNIFORM_FLOATS: usize = 4 * (5 + 5 + 2 + 1 + 1 + 1 + 1);
 
 impl LayeredGpu {
     pub(super) fn new(
@@ -120,9 +127,8 @@ impl LayeredGpu {
         format: wgpu::TextureFormat,
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("layered"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/layered.wgsl",
@@ -195,7 +201,7 @@ impl LayeredGpu {
                 attributes: &mask_attributes,
             }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
             label: Some("layered"),
             layout: Some(&pipeline_layout),
             vertex: wgpu::VertexState {
@@ -225,7 +231,7 @@ impl LayeredGpu {
             }),
             multisample: multisample(samples, false),
             multiview_mask: None,
-            cache,
+            cache: None,
         });
         Self {
             pipeline,
@@ -248,7 +254,7 @@ impl LayeredGpu {
     }
 
     /// Draw the batches. The camera bind group must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
+    pub(super) fn encode(&self, pass: &mut Drawing<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
             return;
         }
@@ -263,8 +269,8 @@ impl LayeredGpu {
             pass.set_vertex_buffer(1, b.instances.slice(..));
             pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
             pass.set_vertex_buffer(3, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
+            pass.set_index_buffer(mesh.indices.slice(..));
+            pass.draw_indexed(0..mesh.index_count, 0..b.count);
         }
     }
 }
@@ -293,6 +299,10 @@ fn uniform_of(b: &LayeredBatch, srgb: bool) -> [f32; UNIFORM_FLOATS] {
     u[56] = b.shades.iter().flatten().count() as f32;
     u[57] = if b.lightmap.is_some() { 1.0 } else { 0.0 };
     u[58] = if srgb { 1.0 } else { 0.0 };
+    for (i, turn) in b.turns.iter().enumerate() {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        u[60 + 2 * i..62 + 2 * i].copy_from_slice(&[cos, sin]);
+    }
     u
 }
 
@@ -332,7 +342,7 @@ impl WorldGpu {
             return Err(RenderError::World("a mask coordinate is not finite".into()));
         }
         let handle = self.create_mesh(device, mesh)?;
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("layered mesh mask UVs"),
             contents: bytemuck::cast_slice(mask_uvs),
             usage: wgpu::BufferUsages::VERTEX,
@@ -367,9 +377,44 @@ impl WorldGpu {
             }
         }
         let handle = self.create_mesh(device, mesh)?;
-        self.meshes[handle.index as usize].wide_uvs =
-            Some(super::wide_uv_buffer(device, second, third));
+        self.meshes[handle.index as usize].wide_uvs = Some(super::wide_uv_buffer(
+            device,
+            second,
+            third,
+            mesh.lightmap_uvs.as_deref(),
+        ));
         Ok(handle)
+    }
+
+    /// Move instance `instance` of layered batch `batch` to `transform` (T04-154: a door or bridge a mover carries).
+    pub(crate) fn set_layered_transform(
+        &mut self,
+        queue: &wgpu::Queue,
+        batch: usize,
+        instance: usize,
+        transform: Mat4,
+    ) -> Result<(), RenderError> {
+        if !transform.is_finite() {
+            return Err(RenderError::World(
+                "a layered instance has a non-finite transform".into(),
+            ));
+        }
+        let b = self
+            .layered
+            .batches
+            .iter()
+            .find(|b| b.source == batch)
+            .filter(|b| instance < b.count as usize)
+            .ok_or_else(|| {
+                RenderError::World(format!("layered batch {batch} has no instance {instance}"))
+            })?;
+        let matrix = transform.to_cols_array();
+        queue.write_buffer(
+            &b.instances,
+            (instance * size_of_val(&matrix)) as u64,
+            bytemuck::cast_slice(&matrix),
+        );
+        Ok(())
     }
 
     /// Replace the layered batches drawn. Nothing changes if it returns an error.
@@ -420,7 +465,7 @@ impl WorldGpu {
                 continue;
             }
             let uniform = uniform_of(&ordered, self.srgb);
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered material"),
                 contents: bytemuck::cast_slice(&uniform),
                 usage: if b.animation.is_some() {
@@ -469,12 +514,13 @@ impl WorldGpu {
                 entries: &entries,
             });
             let matrices: Vec<f32> = b.instances.iter().flat_map(Mat4::to_cols_array).collect();
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("layered instances"),
                 contents: bytemuck::cast_slice(&matrices),
-                usage: wgpu::BufferUsages::VERTEX,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
             built.push(GpuLayered {
+                source: i,
                 mesh,
                 material,
                 params,
@@ -510,6 +556,7 @@ mod tests {
             },
             mask: layer,
             layers: [Some(layer), None, Some(layer), None, None],
+            turns: [0.0, 90.0],
             shades: [None, Some(layer)],
             instances: vec![Mat4::IDENTITY],
             lightmap: None,
@@ -525,6 +572,9 @@ mod tests {
         // Layers 2 to 5: only the third is there.
         assert_eq!(&u[52..56], &[0.0, 1.0, 0.0, 0.0]);
         assert_eq!(&u[56..59], &[1.0, 0.0, 1.0]);
+        // T04-148: the cosine and sine of the second layer's turn (none), then of the third's (a quarter).
+        assert_eq!(&u[60..62], &[1.0, 0.0]);
+        assert!(u[62].abs() < 1.0e-6 && (u[63] - 1.0).abs() < 1.0e-6);
     }
 
     #[test]

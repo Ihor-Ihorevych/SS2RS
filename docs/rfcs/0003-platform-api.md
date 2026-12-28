@@ -56,7 +56,7 @@ pub trait AppHandler {
 }
 ```
 
-One thread, `event` before the `frame` that should see it; `frame` also runs while suspended (the app decides whether to render, audio/net may keep ticking). `FrameInfo` carries wall-clock `delta` for rendering and the fixed-timestep accumulator (T03-013); simulation never reads it. `run_script(handler, steps)` drives a handler with `Event`/`Frame` steps and a fixed 1/60 s delta, stopping at the first `Exit`: the test double for the window loop, and what the headless server and CI use.
+One thread, `event` before the `frame` that should see it; `frame` also runs while suspended (the app decides whether to render, audio/net may keep ticking). `FrameInfo` carries wall-clock `delta` for rendering and the fixed-timestep accumulator (T03-013); simulation never reads it. `run_script(handler, steps)` drives a handler with `Event`/`Frame` steps and a fixed 1/60 s delta (every frame, also the first one of each call, so that a test calling it once per frame still lets time pass; `run_script_from_start` gives the first frame the zero delta of a real window's first frame, `run_frames(handler, n)` runs n frames), stopping at the first `Exit`: the test double for the window loop, and what the headless server and CI use.
 
 Not in the contract: window creation, cursor capture, display modes (T03-017), the fixed-timestep driver itself (T03-013), the settings schema (T03-014), the console (T03-015).
 
@@ -101,3 +101,38 @@ pub struct MockClipboard { pub text: Option<String> }           // for tests; Mo
   only `unsafe`, in one small module with a `// SAFETY:` comment at every block (`docs/CODING_STANDARDS.md`). `arboard` was tried
   first and refused by `cargo deny` (its `clipboard-win` is BSL-1.0, which `deny.toml` does not allow). Elsewhere it returns `None`
   for now, so pasting does nothing on Linux and macOS (T10-037).
+
+### Amendment 2: files dropped on the window (T10-037)
+
+The first-run wizard lets the player drop the game's folder on the window instead of typing its path. A compatible addition (`InputEvent`
+is `#[non_exhaustive]`):
+
+```rust
+InputEvent::FileDropped(PathBuf)   // one event per dropped file or folder, in the order the system reports them
+```
+
+- **Only the path.** No hover events, no contents, no check that it exists: the app decides what a path means.
+- **Implementation:** `ss2-platform` forwards winit's `WindowEvent::DroppedFile`; no new dependency, no `unsafe`. Platforms that report none (Android) never send it.
+- **The app owns the policy:** `ss2-app` hands it to the first-run wizard only; with no wizard showing it is dropped.
+
+### Amendment 3: the keys that were missing (T10-170)
+
+The platform dropped the numeric pad, Caps Lock, Num Lock, Scroll Lock, Pause, the menu key and the extra key beside the left Shift of a
+European keyboard, so none of them could be bound, and the numeric pad's Enter confirmed nothing. A compatible addition (`KeyCode` is
+`#[non_exhaustive]`, no name changes, saved bindings read as before):
+
+```rust
+KeyCode::{IntlBackslash, Numpad0..Numpad9, NumpadEnter, NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadDecimal,
+          CapsLock, NumLock, ScrollLock, Pause, ContextMenu}
+KeyCode::is_enter(self) -> bool    // Enter or NumpadEnter
+```
+
+- **Positions, as ever:** `Numpad8` is that key whether Num Lock is on or off; the digit it types arrives as `InputEvent::Text`.
+- **Not named:** Print Screen and the Windows keys, which the system keeps for itself, and media keys.
+- `bindings.toml` with one of these names, read by an older build: that action keeps its standard keys there, the others are read (T10-168).
+
+### Amendment 4: Command on a Mac (T10-176)
+
+`KeyCode::{SuperLeft, SuperRight}`: a Mac's shortcuts are made with Command, and the platform dropped the key, so Command+V typed a "v".
+A compatible addition. Only a Mac sends them; on the other systems the key stays the system's and is dropped as before. It has no name in
+the options and cannot be bound.

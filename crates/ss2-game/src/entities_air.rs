@@ -34,6 +34,15 @@
 //!   kick (`ka_bExplodeWhenCantKick`: the mental fighters) dies when it runs into a static model
 //!   whose record says "Disable destruction", by the rules of any other kick: fast enough towards
 //!   it, and not within the period of the last one.
+//! * **What is in a flier's way** (T09-870): the feelers and the de-blocking of [`crate::steer`] turn
+//!   the level part of its flight as they turn a walk. The original's puppet has them in every
+//!   medium; it asks only that something was touched.
+//!
+//! * **A goal held** (T09-877): a boss whose mover has a move period of its own (the Transformer: five
+//!   seconds) flies to where its foe was when the mover was last asked, and on past it
+//!   ([`crate::goal_point::HeldGoal`]); it flies on only the way it faces, brakes instead of standing at
+//!   once when it stops to shoot, and the level holds it as it holds an aircraft (it would be out of the
+//!   arena or in the ground before it is asked again).
 //!
 //! **Stand-ins**: an aircraft meets the level as a ball about its hull's middle, and one that is
 //! in a wall already is held by its middle only; doors, lifts and props do not hold it. A
@@ -48,10 +57,12 @@ use ss2_core::math::Vec3;
 use ss2_physics::query::{QueryFilter, Shape, SpatialQuery};
 
 use super::{GameplayWorld, PuppetRuntime, player_slot_of};
+use crate::air_flight::Aim;
 use crate::hull::Hull;
 use crate::projectile::{DamageHit, DamageTarget, DamageType};
 use crate::puppet_body::Kick;
 use crate::solid_bodies::PLAYER_MASS;
+use crate::steer::{Mode, Probe, Steering, Switches, Walk};
 use crate::triggers::GameEvent;
 
 /// The radius the player is kicked at, metres.
@@ -60,6 +71,19 @@ const PLAYER_RADIUS: f32 = 0.4;
 /// A touch counts when the gap to the player's capsule is no more than this, metres (the puppets
 /// are kept at most 0.2 m inside him, [`crate::hull::Crowd`]).
 const KICK_REACH: f32 = 0.1;
+
+/// How long a co-op guest watches a puppet before it says how fast it goes, seconds.
+const SHOWN_WINDOW: f32 = 0.2;
+
+/// How far a co-op guest saw a puppet go since it last worked out its speed (T06-090).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Shown {
+    last: Option<Vec3>,
+    way: f32,
+    time: f32,
+    /// It is a rolling ball.
+    rolls: bool,
+}
 
 /// What a puppet's healing and flight remember.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -90,6 +114,13 @@ pub struct Vigour {
     /// The speed its mover asked of it in its last step, metres a second (T06-037).
     #[serde(default)]
     wish: f32,
+    /// How loud it moves, where something else than its mover says it (T06-090): the keys of who rides it, or on a co-op
+    /// guest what is seen of it. Of the moment, so not saved.
+    #[serde(skip)]
+    heard: Option<f32>,
+    /// What a co-op guest sees of its way (T06-090).
+    #[serde(skip)]
+    shown: Shown,
     /// A rolling ball's own top speed, before the difficulty's and the brain's shares.
     #[serde(default)]
     ball_top: f32,
@@ -169,6 +200,45 @@ impl Vigour {
         self.wish = speed;
     }
 
+    /// Nothing is asked of it until its mover asks, and nobody rides it (T06-090): the start of its step.
+    pub(super) fn ask_nothing(&mut self) {
+        self.wish = 0.0;
+        self.heard = None;
+    }
+
+    /// It moves at `share` of its own speed for the ear, 0 to 1 (T06-090).
+    pub(super) fn hear(&mut self, share: f32) {
+        self.heard = Some(share);
+    }
+
+    /// A co-op guest draws it at `at` now (T06-090).
+    pub(super) fn show(&mut self, at: Vec3) {
+        if let Some(last) = self.shown.last.replace(at) {
+            self.shown.way += at.distance(last);
+        }
+    }
+
+    /// A co-op guest found that it is a rolling ball.
+    pub(super) fn show_rolling(&mut self) {
+        self.shown.rolls = true;
+    }
+
+    /// The speed a co-op guest saw it go at, once in each [`SHOWN_WINDOW`].
+    fn shown_speed(&mut self, dt: f32) -> Option<f32> {
+        self.shown.time += dt;
+        if self.shown.time < SHOWN_WINDOW {
+            return None;
+        }
+        let speed = self.shown.way / self.shown.time;
+        (self.shown.way, self.shown.time) = (0.0, 0.0);
+        // Put somewhere else by its host, not gone there.
+        Some(if speed > super::MAX_TRACKED_SPEED {
+            0.0
+        } else {
+            speed
+        })
+    }
+
     /// The speed its mover asked of it, a flier's own velocity, or a ball's rolling: what the
     /// moving sound is measured by ([`PuppetRuntime::moving_sound_ratio`]).
     pub(super) fn sound_speed(&self, flies: bool) -> f32 {
@@ -233,6 +303,29 @@ impl Vigour {
         self.velocity -= self.velocity.clamp_length_max(deceleration * dt);
         self.coasting = self.velocity != Vec3::ZERO;
         at + self.velocity * dt
+    }
+
+    /// The flight from `from` to `to` as far as the level lets it ([`meet_level`]), and the velocity along
+    /// what stopped it.
+    pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
+        &mut self,
+        physics: &S,
+        from: Vec3,
+        to: Vec3,
+        hull: &Hull,
+    ) -> Vec3 {
+        let (at, wall, _) = meet_level(physics, from, to, hull);
+        if let Some(wall) = wall {
+            self.slide_flight(wall.normal);
+        }
+        at
+    }
+
+    /// Brake a flier that has stopped flying anywhere from `at`, at `deceleration`: where it is
+    /// `dt` seconds later.
+    pub(super) fn brake_flight(&mut self, at: Vec3, deceleration: f32, dt: f32) -> Vec3 {
+        self.coasting = true;
+        self.coast(at, deceleration, dt)
     }
 
     /// Whether its velocity is still a launcher's (T09-250).
@@ -407,9 +500,43 @@ pub(super) struct Wall {
     pub triangle: Option<u32>,
 }
 
+/// No wall but a floor or a ceiling, for the feelers: the vertical part of its normal is more than this.
+const LEVEL_NORMAL: f32 = 0.7;
+/// A touch no farther ahead than this is beside the flier or behind it, metres.
+const AHEAD: f32 = 1e-3;
+
+/// `aim`, the flight that the flier's mover asks for, turned round what is in its way: the level part
+/// of it by the feelers and the de-blocking (`steer`), the climb as it is.
+pub(super) fn steer_round(
+    steer: &mut Steering,
+    switches: Switches,
+    aim: Aim,
+    walk: Walk,
+    probe: &mut dyn FnMut(Probe) -> Option<f32>,
+) -> Aim {
+    let from = walk.at;
+    let way = (aim.point - from).normalize_or_zero() * aim.speed;
+    let walk = Walk {
+        wanted: Vec3::new(way.x, 0.0, way.z) * walk.dt,
+        ..walk
+    };
+    let turned = steer.adjust(switches, &walk, probe);
+    if steer.mode() == Mode::Straight {
+        return aim;
+    }
+    // A second ahead: it flies on through that point.
+    Aim {
+        point: from + turned / walk.dt + Vec3::Y * way.y,
+        pass: true,
+        speed: aim.speed,
+    }
+}
+
 /// Move a flier's body (a ball about the middle of `hull`) from `from` to `to` through the static
-/// world: where it gets to, sliding along what it meets, and the first thing that stopped it. A
-/// body that is in something already is held by its middle only (it could never leave otherwise).
+/// world: where it gets to, sliding along what it meets, the first thing that stopped it, and where it
+/// touched the upright one that lies farthest ahead (for its feelers). As in the original, a touch that
+/// is not ahead on its way is none. A body that is in something already is held by its middle only
+/// (it could never leave otherwise).
 ///
 /// (**Stand-in**, T09-814: the ball, not the craft's hull. Only a sphere sweep passes a back face,
 /// and a longer body would be held where the ball passes.)
@@ -418,11 +545,11 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
     from: Vec3,
     to: Vec3,
     hull: &Hull,
-) -> (Vec3, Option<Wall>) {
+) -> (Vec3, Option<Wall>, Option<Vec3>) {
     let centre = Vec3::Y * ((hull.bottom + hull.top) * 0.5);
     let radius = hull.radius.min((hull.top - hull.bottom) * 0.5);
     if radius <= 0.0 || !radius.is_finite() {
-        return (to, None);
+        return (to, None, None);
     }
     let mut ball = Shape::Sphere { radius };
     let filter = QueryFilter {
@@ -430,7 +557,9 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
         front_only: true,
         ..QueryFilter::default()
     };
-    let (mut at, mut rest, mut wall) = (from, to - from, None);
+    let (mut at, mut rest, mut wall, mut touch) = (from, to - from, None, None);
+    let ahead = Vec3::new(rest.x, 0.0, rest.z).normalize_or_zero();
+    let mut farthest = AHEAD;
     let mut whole = true;
     // The floor, a wall and a corner, and once more for a body that is in one.
     for _ in 0..4 {
@@ -460,8 +589,12 @@ pub(super) fn meet_level<S: SpatialQuery + ?Sized>(
             normal: hit.normal,
             triangle: hit.triangle,
         });
+        let reach = (hit.point - at).dot(ahead);
+        if hit.normal.y.abs() < LEVEL_NORMAL && reach > farthest {
+            (touch, farthest) = (Some(hit.point), reach);
+        }
     }
-    (at, wall)
+    (at, wall, touch)
 }
 
 /// Where a flier at `from` is after `dt` seconds. Its velocity turns towards the way to `goal`
@@ -519,6 +652,10 @@ pub(super) fn launch(kicker: Vec3, feet: Vec3, kick: &Kick) -> Vec3 {
 
 /// A rolling ball sounds at full volume from this fraction of its top speed up.
 const BALL_SOUND_FULL: f32 = 0.5;
+/// How long its rolling takes to fade out in the air, seconds.
+const BALL_SOUND_FADE: f32 = 0.2;
+/// The nominal speed of a copy whose files name none, for its moving sound, metres a second.
+const SHOWN_SPEED: f32 = 5.0;
 
 /// What fraction of its `nominal` speed a puppet going `speed` moves at, for the volume of its
 /// moving sound: nothing at rest, all of it from the nominal speed up (T06-037).
@@ -534,27 +671,54 @@ pub fn moving_ratio(speed: f32, nominal: f32) -> f32 {
 }
 
 /// The same for a rolling ball, which has its own rule: it is as loud as it can be at half its
-/// top speed. It is taken to be on the ground the whole time (**stand-in**: the port's ball keeps
-/// its height; the original also fades it out over 0.2 s after it leaves the ground).
+/// top speed. For one that nobody rides it is taken to be on the ground the whole time (**stand-in**; a ridden one that
+/// jumps goes by [`ball_in_the_air`]).
 #[must_use]
 pub fn ball_moving_ratio(speed: f32, top: f32) -> f32 {
     moving_ratio(speed, top * BALL_SOUND_FULL)
+}
+
+/// How loud a ball rolls on `seconds` after it left the ground: it fades out over 0.2 s, whatever its speed (T06-090).
+#[must_use]
+pub fn ball_in_the_air(seconds: f32) -> f32 {
+    (1.0 - seconds / BALL_SOUND_FADE).clamp(0.0, 1.0)
 }
 
 impl PuppetRuntime {
     /// The fraction of its own speed the puppet moves at, 0 to 1: what its moving sound goes by
     /// (T06-037, `GetPuppetMovingSoundRatio`). The speed is the one its **mover** asks, not the
     /// ground it gained: a puppet held up by a wall or a crowd still sounds as if it ran. A flying
-    /// boss and a rolling ball have a velocity of their own. `fallback` is the nominal speed of a
-    /// puppet whose files name none.
+    /// boss and a rolling ball have a velocity of their own. A ride goes by what its rider asks of it
+    /// ([`GameplayWorld::set_ride_sound`], T06-090), a co-op guest's copy by what it is seen to do. `fallback` is the nominal
+    /// speed of a puppet whose files name none.
     #[must_use]
     pub fn moving_sound_ratio(&self, fallback: f32) -> f32 {
+        if let Some(share) = self.vigour.heard {
+            return share;
+        }
         let speed = self.vigour.sound_speed(self.flies_free());
         if self.vigour.is_ball() {
             return ball_moving_ratio(speed, self.vigour.ball_top());
         }
         let rnd = crate::enemy_attacks::deterministic_unit(self.entity);
         moving_ratio(speed, self.nominal_speed(rnd, fallback))
+    }
+
+    /// How loud a co-op guest hears this copy move, `dt` seconds on (T06-090): its mover is the host's and what it asked is
+    /// not told, so it goes by the speed of its movement animation, which is that same speed, and for a model without one
+    /// (the craft, most fliers) by the way it is seen to go (a **stand-in**: a host's craft goes by its rider's keys).
+    pub(super) fn hear_copy(&mut self, dt: f32) {
+        let seen = self.vigour.shown_speed(dt);
+        let Some(speed) = self.locomotion.speed().or(seen) else {
+            return;
+        };
+        let rnd = crate::enemy_attacks::deterministic_unit(self.entity);
+        let nominal = self.nominal_speed(rnd, SHOWN_SPEED);
+        self.vigour.hear(if self.vigour.shown.rolls {
+            ball_moving_ratio(speed, nominal)
+        } else {
+            moving_ratio(speed, nominal)
+        });
     }
 
     /// Whether running into something that never breaks kills it (module docs): `normal` is the
@@ -746,8 +910,10 @@ impl GameplayWorld {
         }
         // What it runs into besides the player: characters of the other side and the things
         // that break.
+        let mut scan = super::ride_kicks::KickScan::default();
         for (id, dealer, velocity, nominal) in moved {
-            self.kick_around(
+            self.kick_around_in(
+                &mut scan,
                 id,
                 [velocity, velocity],
                 nominal,

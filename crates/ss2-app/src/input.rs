@@ -13,7 +13,7 @@ pub(crate) fn nav_for_key(key: KeyCode) -> Option<NavInput> {
         KeyCode::ArrowDown | KeyCode::S => NavInput::Down,
         KeyCode::ArrowLeft | KeyCode::A => NavInput::Left,
         KeyCode::ArrowRight | KeyCode::D => NavInput::Right,
-        KeyCode::Enter | KeyCode::Space => NavInput::Activate,
+        KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => NavInput::Activate,
         KeyCode::Escape | KeyCode::Backspace => NavInput::Back,
         _ => return None,
     })
@@ -39,14 +39,16 @@ pub(crate) fn nav_for_button(button: GamepadButton) -> Option<NavInput> {
 /// keys apply ([`nav_for_key`]), and a key that navigated does not also type: the window sends the text of a key right after the key
 /// (`ss2_platform::window`), so Space on "Enter a folder path" would otherwise start the path with a space.
 ///
-/// Ctrl+V (and Shift+Insert) while typing paste the clipboard's text (T10-035): it arrives as [`WizardInput::Text`], which the field
-/// inserts at the cursor without its new lines and other control characters. The platform reports no modifier state, so the Ctrl and
+/// Ctrl+V (Command+V on a Mac, and Shift+Insert) while typing paste the clipboard's text (T10-035): it arrives as [`WizardInput::Text`], which the field
+/// inserts at the cursor without its new lines and other control characters. The platform reports no modifier state, so the Ctrl, Command and
 /// Shift keys are followed here (the platform releases every held key when the window loses the focus, so none sticks).
 pub(crate) struct WizardKeys {
     /// The key just handled was used to navigate and also produces text: drop that text.
     swallow_text: bool,
     /// The Ctrl keys held (left, right).
     ctrl: [bool; 2],
+    /// The Command keys held on a Mac (left, right).
+    command: [bool; 2],
     /// The Shift keys held (left, right).
     shift: [bool; 2],
     clipboard: Box<dyn Clipboard>,
@@ -65,6 +67,7 @@ impl WizardKeys {
         Self {
             swallow_text: false,
             ctrl: [false; 2],
+            command: [false; 2],
             shift: [false; 2],
             clipboard,
         }
@@ -97,7 +100,8 @@ impl WizardKeys {
                 }
             }
             InputEvent::Text(text) => {
-                if std::mem::take(&mut self.swallow_text) {
+                // A letter with Command held is a shortcut, but comes as text as well (T10-176).
+                if std::mem::take(&mut self.swallow_text) || self.command.contains(&true) {
                     None
                 } else {
                     Some(WizardInput::Text(text.clone()))
@@ -113,11 +117,13 @@ impl WizardKeys {
         self.swallow_text = Self::types_text(key);
     }
 
-    /// Follow the Ctrl and Shift keys; whether `key` is one of them.
+    /// Follow the Ctrl, Command and Shift keys; whether `key` is one of them.
     fn modifier(&mut self, key: KeyCode, pressed: bool) -> bool {
         let slot = match key {
             KeyCode::ControlLeft => &mut self.ctrl[0],
             KeyCode::ControlRight => &mut self.ctrl[1],
+            KeyCode::SuperLeft => &mut self.command[0],
+            KeyCode::SuperRight => &mut self.command[1],
             KeyCode::ShiftLeft => &mut self.shift[0],
             KeyCode::ShiftRight => &mut self.shift[1],
             _ => return false,
@@ -126,9 +132,9 @@ impl WizardKeys {
         true
     }
 
-    /// Whether pressing `key` now pastes: Ctrl+V, or Shift+Insert.
+    /// Whether pressing `key` now pastes: Ctrl+V, Command+V, or Shift+Insert.
     fn pastes(&self, key: KeyCode) -> bool {
-        let ctrl = self.ctrl.contains(&true);
+        let ctrl = self.ctrl.contains(&true) || self.command.contains(&true);
         let shift = self.shift.contains(&true);
         (ctrl && key == KeyCode::V) || (shift && !ctrl && key == KeyCode::Insert)
     }
@@ -140,7 +146,7 @@ impl WizardKeys {
             KeyCode::ArrowDown | KeyCode::Tab => nav(NavInput::Down),
             KeyCode::ArrowLeft => nav(NavInput::Left),
             KeyCode::ArrowRight => nav(NavInput::Right),
-            KeyCode::Enter => nav(NavInput::Activate),
+            KeyCode::Enter | KeyCode::NumpadEnter => nav(NavInput::Activate),
             KeyCode::Escape => nav(NavInput::Back),
             KeyCode::Backspace => Some(WizardInput::Backspace),
             KeyCode::Delete => Some(WizardInput::Delete),
@@ -171,6 +177,7 @@ mod tests {
         assert_eq!(nav_for_key(KeyCode::ArrowRight), Some(NavInput::Right));
         assert_eq!(nav_for_key(KeyCode::Space), Some(NavInput::Activate));
         assert_eq!(nav_for_key(KeyCode::Enter), Some(NavInput::Activate));
+        assert_eq!(nav_for_key(KeyCode::NumpadEnter), Some(NavInput::Activate));
         assert_eq!(nav_for_key(KeyCode::Escape), Some(NavInput::Back));
         assert_eq!(nav_for_key(KeyCode::Backspace), Some(NavInput::Back));
         assert_eq!(nav_for_key(KeyCode::F12), None);
@@ -228,6 +235,10 @@ mod tests {
         assert_eq!(k.map(&press(KeyCode::Home), true), Some(WizardInput::Home));
         assert_eq!(k.map(&press(KeyCode::End), true), Some(WizardInput::End));
         assert_eq!(k.map(&press(KeyCode::Enter), true), nav(NavInput::Activate));
+        assert_eq!(
+            k.map(&press(KeyCode::NumpadEnter), true),
+            nav(NavInput::Activate)
+        );
         assert_eq!(k.map(&press(KeyCode::Escape), true), nav(NavInput::Back));
         assert_eq!(k.map(&press(KeyCode::ArrowLeft), true), nav(NavInput::Left));
         assert_eq!(
@@ -299,6 +310,27 @@ mod tests {
         ));
         assert_eq!(k.map(&release(KeyCode::ShiftRight), true), None);
         assert_eq!(k.map(&press(KeyCode::Insert), true), None);
+    }
+
+    /// T10-176: a Mac pastes with Command+V; before, that typed a "v" into the folder's path.
+    #[test]
+    fn command_v_on_a_mac_pastes_and_no_shortcut_types_its_letter() {
+        let mut k = WizardKeys::new(Box::new(MockClipboard::with_text("/Games/SS2")));
+        for command in [KeyCode::SuperLeft, KeyCode::SuperRight] {
+            assert_eq!(k.map(&press(command), true), None);
+            assert_eq!(
+                k.map(&press(KeyCode::V), true),
+                Some(WizardInput::Text("/Games/SS2".into()))
+            );
+            // Unlike Ctrl+V, the key sends a plain letter.
+            assert_eq!(k.map(&text("v"), true), None);
+            // Command+A and the like do nothing here, and type nothing.
+            assert_eq!(k.map(&press(KeyCode::A), true), None);
+            assert_eq!(k.map(&text("a"), true), None);
+            assert_eq!(k.map(&release(command), true), None);
+            assert_eq!(k.map(&press(KeyCode::V), true), None);
+            assert_eq!(k.map(&text("v"), true), Some(WizardInput::Text("v".into())));
+        }
     }
 
     #[test]

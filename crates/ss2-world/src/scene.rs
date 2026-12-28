@@ -164,6 +164,37 @@ impl ModelCull {
 }
 
 impl ModelData {
+    /// How many parts the model has in all its levels of detail: the length of a placement's material list
+    /// ([`LevelScene::material_sets`], RFC 0013 amendment 67).
+    pub fn parts_in_all_levels(&self) -> usize {
+        self.parts.len() + self.lods.coarser.iter().map(Vec::len).sum::<usize>()
+    }
+
+    /// The material of every part of every level of detail: the finest level's parts first, then each coarser level's, in
+    /// the order of the parts. A placement's material list ([`Instance::materials`]) has one entry for each.
+    pub fn materials_in_all_levels(&self) -> Vec<u32> {
+        let levels = std::iter::once(&self.parts).chain(&self.lods.coarser);
+        levels.flatten().map(|p| p.material).collect()
+    }
+
+    /// Where part `part` of level `level` (0 is the finest) is in a placement's material list
+    /// ([`ModelData::materials_in_all_levels`]).
+    pub fn list_index(&self, level: usize, part: usize) -> usize {
+        let before: usize = if level == 0 {
+            0
+        } else {
+            self.parts.len()
+                + self
+                    .lods
+                    .coarser
+                    .iter()
+                    .take(level - 1)
+                    .map(Vec::len)
+                    .sum::<usize>()
+        };
+        before + part
+    }
+
     /// The box around every vertex of the finest level, in the model's own space; `None` without vertices.
     pub fn bounds(&self) -> Option<Aabb> {
         self.parts
@@ -301,15 +332,18 @@ pub struct BoneTrack {
 
 /// An animation already bound to the bones of one skeleton (RFC 0013 amendment 8). It loops: time wraps every
 /// [`SkeletalAnimation::duration`] seconds. Between keys translations are interpolated linearly and rotations
-/// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first and after the last key
-/// the nearest key is held.
+/// spherically along the shorter arc (`docs/re/ans.md`, reader invariant 6); before the first key the first is held, and
+/// after the last key the last is held when it plays once ([`SkeletalAnimation::local_pose_once`]), but a loop goes on
+/// from the last key to the first over the rest of its length (RFC 0013 amendment 69: the original's loop wraps from its
+/// last key to its first as it does between any two, and an animation is one frame longer than its last key).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SkeletalAnimation {
     /// The animation's name, for messages and for choosing one.
     pub name: String,
     /// The length of one pass, in seconds (above 0).
     pub duration: f32,
-    /// The animated bones; a bone without a track keeps its rest pose.
+    /// The animated bones; a bone without a track keeps its rest pose. A channel of the skeleton has its track here
+    /// too, its number the translation along x ([`SkeletonData::with_channels`]).
     pub tracks: Vec<BoneTrack>,
 }
 
@@ -319,11 +353,18 @@ impl SkeletalAnimation {
     /// skipped.
     pub fn local_pose(&self, skeleton: &SkeletonData, time: f32) -> Vec<BoneTransform> {
         let t = if time.is_finite() && self.duration > 0.0 {
-            time.rem_euclid(self.duration)
+            // A time a hair below a whole number of loops can round up to the length itself; that is the start (a wrapped
+            // time wraps to itself, which a pose shared by placements relies on).
+            let wrapped = time.rem_euclid(self.duration);
+            if wrapped >= self.duration {
+                0.0
+            } else {
+                wrapped
+            }
         } else {
             0.0
         };
-        self.pose_at(skeleton, t)
+        self.pose_in(skeleton, t, Some(self.duration))
     }
 
     /// Like [`SkeletalAnimation::local_pose`], but does not wrap: `time` is clamped to `[0, duration]` instead of
@@ -335,23 +376,24 @@ impl SkeletalAnimation {
         } else {
             0.0
         };
-        self.pose_at(skeleton, t)
+        self.pose_in(skeleton, t, None)
     }
 
-    /// The parent-relative pose at the already-wrapped-or-clamped local time `t`.
-    fn pose_at(&self, skeleton: &SkeletonData, t: f32) -> Vec<BoneTransform> {
+    /// The parent-relative pose at the already-wrapped-or-clamped local time `t`; `wraps` is the length of the loop the
+    /// time was wrapped in, `None` for a pass that is held at its end.
+    fn pose_in(&self, skeleton: &SkeletonData, t: f32, wraps: Option<f32>) -> Vec<BoneTransform> {
         let mut pose = skeleton.rest_pose();
         for track in &self.tracks {
             let Some(bone) = pose.get_mut(track.bone as usize) else {
                 continue;
             };
-            if let Some(v) = sample_keys(&track.translations, t, |a, b, u| {
+            if let Some(v) = sample_keys(&track.translations, t, wraps, |a, b, u| {
                 Vec3::from(a).lerp(Vec3::from(b), u).to_array()
             }) && v.iter().all(|c| c.is_finite())
             {
                 bone.translation = Vec3::from(v);
             }
-            if let Some(v) = sample_keys(&track.rotations, t, |a, b, u| {
+            if let Some(v) = sample_keys(&track.rotations, t, wraps, |a, b, u| {
                 Quat::from_array(a)
                     .normalize()
                     .slerp(Quat::from_array(b).normalize(), u)
@@ -428,9 +470,31 @@ impl AnimationPlayer {
     }
 }
 
-/// The value of `keys` at `time`: held before the first and after the last key, mixed by `mix` in between.
-fn sample_keys<T: Copy>(keys: &[AnimKey<T>], time: f32, mix: impl Fn(T, T, f32) -> T) -> Option<T> {
+/// The value of `keys` at `time`, mixed by `mix` between two keys. Before the first and after the last key the nearest
+/// is held, unless `wraps` gives the length of the loop `time` is in: a loop goes from its last key to its first over
+/// the rest of its length (T09-881), so that its end is followed by its start as any two keys are.
+fn sample_keys<T: Copy>(
+    keys: &[AnimKey<T>],
+    time: f32,
+    wraps: Option<f32>,
+    mix: impl Fn(T, T, f32) -> T,
+) -> Option<T> {
     let (first, last) = (keys.first()?, keys.last()?);
+    if let Some(length) = wraps
+        && keys.len() > 1
+        && (time >= last.time || time < first.time)
+    {
+        // The way round: from the last key to the end of the loop and on from the start to the first key.
+        let way = length - last.time + first.time;
+        if way > 0.0 {
+            let into = if time >= last.time {
+                time - last.time
+            } else {
+                time + length - last.time
+            };
+            return Some(mix(last.value, first.value, (into / way).clamp(0.0, 1.0)));
+        }
+    }
     if time <= first.time {
         return Some(first.value);
     }
@@ -708,7 +772,8 @@ pub struct LevelScene {
     pub lights: Vec<SceneLight>,
     /// Per-placement material lists (RFC 0013 amendment 24, T04-077): each is one material per part of the models
     /// whose placements name it ([`Instance::materials`], [`SkinnedInstance::materials`]), as many as the model has
-    /// parts. The original reads a material's arguments from what the placement hands down (its own colours, a
+    /// parts; a static model's list reaches over all its levels of detail, the finest level's parts first
+    /// ([`ModelData::materials_in_all_levels`], amendment 67, T04-158). The original reads a material's arguments from what the placement hands down (its own colours, a
     /// tree's `LeavesColor`, a terrain's layer colours) before the stored values.
     pub material_sets: Vec<Vec<u32>>,
     /// The placements that collide with their own primitive hulls and not their model's collision mesh (T09-139),
@@ -724,6 +789,9 @@ pub struct LevelScene {
     pub vis_flares: Vec<(Vec3, usize)>,
     /// The vis box of each effect entity whose effect is in a group, by the entity's serial.
     pub vis_effects: std::collections::BTreeMap<u32, usize>,
+    /// The vis box of each item, prop, door, portal and character whose model is in a group, by the entity's serial in
+    /// the level's file (T04-145). The placements of static models are in [`LevelScene::vis_members`].
+    pub vis_things: std::collections::BTreeMap<u32, usize>,
 }
 
 /// One field of ground crumbs (RFC 0013 amendment 14): many small copies of a few models scattered over the
@@ -803,6 +871,21 @@ pub struct Breakable {
     pub placement: PlacementRef,
     /// The models of the phases after the first, in order.
     pub phases: Vec<u32>,
+    /// How each of `phases` moves (RFC 0013 amendment 71), in the same order; `None`, or nothing in its place, for one that
+    /// stands still.
+    pub moving: Vec<Option<PhaseClips>>,
+}
+
+/// How a later phase of a [`Breakable`] moves (RFC 0013 amendment 71): a broken tree shakes and then sways.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhaseClips {
+    /// Its animated build, a model of [`LevelScene::skinned_models`] that no placement need use. All phases with the
+    /// same model share it.
+    pub model: u32,
+    /// The animation it plays once as the break before it brings it, over the other.
+    pub shake: Option<u32>,
+    /// The animation it plays for ever from then on.
+    pub sway: Option<u32>,
 }
 
 /// The placements [`LevelScene::detach_entities`] took out of a scene so the game can move them (roadmap T07-059).
@@ -1219,6 +1302,11 @@ impl LevelScene {
                 out.skinned_meshes += bytes_of(&m.vertices)
                     + bytes_of(&m.indices)
                     + bytes_of(&m.inverse_bind)
+                    + (m.shapes.iter())
+                        .map(|s| {
+                            bytes_of(&s.vertices) + bytes_of(&s.positions) + bytes_of(&s.normals)
+                        })
+                        .sum::<usize>()
                     + m.lightmap_uvs.as_deref().map_or(0, bytes_of)
                     + part.mask_uvs.as_deref().map_or(0, bytes_of)
                     + part.third_uvs.as_deref().map_or(0, bytes_of);
@@ -1385,7 +1473,7 @@ impl LevelScene {
             self.validate_material_set(
                 &format!("instance {i}"),
                 inst.materials,
-                self.models[inst.model as usize].parts.len(),
+                self.models[inst.model as usize].parts_in_all_levels(),
             )?;
         }
         for (i, set) in self.material_sets.iter().enumerate() {
@@ -1455,6 +1543,18 @@ impl LevelScene {
                     "breakable {i} names a missing placement or model: {b:?}"
                 ));
             }
+            let there = |clips: &PhaseClips| {
+                let model = self.skinned_models.get(clips.model as usize);
+                model.is_some_and(|m| {
+                    let mut named = clips.shake.iter().chain(&clips.sway);
+                    named.all(|&a| (a as usize) < m.animations.len())
+                })
+            };
+            if b.moving.len() > b.phases.len() || !b.moving.iter().flatten().all(there) {
+                return bad(format!(
+                    "breakable {i} moves by a missing phase, model or animation: {b:?}"
+                ));
+            }
         }
         for (i, f) in self.crumbs.iter().enumerate() {
             if let Some(problem) = crumb_problem(f, self.models.len()) {
@@ -1501,7 +1601,8 @@ impl LevelScene {
         let bad = |detail: String| Err(Error::invalid("level scene", detail));
         for (i, model) in self.skinned_models.iter().enumerate() {
             let what = format!("skinned model {i} ({})", model.name);
-            let bones = model.skeleton.bones().len();
+            // A channel has a matrix in every palette as a bone has, and tracks (RFC 0013 amendment 70).
+            let bones = model.skeleton.pose_len();
             for (j, part) in model.parts.iter().enumerate() {
                 if let Err(e) = part.mesh.validate() {
                     return bad(format!("{what} part {j}: {e}"));
@@ -1806,6 +1907,7 @@ impl LevelScene {
             vis_members: Default::default(),
             vis_flares: Vec::new(),
             vis_effects: Default::default(),
+            vis_things: Default::default(),
             name: "test room".to_string(),
             gravity: Vec3::new(0.0, -30.0, 0.0),
             models: vec![ModelData {
@@ -1945,6 +2047,7 @@ pub fn test_skinned_bar() -> SkinnedModelData {
                 indices,
                 inverse_bind: skeleton.inverse_binds(),
                 lightmap_uvs: None,
+                shapes: Vec::new(),
             },
             material: 0,
             mask_uvs: None,
@@ -2213,6 +2316,50 @@ mod tests {
         assert!(b.max.y >= 3.0);
         // A spawn stands on the floor.
         assert_eq!(room.start().position.y, 0.0);
+    }
+
+    /// A placement's material list reaches every level of detail of its model, finest level first (T04-158).
+    #[test]
+    fn a_material_list_covers_every_level_of_detail() {
+        let mut room = LevelScene::test_room();
+        let part = |material| ModelPart {
+            mesh: MeshData::default(),
+            material,
+            mask_uvs: None,
+            third_uvs: None,
+        };
+        let model = &mut room.models[0];
+        let finest = model.parts.len();
+        let first = model.parts[0].material;
+        model.lods = Lods {
+            limits: vec![30.0, 100.0, 1000.0],
+            coarser: vec![vec![part(first), part(first)], vec![part(first)]],
+        };
+        assert_eq!(model.parts_in_all_levels(), finest + 3);
+        assert_eq!(model.materials_in_all_levels().len(), finest + 3);
+        assert_eq!(model.list_index(0, finest - 1), finest - 1);
+        assert_eq!(model.list_index(1, 0), finest);
+        assert_eq!(model.list_index(1, 1), finest + 1);
+        assert_eq!(model.list_index(2, 0), finest + 2);
+        // A list of the finest level's parts alone no longer fits; one that covers every level does.
+        let own = model.materials_in_all_levels();
+        room.material_sets.push(own[..finest].to_vec());
+        room.instances[0].materials = Some(0);
+        assert!(room.validate().is_err());
+        room.material_sets[0] = own.clone();
+        room.validate().unwrap();
+        // A coarse part takes its own entry of the list.
+        let mut list = own;
+        list[finest + 1] = list[0] + 1;
+        room.material_sets[0] = list.clone();
+        assert_eq!(
+            room.part_material(Some(0), room.models[0].list_index(1, 1), first),
+            list[0] + 1
+        );
+        assert_eq!(
+            room.part_material(Some(0), room.models[0].list_index(1, 0), first),
+            first
+        );
     }
 
     #[test]
@@ -2750,14 +2897,94 @@ mod skinned_tests {
             ],
         };
         let y = |t: f32| anim.local_pose(&bar.skeleton, t)[1].translation.y;
-        assert_eq!(y(0.5), 1.0, "before the first key");
+        let once = |t: f32| anim.local_pose_once(&bar.skeleton, t)[1].translation.y;
+        assert_eq!(once(0.5), 1.0, "before the first key");
         assert!((y(1.5) - 2.0).abs() < 1e-6);
-        assert_eq!(y(3.0), 3.0, "after the last key");
+        assert_eq!(
+            once(3.0),
+            3.0,
+            "after the last key, held when it plays once"
+        );
+        // A loop goes on from its last key (y 3 at 2 s) to its first (y 1 at 5 s, the first of the next pass).
+        assert!((y(3.0) - (3.0 - 2.0 / 3.0)).abs() < 1e-5, "{}", y(3.0));
+        assert!(
+            (y(0.5) - (3.0 - 2.0 * 5.0 / 6.0)).abs() < 1e-5,
+            "{}",
+            y(0.5)
+        );
         assert!((y(5.5) - 2.0).abs() < 1e-6, "wraps every 4 s");
         assert_eq!(
             anim.local_pose(&bar.skeleton, 1.5)[1].rotation,
             Quat::IDENTITY
         );
+    }
+
+    #[test]
+    fn a_loop_goes_from_its_last_key_to_its_first_without_holding_or_jumping() {
+        // T09-881: ten keys of a walk at 30 a second and one more frame, as the data has it: the end meets the start.
+        let bar = test_skinned_bar();
+        let key = |i: u32| AnimKey {
+            time: i as f32 / 30.0,
+            value: [0.0, i as f32, 0.0],
+        };
+        let anim = SkeletalAnimation {
+            name: "Walk".into(),
+            duration: 10.0 / 30.0,
+            tracks: vec![BoneTrack {
+                bone: 1,
+                translations: (0..10).map(key).collect(),
+                rotations: Vec::new(),
+            }],
+        };
+        let y = |t: f32| anim.local_pose(&bar.skeleton, t)[1].translation.y;
+        // The last key is 9, the first 0: the frame after the last is the first again, 10 frames on, so the pass between
+        // them runs 9 down to 0 in one frame: in that frame there is no hold, and the steps before it are as big.
+        let steps: Vec<f32> = (0..=40)
+            .map(|i| (y((i + 1) as f32 / 120.0) - y(i as f32 / 120.0)).abs())
+            .collect();
+        // A quarter of a frame: 9 down to 0 takes 4 steps of 2.25 in the last frame, up from 0.25 a step in the others.
+        assert!(steps[36..40].iter().all(|s| *s > 2.0), "{steps:?}");
+        assert!((y(9.5 / 30.0) - 4.5).abs() < 1e-4);
+        // At the wrap it is the first key.
+        assert!(y(10.0 / 30.0).abs() < 1e-4);
+        // Played once it holds the last.
+        let once = anim.local_pose_once(&bar.skeleton, 9.5 / 30.0)[1]
+            .translation
+            .y;
+        assert_eq!(once, 9.0);
+    }
+
+    #[test]
+    fn a_time_a_hair_before_a_whole_loop_is_the_start_and_wrapping_twice_changes_nothing() {
+        // T09-881: placements that share a pose wrap the time first; a time that rounds up to the length is the start.
+        let bar = test_skinned_bar();
+        let anim = SkeletalAnimation {
+            name: "Turn".into(),
+            duration: 1.5,
+            tracks: vec![BoneTrack {
+                bone: 1,
+                translations: vec![
+                    AnimKey {
+                        time: 0.0,
+                        value: [0.0, 0.0, 0.0],
+                    },
+                    AnimKey {
+                        time: 1.0,
+                        value: [0.0, 1.0, 0.1],
+                    },
+                ],
+                rotations: Vec::new(),
+            }],
+        };
+        for time in [-1e-9_f32, -3e-8, 1.5, 3.0, 1.499_999_9, 0.7, 14.9] {
+            let wrapped = if time.is_finite() {
+                time.rem_euclid(1.5)
+            } else {
+                0.0
+            };
+            let once_wrapped = anim.local_pose(&bar.skeleton, wrapped);
+            assert_eq!(anim.local_pose(&bar.skeleton, time), once_wrapped, "{time}");
+        }
     }
 
     #[test]

@@ -97,8 +97,27 @@ impl App {
         {
             self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
             self.coop_ux.save_prefs();
+            self.wear_chosen_character();
         }
         self.profile_screen = Some(stash);
+    }
+
+    /// T09-783: the character chosen on the page takes effect in the game that is running, at once. Single player and a
+    /// host's own seat take it into the session (the roster tells the clients: a change is told at once, no new message);
+    /// a guest keeps it for [`crate::coop_app::CoopApp`], which asks the host for it every second until the host's
+    /// roster says so (the same ask as at joining), so the host decides what everybody sees.
+    pub(super) fn wear_chosen_character(&mut self) {
+        let look = self.coop_ux.prefs.character.clone().unwrap_or_default();
+        if let Some(coop) = &mut self.coop {
+            coop.set_look(Some(&look));
+            if coop.is_client() || self.dedicated.is_some() {
+                return;
+            }
+        }
+        if let Some(super::Phase::Playing(playing)) = &mut self.phase {
+            let me = playing.session.local_player();
+            playing.session.set_player_look(me, &look);
+        }
     }
 
     /// A link of the page of settings: the screen it opens takes the place of the list until it is left.
@@ -329,10 +348,8 @@ impl App {
         effects.set_fullscreen = None;
         // The files are written only where this changes what they hold.
         effects.save_settings = self.state.settings != core;
-        if game != from_file
-            && let Err(e) = options::save(&options_path, &game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if game != from_file {
+            options::save_telling(&options_path, &game);
         }
         self.game = game;
         self.load_language();

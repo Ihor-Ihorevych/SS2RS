@@ -47,6 +47,14 @@ pub(crate) struct MinigunAudio {
 }
 
 impl MinigunAudio {
+    /// Another game in the same level (T02-049): what was read is kept, the barrels stand.
+    pub(crate) fn begun_anew(self) -> Self {
+        Self {
+            sounds: self.sounds,
+            ..Self::default()
+        }
+    }
+
     /// Read the minigun's sounds and ask the bank for them.
     pub(crate) fn prepare(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs) {
         if self.sounds.is_some() {

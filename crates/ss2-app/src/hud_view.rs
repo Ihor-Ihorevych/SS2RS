@@ -32,6 +32,7 @@ use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
 use ss2_vfs::Vfs;
 
+use crate::controls::InHand;
 use crate::hud_assets::HudAssets;
 
 /// The HUD, its assets and its frames.
@@ -67,6 +68,8 @@ pub(crate) struct HudView {
     strings: StringTable,
     /// Whether the player with no lives left reads "Game over" (T10-044).
     game_over: bool,
+    /// What the player has in the hands: the line under "Game over" names the way on with it.
+    game_over_hand: InHand,
     /// What the respawn prompt says (it names the fire key).
     respawn_text: String,
     the_end: bool,
@@ -301,6 +304,7 @@ impl HudView {
             respawn: false,
             strings: StringTable::new(),
             game_over: false,
+            game_over_hand: InHand::Keys,
             respawn_text: respawn_prompt(&StringTable::new(), "Mouse Button 1"),
             the_end: false,
             power_ups: Vec::new(),
@@ -400,6 +404,11 @@ impl HudView {
         }
     }
 
+    /// Whether the open page's left box shows the description.
+    pub(crate) fn netricsa_description(&self) -> bool {
+        (self.page.as_ref()).is_some_and(ss2_ui::hud::NetricsaPage::shows_description)
+    }
+
     /// Scroll the open page's description by `lines` (negative: up).
     pub(crate) fn scroll_netricsa_description(&mut self, lines: i32) {
         if let Some(page) = &mut self.page {
@@ -444,6 +453,21 @@ impl HudView {
     #[cfg(test)]
     pub(crate) fn radar(&self) -> Option<&RadarShown> {
         self.radar.as_ref()
+    }
+
+    /// What the HUD says now that a game keeps beside the simulation: the line spoken and the boss's bar (T09-875).
+    #[cfg(test)]
+    pub(crate) fn said_text(&self) -> String {
+        // The app's own notes ("Game loaded") are not what the game said.
+        format!(
+            "{:?} boss {:?}",
+            self.hud
+                .messages
+                .shown()
+                .filter(|s| !s.text.starts_with("Game "))
+                .map(|s| (format!("{:?}", s.talker), s.text.clone())),
+            self.boss
+        )
     }
 
     /// Whether a level script keeps Netricsa's icon up; `subtitles` is Netricsa's subtitle option, without which
@@ -525,9 +549,10 @@ impl HudView {
         self.game_over
     }
 
-    /// Whether the player who has no lives left reads "Game over" (T10-044).
-    pub(crate) fn set_game_over(&mut self, on: bool) {
+    /// Whether the player who has no lives left reads "Game over" (T10-044), and with what in the hands.
+    pub(crate) fn set_game_over(&mut self, on: bool, hand: InHand) {
         self.game_over = on;
+        self.game_over_hand = hand;
     }
 
     /// The active power-ups of this frame.
@@ -568,11 +593,17 @@ impl HudView {
         }
     }
 
-    /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
+    /// The player chooses the left hand's weapon, or no longer does.
     pub(crate) fn set_choosing_left(&mut self, choosing: bool) {
         self.hud.set_choosing_left(choosing);
     }
 
+    /// T09-892: the sprint switch was set.
+    pub(crate) fn sprint_always(&mut self, on: bool) {
+        self.hud.sprint_always(on);
+    }
+
+    /// The player got another life, picked up or earned by score (T10-099): "EXTRA LIFE!".
     pub(crate) fn extra_life(&mut self, by_score: bool) {
         let text = self.strings.translate(EXTRA_LIFE_MESSAGE).into_owned();
         self.hud.extra_life(&text, by_score);
@@ -771,16 +802,17 @@ impl HudView {
                 overlays::respawn_prompt(m, &res, &mut self.frame, &self.respawn_text);
             }
             if self.game_over {
+                let hint = game_over_hint(&self.strings, self.game_over_hand);
                 overlays::game_over(
                     m,
                     &res,
                     &mut self.frame,
                     &self.strings.translate(GAME_OVER),
-                    &self.strings.translate(GAME_OVER_HINT),
+                    &hint,
                 );
             }
             if self.the_end {
-                overlays::the_end(m, &res, &mut self.frame, THE_END);
+                overlays::the_end(m, &res, &mut self.frame, &self.strings.translate(THE_END));
             }
         }
         // T10-010b: before the glare and the fade, which cover the view and are no boxes.
@@ -889,8 +921,19 @@ pub(crate) const EXTRA_LIFE_MESSAGE: &str = "ETRSExtraLifeHudElement.Message=EXT
 /// What the player with no lives left reads (`ETRSGameGameOver`) and the line under it (`ETRSGameOver.PressEsc`), as strings of the original's own form.
 pub(crate) const GAME_OVER: &str = "ETRSGameGameOver=Game over";
 pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc'";
+
+/// The line under "Game over", which names the key that goes on, the pad's button or the one on the screen.
+fn game_over_hint(strings: &StringTable, hand: InHand) -> String {
+    let hint = strings.translate(GAME_OVER_HINT);
+    match hand {
+        InHand::Keys => hint.into_owned(),
+        InHand::Pad => hint.replace("Esc", "Start"),
+        InHand::Finger => hint.replace("Esc", "PAUSE"),
+    }
+}
+
 /// T09-020g: what shows while the campaign's end sequence runs.
-pub(crate) const THE_END: &str = "THE END";
+pub(crate) const THE_END: &str = "SS2RSHUD.TheEnd=THE END";
 
 /// The prompt over a ride the player can get into (`ETRSObjectActionMessage.UseButtonToEnter`, `docs/re/puppet-carry-rides.md` 1.2), the use command
 /// being whatever key the player bound.
@@ -929,6 +972,12 @@ pub(crate) fn skip_prompt(strings: &StringTable, fire_key: &str) -> String {
         "ETRSCutscene.PressToSkip=Press {plcmdFire} to skip",
         &[("plcmdFire", fire_key)],
     )
+}
+/// The same for a finger, whose first tap asked for it (T03-112).
+pub(crate) fn tap_to_skip_prompt(strings: &StringTable) -> String {
+    strings
+        .translate("SS2RSCutscene.TapToSkip=Tap again to skip")
+        .into_owned()
 }
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
 pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
@@ -1294,6 +1343,26 @@ mod tests {
         assert_eq!(
             respawn_prompt(&german, "Space"),
             "Drücke Space zum Wiederbeleben"
+        );
+    }
+
+    /// T10-166: the pause menu that follows "Game over" is Start's on a pad, in the install's own words.
+    #[test]
+    fn game_over_names_the_button_of_a_pad() {
+        let mut german = StringTable::new();
+        german.add_table("GameOver.PressEsc=Bitte 'Esc' druecken\n");
+        assert_eq!(
+            game_over_hint(&german, InHand::Keys),
+            "Bitte 'Esc' druecken"
+        );
+        assert_eq!(
+            game_over_hint(&german, InHand::Pad),
+            "Bitte 'Start' druecken"
+        );
+        // T03-112: a phone has no Esc; the button on the screen opens the same menu.
+        assert_eq!(
+            game_over_hint(&german, InHand::Finger),
+            "Bitte 'PAUSE' druecken"
         );
     }
 

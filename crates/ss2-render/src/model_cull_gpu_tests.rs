@@ -219,6 +219,7 @@ fn skinned_wall(s: &SkeletonData) -> SkinnedMeshData {
         indices: vec![0, 1, 2, 0, 2, 3],
         inverse_bind: s.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 
@@ -237,7 +238,7 @@ fn a_skinned_wall_fades_and_is_gone_and_comes_back_when_moved() {
         tint: RED,
         alpha_cutoff: None,
         transform: at(-15.0),
-        palette: vec![Mat4::IDENTITY],
+        palette: vec![Mat4::IDENTITY].into(),
         bounds: Aabb::new(Vec3::new(-HALF, -HALF, -1.0), Vec3::new(HALF, HALF, 1.0)),
         lightmap: None,
         shade: None,
@@ -271,6 +272,7 @@ fn shine() -> crate::PassLook {
             height: None,
             full_bright: true,
             blend: ParticleBlend::Additive,
+            animation: None,
         }),
         replaces_base: false,
         one_sided: false,
@@ -320,7 +322,7 @@ fn a_later_config_fades_with_its_wall() {
         tint: RED,
         alpha_cutoff: None,
         transform: at(-25.0),
-        palette: vec![Mat4::IDENTITY],
+        palette: vec![Mat4::IDENTITY].into(),
         bounds: Aabb::new(Vec3::new(-HALF, -HALF, -1.0), Vec3::new(HALF, HALF, 1.0)),
         lightmap: None,
         shade: None,

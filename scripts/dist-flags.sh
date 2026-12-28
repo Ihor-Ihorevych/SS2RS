@@ -6,6 +6,8 @@
 #    messages and debug info name /src/... and /cargo/... instead), so building in another folder
 #    gives the same bytes. The target folder is remapped too when CARGO_TARGET_DIR is set.
 #  - /Brepro (Windows, MSVC): the linker puts a hash, not the build time, in the PE header.
+#  - +crt-static (Windows, MSVC): Microsoft's C runtime goes into the program. Without it the program needs
+#    vcruntime140.dll, which is not a part of Windows: on a PC without the Visual C++ package it does not start.
 # Linux and macOS linkers already leave no time stamp.
 set -euo pipefail
 
@@ -27,6 +29,6 @@ if [ -n "${CARGO_TARGET_DIR:-}" ]; then
   flags="$flags --remap-path-prefix=$(native "$CARGO_TARGET_DIR")=/target"
 fi
 case "$(uname -s)" in
-  MINGW* | MSYS* | CYGWIN*) flags="$flags -C link-arg=/Brepro" ;;
+  MINGW* | MSYS* | CYGWIN*) flags="$flags -C link-arg=/Brepro -C target-feature=+crt-static" ;;
 esac
 printf '%s' "$flags"

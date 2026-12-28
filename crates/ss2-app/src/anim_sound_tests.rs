@@ -1,4 +1,4 @@
-use ss2_audio_api::NullAudio;
+use ss2_audio_api::{AudioCall, NullAudio};
 use ss2_core::math::Vec3;
 
 use super::*;
@@ -370,4 +370,191 @@ fn a_looping_puppet_clip_leaves_its_first_pass_events_out_of_later_rounds() {
         heard.extend(asked.into_inner());
     }
     assert_eq!(heard, ["once", "always", "always"]);
+}
+
+/// T06-069: the turning walls of the jungle arena grind for as long as they turn; the sound was played once.
+#[test]
+fn a_looping_sound_of_a_static_models_clip_ends_with_the_clip() {
+    let mut audio = ss2_audio_api::NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut anims = AnimAudio::new(Vec::new());
+    let sound = |path: &str, looped| crate::model_sounds::Alternative {
+        path: path.to_owned(),
+        weight: 1,
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+        looped,
+        front_blend: false,
+    };
+    let (turn, thud) = ([sound("turn.wav", true)], [sound("thud.wav", false)]);
+    anims.book.teach(&mut audio, "wall.mdl", "Rotate", &turn);
+    anims.book.teach(&mut audio, "wall.mdl", "Thud", &thud);
+    let at = |delay, event: &str| (delay, AnimCue::Scheme(event.to_owned()), false);
+    let table = Table {
+        model: "wall.mdl".to_owned(),
+        clips: BTreeMap::from([("turn".to_owned(), vec![at(0.0, "Rotate"), at(1.0, "Thud")])]),
+        ranges: PuppetSoundOverrides::default(),
+        step_stretch: 1.0,
+    };
+    anims
+        .static_tables
+        .insert("wall.mdl".to_owned(), Some(table));
+    let key = (EntityId::new(1, 0), "turn".to_owned());
+    let mut before = None;
+    let mut step = |audio: &mut ss2_audio_api::NullAudio, at| {
+        let now = StaticClip {
+            model: "wall.mdl",
+            position: Vec3::ZERO,
+            range: SoundRange {
+                hot_spot: 10.0,
+                fall_off: 50.0,
+            },
+            started: 5,
+            at,
+            length: Some(2.0),
+            looped: false,
+        };
+        before = Some(anims.static_clip(audio, &vfs, &key, &now, before));
+        let running = (!now.over()).then(|| key.clone());
+        anims.end_static_loops(audio, &running.into_iter().collect());
+        let loops = anims.static_loops.values().copied().collect::<Vec<_>>();
+        (loops, audio.playing_count())
+    };
+    let (first, count) = step(&mut audio, 0.01);
+    assert_eq!((first.len(), count), (1, 1));
+    assert!(audio.voice(first[0]).unwrap().1.looped);
+    let (same, count) = step(&mut audio, 1.5);
+    assert_eq!(
+        (same, count),
+        (first, 2),
+        "it goes on, and the thud beside it"
+    );
+    let (none, count) = step(&mut audio, 2.0);
+    assert_eq!((none, count), (vec![], 1), "the wall stands still");
+}
+
+/// A puppet kind whose clips `Roar` and `Fire` each have a sound at 0.1 s: one of its own voice, one of any source.
+fn roarer(audio: &mut NullAudio) -> AnimAudio {
+    let mut anims = AnimAudio::new(Vec::new());
+    let clip = |cue| vec![(0.1, cue, false)];
+    anims.tables.insert(
+        "roarer.ep".into(),
+        Some(Table {
+            model: "roarer.mdl".into(),
+            clips: BTreeMap::from([
+                ("roar".into(), clip(AnimCue::Voice("Roar".into()))),
+                ("fire".into(), clip(AnimCue::Scheme("Fire".into()))),
+            ]),
+            ranges: PuppetSoundOverrides::default(),
+            step_stretch: 1.0,
+        }),
+    );
+    for event in ["Roar", "Fire"] {
+        let sound = crate::model_sounds::Alternative {
+            path: format!("Sounds/{event}.wav"),
+            weight: 1,
+            volume: 1.0,
+            pitch: 1.0,
+            variation: 0.0,
+            looped: false,
+            front_blend: false,
+        };
+        anims.book.teach(audio, "roarer.mdl", event, &[sound]);
+    }
+    anims
+}
+
+/// Puppet `id` stands at `x` and plays `clip`, `phase` seconds in.
+fn plays(anims: &mut AnimAudio, audio: &mut NullAudio, id: u32, clip: &str, phase: f32, x: f32) {
+    let now = Playing {
+        id: EntityId::new(id, 0),
+        ep_path: "roarer.ep",
+        clip,
+        phase,
+        looped: true,
+        pass: 0,
+        position: Vec3::new(x, 0.0, 0.0),
+        evil: true,
+        alive: true,
+        wading: None,
+    };
+    anims.hear(
+        audio,
+        &ss2_vfs::MemoryVfs::new(),
+        Vec3::ZERO,
+        &|_| None,
+        &|_, _| None,
+        std::iter::once(now),
+    );
+}
+
+/// The voices of `audio` in the order they started, and whether each still sounds.
+fn started(audio: &NullAudio) -> Vec<(VoiceId, bool)> {
+    let play = |call: &AudioCall| match *call {
+        AudioCall::Play { voice, .. } => Some((voice, audio.is_playing(voice))),
+        _ => None,
+    };
+    audio.calls().iter().filter_map(play).collect()
+}
+
+/// T06-090: the sounds of a puppet's animations take its four sources in turn: the fifth cuts the first.
+#[test]
+fn the_fifth_sound_of_a_puppet_cuts_its_first() {
+    let mut audio = NullAudio::new();
+    let mut anims = roarer(&mut audio);
+    for _ in 0..5 {
+        plays(&mut anims, &mut audio, 1, "Fire", 0.0, 0.0);
+        plays(&mut anims, &mut audio, 1, "Fire", 0.2, 0.0);
+    }
+    let sounds: Vec<bool> = started(&audio).iter().map(|v| v.1).collect();
+    assert_eq!(sounds, [false, true, true, true, true]);
+    // Another puppet has sources of its own.
+    plays(&mut anims, &mut audio, 2, "Fire", 0.0, 0.0);
+    plays(&mut anims, &mut audio, 2, "Fire", 0.2, 0.0);
+    assert_eq!(audio.playing_count(), 5);
+}
+
+/// T06-090: a sound that an animation started goes with its puppet: the shots of a craft do not fall behind it.
+#[test]
+fn a_sound_of_an_animation_goes_with_its_puppet() {
+    let mut audio = NullAudio::new();
+    let mut anims = roarer(&mut audio);
+    plays(&mut anims, &mut audio, 1, "Fire", 0.0, 0.0);
+    plays(&mut anims, &mut audio, 1, "Fire", 0.2, 3.0);
+    plays(&mut anims, &mut audio, 1, "Fire", 0.3, 9.0);
+    let (voice, _) = started(&audio)[0];
+    let place = audio.voice(voice).unwrap().1.spatial.unwrap().position;
+    assert_eq!(place, Vec3::new(9.0, 0.0, 0.0));
+}
+
+/// T06-090: a roar in an animation comes from the source of the puppet's cries: a cry cuts it, and it cuts a cry.
+#[test]
+fn a_roar_and_a_cry_of_one_puppet_cut_each_other() {
+    let mut audio = NullAudio::new();
+    let mut anims = roarer(&mut audio);
+    let mut cries = crate::enemy_sound::EnemyAudio::new();
+    let roar = |anims: &mut AnimAudio,
+                cries: &mut crate::enemy_sound::EnemyAudio,
+                audio: &mut NullAudio| {
+        plays(anims, audio, 1, "Roar", 0.0, 0.0);
+        plays(anims, audio, 1, "Roar", 0.2, 0.0);
+        for (puppet, voice) in anims.take_spoken() {
+            cries.spoke(audio, puppet, voice);
+        }
+    };
+    roar(&mut anims, &mut cries, &mut audio);
+    let line = ss2_game::world_sounds::WorldSound::Voice {
+        entity: EntityId::new(1, 0),
+        sound: "Sounds/Cry.wav".into(),
+        position: Vec3::ZERO,
+        volume: 1.0,
+        pitch: 1.0,
+        variation: 0.0,
+    };
+    let gameplay = GameplayWorld::default();
+    cries.lines(&mut audio, &ss2_vfs::MemoryVfs::new(), &gameplay, &[line]);
+    roar(&mut anims, &mut cries, &mut audio);
+    let sounds: Vec<bool> = started(&audio).iter().map(|v| v.1).collect();
+    assert_eq!(sounds, [false, false, true], "roar, cry, roar");
 }

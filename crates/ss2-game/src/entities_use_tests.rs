@@ -45,10 +45,10 @@ fn a_usable_model_gets_used_and_only_while_usage_is_on() {
         world.usage_targets(),
         [UsageTarget {
             entity: id,
-            static_serial: Some(1),
             position: Vec3::ZERO
         }]
     );
+    assert_eq!(world.static_serial_of(id), Some(1));
     assert!(world.use_entity(id));
     assert_eq!(world.take_event_log(), [("Used".to_string(), Some(id))]);
     world.action_for_test(MacroValue::Entity(id), "DisableUsage", &[]);

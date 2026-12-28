@@ -372,6 +372,15 @@ fn a_driven_walker_goes_at_its_speed_and_stops() {
         last = at;
     }
     assert!((last - start).length() > 1.0, "it walked: {start} {last}");
+    // T09-882: a co-op host's frame part way into the next tick is drawn on along the way the ride was going: at 12 m/s a hundredth
+    // of a second is a tenth of a metre, and no view of a ride stands for the frames between two ticks.
+    s.set_view_ahead(0.0);
+    let eye = s.rendered_camera(16.0 / 9.0).position;
+    s.set_view_ahead(0.01);
+    let on = s.rendered_camera(16.0 / 9.0).position;
+    s.set_view_ahead(0.0);
+    let way = (on - eye).length();
+    assert!(way > 0.06 && way < 0.13, "{way}");
     // A walker that cannot strafe turns to where a sideways key points and walks there.
     let still = PlayInput::default();
     for _ in 0..10 {
@@ -412,11 +421,8 @@ fn a_walker_s_body_faces_where_the_keys_point_and_backs_up() {
     assert!((turned.abs() - std::f32::consts::PI).abs() < 1e-5);
 }
 
-/// The fire key in a turret shoots its gun: the bullets meet the room's wall and show it, and the
-/// turret plays its shooting clip.
-#[test]
-fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
-    use crate::combat_fx::CombatFx;
+/// A machine gun turret: its `Fire` clip loops while it shoots.
+fn gun_turret() -> RideProfile {
     use crate::enemy_attacks::ShootBlast;
     use crate::enemy_bullets::{BulletKind, BulletShot};
     let bullets = BulletShot {
@@ -427,7 +433,7 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         velocity: 80.0,
         reach: 160.0,
     };
-    let (mut s, ride) = session_with(RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Turret {
             turn_rate: 300f32.to_radians(),
@@ -455,7 +461,15 @@ fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// The fire key in a turret shoots its gun: the bullets meet the room's wall and show it, and the
+/// turret plays its shooting clip.
+#[test]
+fn the_fire_key_shoots_a_turret_gun_and_shows_it() {
+    use crate::combat_fx::CombatFx;
+    let (mut s, ride) = session_with(gun_turret());
     press_use(&mut s);
     assert_eq!(s.riding(), Some(ride));
     let _ = s.take_combat_fx();
@@ -798,16 +812,15 @@ fn bank_of(s: &PlaySession, ride: ss2_sim::EntityId) -> f32 {
     (rotation * Vec3::X).y.asin()
 }
 
-/// T09-225: a hovercraft banks into its turns, as far as its record's lean and at its banking
-/// speed, and rights itself when it goes straight and when the player gets off.
-#[test]
-fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
-    let lean = crate::rides::Lean {
-        max: 15f32.to_radians(),
-        speed: 60f32.to_radians(),
-        accel: 1000f32.to_radians(),
-    };
-    let (mut s, ride) = session_with(RideProfile {
+const LEAN: crate::rides::Lean = crate::rides::Lean {
+    max: 15f32.to_radians(),
+    speed: 60f32.to_radians(),
+    accel: 1000f32.to_radians(),
+};
+
+/// A hovercraft that leans into its turns by [`LEAN`].
+fn banking_craft() -> RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 20.0,
@@ -818,7 +831,7 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
             jump: 10.0,
             turn: crate::rides::VEHICLE_TURN,
             turn_accel: None,
-            lean: Some(lean),
+            lean: Some(LEAN),
             hover: None,
             turns_to_walk: false,
             ball_jump: None,
@@ -834,7 +847,14 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// T09-225: a hovercraft banks into its turns, as far as its record's lean and at its banking
+/// speed, and rights itself when it goes straight and when the player gets off.
+#[test]
+fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
+    let (mut s, ride) = session_with(banking_craft());
     press_use(&mut s);
     assert!(bank_of(&s, ride).abs() < 1e-3, "level at first");
     // Looking to the left (the mouse moving left turns the view): it turns left, right side up.
@@ -860,9 +880,9 @@ fn a_hovercraft_banks_into_its_turns_and_rights_itself() {
     }
     let turning = bank_of(&s, ride);
     assert!(yaw(&s) != before, "it turned");
-    assert!(first.abs() < lean.max * 0.5, "banking takes time: {first}");
+    assert!(first.abs() < LEAN.max * 0.5, "banking takes time: {first}");
     assert!(
-        turning.abs() > first.abs() && turning.abs() <= lean.max + 1e-4,
+        turning.abs() > first.abs() && turning.abs() <= LEAN.max + 1e-4,
         "{first} {turning}"
     );
     let into_the_turn = turning.signum();
@@ -1305,10 +1325,8 @@ fn only_a_legged_mount_jumps_by_itself() {
     assert!(super::ground_config(&walk, mobility, 1.44, true).auto_jump);
 }
 
-/// T09-243: a hovercraft jumps off the ground at its own speed, and on landing its model dips
-/// and bobs on the spring about the body instead of stopping dead.
-#[test]
-fn a_hovercraft_jumps_and_bobs_on_its_spring() {
+/// A hover fighter by the numbers of its parameter file, on a plain spring.
+fn jet_craft() -> RideProfile {
     let hover = crate::hover::Hover {
         spring: 50.0,
         damping: 0.1,
@@ -1318,7 +1336,7 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         side: (50.0, 50.0),
         joint: None,
     };
-    let (mut s, ride) = session_with(RideProfile {
+    RideProfile {
         seats: vec![seat()],
         kind: RideKind::Ground(Mobility {
             forward: 20.0,
@@ -1345,7 +1363,14 @@ fn a_hovercraft_jumps_and_bobs_on_its_spring() {
         gun_pivot: None,
         gun_limits: None,
         shooting: false,
-    });
+    }
+}
+
+/// T09-243: a hovercraft jumps off the ground at its own speed, and on landing its model dips
+/// and bobs on the spring about the body instead of stopping dead.
+#[test]
+fn a_hovercraft_jumps_and_bobs_on_its_spring() {
+    let (mut s, ride) = session_with(jet_craft());
     press_use(&mut s);
     for _ in 0..30 {
         s.update(&PlayInput::default(), DT);
@@ -1630,6 +1655,69 @@ fn a_rider_is_met_where_his_ride_hovers() {
     assert_eq!(s.hit_hull(), s.player_hull());
 }
 
+/// T09-872: a camera scene that begins while he sits in a ride leaves him seated; nothing hurts him or the ride while it
+/// plays; when it ends the ride is his again and he gets out as before.
+#[test]
+fn a_camera_scene_leaves_the_rider_seated_and_unhurt() {
+    let (mut s, ride) = session();
+    press_use(&mut s);
+    assert_eq!(s.riding(), Some(ride));
+    let camera = Record::new(900, "SCameraEntity")
+        .member("CEntityProperties", "4", RecordValue::Text("Cam900".into()))
+        .member("CEntity", "1", RecordValue::Int(900))
+        .member(
+            "SCameraProperties",
+            "1",
+            RecordValue::Text("Default".into()),
+        );
+    let cam = s.gameplay.spawn_records(&[camera]).entities[0].1.unwrap();
+    s.gameplay.set_camera_animations(
+        cam,
+        vec![ss2_format_ans::Animation {
+            name: "Default".into(),
+            first_frame: 0,
+            last_frame: 300,
+            seconds_per_frame: 1.0 / 30.0,
+            fps: 30.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }],
+    );
+    assert!(s.gameplay.play_camera(cam, "Default"));
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.gameplay.current_camera().is_some(), "the scene plays");
+    let (health, ride_health) = (s.health(), s.gameplay.puppet(ride).unwrap().health);
+    s.apply_damage_to_player(Damage {
+        amount: 50.0,
+        damage_type: DamageType::Piercing,
+        dealer: Dealer::World,
+        direction: Vec3::Z,
+        point: s.feet(),
+    });
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), Some(ride), "still seated");
+    assert_eq!(s.health(), health, "unhurt");
+    assert_eq!(s.gameplay.puppet(ride).unwrap().health, ride_health);
+    s.gameplay.camera_user_break(cam);
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert!(s.gameplay.current_camera().is_none());
+    assert_eq!(s.riding(), Some(ride));
+    press_use(&mut s);
+    for _ in 0..60 {
+        s.update(&PlayInput::default(), DT);
+    }
+    assert_eq!(s.riding(), None, "he gets out as before");
+    assert!(!s.weapons_put_down());
+}
+
 /// Hand the host's world to the replica, both having ticked once.
 fn tell(host: &mut PlaySession, client: &mut PlaySession, tick: u32) {
     use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
@@ -1737,6 +1825,38 @@ fn a_flown_kicker_kicks_what_it_flies_into() {
     }
 }
 
+/// T09-885: an enemy's shot at a rider goes for the ride, at the height its own file names.
+#[test]
+fn a_rider_is_shot_at_where_his_ride_is_aimed_at() {
+    let mut s = flies_into_an_enemy(None, 5000.0);
+    let ride = s.riding().unwrap();
+    let mut aimed = |up: f32| {
+        let puppet = s.gameplay.puppet_mut(ride).unwrap();
+        puppet.body.as_mut().unwrap().shoot_target = Vec3::Y * up;
+        let at = puppet.position;
+        s.shoot_target() - at
+    };
+    assert!(
+        (aimed(0.7) - Vec3::Y * 0.7).length() < 0.01,
+        "{}",
+        aimed(0.7)
+    );
+    // Never off what a shot at him meets.
+    let low = aimed(-50.0);
+    let hull = s.hit_hull();
+    assert!((low.y - (hull.feet.y - s.gameplay.puppet(ride).unwrap().position.y)).abs() < 0.01);
+}
+
+/// T09-887: a guided shot hunts the ride and is led by how fast that goes; an aimed one is not led at a rider.
+#[test]
+fn a_guided_shot_at_a_rider_is_led_by_his_ride() {
+    let (mut s, _) = craft_at_full_speed();
+    assert!((s.hunted_velocity().length() - 20.0).abs() < 0.2);
+    assert_eq!(s.player_velocity(), Vec3::ZERO);
+    s.dismount();
+    assert_eq!(s.hunted_velocity(), s.player_velocity());
+}
+
 /// T09-855: what a ride kills is its rider's on the team's board.
 #[test]
 fn a_kill_by_a_ride_is_the_riders() {
@@ -1758,6 +1878,7 @@ fn flies_into_an_enemy(nose: Option<Vec3>, health: f32) -> PlaySession {
         forces_piercing_to_explode: false,
         piercing_resilience: 1.0,
         bones_move_hulls: false,
+        look: None,
         max_health: None,
         healing: None,
         kick: Some(Kick {
@@ -1898,6 +2019,55 @@ fn a_rider_s_auto_aim_bends_the_ride_s_own_shots() {
     assert_eq!(s.auto_aimed(), None);
     s.set_auto_aim_hands(true);
     assert_eq!(s.auto_aimed().map(|a| a.entity), Some(foe));
+}
+
+/// T08-010b: a remote player's shots from a ride's gun meet the enemy where he saw it, as those from his hands do.
+#[test]
+fn a_remote_rider_s_gun_hits_the_enemy_where_he_saw_it() {
+    let shoot = |view: Option<usize>| {
+        let mut profile = aircraft(Some(one_ray_gun()));
+        profile.shooting = true;
+        let (mut s, ride) = session_of(profile, "SAircraftCharacterEntity");
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(ride));
+        assert!(s.seat_player(crate::coop::PlayerSlot(1), "Two"));
+        let at = Vec3::new(0.0, s.gameplay.puppet(ride).unwrap().position.y + 0.5, -6.0);
+        let record = Record {
+            placement: Some(Transform::from_translation(at.to_array())),
+            ..Record::new(2, "SLeggedCharacterEntity")
+        }
+        .member("CEntity", "1", RecordValue::Int(2))
+        .member("SPuppetEntity", "en_slHealth", RecordValue::Int(1000))
+        .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(1000));
+        let foe = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+        s.gameplay.puppet_mut(foe).unwrap().alignment = crate::entities::Alignment::Evil;
+        s.physics.set_dynamic(s.gameplay.colliders());
+        for _ in 0..8 {
+            let way = at + Vec3::Y * 0.5 - s.ride_view().position;
+            let eye = s.camera().position;
+            s.look_at(eye + way);
+        }
+        let mut ticks = Vec::new();
+        for i in 0..10 {
+            // It stands for three ticks and is off to the side after them.
+            let aside = if i < 3 { 0.0 } else { 8.0 };
+            s.gameplay.puppet_mut(foe).unwrap().position = at + Vec3::X * aside;
+            s.physics.set_dynamic(s.gameplay.colliders());
+            s.record_lag_tick();
+            ticks.push(s.net_tick());
+        }
+        let slot = s.active.index();
+        let seat = s.seat_info[slot].as_mut().unwrap();
+        seat.last_input.view_tick = view.map_or(0, |i| ticks[i]);
+        let fire = PlayInput {
+            fire: true,
+            ..PlayInput::default()
+        };
+        s.update(&fire, DT);
+        s.gameplay.puppet(foe).unwrap().health
+    };
+    assert_eq!(shoot(None), 1000.0, "judged now it is gone");
+    assert!(shoot(Some(1)) < 1000.0, "he had it before his gun");
 }
 
 /// T09-120: the driver aims the ride's shot, but no further from where the ride faces than the
@@ -2231,3 +2401,521 @@ fn a_game_saved_just_out_of_a_ride_keeps_its_moment_of_grace() {
     loaded.hurt_by_world(10.0);
     assert_eq!(loaded.health(), health);
 }
+
+/// T08-114: a player who leaves the game while he drives gets out as with the key: the craft is not left on its side, a
+/// gun that loops ends, the seat is free for another.
+#[test]
+fn a_player_who_leaves_in_a_ride_leaves_it_as_if_he_had_got_out() {
+    use crate::coop::{NetInput, PlayerSlot, held};
+    let (seat, other) = (PlayerSlot(1), PlayerSlot(2));
+    let driven = |profile: RideProfile, input: NetInput| {
+        let (mut host, ride) = session_with(profile);
+        host.seat_player(seat, "Second");
+        host.seat_player(other, "Third");
+        host.as_seat(seat, |s| assert!(s.enter_ride(ride, 0)));
+        host.step_seats(&[(seat, NetInput::default())], DT);
+        for _ in 0..6 {
+            host.step_seats(&[(seat, input)], DT);
+        }
+        (host, ride)
+    };
+    let free = |host: &mut PlaySession, ride| {
+        assert_eq!(host.gameplay.riders_of(ride), []);
+        assert!(host.as_seat(other, |s| s.enter_ride(ride, 0)).unwrap());
+    };
+
+    let turning = NetInput {
+        yaw: 1.5,
+        ..NetInput::default()
+    };
+    let (mut host, ride) = driven(banking_craft(), turning);
+    assert!(bank_of(&host, ride).abs() > 0.02, "it leans");
+    host.unseat_player(seat);
+    assert!(
+        bank_of(&host, ride).abs() < 1e-4,
+        "{}",
+        bank_of(&host, ride)
+    );
+    free(&mut host, ride);
+
+    let firing = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let (mut host, ride) = driven(gun_turret(), firing);
+    let fires = |host: &PlaySession| {
+        let clips = host.gameplay.macro_animations(ride);
+        clips.iter().any(|a| a.clip == "Fire")
+    };
+    assert!(fires(&host), "it shoots");
+    host.unseat_player(seat);
+    assert!(!fires(&host), "nobody shoots");
+    free(&mut host, ride);
+}
+
+/// T08-114: a player whose line is dead gives the vehicle up while his seat is held, but is not dropped out of the air.
+#[test]
+fn a_silent_player_gives_up_his_vehicle_but_not_an_aircraft() {
+    use crate::coop::{CoopHost, PlayerSlot};
+    let seat = PlayerSlot(1);
+    for (profile, stays) in [(gun_turret(), false), (aircraft(None), true)] {
+        let (mut host, ride) = session_with(profile);
+        host.seat_player(seat, "Second");
+        host.as_seat(seat, |s| assert!(s.enter_ride(ride, 0)));
+        CoopHost::let_go(&mut host, seat);
+        CoopHost::let_go(&mut host, seat);
+        assert_eq!(host.seat_rides(seat), stays);
+        assert!(host.player_info(seat).unwrap().alive);
+    }
+}
+
+/// T09-871: a character on a seat turns its upper body to its foe as far as its spine bends, the body stays with
+/// the seat, and a puppet that stands as a fixed turret still has no look.
+#[test]
+fn a_rider_turns_its_upper_body_to_its_foe_and_not_its_seat() {
+    let (mut s, ride) = session();
+    let record = Record {
+        placement: Some(Transform::from_translation(
+            (s.feet() + Vec3::new(8.0, 0.0, -3.0)).to_array(),
+        )),
+        ..Record::new(2, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50));
+    let rider = s.gameplay.spawn_records(&[record]).entities[0].1.unwrap();
+    let hull = s.hit_hull();
+    s.gameplay.set_player_hull(0, hull);
+    let limits = crate::spine_look::LookLimits {
+        max_heading: 1.0,
+        max_pitch: 0.5,
+        speed: std::f32::consts::FRAC_PI_2,
+    };
+    let puppet = s.gameplay.puppet_mut(rider).unwrap();
+    puppet.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    puppet.body = Some(crate::puppet_body::PuppetBody {
+        health_bar: Default::default(),
+        stretch: 1.0,
+        view_origin: Vec3::Y * 1.6,
+        view_sitting: None,
+        pose_heights: None,
+        shoot_target: Vec3::Y,
+        max_health: None,
+        healing: None,
+        kick: None,
+        forces_piercing_to_explode: false,
+        piercing_resilience: 1.0,
+        bones_move_hulls: false,
+        look: Some(limits),
+    });
+    assert!(s.gameplay.board(rider, ride, 0));
+    assert!(
+        s.gameplay.puppet(rider).unwrap().fixed_mount,
+        "he is on a seat"
+    );
+    for tick in 1..=90 {
+        s.gameplay.turn_looks(tick as f32 / 30.0);
+    }
+    let aiming = s.gameplay.puppet(rider).unwrap().aiming();
+    // The foe stands off to his side: he turns as far as the spine goes, and the seat's body does not.
+    assert!(aiming.bend.0.abs() > 0.5, "{aiming:?}");
+    assert!(
+        aiming.bend.0.abs() <= limits.max_heading + 1e-4,
+        "{aiming:?}"
+    );
+    assert_eq!(aiming.model, 0.0, "{aiming:?}");
+    // The same puppet fixed in place with no seat (a placed turret) has no look.
+    s.gameplay.leave_ride(rider);
+    s.gameplay.puppet_mut(rider).unwrap().fixed_mount = true;
+    s.gameplay.turn_looks(4.0);
+    assert_eq!(s.gameplay.puppet(rider).unwrap().look, None);
+}
+
+/// T08-121: a second hovercraft in the test room, `at` its place.
+fn another_craft(s: &mut PlaySession, id: u32, at: Vec3) -> ss2_sim::EntityId {
+    let record = Record {
+        placement: Some(Transform::from_translation(at.to_array())),
+        ..Record::new(id, "SLeggedCharacterEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(id.into()))
+    .member(
+        "SPuppetEntity",
+        "en_pppPuppetParams",
+        RecordValue::File(RIDE.into()),
+    )
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(50))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(50))
+    .member(
+        "SPuppetProperties",
+        "ep_pcbCharacterBehavior",
+        RecordValue::Ref(None),
+    );
+    s.gameplay.spawn_records(&[record]).entities[0]
+        .1
+        .expect("spawned")
+}
+
+/// T08-121: walls (a box each, the middle and half the size) in the way of the craft.
+fn walls(s: &mut PlaySession, boxes: &[(Vec3, Vec3)]) {
+    use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
+    use ss2_physics::spatial::Layers;
+    s.physics.set_dynamic(
+        boxes
+            .iter()
+            .enumerate()
+            .map(|(n, (at, half))| DynamicCollider {
+                id: ColliderId(900_100 + n as u64),
+                layers: Layers(Layers::BODY.0 | Layers::PLATFORM.0),
+                shape: Shape::Box {
+                    half_extents: *half,
+                },
+                position: *at,
+                material: PhysMaterialId(0),
+            })
+            .collect(),
+    );
+}
+
+/// The late craft the script puts the first player into, with a second player's craft standing `apart` metres to its
+/// right (0: in it), the level's wall boxes set. Returns (late craft, the other player's craft).
+fn late_and_other(
+    s: &mut PlaySession,
+    late: ss2_sim::EntityId,
+    apart: f32,
+) -> (ss2_sim::EntityId, ss2_sim::EntityId) {
+    let here = s.gameplay.puppet(late).unwrap().position;
+    let other = another_craft(s, 2, here + Vec3::new(apart, 0.0, 0.0));
+    s.gameplay.sync_player(1, Vec3::ZERO, true, 100.0);
+    assert!(
+        s.gameplay
+            .board(crate::entities::player_entity_id(1), other, 0)
+    );
+    (late, other)
+}
+
+/// The level's script puts the first player into `ride` (`macMountRide`) and the session takes the wheel (called
+/// as the tick does, so that the walls set for the test stay: a tick sets the moving colliders again).
+fn script_mounts(s: &mut PlaySession, ride: ss2_sim::EntityId) {
+    use crate::macros::MacroValue;
+    let player = crate::entities::player_entity_id(0);
+    assert!(
+        s.gameplay
+            .ride_action(&[player], "macMountRide", &[MacroValue::Entity(ride)])
+            .is_some()
+    );
+    assert!(s.take_the_wheel(ride));
+    assert_eq!(s.riding(), Some(ride));
+}
+
+/// The late craft stands in the room's open middle (the ramp and the boxes are off to its sides), 7 m from the far wall.
+fn in_the_clear(s: &mut PlaySession, late: ss2_sim::EntityId) {
+    // The first tick seats the player in the world.
+    s.update(&PlayInput::default(), DT);
+    s.gameplay
+        .place_upright(late, Vec3::new(0.0, 0.0, -7.0), None);
+}
+
+fn spot(s: &PlaySession, ride: ss2_sim::EntityId) -> Vec3 {
+    s.gameplay.puppet(ride).unwrap().position
+}
+
+/// T08-121: craft parked side by side (3 m and 4 m apart, even 1 m) stay where they stand when a player takes one by
+/// the use key: nothing looks at the world there, so a move could carry it through a wall or over an edge.
+#[test]
+fn the_use_key_never_moves_a_craft_that_stands_near_another() {
+    for apart in [4.0, 3.0, 1.0, 0.0] {
+        let (mut s, late) = session();
+        let here = spot(&s, late);
+        let (_, other) = late_and_other(&mut s, late, apart);
+        let beside = spot(&s, other);
+        press_use(&mut s);
+        assert_eq!(s.riding(), Some(late), "{apart}");
+        assert_eq!(spot(&s, late), here, "{apart} m apart");
+        assert_eq!(spot(&s, other), beside, "{apart} m apart");
+    }
+}
+
+/// T08-121: parked 3 m or 4 m apart, a script's mount does not move the craft either: they do not overlap.
+#[test]
+fn a_script_mount_leaves_craft_that_only_stand_near_each_other() {
+    for apart in [4.0, 3.0, 2.0] {
+        let (mut s, late) = session();
+        in_the_clear(&mut s, late);
+        let here = spot(&s, late);
+        let (_, other) = late_and_other(&mut s, late, apart);
+        let beside = spot(&s, other);
+        script_mounts(&mut s, late);
+        assert_eq!(spot(&s, late), here, "{apart} m apart");
+        assert_eq!(spot(&s, other), beside, "{apart} m apart");
+    }
+}
+
+/// T08-121: the Pyramid's case: the script puts the late player's fighter into the one born last. With the way clear it
+/// goes 5 m to the left (its own left, the way the row grows).
+#[test]
+fn a_script_puts_a_fighter_into_another_and_it_goes_5_m_aside() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    let (_, other) = late_and_other(&mut s, late, 0.0);
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(-5.0, 0.0, 0.0));
+    assert_eq!(spot(&s, other), here, "the other stays");
+    assert!(s.drive.is_some(), "and it is driven from where it is");
+}
+
+/// T08-121: a wall on the left (between, and in the place) sends it to the right.
+#[test]
+fn a_wall_on_its_left_sends_the_fighter_to_the_right() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(
+        &mut s,
+        &[(here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0))],
+    );
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+    // A wall in the place itself (none between) does the same.
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(
+        &mut s,
+        &[(here + Vec3::new(-5.0, 1.0, 0.0), Vec3::new(1.5, 3.0, 1.5))],
+    );
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+}
+
+/// T08-121: walls on both sides: no place is free, it stays where it is (in the other).
+#[test]
+fn walls_on_both_sides_leave_the_fighter_where_it_is() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    walls(
+        &mut s,
+        &[
+            (here + Vec3::new(-2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0)),
+            (here + Vec3::new(2.5, 1.0, 0.0), Vec3::new(0.2, 3.0, 4.0)),
+        ],
+    );
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here);
+}
+
+/// T08-121: another craft, whether anyone sits in it or not, counts: with one parked 5 m to its left the fighter goes
+/// to the right.
+#[test]
+fn an_empty_craft_on_the_left_sends_the_fighter_to_the_right() {
+    let (mut s, late) = session();
+    in_the_clear(&mut s, late);
+    let here = spot(&s, late);
+    late_and_other(&mut s, late, 0.0);
+    another_craft(&mut s, 3, here + Vec3::new(-5.0, 0.0, 0.0));
+    script_mounts(&mut s, late);
+    assert_eq!(spot(&s, late), here + Vec3::new(5.0, 0.0, 0.0));
+}
+
+/// T08-126: what a client's game knows of who sits in which seat of which ride, for the seats 0, 1 and 2, against
+/// what the host's game says.
+fn who_sits_where(s: &PlaySession) -> Vec<Option<(ss2_sim::EntityId, usize)>> {
+    (0..3)
+        .map(|slot| s.gameplay.ride_of(crate::entities::player_entity_id(slot)))
+        .collect()
+}
+
+/// T08-126: the host's snapshot to the client of `slot`.
+fn tell_slot(host: &mut PlaySession, client: &mut PlaySession, tick: u32, slot: u8) {
+    use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+    let viewer = crate::coop::PlayerSlot(slot);
+    apply_snapshot(client, tick, tick, &encode_snapshot(host, viewer));
+}
+
+/// T08-126: a rider who gets off and on again, or into another seat of the craft, is where the host says on every
+/// screen: the host's own, a guest's own and what a guest sees of another guest and of the host.
+#[test]
+fn a_rider_who_gets_off_and_on_again_or_into_another_seat_is_followed_on_every_screen() {
+    use crate::coop::{CoopReplica, PlayerSlot};
+    let two = || RideProfile {
+        seats: vec![
+            seat(),
+            Seat {
+                name: "Back".into(),
+                ..seat()
+            },
+        ],
+        ..session_profile()
+    };
+    let (mut host, ride) = session_with(two());
+    let (mut first, _) = session_with(two());
+    let (mut second, _) = session_with(two());
+    first.become_replica(PlayerSlot(1));
+    second.become_replica(PlayerSlot(2));
+    host.seat_player(PlayerSlot(1), "First");
+    host.seat_player(PlayerSlot(2), "Second");
+    let mut tick = 0;
+    let mut step = |host: &mut PlaySession, first: &mut PlaySession, second: &mut PlaySession| {
+        for _ in 0..3 {
+            tick += 1;
+            tell_slot(host, first, tick, 1);
+            tell_slot(host, second, tick, 2);
+        }
+        let told = who_sits_where(host);
+        assert_eq!(who_sits_where(first), told, "the first guest's screen");
+        assert_eq!(who_sits_where(second), told, "the second guest's screen");
+        told
+    };
+    // The host in seat 0, the first guest in seat 1.
+    assert!(host.enter_ride(ride, 0));
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(
+        (told[0], told[1], told[2]),
+        (Some((ride, 0)), Some((ride, 1)), None)
+    );
+    // The first guest gets off and on again at once, between two snapshots, into the same seat.
+    host.as_seat(PlayerSlot(1), |s| s.dismount());
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(told[1], Some((ride, 1)));
+    // The host gets off; the first guest gets off and into the host's seat, the second one into his old one.
+    host.dismount();
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!((told[0], told[1]), (None, Some((ride, 1))));
+    host.as_seat(PlayerSlot(1), |s| s.dismount());
+    host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 0)));
+    host.as_seat(PlayerSlot(2), |s| assert!(s.enter_ride(ride, 1)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(
+        (told[1], told[2]),
+        (Some((ride, 0)), Some((ride, 1))),
+        "another seat"
+    );
+    // Everybody off, then the second guest alone on again.
+    for slot in [1, 2] {
+        host.as_seat(PlayerSlot(slot), |s| s.dismount());
+    }
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!((told[0], told[1], told[2]), (None, None, None));
+    host.as_seat(PlayerSlot(2), |s| assert!(s.enter_ride(ride, 0)));
+    let told = step(&mut host, &mut first, &mut second);
+    assert_eq!(told[2], Some((ride, 0)));
+}
+
+/// A flat, open floor, 600 m wide.
+fn wide_floor() -> ss2_physics::query::QueryWorld {
+    let mut scene = LevelScene::test_room();
+    scene.instances.truncate(1);
+    scene.instances[0].transform.scale = Vec3::new(600.0, 0.2, 600.0);
+    build_static(&scene).unwrap()
+}
+
+/// A session on a plain floor in a hover fighter that goes ahead at 20 m/s.
+fn craft_at_full_speed() -> (PlaySession, ss2_sim::EntityId) {
+    let (mut s, ride) = session_with(jet_craft());
+    press_use(&mut s);
+    s.physics = wide_floor();
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&ahead, DT);
+    }
+    (s, ride)
+}
+
+/// How fast the craft goes along its own front.
+fn along(s: &PlaySession) -> f32 {
+    let drive = s.drive.as_ref().unwrap();
+    drive
+        .body
+        .velocity
+        .dot(ss2_core::math::Quat::from_rotation_y(drive.yaw) * Vec3::NEG_Z)
+}
+
+/// T09-895: with a rider at the controls the front motor brakes a hovercraft as hard as it speeds
+/// it up (30 m/s2), not at the file's deceleration (15): from 20 m/s it is still after 20^2 / 60,
+/// some 6.7 m, where it took 13.
+#[test]
+fn a_ridden_hovercraft_brakes_as_hard_as_it_speeds_up() {
+    let (mut s, _) = craft_at_full_speed();
+    assert!((along(&s) - 20.0).abs() < 0.1, "{}", along(&s));
+    let from = s.drive.as_ref().unwrap().body.position;
+    let mut ticks = 0;
+    while along(&s) > 0.01 && ticks < 300 {
+        s.update(&PlayInput::default(), DT);
+        ticks += 1;
+    }
+    let way = (s.drive.as_ref().unwrap().body.position - from).length();
+    assert!((way - 20.0 * 20.0 / 60.0).abs() < 0.8, "{way} m");
+    assert!(
+        (ticks as f32 * DT - 20.0 / 30.0).abs() < 0.1,
+        "{ticks} ticks"
+    );
+}
+
+/// T09-895: the key the other way brakes no harder and no softer, and the craft then backs away
+/// at the same rate up to its speed backward (12 m/s).
+#[test]
+fn a_reversed_key_turns_a_hovercraft_round_at_the_same_rate() {
+    let (mut s, _) = craft_at_full_speed();
+    let back = PlayInput {
+        movement: Vec3::NEG_Z,
+        ..PlayInput::default()
+    };
+    let half = (0.5 / DT).round() as usize;
+    for _ in 0..half {
+        s.update(&back, DT);
+    }
+    let after = 20.0 - 30.0 * half as f32 * DT;
+    assert!((along(&s) - after).abs() < 0.1, "{} {after}", along(&s));
+    for _ in 0..60 {
+        s.update(&back, DT);
+    }
+    assert!((along(&s) + 12.0).abs() < 0.1, "{}", along(&s));
+}
+
+/// T09-895: the keys are turned by the view, not by the hull that still follows it: with the view
+/// a quarter to the right the forward key pushes a craft at rest to that side at once.
+#[test]
+fn a_hovercraft_goes_where_the_player_looks_while_it_turns() {
+    let (mut s, _) = session_with(jet_craft());
+    press_use(&mut s);
+    s.physics = wide_floor();
+    for _ in 0..30 {
+        s.update(&PlayInput::default(), DT);
+    }
+    s.look_at(s.camera().position + Vec3::X * 10.0);
+    let ahead = PlayInput {
+        movement: Vec3::Z,
+        ..PlayInput::default()
+    };
+    s.update(&ahead, DT);
+    let drive = s.drive.as_ref().unwrap();
+    assert!(
+        crate::facing::wrap(drive.yaw).abs() < 0.3,
+        "the hull has hardly turned: {}",
+        drive.yaw
+    );
+    let velocity = drive.body.velocity;
+    // One tick of the side motor (50 m/s2); the front motor adds its own for what the hull has already turned.
+    assert!(
+        (velocity.x - 50.0 * DT).abs() < 0.1 && velocity.x > velocity.z.abs(),
+        "it goes to the look: {velocity}"
+    );
+}
+
+#[path = "play_ride_sound_tests.rs"]
+mod sound;
+
+#[path = "play_ride_boarding_tests.rs"]
+mod boarding;

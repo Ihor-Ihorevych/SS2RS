@@ -1138,6 +1138,46 @@ fn in_the_originals_look_the_arrows_are_where_they_are_drawn() {
     assert_eq!(p.screen().pending("master"), Some("0.9"));
 }
 
+/// T03-105.
+#[test]
+fn the_hosts_button_is_on_the_page_with_the_row_and_says_only_that_it_was_pressed() {
+    let mut p = hub_panel().with_host_button("vsync", "MOVE THINGS");
+    let pages = p.hub().unwrap().pages.len();
+    let entries = p.hub().unwrap().entries.clone();
+    let mut found = 0;
+    for entry in 0..entries.len() {
+        let mut p = p.clone();
+        p.open_hub_entry(entry);
+        let at = (0..p.footer_count()).find(|&i| p.footer_label(i) == "MOVE THINGS");
+        if let Some(i) = at {
+            found += 1;
+            let before = p.screen().applied("vsync").map(str::to_owned);
+            let out = p.press_hub_footer(i);
+            assert_eq!(out, PanelOutcome::HOST_BUTTON);
+            assert_eq!(p.screen().applied("vsync").map(str::to_owned), before);
+        }
+    }
+    assert!(found <= 1 && pages >= entries.len());
+    // The page may be one that opens from another: opened straight it has the button.
+    let titles: Vec<String> = p
+        .hub()
+        .unwrap()
+        .pages
+        .iter()
+        .map(|p| p.title.clone())
+        .collect();
+    let with: Vec<&String> = titles
+        .iter()
+        .filter(|title| {
+            p.open_direct(title, None)
+                && (0..p.footer_count()).any(|i| p.footer_label(i) == "MOVE THINGS")
+        })
+        .collect();
+    assert_eq!(with.len(), 1, "{with:?}");
+    let none = hub_panel().with_host_button("no such row", "X");
+    assert!((0..none.footer_count()).all(|i| none.footer_label(i) != "X"));
+}
+
 #[test]
 fn the_auto_detect_button_is_on_the_page_with_the_row_and_applies_the_detected_value() {
     // the page of the video tab has "vsync"; the host's detection says it should be off
@@ -1279,4 +1319,19 @@ fn a_page_opened_straight_returns_to_its_parent_page_first() {
     let mut p = hub_panel();
     assert!(p.open_direct("EXTRA", None));
     assert_eq!(press(&mut p, NavInput::Back), PanelOutcome::CLOSE);
+}
+
+/// T10-166: a pad takes the bindings of a row away with one button; nothing else on the screen loses anything by it.
+#[test]
+fn the_focused_key_row_is_cleared_without_waiting_for_a_key() {
+    let mut p = keys_panel();
+    assert!(!p.clear_focused().applied, "the focus is not on a row");
+    into_rows(&mut p);
+    assert!(p.clear_focused().applied);
+    assert_eq!(p.screen().applied("key_0"), Some(""));
+    assert_eq!(p.capturing(), None);
+    press(&mut p, NavInput::Down);
+    press(&mut p, NavInput::Activate);
+    assert!(!p.clear_focused().applied, "the row waits for a key");
+    assert!(p.capturing().is_some());
 }

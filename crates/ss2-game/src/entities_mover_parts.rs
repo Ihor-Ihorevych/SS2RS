@@ -39,6 +39,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
 use ss2_physics::spatial::Layers;
@@ -237,6 +238,65 @@ pub(super) fn matrix_of(t: &Transform) -> Mat4 {
     Mat4::from_rotation_translation(rotation, Vec3::from_array(t.translation))
 }
 
+/// What the boxes of a placement are known by: whether it is animated, its model and, for one with hulls of its own,
+/// which shares its boxes with no other of its model, its entity.
+type PartKey = (bool, u32, u32);
+
+fn part_key(scene: &LevelScene, animated: bool, model: u32, entity: Option<u32>) -> PartKey {
+    let own = entity.filter(|_| scene.own_hull(entity, animated, model).is_some());
+    (animated, model, own.unwrap_or(u32::MAX))
+}
+
+/// The boxes the placements a scene set apart collide with.
+struct PartBoxes {
+    /// Which of `made` a placement has; none when it does not collide.
+    of: BTreeMap<PartKey, Option<usize>>,
+    made: Vec<Arc<[Aabb]>>,
+}
+
+impl PartBoxes {
+    /// One decomposition per shape, however many placements and models have it (T02-048: every tree of a level that can
+    /// break brings a copy of the model it turns into), on the threads of the load if it is one.
+    fn of(scene: &LevelScene) -> Self {
+        let fixed = scene.movable.instances.iter().map(|inst| {
+            let model = scene.models.get(inst.model as usize);
+            let collision = scene.static_collision(inst).filter(|_| inst.collidable);
+            let key = part_key(scene, false, inst.model, inst.entity);
+            (key, model.map(|m| m.name.as_str()), collision)
+        });
+        let animated = scene.movable.skinned_instances.iter().map(|inst| {
+            let model = scene.skinned_models.get(inst.model as usize);
+            let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
+            let key = part_key(scene, true, inst.model, inst.entity);
+            (key, model.map(|m| m.name.as_str()), collision)
+        });
+        let mut shapes: Vec<(&str, &CollisionData)> = Vec::new();
+        let mut of = BTreeMap::new();
+        for (key, name, collision) in fixed.chain(animated) {
+            of.entry(key).or_insert_with(|| {
+                let shape = (name.unwrap_or_default(), collision?);
+                let known = shapes.iter().position(|known| *known == shape);
+                Some(known.unwrap_or_else(|| {
+                    shapes.push(shape);
+                    shapes.len() - 1
+                }))
+            });
+        }
+        let mut made = Vec::with_capacity(shapes.len());
+        let decompose = |(_, collision): &(&str, &CollisionData)| {
+            solid_boxes(collision, BOX_GRID_CELLS, BOXES_PER_PART as usize).into()
+        };
+        in_order(&shapes, KEPT, decompose, |_, boxes| made.push(boxes));
+        Self { of, made }
+    }
+
+    fn get(&self, key: PartKey) -> Arc<[Aabb]> {
+        let made = self.of.get(&key).copied().flatten();
+        made.and_then(|n| self.made.get(n).cloned())
+            .unwrap_or_default()
+    }
+}
+
 impl GameplayWorld {
     /// T09-641: a detector area the data parents to a mover goes where the mover carries it, as
     /// the static models do (the bird platform of the last arena of `5_6_skyislands` flies up out
@@ -282,19 +342,7 @@ impl GameplayWorld {
     /// ([`Self::colliders`]). Call it after [`Self::spawn_level`]; a second call replaces the first.
     pub fn register_mover_parts(&mut self, scene: &LevelScene) {
         let mut parts = Vec::with_capacity(scene.movable.len());
-        // One decomposition per model, however many placements use it.
-        let mut cache: BTreeMap<(bool, u32, u32), Arc<[Aabb]>> = BTreeMap::new();
-        // A placement with hulls of its own shares its boxes with no other of its model.
-        let mut boxes_of = |key: (bool, u32, u32), collision: Option<&CollisionData>| {
-            cache
-                .entry(key)
-                .or_insert_with(|| {
-                    collision
-                        .map(|c| solid_boxes(c, BOX_GRID_CELLS, BOXES_PER_PART as usize).into())
-                        .unwrap_or_default()
-                })
-                .clone()
-        };
+        let boxes = PartBoxes::of(scene);
         let mut rigs: BTreeMap<u32, Arc<super::anim_hulls::Rig>> = BTreeMap::new();
         let mut part =
             |entity: Option<u32>, baked: Mat4, boxes: Arc<[Aabb]>, model: String, rig| {
@@ -315,21 +363,13 @@ impl GameplayWorld {
                 });
             };
         for inst in &scene.movable.instances {
-            let collision = scene.static_collision(inst).filter(|_| inst.collidable);
-            let own = inst
-                .entity
-                .filter(|_| scene.own_hull(inst.entity, false, inst.model).is_some());
-            let boxes = boxes_of((false, inst.model, own.unwrap_or(u32::MAX)), collision);
+            let boxes = boxes.get(part_key(scene, false, inst.model, inst.entity));
             let model = scene.models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             part(inst.entity, inst.transform.matrix(), boxes, name, None);
         }
         for inst in &scene.movable.skinned_instances {
-            let collision = scene.animated_collision(inst).filter(|_| inst.collidable);
-            let own = inst
-                .entity
-                .filter(|_| scene.own_hull(inst.entity, true, inst.model).is_some());
-            let boxes = boxes_of((true, inst.model, own.unwrap_or(u32::MAX)), collision);
+            let boxes = boxes.get(part_key(scene, true, inst.model, inst.entity));
             let model = scene.skinned_models.get(inst.model as usize);
             let name = model.map(|m| m.name.clone()).unwrap_or_default();
             let rig = model.map(|m| {
@@ -415,6 +455,13 @@ impl GameplayWorld {
         let Some(&entity) = self.flow.static_serial.get(&serial) else {
             return Some(Mat4::IDENTITY);
         };
+        self.static_model_motion(entity)
+    }
+
+    /// [`Self::hung_on_static`] for the static model entity `entity`: the motion its mover has given it since it was
+    /// placed, or `None` while it is broken or made to disappear.
+    #[must_use]
+    pub fn static_model_motion(&self, entity: EntityId) -> Option<Mat4> {
         // The original hides it as the model breaks (any phase: the model's children go) or is shut down.
         if self.flow.hidden.contains(&entity) || self.static_phase(entity) != 0 {
             return None;
@@ -448,6 +495,54 @@ impl GameplayWorld {
         ))
     }
 
+    /// For tools (T07-100): the mover whose motion detached placement `index` goes with (the nearest of its parents that is
+    /// one), `None` for a placement nothing carries.
+    #[must_use]
+    pub fn mover_of_part(&self, index: usize) -> Option<EntityId> {
+        let mut at = self.mover_parts.parts.get(index)?.carried?.entity;
+        for _ in 0..64 {
+            at = self.model.parent_of(at).ok()??;
+            if self.movers.contains_key(&at) {
+                return Some(at);
+            }
+        }
+        None
+    }
+
+    /// For tools (T07-100): the entity and the model file of detached placement `index`, and whether the hulls of its model
+    /// move with its clips (`anim_hulls`).
+    #[must_use]
+    pub fn mover_part_about(&self, index: usize) -> Option<(Option<EntityId>, &str, bool)> {
+        let part = self.mover_parts.parts.get(index)?;
+        Some((part.entity, part.model.as_str(), part.hulls.is_some()))
+    }
+
+    /// For tools (T07-100): where the mover `id` stands now, and where `seconds` into its clip `clip` it would stand.
+    #[must_use]
+    pub fn mover_placed(&self, id: EntityId, at: Option<(usize, f32)>) -> Option<Mat4> {
+        let now = matrix_of(&self.model.world_transform(id).ok()?);
+        let Some((clip, seconds)) = at else {
+            return Some(now);
+        };
+        let env = self.mover_envelopes.get(&id)?;
+        let anim = env.clips.get(clip)?;
+        let local =
+            crate::mechanisms::sample_mover_placement(seconds, false, anim, env.default_local);
+        let parent = match self.model.parent_of(id).ok()? {
+            Some(parent) => matrix_of(&self.model.world_transform(parent).ok()?),
+            None => Mat4::IDENTITY,
+        };
+        Some(parent * matrix_of(&local))
+    }
+
+    /// For tools (T07-100): the clips of the mover `id`, by the names scripts call them.
+    #[must_use]
+    pub fn mover_clips(&self, id: EntityId) -> &[ss2_format_ans::Animation] {
+        self.mover_envelopes
+            .get(&id)
+            .map_or(&[], |e| e.clips.as_slice())
+    }
+
     /// The models of the movers' parts, in the parts' order.
     pub(super) fn mover_part_models(&self) -> impl Iterator<Item = &str> {
         self.mover_parts.parts.iter().map(|p| p.model.as_str())
@@ -467,8 +562,8 @@ impl GameplayWorld {
     }
 
     /// The part whose box `collider` is. The boxes of a part that breaks or tells of hits carry
-    /// its entity's collider instead of a part's ([`Self::mover_part_colliders`]).
-    pub(super) fn part_of(&self, collider: ColliderId) -> Option<usize> {
+    /// its entity's collider instead of a part's (`push_mover_part_colliders`).
+    pub fn part_of(&self, collider: ColliderId) -> Option<usize> {
         mover_part_of_collider(collider).or_else(|| {
             self.mover_parts.parts.iter().position(|part| {
                 !self.mover_part_gone(part)
@@ -490,6 +585,11 @@ impl GameplayWorld {
             .collect();
         ids.sort_unstable();
         ids
+    }
+
+    /// The part of `riding` where it is now (T07-100).
+    pub(crate) fn ride_again(&self, riding: Riding) -> Option<Riding> {
+        self.ride(riding.part)
     }
 
     /// A body now stands on part `part` (T07-061): remember where the part is.
@@ -579,48 +679,45 @@ impl GameplayWorld {
         })
     }
 
-    /// The boxes of every detached placement that collides, at its live placement (module docs, the
-    /// labelled simplification), for [`Self::colliders`].
-    pub(super) fn mover_part_colliders(&self) -> impl Iterator<Item = DynamicCollider> + '_ {
-        self.mover_parts
-            .parts
-            .iter()
-            .enumerate()
-            .filter(|(_, part)| !part.boxes.is_empty())
-            .filter(|(_, part)| !self.mover_part_gone(part))
-            .flat_map(|(index, part)| {
-                let matrix = self.mover_part_matrix(index);
+    /// How many boxes the detached placements have, those that are gone included.
+    pub(super) fn mover_part_boxes(&self) -> usize {
+        self.mover_parts.parts.iter().map(|p| p.boxes.len()).sum()
+    }
+
+    /// Add the boxes of every detached placement that collides, at its live placement (module docs, the
+    /// labelled simplification), to `all`, for [`Self::colliders`].
+    pub(super) fn push_mover_part_colliders(&self, all: &mut Vec<DynamicCollider>) {
+        for (index, part) in self.mover_parts.parts.iter().enumerate() {
+            if part.boxes.is_empty() || self.mover_part_gone(part) {
+                continue;
+            }
+            let matrix = self.mover_part_matrix(index);
+            let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
+            let added = all.len();
+            // T09-277: a door's hulls, where the clip a script plays on it has them.
+            if let Some(hulls) = &part.hulls {
+                let clip = part.entity.and_then(|e| self.part_clip(e));
+                all.extend(hulls.colliders(matrix, clip, first));
+            } else {
                 let turn = turn_of(matrix);
-                // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
-                let own = part.entity.and_then(|e| self.static_collider(e));
-                let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
-                // T09-277: a door's hulls, where the clip a script plays on it has them.
-                let mut colliders = match &part.hulls {
-                    Some(hulls) => {
-                        let clip = part.entity.and_then(|e| self.part_clip(e));
-                        hulls.colliders(matrix, clip, first)
+                all.extend(part.boxes.iter().enumerate().map(|(b, local)| {
+                    let (shape, position) = placed_box(local, matrix, turn);
+                    DynamicCollider {
+                        id: ColliderId(first + b as u64),
+                        layers: Layers::PLATFORM,
+                        shape,
+                        position,
+                        material: PhysMaterialId::default(),
                     }
-                    None => part
-                        .boxes
-                        .iter()
-                        .enumerate()
-                        .map(|(b, local)| {
-                            let (shape, position) = placed_box(local, matrix, turn);
-                            DynamicCollider {
-                                id: ColliderId(first + b as u64),
-                                layers: Layers::PLATFORM,
-                                shape,
-                                position,
-                                material: PhysMaterialId::default(),
-                            }
-                        })
-                        .collect(),
-                };
-                if let Some(id) = own {
-                    colliders.iter_mut().for_each(|c| c.id = id);
+                }));
+            }
+            // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
+            if let Some(id) = part.entity.and_then(|e| self.static_collider(e)) {
+                for collider in &mut all[added..] {
+                    collider.id = id;
                 }
-                colliders
-            })
+            }
+        }
     }
 }
 

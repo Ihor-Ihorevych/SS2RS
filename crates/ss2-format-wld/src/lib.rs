@@ -855,6 +855,10 @@ pub struct World {
     /// The entities whose effect renderable (`CEffectRenderable`) is in a vis box's group: the entity's serial and the
     /// box, an index into [`World::vis_boxes`].
     pub vis_effects: Vec<(u32, usize)>,
+    /// The entities that are not static models and whose model renderable (`CModelRenderable`) is in a vis box's
+    /// group (items, props, doors, portals and characters): the entity's serial and the box, an index into
+    /// [`World::vis_boxes`] (T04-145).
+    pub vis_things: Vec<(u32, usize)>,
 }
 
 /// A lens flare or lamp glow: its `SFlareEntity` and the `CFlareRenderable` that carries the values.
@@ -1981,6 +1985,7 @@ impl World {
             lights: lights(&g),
             flares: Vec::new(),
             vis_effects: vis_effects(&g, &vis_box_ids),
+            vis_things: vis_things(&g, &vis_box_ids),
         };
         for o in &decoded.objects {
             if g.class_of(o) != "CModelInstance" {
@@ -2331,6 +2336,27 @@ fn vis_effects(g: &Graph<'_>, vis_box_ids: &HashMap<u32, usize>) -> Vec<(u32, us
             let vis_box = *vis_box_ids.get(&group)?;
             let owner = g.typed::<Aspect>(o, "").ok()?.owner.0?;
             let owner = g.object(Some(owner), "an effect's owner").ok()?;
+            Some((g.typed::<Entity>(owner, "").ok()?.serial, vis_box))
+        })
+        .collect()
+}
+
+/// The serial of every entity that is no static model (those carry their box themselves, [`StaticModel::vis_box`]) and
+/// whose model renderable is in a vis group, with the group's box.
+fn vis_things(g: &Graph<'_>, vis_box_ids: &HashMap<u32, usize>) -> Vec<(u32, usize)> {
+    if vis_box_ids.is_empty() {
+        return Vec::new();
+    }
+    g.decoded
+        .objects
+        .iter()
+        .filter(|o| g.class_of(o) == "CModelRenderable")
+        .filter_map(|o| {
+            let group = g.typed::<Grouped>(o, "").ok()?.group.0?;
+            let vis_box = *vis_box_ids.get(&group)?;
+            let owner = g.typed::<Aspect>(o, "").ok()?.owner.0?;
+            let owner = g.object(Some(owner), "a model's owner").ok()?;
+            (g.class_of(owner) != "CStaticModelEntity").then_some(())?;
             Some((g.typed::<Entity>(owner, "").ok()?.serial, vis_box))
         })
         .collect()

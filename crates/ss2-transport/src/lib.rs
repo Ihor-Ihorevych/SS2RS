@@ -43,6 +43,13 @@ pub trait Transport {
     /// Tells the transport the endpoint's clock (microseconds, monotonic). Called from the endpoints'
     /// `poll` and `flush`. Plain transports ignore it; [`impaired::Impaired`] needs it to delay datagrams.
     fn advance(&mut self, _now_us: u64) {}
+
+    /// How many remote peers (addresses, connections) this transport keeps a table entry for (T08-029b). A host that runs for
+    /// days must not see this grow with the players that came and went: [`forget`](Self::forget) is what takes an entry out.
+    /// A transport that keeps none says 0.
+    fn tracked_peers(&self) -> usize {
+        0
+    }
 }
 
 pub(crate) mod counted;
@@ -52,6 +59,7 @@ pub mod impaired;
 pub mod lan;
 pub mod link_quality;
 pub mod loopback;
+pub mod pace;
 pub mod tcp;
 pub mod udp;
 pub mod upnp;

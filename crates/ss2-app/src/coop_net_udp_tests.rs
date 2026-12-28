@@ -615,6 +615,34 @@ fn a_full_host_says_so() {
     assert!(text.starts_with("The host is full"), "{text}");
 }
 
+/// T08-131: the seat of the machine a server runs on is nobody's, so a server for two lets two in.
+#[test]
+fn as_many_can_play_on_a_dedicated_server_as_it_says() {
+    assert_eq!(
+        super::seats_for(4, false),
+        4,
+        "a host at home is one of them"
+    );
+    assert_eq!(
+        super::seats_for(8, true),
+        8,
+        "there are no more than eight seats"
+    );
+    let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let port = t.local_addr().unwrap().port();
+    let mut rig = Rig::new(super::host_for(t, "", super::seats_for(2, true)), port);
+    let addr = format!("127.0.0.1:{port}");
+    for (name, slot) in [("Ann", 1), ("Bob", 2)] {
+        let c = join_udp(&mut rig, &addr, name);
+        assert!(
+            rig.run_until(400, |r| r.connected(c) == Some(slot)),
+            "{name}"
+        );
+    }
+    let c = join_udp(&mut rig, &addr, "Cid");
+    assert!(rig.run_until(400, |r| refusal_of(r, c).is_some()));
+}
+
 /// What a client of this build reads from a host announcing `hs`; the host seats nobody.
 fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
     refused_by_hosting(hs, MOD_HASH)
@@ -637,19 +665,32 @@ fn refused_by_hosting(hs: ss2_net::protocol::Handshake, mods: u64) -> String {
     ss2_ui::coop_addr::refused_text(&refusal_of(&rig, a).unwrap(), &addr)
 }
 
-/// T13-001b: a host that plays with a mod does not seat a client without it, and says so.
+/// T13-001b, T13-006: a host that plays with a mod does not seat a client without it, or with another version of it, and the
+/// guest reads which mods it has on and what to do.
 #[test]
 fn a_host_with_a_mod_refuses_a_client_without_it() {
-    let sam2 = hash_of_mods(&["sam2renovation".to_string()]);
+    let sam2 = hash_of_mods(&[("sam2renovation", 7)]);
     assert_ne!(sam2, MOD_HASH);
-    assert_ne!(sam2, hash_of_mods(&["insamnity2".to_string()]));
+    assert_eq!(
+        hash_of_mods(&[]),
+        MOD_HASH,
+        "no mod keeps the plain game's value"
+    );
+    assert_ne!(sam2, hash_of_mods(&[("insamnity2", 7)]));
+    // The same id with other files (another version) is another game.
+    assert_ne!(sam2, hash_of_mods(&[("sam2renovation", 8)]));
+    assert_eq!(sam2, hash_of_mods(&[("sam2renovation", 7)]));
     assert_ne!(
-        hash_of_mods(&["a".to_string(), "b".to_string()]),
-        hash_of_mods(&["b".to_string(), "a".to_string()]),
+        hash_of_mods(&[("a", 1), ("b", 2)]),
+        hash_of_mods(&[("b", 2), ("a", 1)]),
         "the order of loading is part of the game"
     );
     let text = refused_by_hosting(handshake(), sam2);
-    assert!(text.contains("mods do not match"), "{text}");
+    assert!(
+        text.starts_with("Different mods: You have no mod on")
+            && text.contains("Ask the host which mods are on"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -741,18 +782,16 @@ fn a_host_that_vanishes_is_given_up_after_the_idle_time_and_the_tries() {
     // Within the idle time the client is still waiting; the banner says it is reconnecting.
     rig.jump(5_000_000);
     assert_eq!(rig.connected(a), Some(1));
-    let end = gone_at + 50_000_000;
+    let end = gone_at + 90_000_000;
     while rig.now < end && rig.connected(a).is_some() {
         rig.step(0.0, 250_000);
     }
     let ConnState::Lost(why) = rig.clients[a].rt.state() else {
         panic!("{:?}", rig.clients[a].rt.state())
     };
-    assert!(
-        rig.now - gone_at < 45_000_000,
-        "it must not wait for minutes: {} s",
-        (rig.now - gone_at) / 1_000_000
-    );
+    // T08-114: as long as a host that is only cut off keeps the seat.
+    let waited = (rig.now - gone_at) / 1_000_000;
+    assert!((65..75).contains(&waited), "{waited} s");
     assert!(ss2_ui::coop_addr::lost_text(why).starts_with("Lost the host"));
 }
 
@@ -980,4 +1019,135 @@ fn a_joiner_that_drops_mid_transfer_leaves_the_host_and_the_others_alone() {
     assert!(rig.run_until(600, |r| r.connected(c) == Some(2)));
     finish_loading(&mut rig, c);
     assert!(rig.run_until(600, |r| !r.clients[c].g.snapshots.is_empty()));
+}
+
+/// What a player of [`live_server`] does who does not stand still (`SS2_LIVE_PLAY`): walks a curve of his own, jumps now and then,
+/// fires half of the time and comes back when he dies.
+fn wandering(who: usize, seconds: f32) -> NetInput {
+    let turn = 0.5 + 0.15 * who as f32;
+    let beat = (seconds * 2.0) as usize + who;
+    let mut buttons = 0;
+    if beat % 4 < 2 {
+        buttons |= ss2_game::coop::held::FIRE;
+    }
+    if beat.is_multiple_of(7) {
+        buttons |= ss2_game::coop::held::JUMP;
+    }
+    NetInput {
+        movement: [0, 0, 127],
+        yaw: who as f32 + seconds * turn,
+        buttons,
+        pressed: if beat.is_multiple_of(8) {
+            ss2_game::coop::pressed::RESPAWN
+        } else {
+            0
+        },
+        ..NetInput::default()
+    }
+}
+
+/// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): `SS2_LIVE_CLIENTS` players (2) without a window join a server that
+/// really runs, stand still for `SS2_LIVE_SECS` seconds (30), or walk and shoot with `SS2_LIVE_PLAY=1`, and say how that went. They
+/// leave at once when somebody else is there, unless `SS2_LIVE_OTHERS=1` says that this is meant to be; then `SS2_LIVE_NAME` gives
+/// them other names than `Test1` and on. `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
+#[test]
+#[ignore = "joins the server named by SS2_LIVE"]
+fn live_server() {
+    let Ok(addr) = std::env::var("SS2_LIVE") else {
+        eprintln!("SKIPPED (SS2_LIVE=ADDRESS:PORT names no server)");
+        return;
+    };
+    let number = |key: &str, or: u64| {
+        let said = std::env::var(key).ok();
+        said.and_then(|s| s.parse().ok()).unwrap_or(or)
+    };
+    let secs = number("SS2_LIVE_SECS", 30);
+    let count = number("SS2_LIVE_CLIENTS", 2) as usize;
+    let play = number("SS2_LIVE_PLAY", 0) == 1;
+    let others = number("SS2_LIVE_OTHERS", 0) == 1;
+    let name = std::env::var("SS2_LIVE_NAME").unwrap_or_else(|_| "Test".to_owned());
+    let start = std::time::Instant::now();
+    let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
+    struct Guest {
+        rt: ClientRuntime<NetClientLink<AppTransport>>,
+        game: FakeReplica,
+        joined: Option<u64>,
+        got_at: u64,
+        longest_wait: u64,
+        waited_at: u64,
+        /// Until when he loads the host's next level.
+        loads_until: Option<u64>,
+    }
+    let mut guests: Vec<Guest> = (1..=count)
+        .map(|n| Guest {
+            rt: app_client(&addr, &format!("{name}{n}"), "", now()).unwrap(),
+            game: FakeReplica::default(),
+            joined: None,
+            got_at: 0,
+            longest_wait: 0,
+            waited_at: 0,
+            loads_until: None,
+        })
+        .collect();
+    let mut last = now();
+    while start.elapsed().as_secs() < secs {
+        std::thread::sleep(Duration::from_millis(15));
+        let n = now();
+        for (i, guest) in guests.iter_mut().enumerate() {
+            // The others wait until the first one knows that nobody else is there.
+            if i > 0 && n < 5_000_000 {
+                continue;
+            }
+            // The host went to another level: a while of loading, as on a real machine, then a new game.
+            if guest.joined.is_some() && guest.rt.pending_level().is_some() {
+                if n < *guest.loads_until.get_or_insert(n + 3_000_000) {
+                    guest.rt.idle(n);
+                    continue;
+                }
+                guest.loads_until = None;
+                let level = guest.rt.pending_level().map(|a| a.level.clone());
+                println!("LIVE {} s: guest {i} has loaded {level:?}", n / 1_000_000);
+                guest.rt.rebind(&mut guest.game);
+            }
+            let before = guest.game.snapshots.len();
+            let input = if play {
+                wandering(i, n as f32 / 1e6)
+            } else {
+                NetInput::default()
+            };
+            let dt = (n - last) as f32 / 1e6;
+            guest.rt.frame(&mut guest.game, &input, dt, n);
+            if let (None, ConnState::Connected(slot)) = (guest.joined, guest.rt.state()) {
+                guest.joined = Some(n);
+                if !others && (usize::from(slot.0) > count || (i == 0 && slot.0 != 1)) {
+                    println!("LIVE somebody else is playing: leaving");
+                    return;
+                }
+            }
+            if guest.game.snapshots.len() > before {
+                if guest.got_at > 0 && n - guest.got_at > guest.longest_wait {
+                    (guest.longest_wait, guest.waited_at) = (n - guest.got_at, n);
+                }
+                guest.got_at = n;
+            }
+        }
+        last = n;
+    }
+    for guest in &guests {
+        let (rt, game) = (&guest.rt, &guest.game);
+        let tick = |s: Option<&(u32, u32, Vec<u8>)>| s.map_or(0, |s| s.0);
+        let bytes: usize = game.snapshots.iter().map(|s| s.2.len()).sum();
+        println!(
+            "LIVE {:?} joined after {:?} ms, {} snapshots of {} bytes over {} host ticks, longest wait {} ms (over after {} s), {} events, level {:?}",
+            rt.state(),
+            guest.joined.map(|j| j / 1000),
+            game.snapshots.len(),
+            bytes / game.snapshots.len().max(1),
+            tick(game.snapshots.last()) - tick(game.snapshots.first()),
+            guest.longest_wait / 1000,
+            guest.waited_at / 1_000_000,
+            game.events.len(),
+            rt.announced().map(|a| a.level.clone())
+        );
+    }
 }

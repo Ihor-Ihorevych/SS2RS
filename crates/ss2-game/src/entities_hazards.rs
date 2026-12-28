@@ -470,11 +470,13 @@ impl GameplayWorld {
     /// collision kept `AllKilled` from ever coming). Returns how many it killed. **Stand-in**,
     /// broader than the original, which removes by height only the puppets of evil-limited
     /// spawners, outside the level's enemy heights ([`Self::remove_lost_enemies`], T09-794); this
-    /// applies the player's rule to every puppet.
+    /// applies the player's rule to every puppet. One that has fallen farther than any level is deep dies too
+    /// (T09-876): some levels have a part so far down that the first limit is never met.
     pub fn kill_fallen_puppets(&mut self, floor: f32) -> usize {
         let mut killed = 0;
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
-            if puppet.position.y < floor || !puppet.position.is_finite() {
+            let lost = puppet.ground.fallen(puppet.position.y) > crate::ground::FALL_GIVE_UP / 2.0;
+            if lost || puppet.position.y < floor || !puppet.position.is_finite() {
                 let hit = DamageHit {
                     impulse: None,
                     amount: KILL_SENTINEL,

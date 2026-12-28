@@ -21,6 +21,7 @@ ss2-core = { path = "../ss2-core" }
 ss2-audio-api = { path = "../ss2-audio-api" }
 ss2-vfs = { path = "../ss2-vfs" }
 lewton.workspace = true
+ogg.workspace = true
 cpal = { workspace = true, optional = true }
 tracing.workspace = true
 

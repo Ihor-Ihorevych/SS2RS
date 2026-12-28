@@ -63,14 +63,26 @@
 //!   nearest clear place round it before its move (a **stand-in** for the solver's push out: rings
 //!   of 5 cm, 16 directions, at most a metre); a floor step that would leave the hull in a wall
 //!   is not taken (the puppet stays where it was, a refused move; a step in the air that ends in one is pushed
-//!   out of it the same way). One that stands where it was left is not looked at.
+//!   out of it the same way). One that stands where it was left is not looked at. One that walks out
+//!   of closed scenery touches the wall behind it as soon as its middle is through
+//!   ([`crate::hull`] docs, T09-870) and is pushed on out of it at 3 m/s, never back through. One that is held
+//!   by what it came down into walks out of it as a thin body ([`crate::hull`] docs, T09-878) and is neither pushed
+//!   nor held by this rule until it is twice its radius away or leaves the ground.
 //! - **A ledge.** A drop deeper than the stairs' allowance is a fall: the puppet goes on with its
 //!   move, gravity ([`crate::entities::GameplayWorld::set_gravity`], the level's own) pulls it and it
 //!   lands on the floor it reaches ([`Ground::last_fall`] keeps the height it fell). A puppet
-//!   walks off a ledge no deeper than the larger of its record's step-down height and allowed
-//!   fall height (the navigation sends it down a link of the mesh of up to the first); a deeper
-//!   one is an edge it stops at, as at a wall. A puppet that appears in the air (a spawner's
-//!   copy, a level that places one there) falls from any height.
+//!   walks off **any** ledge its way leads over (T09-870): the original's walk looks at no edge at
+//!   all (its only rays are the feelers, along the way, and the auto-jump's). What keeps a puppet
+//!   from an abyss is the navigation, which sends it down a link of the mesh of up to its step-down
+//!   height; one that stands where the mesh has no node, a balcony, goes straight for its foe and
+//!   comes down from any height. Where the collision has no floor at all under the edge it falls
+//!   out of the level and dies there (T09-876; [`crate::entities::GameplayWorld::remove_lost_enemies`],
+//!   [`crate::entities::GameplayWorld::kill_fallen_puppets`]): one blown onto a roof outside the level
+//!   must not live on it for ever while a script waits for its death. A gap of half a metre is
+//!   crossed at the height the puppet has (a **stand-in** for the round bottom that rides over it), and
+//!   one that waded in under the open edge of a floor as high as it climbs (the giants of `1_8`, under
+//!   the arena's) is put on that floor (a **stand-in** for the solver, which pushes it up on its way in).
+//!   A huge boss, whom nothing stops, stays at the rim (a **stand-in**, [`Limits::huge`]).
 //! - **A slope that rises under a fall** (T09-180). A puppet in the air (a jump, a leap, a fall)
 //!   that moves along a ramp rises less than the ramp does and would end its step under the
 //!   surface; on a single sheet of the level's collision (the `1_5` corridor is built of them)
@@ -135,6 +147,10 @@ pub const SNAP_DROP: f32 = 0.35;
 pub const SEARCH_DEPTH: f32 = 1_000.0;
 /// A fall starts this far above the floor it was found over, metres.
 const FALL_LIFT: f32 = 0.05;
+/// A gap in the floor with floor again within this far ahead is no edge, metres (T09-876).
+const CRACK: f32 = 0.5;
+/// A step whose lower band goes less than this share of its length is held (T09-878).
+const HELD: f32 = 0.1;
 /// The ray that asks whether the feet are inside a part starts this far over them, metres (T09-681).
 const INSIDE_LIFT: f32 = 0.01;
 /// A fall longer than this is given up (the puppet keeps its height), metres.
@@ -152,6 +168,9 @@ const PUSH_REACH: f32 = 1.0;
 const UNWEDGE_RETRY: u8 = 30;
 /// ... and this many directions on each ring.
 const PUSH_DIRECTIONS: u32 = 16;
+/// How fast a body that has come out through a face from behind is pushed clear of it, metres per
+/// second (**stand-in** for the solver's push out, T09-870).
+const COME_OUT_SPEED: f32 = 3.0;
 /// A puppet that moves less than this, metres, stands.
 const MOVE_EPSILON: f32 = 1e-5;
 /// Ticks a puppet with no floor found waits before it looks again while it does not move.
@@ -200,10 +219,14 @@ pub struct Limits {
     pub brake: f32,
     /// `pep_fAcceleration` of the land record, metres per second squared: what it steers with in the air (T09-799).
     pub drive: f32,
+    /// The body is a huge boss's that nothing stops on its way (T09-020a): it does not fall over the level's rim
+    /// either, where the ray under its middle finds no floor (T09-876).
+    pub huge: bool,
 }
 
 impl Limits {
-    /// The deepest ledge a puppet walks off: the larger of its step-down and its allowed fall.
+    /// How far under a walking puppet the mesh's plane is still taken for its floor where the
+    /// collision has none: the larger of its step-down and its allowed fall.
     #[must_use]
     pub fn walk_off(&self) -> f32 {
         self.step_down.max(self.fall).clamp(0.0, SEARCH_DEPTH)
@@ -247,6 +270,7 @@ impl Default for Limits {
             jump_slope_cos: DEFAULT_JUMP_SLOPE_COS,
             brake: DEFAULT_BRAKE,
             drive: DEFAULT_DRIVE,
+            huge: false,
         }
     }
 }
@@ -405,9 +429,10 @@ pub fn water_drive(diving: bool, from: Vec3, goal: Vec3, speed: f32) -> (f32, f3
 pub enum Refusal {
     /// A wall higher than the step-up height (the move was slid along it or stopped).
     Wall,
-    /// A ledge deeper than the puppet walks off.
+    /// A ledge deeper than the puppet walks off: only in saves from before T09-870.
     Ledge,
-    /// No floor in reach where the collision has one under the puppet's feet.
+    /// No floor in reach where the collision has one under the puppet's feet: a huge boss's only
+    /// ([`Limits::huge`]), and in saves from before T09-876.
     Hole,
 }
 
@@ -478,6 +503,8 @@ pub(crate) fn platforms_only() -> QueryFilter {
         dynamics: true,
         exclude: None,
         front_only: false,
+        middle: None,
+        leaves: false,
     }
 }
 
@@ -729,6 +756,10 @@ pub struct Ground {
     water: Option<Immersion>,
     /// The material and the vertical part of the normal of the floor it last stood on (T09-800).
     grip: Option<(u16, f32)>,
+    /// It has come through a face from behind and still touches it, now from the front (T09-870).
+    through: bool,
+    /// Where what it came down into held it; it walks out of it as a thin body (T09-878, [`hull::is_shut_in`]).
+    shut_in: Option<Vec3>,
 }
 
 impl Default for Ground {
@@ -751,6 +782,8 @@ impl Default for Ground {
             carry: None,
             water: None,
             grip: None,
+            through: false,
+            shut_in: None,
         }
     }
 }
@@ -768,6 +801,11 @@ impl Ground {
     #[must_use]
     pub fn last_touch(&self) -> Option<Vec3> {
         self.touch
+    }
+
+    /// Note where a flier touched a wall in its step ([`Self::last_touch`]).
+    pub(crate) fn note_touch(&mut self, touch: Option<Vec3>) {
+        self.touch = touch;
     }
 
     /// The material and the vertical part of the unit normal of the floor under a standing puppet (T09-800);
@@ -790,6 +828,15 @@ impl Ground {
     #[must_use]
     pub fn footing(&self) -> Footing {
         self.footing
+    }
+
+    /// How far the puppet has fallen when its feet are at `y`, metres; nothing for one that does not fall.
+    #[must_use]
+    pub fn fallen(&self, y: f32) -> f32 {
+        match self.footing {
+            Footing::Falling { peak, .. } => peak - y,
+            _ => 0.0,
+        }
     }
 
     /// Whether the puppet is in the air.
@@ -957,7 +1004,10 @@ impl Ground {
     /// there: nothing, for one that stands on a known floor where it was left.
     #[must_use]
     pub fn is_settled_at(&self, at: Vec3) -> bool {
-        self.at == Some(at) && self.water.is_none() && matches!(self.footing, Footing::Standing(_))
+        self.at == Some(at)
+            && self.water.is_none()
+            && !self.through
+            && matches!(self.footing, Footing::Standing(_))
     }
 
     /// Where the puppet at `from` that wants to go to `to` (a move in the horizontal plane; the
@@ -1002,13 +1052,21 @@ impl Ground {
             self.wait = 0;
             self.sliding = None;
             self.slid = 0.0;
+            self.shut_in = None;
         }
+        // T09-878: one that walks out of what it came down into is thin, and in it, until it is away. In the air
+        // it is as wide as ever: a thin one would jump into places narrower still.
+        self.shut_in = self.shut_in.filter(|at| {
+            matches!(self.footing, Footing::Standing(_))
+                && walls.is_some_and(|w| (at.x - from.x).hypot(at.z - from.z) < 2.0 * w.hull.radius)
+        });
         // T09-149: a hull that stands inside the level's walls (placed there, teleported, or put
         // there by a step) is pushed out first, as the original's solver does; the move then goes
         // on from there. A puppet that stands where it was left is not looked at.
         let watched = match walls {
-            Some(w) if w.statics => {
-                let at_rest = matches!(self.footing, Footing::Standing(_))
+            Some(w) if w.statics && self.shut_in.is_none() => {
+                let at_rest = !self.through
+                    && matches!(self.footing, Footing::Standing(_))
                     && (to.x - from.x).hypot(to.z - from.z) <= MOVE_EPSILON;
                 (!at_rest).then_some(w.hull)
             }
@@ -1017,9 +1075,14 @@ impl Ground {
         let mut from = from;
         let mut to = to;
         let mut inside_before = false;
-        if let Some(hull) = watched
-            && Self::inside(env, limits, hull, from)
-        {
+        let inside = watched.filter(|hull| Self::inside(env, limits, hull, from));
+        self.through &= inside.is_some();
+        if let Some(hull) = inside.filter(|_| self.through) {
+            // T09-870: half out of a wall it was behind, which now pushes it on.
+            let out = Self::pushed_out(env, limits, hull, from) - from;
+            to += out.clamp_length_max(COME_OUT_SPEED * dt.max(0.0));
+            inside_before = true;
+        } else if let Some(hull) = inside {
             let free = Self::pushed_out(env, limits, hull, from);
             inside_before = free == from;
             to += free - from;
@@ -1039,10 +1102,13 @@ impl Ground {
         let mut result = self.step(env, limits, walls, from, to, dt);
         if let Some(hull) = watched
             && !inside_before
+            && self.shut_in.is_none()
             && result != from
             && Self::inside(env, limits, hull, result)
         {
-            if matches!(before.footing, Footing::Falling { .. }) || self.water.is_some() {
+            if !Self::inside_from(env, limits, hull, from, result) {
+                self.through = true;
+            } else if matches!(before.footing, Footing::Falling { .. }) || self.water.is_some() {
                 // A fall along a face that leans out, or onto a lip, brings the hull into it: the
                 // body is slid off it at its new height (the solver's push out).
                 result = Self::pushed_out(env, limits, hull, result);
@@ -1069,11 +1135,24 @@ impl Ground {
         hull: &Hull,
         at: Vec3,
     ) -> bool {
-        hull::overlaps(
+        Self::inside_from(env, limits, hull, at, at)
+    }
+
+    /// [`Self::inside`] for a hull that a step from `from` has brought to `at`, without the faces
+    /// it came out through from behind ([`hull::overlaps_from`]).
+    fn inside_from<S: SpatialQuery + ?Sized>(
+        env: &GroundEnv<'_, S>,
+        limits: &Limits,
+        hull: &Hull,
+        from: Vec3,
+        at: Vec3,
+    ) -> bool {
+        hull::overlaps_from(
             env.physics,
             hull,
             limits.climb(env.gravity),
             hull::MIN_BAND,
+            from,
             at,
             INSIDE_SHRINK,
         ) == Some(true)
@@ -1082,7 +1161,8 @@ impl Ground {
     /// The nearest place round `at`, where the hull stands inside the walls, where it does not
     /// (**stand-in** for the solver's push out of a wall: the original's body is moved out
     /// along the contact normals; here rings of growing radius, 16 directions each, are tried, and
-    /// the puppet is left where it is when nothing within [`PUSH_REACH`] is clear).
+    /// the puppet is left where it is when nothing within [`PUSH_REACH`] is clear). A place it
+    /// would be pushed to through the front of a face is taken only when there is no other (T09-870).
     fn pushed_out<S: SpatialQuery + ?Sized>(
         env: &GroundEnv<'_, S>,
         limits: &Limits,
@@ -1090,17 +1170,30 @@ impl Ground {
         at: Vec3,
     ) -> Vec3 {
         let rings = (PUSH_REACH.max(hull.radius) / PUSH_STEP).ceil() as u32;
+        let middle = Vec3::Y * (0.5 * (hull.bottom + hull.top));
+        let filter = QueryFilter {
+            front_only: true,
+            ..hull::filter_of(hull, at, true)
+        };
+        let mut past_a_face = None;
         for ring in 1..=rings {
             let distance = ring as f32 * PUSH_STEP;
             for direction in 0..PUSH_DIRECTIONS {
                 let angle = direction as f32 * std::f32::consts::TAU / PUSH_DIRECTIONS as f32;
                 let candidate = at + Vec3::new(angle.cos(), 0.0, angle.sin()) * distance;
-                if !Self::inside(env, limits, hull, candidate) {
+                if Self::inside(env, limits, hull, candidate) {
+                    continue;
+                }
+                let way = candidate - at;
+                let open = Ray::new(at + middle, way)
+                    .is_none_or(|ray| env.physics.raycast(&ray, distance, &filter).is_none());
+                if open {
                     return candidate;
                 }
+                past_a_face = past_a_face.or(Some(candidate));
             }
         }
-        at
+        past_a_face.unwrap_or(at)
     }
 
     fn step<S: SpatialQuery + ?Sized>(
@@ -1151,16 +1244,7 @@ impl Ground {
                 // of a face into a niche under a higher one, a fall past a ledge's lip) goes
                 // straight up or down instead (**stand-in** for the solver pushing the body out).
                 let overlaps = |at: Vec3| {
-                    walls.is_some_and(|w| {
-                        hull::overlaps(
-                            env.physics,
-                            w.hull,
-                            limits.climb(env.gravity),
-                            hull::MIN_BAND,
-                            at,
-                            0.02,
-                        ) == Some(true)
-                    })
+                    walls.is_some_and(|w| Self::inside_from(env, limits, w.hull, from, at))
                 };
                 let inside = moved
                     && (landed.x != from.x || landed.z != from.z)
@@ -1330,8 +1414,25 @@ impl Ground {
         flat: Vec3,
     ) -> Vec3 {
         let climb = limits.climb(env.gravity);
-        let upper = hull::slide(env.physics, hull, climb, from, flat, statics);
-        let lower = hull::slide_low(env.physics, hull, climb, from, upper.delta, statics);
+        let squeezed = || hull::slide_squeezed(env.physics, hull, climb, from, flat, statics);
+        // T09-878: out of what it came down into it goes as a thin body ([`hull::slide_squeezed`]).
+        let (mut upper, mut lower) = match self.shut_in {
+            Some(_) => squeezed(),
+            None => {
+                let upper = hull::slide(env.physics, hull, climb, from, flat, statics);
+                let lower = hull::slide_low(env.physics, hull, climb, from, upper.delta, statics);
+                (upper, lower)
+            }
+        };
+        if self.shut_in.is_none()
+            && matches!(self.footing, Footing::Standing(_))
+            && (upper.blocked || lower.blocked)
+            && lower.delta.length() < HELD * flat.length()
+            && hull::is_shut_in(env.physics, hull, climb, from, flat, statics)
+        {
+            self.shut_in = Some(from);
+            (upper, lower) = squeezed();
+        }
         if !upper.blocked && !lower.blocked {
             return lower.delta;
         }
@@ -1406,6 +1507,8 @@ impl Ground {
         let gravity = env.gravity.max(1.0);
         let filter = QueryFilter {
             mask: ss2_physics::spatial::Layers(!hull::PUPPET_LAYER.0),
+            // As the original's rays: through a face from behind (T09-870).
+            front_only: true,
             ..QueryFilter::default()
         };
         let feet = from + Vec3::Y * JUMP_RAY_LIFT;
@@ -1487,34 +1590,61 @@ impl Ground {
             trust_mesh: true,
             solid_tops: false,
         };
-        let Some(floor) = env.floor(target.x, target.z, &window) else {
-            // No floor in reach. A puppet that stood on collision has come to an edge deeper than
-            // it walks off (or to a hole): it stays. One with no known floor goes on at its height.
-            if matches!(
-                self.footing,
-                Footing::Standing(
-                    Source::Collision | Source::Platform { .. } | Source::Door { .. }
-                )
-            ) && step > MOVE_EPSILON
-            {
+        let on_collision = matches!(
+            self.footing,
+            Footing::Standing(Source::Collision | Source::Platform { .. } | Source::Door { .. })
+        ) && step > MOVE_EPSILON;
+        // T09-870: past an edge deeper than that there is only the collision, however far down.
+        let floor = env.floor(target.x, target.z, &window).or_else(|| {
+            let below = Window {
+                depth: up + SEARCH_DEPTH,
+                trust_mesh: false,
+                ..window
+            };
+            on_collision.then(|| env.floor(target.x, target.z, &below))?
+        });
+        match floor {
+            Some(floor) if from.y - floor.y <= allowance => {
+                self.stand_on(&floor);
+                return Vec3::new(target.x, floor.y, target.z);
+            }
+            // A drop deeper than the stairs': it falls, from however high (T09-870).
+            Some(_) => {}
+            None if on_collision && limits.huge => {
                 self.refused += 1;
                 self.cause = Some(Refusal::Hole);
                 return from;
             }
-            self.footing = Footing::Unknown;
-            self.wait = LOOK_AGAIN_TICKS;
-            return target;
-        };
-        let drop = from.y - floor.y;
-        if drop <= allowance {
-            self.stand_on(&floor);
-            return Vec3::new(target.x, floor.y, target.z);
-        }
-        // A drop deeper than the stairs'.
-        if standing && drop > limits.walk_off() {
-            self.refused += 1;
-            self.cause = Some(Refusal::Ledge);
-            return from;
+            // No floor at all, and a puppet that stood on collision: over a crack it goes on, over the
+            // rim of the level it falls (T09-876).
+            None if on_collision => {
+                let on = Vec3::new(target.x - from.x, 0.0, target.z - from.z) * (CRACK / step);
+                let ahead = Window {
+                    trust_mesh: false,
+                    ..window
+                };
+                if env
+                    .floor(target.x + on.x, target.z + on.z, &ahead)
+                    .is_some()
+                {
+                    return Vec3::new(target.x, from.y, target.z);
+                }
+                let legs = Window {
+                    top: from.y + limits.climb(env.gravity),
+                    depth: limits.climb(env.gravity),
+                    ..ahead
+                };
+                if let Some(floor) = env.floor(target.x, target.z, &legs) {
+                    self.stand_on(&floor);
+                    return Vec3::new(target.x, floor.y, target.z);
+                }
+            }
+            // One with no known floor goes on at its height.
+            None => {
+                self.footing = Footing::Unknown;
+                self.wait = LOOK_AGAIN_TICKS;
+                return target;
+            }
         }
         self.footing = Footing::Falling {
             speed: 0.0,
@@ -1594,10 +1724,7 @@ impl Ground {
             f32::MAX,
         );
         let up = to.y - from.y;
-        let filter = QueryFilter {
-            mask: ss2_physics::spatial::Layers(!hull::PUPPET_LAYER.0),
-            ..QueryFilter::default()
-        };
+        let filter = hull::filter_of(hull, Vec3::new(to.x, from.y, to.z), true);
         let cast = env.physics.shapecast(
             &ss2_physics::query::Shape::Capsule {
                 half_height,

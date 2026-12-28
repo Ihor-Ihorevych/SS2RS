@@ -122,3 +122,23 @@ fn default_path_is_under_an_ss2rs_folder() {
         );
     }
 }
+
+/// T10-169: a settings file the player saved with another editor (UTF-16, or UTF-8 with a mark) is read, not thrown away for defaults.
+#[test]
+fn a_file_saved_by_another_editor_is_read() {
+    let text = "version = 1\r\nsky_fog = true\r\ndifficulty = \"easy\"\r\n";
+    let dir = tempfile::tempdir().unwrap();
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in text.encode_utf16() {
+        utf16.extend(unit.to_le_bytes());
+    }
+    let mut marked = vec![0xEF, 0xBB, 0xBF];
+    marked.extend(text.as_bytes());
+    for (name, bytes) in [("utf16", utf16), ("marked", marked)] {
+        let path = dir.path().join(format!("{name}.toml"));
+        fs::write(&path, bytes).unwrap();
+        let loaded = Settings::load_from(&path);
+        assert!(loaded.sky_fog, "{name}");
+        assert_eq!(loaded.difficulty, "easy", "{name}");
+    }
+}

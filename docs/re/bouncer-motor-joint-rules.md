@@ -85,6 +85,8 @@ All 43 placed motors store the template defaults, so they have **no position lim
 
 **4.5 What the shipped levels use (measured 2026-12-23, T09-293; high).** All 43 motors join a prop to the world: 40 a body on a slider, each commanded along that slider, and 3 a hinge platform (`2_3`), commanded by pitch. None is on a free body and no script commands the heading axis.
 
+**A slider's limits are not stretched with its prop (measured 2026-12-25, T09-867; high).** The levels store the joints their props had when they were saved. The twelve piano keys of `2_5_land_of_giants` have stretch 0.5, and the slider joint stored for each keeps the template's own limits in metres. Their detectors stand where only that whole way down reaches them, the black keys' only with the few centimetres by which a body that arrives fast goes past the limit before the limit row of 4.2 leads it back.
+
 ### 5. External joints and the joint templates (**medium**)
 
 **5.1 Templates** (`ep_pjtJoint`): the **ball** template (`CBallJointTemplate`, 69 of 93 joints) **has no members**: its `CreateJoint` only builds a ball joint (three rotational degrees free, no limits); the **fixed** template (16) has no members and builds a fixed joint (the joint gets the manipulator limits of 5.2); the **hinge** template (1) has two numbers, `jt_fLoLimit` and `jt_fHiLimit` (**degrees**, converted to radians for the joint's angle limits; the player-model hinges in the data use -30 to 30 and -65 to 80). With no template (7 joints) the entity builds a plain ball joint itself (`OnCreate`).

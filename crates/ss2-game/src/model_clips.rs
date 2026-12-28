@@ -25,13 +25,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ss2_core::crew::once;
 use ss2_core::math::Mat4;
 use ss2_format_ans::AnimSet;
-use ss2_format_ep::EntityParams;
 use ss2_format_mat::{AnimationScheme, MovingAnimationScheme, SchemeRef};
 use ss2_format_mdl::{AnimSetSource, Model};
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::level_files;
 use crate::model_attach::{AttachmentRig, Placement};
 use crate::weapon_data::nth_member;
 
@@ -60,8 +61,7 @@ pub struct PuppetModel {
 /// `None` when the file cannot be read or has no body model.
 #[must_use]
 pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
-    let bytes = vfs.read(&VfsPath::new(params_path).ok()?).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
+    let params = level_files::params(vfs, params_path).ok()?;
     let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
     let path = nth_member(body, "SPuppetBodyParams", MODEL_POS)
         .and_then(ss2_format_ep::ParamValue::as_file)?
@@ -245,6 +245,9 @@ pub struct ModelClips {
     /// T09-066: the stiff body it turns into part of the way through its fall; not saved either.
     #[serde(skip)]
     limp: Option<Arc<crate::limp_body::LimpBody>>,
+    /// What hangs on what in it (T09-868); not saved either.
+    #[serde(skip)]
+    attachments: Option<Arc<AttachmentRig>>,
 }
 
 /// T09-020g: a mechanism part an upper-body override clip moves ([`ModelClips::moved_parts`]).
@@ -354,6 +357,15 @@ fn moved_parts(
 /// External animation sets already read, by path: each one's clip names and lengths.
 #[derive(Debug, Default)]
 pub struct SetCache(BTreeMap<String, Option<Arc<AnimSet>>>);
+
+impl SetCache {
+    /// Add the sets `other` has read.
+    pub(crate) fn take_over(&mut self, other: Self) {
+        for (path, set) in other.0 {
+            self.0.entry(path).or_insert(set);
+        }
+    }
+}
 
 /// The clips of `set`, their attack events posed on `rig`'s attachments `names`.
 fn set_lengths(set: &AnimSet, rig: &AttachmentRig, names: &[String]) -> Vec<Clip> {
@@ -522,17 +534,9 @@ impl ModelClips {
                 AnimSetSource::Embedded(set) => clips.extend(set_lengths(set, &rig, &names)),
                 AnimSetSource::External(p) => {
                     let set = cache.0.entry(p.clone()).or_insert_with(|| {
-                        let loaded = VfsPath::new(p)
-                            .map_err(|e| e.to_string())
-                            .and_then(|p| vfs.read(&p).map_err(|e| e.to_string()))
-                            .and_then(|b| AnimSet::from_bytes(&b).map_err(|e| e.to_string()));
-                        match loaded {
-                            Ok(set) => Some(Arc::new(set)),
-                            Err(why) => {
-                                tracing::warn!("animation set {p}: {why}");
-                                None
-                            }
-                        }
+                        level_files::anim_set(vfs, p)
+                            .map_err(|why| tracing::warn!("animation set {p}: {why}"))
+                            .ok()
                     });
                     if let Some(set) = set {
                         clips.extend(set_lengths(set, &rig, &names));
@@ -589,7 +593,25 @@ impl ModelClips {
             opened,
             rig: bones,
             limp,
+            attachments: Some(Arc::new(rig)),
         })
+    }
+
+    /// The clips of the model at `model_path`, read once for a load (T02-048): the enemies, the statues a script moves
+    /// and the player's own figure share models. `None`, and a line in the log, when it cannot be read.
+    #[must_use]
+    pub(crate) fn shared(
+        vfs: &dyn Vfs,
+        model_path: &str,
+        cache: &mut SetCache,
+    ) -> Option<Arc<Self>> {
+        let read = once("model clips", model_path, || {
+            Self::load_cached(vfs, model_path, cache)
+                .map_err(|why| tracing::warn!("animation lengths: {why}"))
+                .ok()
+                .map(Arc::new)
+        });
+        (*read).clone()
     }
 
     /// The stiff body a puppet of this model turns into while it falls dead, if it does (T09-066).
@@ -668,6 +690,7 @@ impl ModelClips {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 
@@ -682,6 +705,7 @@ impl ModelClips {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 
@@ -817,6 +841,22 @@ fn moving_chain(
     chain
 }
 
+/// What the term `id` stands for in the animation scheme of the model at `model_path`: names of clips with their
+/// weights, as [`ModelClips::resolve`] has them, without reading the model's animations (T09-900). `id` itself when no
+/// scheme has the term.
+#[must_use]
+pub fn scheme_names(vfs: &dyn Vfs, model_path: &str, id: &str) -> Vec<(u32, String)> {
+    let mut model = ModelClips::with_clips([]);
+    model.schemes = VfsPath::new(model_path)
+        .ok()
+        .and_then(|path| vfs.read(&path).ok())
+        .and_then(|bytes| AnimationScheme::of_model(&bytes).ok())
+        .map(|root| scheme_chain(vfs, root))
+        .unwrap_or_default();
+    let found = model.resolve(id).alternatives;
+    found.into_iter().map(|a| (a.weight, a.clip)).collect()
+}
+
 /// The scheme and its bases, nearest first.
 fn scheme_chain(vfs: &dyn Vfs, root: SchemeRef<AnimationScheme>) -> Vec<AnimationScheme> {
     let mut chain = Vec::new();
@@ -880,6 +920,8 @@ pub struct ClipTable {
     plain: BTreeMap<String, ClipAlternative>,
     /// The model's default blend time, seconds ([`ClipTable::lerp`]).
     lerp: f32,
+    /// The spine the barrels of a character that looks about go with (T09-868).
+    twist: Option<crate::spine_look::Twist>,
 }
 
 /// `en_fAnimLerpTime` of a puppet whose parameter file gives none (`pbp_fDefaultAnimationLerpTime`
@@ -896,6 +938,7 @@ impl ClipTable {
                 .collect(),
             plain: BTreeMap::new(),
             lerp: DEFAULT_ANIMATION_LERP,
+            twist: None,
         }
     }
 
@@ -915,6 +958,28 @@ impl ClipTable {
             self.lerp = lerp;
         }
         self
+    }
+
+    /// With the spine `look` of the model for its attachments `barrels` (T09-868).
+    #[must_use]
+    pub fn with_spine(
+        mut self,
+        model: &ModelClips,
+        look: Option<&crate::spine_look::LookParams>,
+        barrels: impl IntoIterator<Item = String>,
+    ) -> Self {
+        self.twist = look
+            .zip(model.attachments.as_deref())
+            .map(|(look, rig)| crate::spine_look::Twist::new(look, rig, barrels));
+        self
+    }
+
+    /// The spine bones above the barrel `name` at the shot `event`.
+    #[must_use]
+    pub fn joints(&self, event: &BlastEvent, name: &str) -> Vec<crate::spine_look::Joint> {
+        self.twist
+            .as_ref()
+            .map_or_else(Vec::new, |t| t.joints(event, name))
     }
 
     /// The model's default animation blend time, seconds (`en_fAnimLerpTime`).
@@ -957,6 +1022,7 @@ impl ClipTable {
             entries: entries.into_iter().collect(),
             plain: BTreeMap::new(),
             lerp: DEFAULT_ANIMATION_LERP,
+            twist: None,
         }
     }
 
@@ -1077,6 +1143,7 @@ mod tests {
             opened: Vec::new(),
             rig: None,
             limp: None,
+            attachments: None,
         }
     }
 

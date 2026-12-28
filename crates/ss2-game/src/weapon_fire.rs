@@ -52,18 +52,22 @@
 //!   (`docs/re/projectile_data::load_launch_velocity` gives `(0.0, 0.0)` for both), and
 //!   `Some(min + (max - min) * charge)` for the grenade launcher and the cannon (section 4).
 
+use std::collections::BTreeMap;
+
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::ray_hit;
 use ss2_physics::query::{ColliderId, Hit, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_vfs::Vfs;
 
-use crate::beam_gun::{self, BEAM_GUN, BeamTick};
-use crate::circular_saw::{self, CIRCULAR_SAW, SawCut};
+use crate::beam_gun::{self, BEAM_GUN, BeamParams, BeamTick};
+use crate::circular_saw::{self, CIRCULAR_SAW, SawCut, SawParams};
 use crate::damage::{Dealer, KillCredit};
-use crate::hitscan::{HitscanHit, ScatterRng, fire_hitscan, strike_wall, wall_hits};
+use crate::hand_grenade::HandGrenade;
+use crate::hitscan::{HitscanHit, ScatterClass, ScatterRng, fire_hitscan, strike_wall, wall_hits};
 use crate::hitscan_data::load_hitscan_for_weapon;
 use crate::projectile::{
-    DamageTarget, DamageType, ProjectileId, ProjectileSpawn, ProjectileWorld, TargetId,
+    DamageTarget, DamageType, ProjectileClass, ProjectileId, ProjectileSpawn, ProjectileWorld,
+    TargetId,
 };
 use crate::projectile_data::{load_launch_velocity, load_projectile_for_weapon};
 
@@ -343,6 +347,7 @@ pub fn fire_weapon_from(
         deathmatch,
         rng,
         vfs,
+        &mut ShotFiles::default(),
         world,
         &QueryWorld::new(),
         projectiles,
@@ -350,11 +355,105 @@ pub fn fire_weapon_from(
     )
 }
 
+/// What the shots read from the weapons' files, kept from the first shot of each weapon on: a file was opened, unpacked
+/// and parsed anew for every bullet of a minigun, twice for a rocket (T03-104). What could not be read is not kept.
+#[derive(Clone, Debug, Default)]
+pub struct ShotFiles {
+    /// By weapon index, and whether for deathmatch.
+    hitscan: BTreeMap<(u16, bool), ScatterClass>,
+    /// Each missile, with the speed it is launched at (`load_launch_velocity`).
+    missiles: BTreeMap<(u16, bool), (ProjectileClass, (f32, f32))>,
+    beam: BTreeMap<bool, BeamParams>,
+    saw: BTreeMap<bool, SawParams>,
+    /// What the player throws by hand.
+    pub(crate) grenade: Option<HandGrenade>,
+}
+
+impl ShotFiles {
+    /// Every weapon's, and the hand grenade's: for the loading screen, so that no first shot reads a file (T03-109).
+    /// What cannot be read is left to its first shot, which says so.
+    pub fn read_all(vfs: &dyn Vfs, deathmatch: bool) -> Self {
+        let mut files = Self {
+            grenade: HandGrenade::load(vfs).ok(),
+            ..Self::default()
+        };
+        for weapon in crate::weapon_data::player_weapon_indices() {
+            // An error is the shot's to say.
+            let _ = files.read(vfs, weapon, deathmatch);
+        }
+        files
+    }
+
+    fn read(&mut self, vfs: &dyn Vfs, weapon: u16, deathmatch: bool) -> Result<(), String> {
+        match fire_kind(weapon) {
+            Some(FireKind::Hitscan) => {
+                self.hitscan(vfs, weapon, deathmatch)?;
+            }
+            Some(FireKind::Projectile) => {
+                self.missile(vfs, weapon, deathmatch)?;
+            }
+            Some(FireKind::Beam) => {
+                self.beam(vfs, deathmatch)?;
+            }
+            Some(FireKind::CircularSaw) => {
+                self.saw(vfs, deathmatch)?;
+            }
+            Some(FireKind::SeriousBomb) | None => {}
+        }
+        Ok(())
+    }
+
+    fn hitscan(&mut self, vfs: &dyn Vfs, weapon: u16, dm: bool) -> Result<&ScatterClass, String> {
+        kept_or_read(&mut self.hitscan, (weapon, dm), || {
+            load_hitscan_for_weapon(vfs, weapon, dm)
+        })
+    }
+
+    fn missile(
+        &mut self,
+        vfs: &dyn Vfs,
+        weapon: u16,
+        deathmatch: bool,
+    ) -> Result<&(ProjectileClass, (f32, f32)), String> {
+        kept_or_read(&mut self.missiles, (weapon, deathmatch), || {
+            let class = load_projectile_for_weapon(vfs, weapon, deathmatch)?;
+            let speed = load_launch_velocity(vfs, weapon, deathmatch)?;
+            Ok((class, speed))
+        })
+    }
+
+    fn beam(&mut self, vfs: &dyn Vfs, deathmatch: bool) -> Result<&BeamParams, String> {
+        kept_or_read(&mut self.beam, deathmatch, || {
+            beam_gun::load_beam_params(vfs, deathmatch)
+        })
+    }
+
+    fn saw(&mut self, vfs: &dyn Vfs, deathmatch: bool) -> Result<&SawParams, String> {
+        kept_or_read(&mut self.saw, deathmatch, || {
+            circular_saw::load_saw_params(vfs, deathmatch)
+        })
+    }
+}
+
+/// What `kept` has for `key`, or what `read` reads, kept from now on.
+fn kept_or_read<K: Ord, V>(
+    kept: &mut BTreeMap<K, V>,
+    key: K,
+    read: impl FnOnce() -> Result<V, String>,
+) -> Result<&V, String> {
+    use std::collections::btree_map::Entry;
+    Ok(match kept.entry(key) {
+        Entry::Occupied(there) => there.into_mut(),
+        Entry::Vacant(free) => free.insert(read()?),
+    })
+}
+
 /// [`fire_weapon_from`] with the point the shot is auto-aimed at (T09-236, [`crate::auto_aim`]): when
 /// `aim_at` is given, every shot keeps the place it starts from (the muzzle) and points from there at
 /// the point, with heading and pitch only (`GetShootingPlacement`). The wall test of a muzzle behind a
 /// wall is not bent: it casts nothing else. `bodies` holds the colliders of the `targets` alone, for
-/// the thick part of a hitscan pellet's ray ([`fire_hitscan`]); [`fire_weapon_from`] gives none.
+/// the thick part of a hitscan pellet's ray ([`fire_hitscan`]); [`fire_weapon_from`] gives none. `files` is what
+/// earlier shots read from `vfs`.
 ///
 /// # Errors
 /// As [`fire_weapon`].
@@ -372,6 +471,7 @@ pub fn fire_weapon_aimed(
     deathmatch: bool,
     rng: &mut dyn ScatterRng,
     vfs: &dyn Vfs,
+    files: &mut ShotFiles,
     world: &dyn SpatialQuery,
     bodies: &dyn SpatialQuery,
     projectiles: &mut ProjectileWorld,
@@ -415,17 +515,17 @@ pub fn fire_weapon_aimed(
     };
     match kind {
         Some(FireKind::Hitscan) => {
-            let class = load_hitscan_for_weapon(vfs, weapon_index, deathmatch)?;
+            let class = files.hitscan(vfs, weapon_index, deathmatch)?;
             let mut hitscan = Vec::new();
             for _ in 0..shots {
                 if let Some((met, along)) = wall {
-                    let mut pellets = wall_hits(&class, eye.position, along, met.distance);
-                    strike_wall(&class, &mut pellets, met, owner, damage_multiplier, targets);
+                    let mut pellets = wall_hits(class, eye.position, along, met.distance);
+                    strike_wall(class, &mut pellets, met, owner, damage_multiplier, targets);
                     hitscan.extend(pellets);
                     continue;
                 }
                 hitscan.extend(fire_hitscan(
-                    &class,
+                    class,
                     placement.position,
                     placement.orientation,
                     owner,
@@ -461,8 +561,7 @@ pub fn fire_weapon_aimed(
             })
         }
         Some(FireKind::Projectile) => {
-            let class = load_projectile_for_weapon(vfs, weapon_index, deathmatch)?;
-            let (min, max) = load_launch_velocity(vfs, weapon_index, deathmatch)?;
+            let &(class, (min, max)) = files.missile(vfs, weapon_index, deathmatch)?;
             let launch_velocity = resolve_launch_velocity(min, max, fire_power);
             let direction = placement.orientation * Vec3::NEG_Z;
             let mut spawned = Vec::new();
@@ -501,11 +600,11 @@ pub fn fire_weapon_aimed(
         }
         Some(FireKind::SeriousBomb) => Ok(FireOutcome::default()),
         Some(FireKind::Beam) => {
-            let params = beam_gun::load_beam_params(vfs, deathmatch)?;
+            let params = files.beam(vfs, deathmatch)?;
             let beams: Vec<BeamTick> = (0..shots)
                 .map(|_| {
                     beam_gun::tick(
-                        &params,
+                        params,
                         placement,
                         owner,
                         owner_exclude,
@@ -533,11 +632,11 @@ pub fn fire_weapon_aimed(
             })
         }
         Some(FireKind::CircularSaw) => {
-            let params = circular_saw::load_saw_params(vfs, deathmatch)?;
+            let params = files.saw(vfs, deathmatch)?;
             let cuts: Vec<SawCut> = (0..shots)
                 .map(|_| {
                     circular_saw::cut(
-                        &params,
+                        params,
                         placement,
                         owner,
                         owner_exclude,

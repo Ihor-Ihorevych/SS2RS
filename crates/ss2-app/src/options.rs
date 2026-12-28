@@ -11,8 +11,8 @@ use ss2_core::settings::Settings;
 use ss2_game::player_view::{MAIN_FOV_X_AT_4_3_DEG, main_view_fov_y, main_view_fov_y_for};
 use ss2_game::settings::labels;
 use ss2_game::settings::{
-    COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, build_screen_with_all_rows,
-    options_hub, options_text_has_quality, options_text_has_row,
+    COOP_ONLY_ROWS, GameSettings, GameplaySettings, QUALITY_PRESET_ROW, UNUSED_ROWS,
+    build_screen_with_all_rows, options_hub, options_text_has_quality, options_text_has_row,
 };
 use ss2_game::settings::{LANGUAGE_ROW, language_words};
 use ss2_platform::touch_controls::TouchSettings;
@@ -60,8 +60,8 @@ pub(crate) struct Loaded {
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
 pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     let text = options_path
-        .and_then(|path| match std::fs::read_to_string(path) {
-            Ok(text) => Some(text),
+        .and_then(|path| match std::fs::read(path) {
+            Ok(bytes) => Some(ss2_core::text::decode_text(&bytes)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => {
                 tracing::warn!("cannot read {}: {e}; using defaults", path.display());
@@ -80,22 +80,19 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     }
 }
 
-/// Write the options file (to a temporary sibling first, then renamed, so a crash cannot leave half a file).
+/// Write the options file (to a temporary sibling first, then renamed, so a crash cannot leave half a file, and a failure leaves the
+/// file that was there).
 ///
 /// # Errors
 /// The reason, with the path, if the folder or file cannot be written.
 pub(crate) fn save(path: &Path, game: &GameSettings) -> Result<(), String> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, game.options_text())
-        .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        format!("cannot write {}: {e}", path.display())
-    })
+    crate::write_trouble::write_replacing(path, game.options_text().as_bytes())
+        .map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+/// [`save`], and the player is told (once, `crate::write_trouble`) when it could not be written; the log keeps the reason.
+pub(crate) fn save_telling(path: &Path, game: &GameSettings) {
+    crate::write_trouble::report(crate::write_trouble::Kind::Settings, path, save(path, game));
 }
 
 /// The resolutions to offer: those of the primary monitor, or a short list of common ones when the window layer reports none.
@@ -108,6 +105,19 @@ pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
     } else {
         list
     }
+}
+
+/// The size of a window to ask for when the options file holds `saved`: the same, but no larger than the primary monitor, so that a size chosen on a bigger
+/// screen (a laptop taken off its dock) does not open a window whose edges are off this one (T10-168). The screen offers only what the monitor has, so
+/// only a file can hold more. Without a monitor `saved` stays.
+pub(crate) fn fit_saved_size(saved: (u32, u32), monitors: &[MonitorInfo]) -> (u32, u32) {
+    let Some(&(width, height)) = select_monitor(monitors, None)
+        .map(|i| &monitors[i].size)
+        .filter(|size| size.0 > 0 && size.1 > 0)
+    else {
+        return saved;
+    };
+    (saved.0.min(width), saved.1.min(height))
 }
 
 /// What the Network page and the co-op rules need to know besides the settings: the co-op preferences in force and whether a co-op game is being hosted.
@@ -135,11 +145,7 @@ pub(crate) fn panel(
     strings: &StringTable,
     net: &NetShown<'_>,
 ) -> Option<OptionsPanel> {
-    // The co-op rules (friendly fire, per-player scaling) show only while hosting; the others always.
-    let mut hidden: Vec<&str> = Vec::new();
-    if !net.hosting {
-        hidden.extend(COOP_ONLY_ROWS);
-    }
+    let hidden = hidden_rows(cfg!(target_os = "android"), net.hosting);
     let built = build_screen_with_all_rows(
         game,
         resolutions,
@@ -176,7 +182,14 @@ pub(crate) fn panel(
                 labels::localize(&mut screen, Some(&mut hub), &|t| {
                     strings.translate(t).into_owned()
                 });
-                let panel = OptionsPanel::new(screen).with_hub(hub);
+                let mut panel = OptionsPanel::new(screen).with_hub(hub);
+                // T03-105: the page with the touch controls' rows opens the screen they are arranged on.
+                if touch.is_some() {
+                    panel = panel.with_host_button(
+                        crate::touch_options::FIRST_ROW,
+                        crate::touch_options::ARRANGE,
+                    );
+                }
                 // The Video page's "Auto detect quality" button chooses the preset the machine's test gave (T10-142).
                 Some(if can_test {
                     panel.with_auto_detect(QUALITY_PRESET_ROW)
@@ -216,6 +229,22 @@ pub(crate) fn with_fov(mut camera: Camera, aspect: f32, fov_x_at_4_3_deg: f32) -
         *fov_y *= main_view_fov_y_for(fov_x_at_4_3_deg, aspect) / main_view_fov_y(aspect);
     }
     camera
+}
+
+/// The rows of the game's window: a phone has none, its screen is always filled whole (T03-112).
+const WINDOW_ROWS: [&str; 2] = ["window_mode", "resolution"];
+
+/// The rows left off the pages: those nothing reads (T10-168), the co-op rules (friendly fire, per-player scaling) unless
+/// this player is `hosting`, and on a `phone` those of the window.
+fn hidden_rows(phone: bool, hosting: bool) -> Vec<&'static str> {
+    let mut hidden = UNUSED_ROWS.to_vec();
+    if !hosting {
+        hidden.extend(COOP_ONLY_ROWS);
+    }
+    if phone {
+        hidden.extend(WINDOW_ROWS);
+    }
+    hidden
 }
 
 #[cfg(test)]

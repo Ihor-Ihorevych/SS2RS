@@ -30,7 +30,8 @@
 //!   thread of the caller's interpreter, whatever `Obj` is: a puppet, a flower, another macro
 //!   entity), so it shares the caller's instance variables; a handler's thread has the `This`
 //!   of the run that armed it; `StartFunction("Name", Obj)` starts `Name` in the target macro
-//!   entity's instance with `This` = `Obj`.
+//!   entity's instance with `This` = `Obj`. A `Run` and an `Action` of `StartFunction` last until
+//!   the thread they started ends; `RunAsync` and `ActionAsync` go on at once (T09-862).
 //! * **Boot once.** [`MacroRuntime::boot`] starts every instance's function exactly once, in the
 //!   order the instances were added (the world's entity order), and runs each thread until it
 //!   blocks (`main-loop.md` 5.1, vector 25: `CExecuteMacrosIterator` from
@@ -45,13 +46,37 @@
 //!   finished `Run`) schedules it at the current tick. Ties run in scheduling order (FIFO,
 //!   vector 28) because that is the queue's own rule. A non-`Async` `Action` runs inline
 //!   (`EnterLatent_t`): it creates no queue entry unless the host says it must suspend.
+//! * **A `Send` and the threads waiting for it** (T09-857, `main-loop.md` section 7: "runs them at
+//!   once, inside the send, before it returns"). The original's send finds the threads stopped at
+//!   a `Wait` on that sender and event and runs each of them on, at once; the sending thread goes
+//!   on afterwards. So does the interpreter: a `Send` statement settles the waiting threads it
+//!   wakes before the sender's next statement ([`MAX_SEND_DEPTH`] sends deep; deeper, the old
+//!   order: after the sender blocks). A **handler** (`On (…)`) is not run by the send: the original
+//!   starts its body as a new thread that runs at the next pass of the interpreter, so a handler
+//!   still runs after the sender goes on, and a hit's `Damaged` handler (which the engine, not a
+//!   script, sends) reads the health after the hit. The copy of the event that goes on through the
+//!   host (other listeners, the counts) therefore reaches only handlers when it arrives back
+//!   ([`MacroRuntime::deliver_event`]): a thread that began waiting after the `Send` does not hear
+//!   it ("an event sent before the `Wait` was reached is not heard").
 //! * **Conditions** (`On (…)` handlers and condition `Wait`s) are small state machines fed two
 //!   kinds of input: a delivered named event (`GameEvent::Named` from `crate::triggers`, matched
-//!   by event name and by the object the event is on) and a per-tick poll. `every (c)` makes a
-//!   handler repeat until the run of its function ends; a handler without it fires once (help text, **low** confidence:
-//!   `wld-macro.md` lists the handler semantics as open). `n times (c)` fires on the n-th firing
-//!   of `c`, `(a) and then (b)` on `b` after `a`, `event all(…)` once every listed event has been
-//!   seen; comparisons and `True` are level conditions, true on whatever input sees them true.
+//!   by event name and by the object the event is on) and a per-tick poll. A handler runs **each**
+//!   time its condition fires, until the run of its function ends (T09-866, read in the decompiled
+//!   engine). What makes most of them run once is the part of the condition that listens: an
+//!   `event(…)` and a `N sec` are heard once, and again only when something arms them anew:
+//!   * `every (c)` arms `c` anew each time it fires, wherever it stands: `(every (a)) or (b)`
+//!     fires on each `a` and on the first `b`;
+//!   * `n times (c)` arms `c` anew each time and fires on the n-th;
+//!   * `(a) and then (b)` asks `b` from the moment `a` has been, whose seconds begin then, and in
+//!     the same moment; once `a` has been, each further `b` fires;
+//!   * `(a) or (b)` asks `b` only when `a` does not fire, `(a) and (b)` only when it does: an
+//!     event heard while `b` is false is spent;
+//!   * `event all(…)` fires once every listed event has been seen; comparisons and `True` are
+//!     level conditions, true on whatever input sees them true.
+//!
+//!   A block inside a function may have handlers of its own (T09-863): they are heard from the
+//!   moment the thread enters the block until it leaves it, and the threads they started go on by
+//!   themselves (`2_6_bossarena` gives its boss five seconds to reach a flower this way).
 //! * **The host** ([`MacroHost`]) performs everything outside the interpreter: actions on world
 //!   objects, `Send event`, calls. It answers [`ActionOutcome::Unsupported`]/`None` for what it
 //!   does not know, and the interpreter **counts** that by kind ([`MacroRuntime::unsupported`])
@@ -67,6 +92,10 @@
 //!   it): the original's call evaluation refuses anything but one object. An action on a group
 //!   is the other way round (every member gets it, [`MacroValue::entities`]).
 //!
+//! * **What the scripts do can be followed** (T09-864): at the log level `debug` (`SS2_LOG=
+//!   ss2_game::macros=debug`) every thread that starts and every action a script gives, with its
+//!   arguments, whom it was for and what came of it, is a line of the log.
+//!
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
@@ -74,8 +103,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_sim::wld_macro::{
-    ArithOp, BoolExpr, CompareOp, EventKind, MacroBlock, MacroProgram, MacroStatement,
-    MacroVariant, ObjExpr,
+    ArithOp, BoolExpr, CompareOp, EventKind, MacroBlock, MacroFunction, MacroHandler, MacroProgram,
+    MacroStatement, MacroVariant, ObjExpr,
 };
 use ss2_sim::{EntityId, ThinkQueue, due_tick_after};
 
@@ -89,6 +118,14 @@ pub const MAX_THREADS: usize = 4_096;
 /// Most "host timers, then due threads" rounds one tick may take before the rest waits for the
 /// next call (a script that keeps restarting a zero-delay latent action must not hang the game).
 pub const MAX_SETTLE_ROUNDS: usize = 64;
+/// Most `Send` statements that may run the threads they wake inside each other. The original's
+/// interpreter nests its passes 100 deep before it warns of infinite recursion; a script chain
+/// that is deeper than this here (a ping-pong of two threads that wait for each other's event)
+/// falls back to waking the rest after the sender blocks.
+pub const MAX_SEND_DEPTH: u32 = 32;
+/// Most script sends whose copy has not come back from the host yet that are remembered
+/// ([`MacroRuntime::deliver_event`]); the oldest is forgotten beyond it.
+const MAX_INLINE_SENDS: usize = 1_024;
 
 /// A value as a script sees it.
 #[derive(Clone, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
@@ -237,6 +274,10 @@ pub trait MacroHost {
     fn is_gone(&self, _entity: EntityId) -> bool {
         false
     }
+    /// What the log calls `entity` (T09-864).
+    fn name_of(&self, entity: EntityId) -> String {
+        format!("#{}", entity.index())
+    }
 }
 
 /// Where a thread's code starts: a function body or one of its handlers.
@@ -255,7 +296,8 @@ fn next_member(items: &[EntityId], from: usize, host: &dyn MacroHost) -> Option<
 }
 
 /// How to get from a block to one of its statement's nested blocks: the statement index and which
-/// nested block (an `If` clause index, [`ELSE`] for the bare else, `0` for loop/plain bodies).
+/// nested block (an `If` clause index, [`ELSE`] for the bare else, `0` for loop/plain bodies, and
+/// from `1` on the handlers of a block that has its own).
 type Step = (usize, usize);
 const ELSE: usize = usize::MAX;
 
@@ -268,6 +310,8 @@ enum FrameKind {
         next: usize,
     },
     For,
+    /// A block with handlers of its own, which end when the thread leaves it.
+    Handled,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -283,7 +327,7 @@ enum ThreadState {
     Scheduled,
     /// Waiting for a condition.
     Waiting(BoolExpr, Arm),
-    /// Waiting for a `Run` child to finish.
+    /// Waiting for the thread of a `Run`, or of a script's `StartFunction`, to finish.
     Joined(u32),
     /// Suspended on a host latent slot ([`ActionOutcome::Latent`]).
     Latent(EntityId),
@@ -319,7 +363,10 @@ struct Scope {
 struct Arm {
     start: u64,
     count: i64,
+    /// `(a) and then (b)`: `a` has been.
     phase: bool,
+    /// An event or a time that has been heard, which is not heard again until it is armed anew.
+    heard: bool,
     /// `event all(…)`: for each listed event, the objects that have raised it.
     seen: Vec<Vec<EntityId>>,
     children: Vec<Arm>,
@@ -345,9 +392,42 @@ impl Arm {
             start: now,
             count: 0,
             phase: false,
+            heard: false,
             seen,
             children,
             in_wait: false,
+        }
+    }
+
+    /// Listen again for what `expr` has heard: its events and times begin anew. A count begins at
+    /// zero (what it counts was armed again by the last time), and an `and then` remembers that its
+    /// first part has been.
+    fn rearm(&mut self, expr: &BoolExpr, now: u64) {
+        match expr {
+            BoolExpr::Event { .. } | BoolExpr::Time(_) => {
+                self.start = now;
+                self.heard = false;
+                self.seen.iter_mut().for_each(Vec::clear);
+            }
+            BoolExpr::Counter { .. } => self.count = 0,
+            BoolExpr::Every(a) | BoolExpr::Not(a) => self.children[0].rearm(a, now),
+            BoolExpr::Or(a, b) | BoolExpr::And(a, b) | BoolExpr::AndThen(a, b) => {
+                self.children[0].rearm(a, now);
+                self.children[1].rearm(b, now);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `expr` can never fire again unless it is armed anew.
+    fn is_spent(&self, expr: &BoolExpr) -> bool {
+        match expr {
+            BoolExpr::Event { .. } | BoolExpr::Time(_) => self.heard,
+            BoolExpr::Counter { count, .. } => self.count >= (*count).max(1),
+            BoolExpr::Or(a, b) => self.children[0].is_spent(a) && self.children[1].is_spent(b),
+            BoolExpr::And(a, b) => self.children[0].is_spent(a) || self.children[1].is_spent(b),
+            BoolExpr::False => true,
+            _ => false,
         }
     }
 }
@@ -380,16 +460,64 @@ struct HandlerSlot {
     ends_with_thread: bool,
     arm: Arm,
     active: bool,
+    /// Set for a handler of a block inside the function's code (T09-863).
+    #[serde(default)]
+    inner: Option<InnerHandler>,
 }
 
-/// Whether a block waits: a `Wait` or a `Run` that the caller waits for, anywhere in it.
+/// Where the code of a block's own handler is, and how long it is heard.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct InnerHandler {
+    root: Root,
+    /// From the root's code to the handler's.
+    steps: Vec<Step>,
+    /// How many blocks the thread that armed it is in while it is heard.
+    depth: usize,
+}
+
+/// Every condition written in `block`, its nested blocks and their handlers.
+fn conditions_of<'a>(block: &'a MacroBlock, out: &mut Vec<&'a BoolExpr>) {
+    for statement in &block.statements {
+        match statement {
+            MacroStatement::Wait(condition) => out.push(condition),
+            MacroStatement::If { clauses, otherwise } => {
+                for (condition, body) in clauses {
+                    out.push(condition);
+                    conditions_of(body, out);
+                }
+                if let Some(body) = otherwise {
+                    conditions_of(body, out);
+                }
+            }
+            MacroStatement::Foreach { body, .. }
+            | MacroStatement::For { body, .. }
+            | MacroStatement::Block(body) => conditions_of(body, out),
+            MacroStatement::HandledBlock { body, handlers } => {
+                conditions_of(body, out);
+                for handler in handlers {
+                    out.push(&handler.condition);
+                    conditions_of(&handler.body, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a block waits: a `Wait`, or a `Run` or `StartFunction` that the caller waits for,
+/// anywhere in it.
 fn block_waits(block: &MacroBlock) -> bool {
     block.statements.iter().any(|s| match s {
         MacroStatement::Wait(_) => true,
+        MacroStatement::Action {
+            name,
+            is_async: false,
+            ..
+        } => name == "StartFunction",
         MacroStatement::Run {
             is_async: false, ..
         } => true,
-        MacroStatement::Block(b) => block_waits(b),
+        MacroStatement::Block(b) | MacroStatement::HandledBlock { body: b, .. } => block_waits(b),
         MacroStatement::If { clauses, otherwise } => {
             clauses.iter().any(|(_, b)| block_waits(b))
                 || otherwise.as_ref().is_some_and(block_waits)
@@ -435,6 +563,17 @@ pub struct MacroRuntime {
     /// Calls made on a group (T09-256), by name: answered with nothing, as the original does.
     group_calls: BTreeMap<String, usize>,
     executed: usize,
+    /// How deep the running `Send` statements are inside each other (module docs). Never saved:
+    /// no thread runs while a game is saved.
+    #[serde(skip)]
+    send_depth: u32,
+    /// The sends whose waiting threads already ran inside the `Send` and whose copy has not come
+    /// back from the host yet, `(event, object)` in the order they were sent
+    /// ([`Self::deliver_event`]).
+    inline_sends: Vec<(String, EntityId)>,
+    /// T08-126: the most players there were at once since the boot (0: not looked at yet), see
+    /// [`Self::count_players_again`].
+    players_seen: u32,
 }
 
 /// Who waits on a latent slot.
@@ -468,6 +607,10 @@ fn resolve<'p>(program: &'p MacroProgram, root: Root, steps: &[Step]) -> Option<
             }
             MacroStatement::Foreach { body, .. } | MacroStatement::For { body, .. } => body,
             MacroStatement::Block(b) => b,
+            MacroStatement::HandledBlock { body, handlers } => match which.checked_sub(1) {
+                None => body,
+                Some(h) => &handlers.get(h)?.body,
+            },
             _ => return None,
         };
     }
@@ -491,6 +634,91 @@ fn kind_name(expr: &BoolExpr) -> &'static str {
     }
 }
 
+/// T08-126: the name a function's copy that only counts the players again begins with ([`MacroRuntime::count_players_again`]).
+const COUNT_AGAIN: &str = "\u{1}count again: ";
+
+/// The actions that make something from a spawner.
+const SPAWN_ACTIONS: [&str; 5] = [
+    "SpawnGroup",
+    "RespawnByGroup",
+    "SpawnSimple",
+    "SpawnMaintainGroup",
+    "SpawnOne",
+];
+
+/// What a function does with the players ([`counting`]).
+#[derive(Default)]
+struct Counting {
+    /// The variable that names the chapter the players are asked for in (`GetAllPlayersInRange(Chapter, range)`).
+    chapter_var: Option<String>,
+    /// It takes the number of members of a group (`macGetMembersCount`).
+    counts: bool,
+    /// It starts a spawner.
+    spawns: bool,
+}
+
+/// Whether `block` asks for the players of a chapter, counts them and starts spawners.
+fn counting(block: &MacroBlock, found: &mut Counting) {
+    for statement in &block.statements {
+        match statement {
+            MacroStatement::Assign {
+                value: ObjExpr::Call { name, args, .. },
+                ..
+            } => match (name.as_str(), args.first()) {
+                ("GetAllPlayersInRange", Some(MacroVariant::Var(chapter))) => {
+                    found.chapter_var.get_or_insert_with(|| chapter.clone());
+                }
+                ("macGetMembersCount", _) => found.counts = true,
+                _ => {}
+            },
+            MacroStatement::Action { name, .. } if SPAWN_ACTIONS.contains(&name.as_str()) => {
+                found.spawns = true;
+            }
+            MacroStatement::If {
+                clauses, otherwise, ..
+            } => {
+                for (_, body) in clauses {
+                    counting(body, found);
+                }
+                if let Some(body) = otherwise {
+                    counting(body, found);
+                }
+            }
+            MacroStatement::Foreach { body, .. }
+            | MacroStatement::For { body, .. }
+            | MacroStatement::Block(body)
+            | MacroStatement::HandledBlock { body, .. } => counting(body, found),
+            _ => {}
+        }
+    }
+}
+
+/// `function` cut before its first wait for anything but time, with no handlers: what it does before it settles down
+/// to wait for the chapter's end. `None` when that part does not count the players and start spawners.
+fn counting_prefix(function: &MacroFunction) -> Option<MacroFunction> {
+    let cut = function
+        .body
+        .statements
+        .iter()
+        .position(|s| matches!(s, MacroStatement::Wait(c) if !matches!(c, BoolExpr::Time(_))))
+        .unwrap_or(function.body.statements.len());
+    let body = MacroBlock {
+        id: function.body.id,
+        statements: function.body.statements[..cut].to_vec(),
+    };
+    let mut found = Counting::default();
+    counting(&body, &mut found);
+    (found.counts && found.spawns && found.chapter_var.is_some()).then(|| MacroFunction {
+        name: format!("{COUNT_AGAIN}{}", function.name),
+        class: function.class.clone(),
+        body,
+        handlers: Vec::new(),
+    })
+}
+
+/// One instance for a tool: its function, the entities its variables name, its program as debug text.
+pub type ProgramText = (String, Vec<(String, EntityId)>, String);
+
 impl MacroRuntime {
     /// An empty runtime at tick 0, converting delays at `tick_hz` ticks per second.
     #[must_use]
@@ -509,6 +737,9 @@ impl MacroRuntime {
             unsupported: BTreeMap::new(),
             group_calls: BTreeMap::new(),
             executed: 0,
+            send_depth: 0,
+            inline_sends: Vec::new(),
+            players_seen: 0,
         }
     }
 
@@ -607,6 +838,41 @@ impl MacroRuntime {
         self.instances.len()
     }
 
+    /// For tools (T07-098): each instance's function, the entities its variables name (by variable name, the members of a group one by one) and its program as
+    /// debug text, to find which scripts use an entity.
+    #[must_use]
+    pub fn program_texts(&self) -> Vec<ProgramText> {
+        self.instances
+            .iter()
+            .map(|i| {
+                let vars = i
+                    .vars
+                    .iter()
+                    .flat_map(|(name, v)| {
+                        let named: Vec<EntityId> = match v {
+                            MacroValue::Entity(e) if !e.is_null() => vec![*e],
+                            MacroValue::Entities(list) => list.clone(),
+                            _ => Vec::new(),
+                        };
+                        named.into_iter().map(|e| (name.clone(), e))
+                    })
+                    .collect();
+                (i.function.clone(), vars, format!("{:#?}", i.program))
+            })
+            .collect()
+    }
+
+    /// For tools (T07-100): each instance's entity, function, own variables and program, to walk the tree of what its script
+    /// does and after what.
+    pub fn programs(
+        &self,
+    ) -> impl Iterator<Item = (EntityId, &str, &BTreeMap<String, MacroValue>, &MacroProgram)> + '_
+    {
+        self.instances
+            .iter()
+            .map(|i| (i.entity, i.function.as_str(), &i.vars, &*i.program))
+    }
+
     /// The current tick.
     #[must_use]
     pub const fn tick(&self) -> u64 {
@@ -623,6 +889,23 @@ impl MacroRuntime {
     #[must_use]
     pub fn queued(&self) -> usize {
         self.queue.len()
+    }
+
+    /// The length of every collection the interpreter keeps, and the next thread number, for a measurement of what only grows
+    /// (T03-108).
+    #[must_use]
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("macro instances", self.instances.len()),
+            ("macro threads", self.threads.len()),
+            ("macro handlers", self.handlers.len()),
+            ("macro think queue", self.queue.len()),
+            ("macro latents", self.latents.len()),
+            ("macro unsupported", self.unsupported.len()),
+            ("macro group calls", self.group_calls.len()),
+            ("macro inline sends", self.inline_sends.len()),
+            ("macro next thread number", self.next_thread as usize),
+        ]
     }
 
     /// Statements executed so far.
@@ -677,6 +960,38 @@ impl MacroRuntime {
         out
     }
 
+    /// Every event any function of any script waits for anywhere in its code, as `(script, object,
+    /// event name)`, whether or not it is listened for now (tests and tools). Only objects that
+    /// are a variable the script starts with, or the script itself, are known before it runs.
+    #[must_use]
+    pub fn events_named(&self) -> Vec<(EntityId, EntityId, String)> {
+        let mut out = Vec::new();
+        for (instance, i) in self.instances.iter().enumerate() {
+            let scope = Scope {
+                instance,
+                // No thread has this number: only the script's own variables are seen.
+                thread: u32::MAX,
+                this: i.entity,
+            };
+            let mut conditions = Vec::new();
+            for function in &i.program.functions {
+                conditions_of(&function.body, &mut conditions);
+                for handler in &function.handlers {
+                    conditions.push(&handler.condition);
+                    conditions_of(&handler.body, &mut conditions);
+                }
+            }
+            let mut events = Vec::new();
+            for condition in conditions {
+                self.awaited(condition, scope, &mut events);
+            }
+            out.extend(events.into_iter().map(|(o, name)| (i.entity, o, name)));
+        }
+        out.sort();
+        out.dedup();
+        out
+    }
+
     /// Collect the events `expr` names into `out` ([`Self::awaited_events`]).
     fn awaited(&self, expr: &BoolExpr, scope: Scope, out: &mut Vec<(EntityId, String)>) {
         match expr {
@@ -720,6 +1035,73 @@ impl MacroRuntime {
         *self.unsupported.entry(what).or_insert(0) += 1;
     }
 
+    /// T08-126: more players are in the game than were when the scripts counted them. A level's script that
+    /// decides once, from the number of players in a chapter, how many vehicles it makes (`6_5`'s helicopters, `7_1`'s
+    /// aircraft, `7_4`'s balls: `GetAllPlayersInRange(Chapter, range)`, `macGetMembersCount`, then
+    /// `RespawnByGroup` on the group for that number) counts the players again for the one who came in later, so that
+    /// he has a vehicle too. In the original a player only comes in at the start of a level, so it never counts again:
+    /// this is a stand-in. Only the part of the function up to its first wait for something other than time runs
+    /// again (the handlers and later waits of the script are not armed twice), a group already running is not
+    /// started twice, and only while `chapter_running` says the chapter the script counts in is the one being played.
+    /// `players` is the number of players now; the first call after the boot only takes it as the baseline. Returns
+    /// how many scripts were started.
+    pub fn count_players_again(
+        &mut self,
+        players: usize,
+        chapter_running: &dyn Fn(EntityId) -> bool,
+    ) -> usize {
+        if !self.booted {
+            return 0;
+        }
+        let players = u32::try_from(players).unwrap_or(u32::MAX);
+        if self.players_seen == 0 {
+            self.players_seen = players;
+            return 0;
+        }
+        if players <= self.players_seen {
+            return 0;
+        }
+        self.players_seen = players;
+        let mut started = 0;
+        for i in 0..self.instances.len() {
+            let program = Arc::clone(&self.instances[i].program);
+            for f in &program.functions {
+                if f.name.starts_with(COUNT_AGAIN) {
+                    continue;
+                }
+                let mut found = Counting::default();
+                counting(&f.body, &mut found);
+                let Some(chapter) = found.chapter_var else {
+                    continue;
+                };
+                if !found.counts || !found.spawns {
+                    continue;
+                }
+                let chapter = self.instances[i]
+                    .vars
+                    .get(&chapter)
+                    .and_then(MacroValue::entity);
+                if !chapter.is_some_and(chapter_running) {
+                    continue;
+                }
+                let Some(copy) = counting_prefix(f) else {
+                    continue;
+                };
+                let name = copy.name.clone();
+                if self.instances[i].program.function(&name).is_none() {
+                    let mut with_copy = (*self.instances[i].program).clone();
+                    with_copy.functions.push(copy);
+                    self.instances[i].program = Arc::new(with_copy);
+                }
+                let this = self.instances[i].entity;
+                if self.start_function(i, &name, this).is_some() {
+                    started += 1;
+                }
+            }
+        }
+        started
+    }
+
     /// Chapter boot (module docs): start every instance's function once, in order, and run each
     /// until it blocks. A second call does nothing.
     pub fn boot(&mut self, host: &mut dyn MacroHost) {
@@ -744,36 +1126,26 @@ impl MacroRuntime {
     /// program's function `Name` as a new thread of its own instance, with `This` = `Object` when
     /// the argument is given (a `NULL` one included) and the target itself otherwise (the
     /// standard-behaviour macros of the retail levels are started this way for each spawnee).
-    /// `false` when a target is not a macro entity or the name is missing, so the caller counts
-    /// the action as unsupported.
-    fn start_function_action(&mut self, target: &MacroValue, args: &[MacroValue]) -> bool {
-        let Some(function) = args
-            .first()
-            .and_then(MacroValue::as_str)
-            .map(str::to_string)
-        else {
-            return false;
-        };
-        let Some(targets) = target
+    /// Returns the last thread started, which a non-`Async` action waits for (T09-862: each start
+    /// takes the caller's wait over, so the last of a group's is the one that ends it). `None`
+    /// when nothing started: a target is not a macro entity, or the name is missing or no
+    /// function of its program, so the caller counts the action as unsupported.
+    fn start_function_action(&mut self, target: &MacroValue, args: &[MacroValue]) -> Option<u32> {
+        let function = args.first().and_then(MacroValue::as_str)?.to_string();
+        let targets = target
             .entities()
             .into_iter()
             .map(|e| self.instance_of(e))
-            .collect::<Option<Vec<usize>>>()
-        else {
-            return false;
-        };
-        if targets.is_empty() {
-            return false;
-        }
-        let mut started = false;
+            .collect::<Option<Vec<usize>>>()?;
+        let mut last = None;
         for t in targets {
             let this = match args.get(1) {
                 Some(v) => v.entity().unwrap_or(EntityId::NULL),
                 None => self.instances[t].entity,
             };
-            started |= self.start_function(t, &function, this).is_some();
+            last = self.start_function(t, &function, this).or(last);
         }
-        started
+        last
     }
 
     /// Start `function` of instance `index` as a new thread with `This` = `this` (arming its
@@ -785,26 +1157,14 @@ impl MacroRuntime {
             self.count("Run (thread limit)".to_string());
             return None;
         }
-        let owner = self.next_thread;
+        let owner = Scope {
+            instance: index,
+            thread: self.next_thread,
+            this,
+        };
         let ends_with_thread = block_waits(&program.functions[f].body);
         for (h, handler) in program.functions[f].handlers.iter().enumerate() {
-            let (condition, repeat) = match &handler.condition {
-                BoolExpr::Every(inner) => ((**inner).clone(), true),
-                other => (other.clone(), false),
-            };
-            let arm = Arm::new(&condition, self.tick);
-            self.handlers.push(HandlerSlot {
-                instance: index,
-                function: f,
-                handler: h,
-                owner,
-                this,
-                condition,
-                repeat,
-                ends_with_thread,
-                arm,
-                active: true,
-            });
+            self.arm_handler(owner, handler, (f, h), ends_with_thread, None);
         }
         Some(self.spawn(
             index,
@@ -814,6 +1174,43 @@ impl MacroRuntime {
             },
             this,
         ))
+    }
+
+    /// Listen for `handler`'s condition from now on, for the thread of `owner`: handler `place`
+    /// (function, handler) of its program, or the one `inner` finds.
+    fn arm_handler(
+        &mut self,
+        owner: Scope,
+        handler: &MacroHandler,
+        place: (usize, usize),
+        ends_with_thread: bool,
+        inner: Option<InnerHandler>,
+    ) {
+        let (condition, repeat) = match &handler.condition {
+            BoolExpr::Every(inner) => ((**inner).clone(), true),
+            other => (other.clone(), false),
+        };
+        let arm = Arm::new(&condition, self.tick);
+        self.handlers.push(HandlerSlot {
+            instance: owner.instance,
+            function: place.0,
+            handler: place.1,
+            owner: owner.thread,
+            this: owner.this,
+            condition,
+            repeat,
+            ends_with_thread,
+            arm,
+            active: true,
+            inner,
+        });
+    }
+
+    /// Thread `owner` left a block with handlers of its own and is in `depth` blocks now: the
+    /// handlers of the blocks further in are heard no more.
+    fn drop_inner_handlers(&mut self, owner: u32, depth: usize) {
+        self.handlers
+            .retain(|h| h.owner != owner || h.inner.as_ref().is_none_or(|i| i.depth <= depth));
     }
 
     /// A new thread of `instance`, with no variables of its own (module docs).
@@ -849,19 +1246,78 @@ impl MacroRuntime {
     }
 
     /// A named event was delivered (`crate::triggers::GameEvent::Named`): feed it to every armed
-    /// handler and waiting condition, then run whatever it woke.
+    /// handler and waiting condition, then run whatever it woke. The copy of an event a script
+    /// sent itself (T09-857) is fed to the handlers only: the threads waiting for it ran inside
+    /// the `Send` already, and one that began waiting later must not hear it.
     pub fn deliver_event(
         &mut self,
         name: &str,
         object: Option<EntityId>,
         host: &mut dyn MacroHost,
     ) {
-        self.feed(Input::Event { name, object }, host);
+        let own_send = object.and_then(|o| {
+            let at = self
+                .inline_sends
+                .iter()
+                .position(|(n, sender)| n == name && *sender == o)?;
+            self.inline_sends.remove(at);
+            Some(())
+        });
+        let input = Input::Event { name, object };
+        if own_send.is_none() {
+            for id in self.feed_waiting(input, host) {
+                self.queue.set(key(id), self.tick, 0);
+            }
+        }
+        self.feed_handlers(input, host);
         self.run_due(host);
     }
 
     fn feed(&mut self, input: Input<'_>, host: &mut dyn MacroHost) {
-        // Waiting threads first (in thread order), then handlers (in arming order).
+        for id in self.feed_waiting(input, host) {
+            self.queue.set(key(id), self.tick, 0);
+        }
+        self.feed_handlers(input, host);
+    }
+
+    /// The `Send` statement of thread `sender` (T09-857, module docs): the host takes the event
+    /// on, then the threads waiting for it run on before the sender's next statement.
+    fn send_event(&mut self, object: Option<EntityId>, event: &str, host: &mut dyn MacroHost) {
+        host.send_event(object, event);
+        let Some(object) = object else {
+            return;
+        };
+        if self.send_depth >= MAX_SEND_DEPTH {
+            self.count("Send (nested too deep, woken after the sender)".to_string());
+            return;
+        }
+        if self.inline_sends.len() >= MAX_INLINE_SENDS {
+            self.inline_sends.remove(0);
+        }
+        self.inline_sends.push((event.to_string(), object));
+        let input = Input::Event {
+            name: event,
+            object: Some(object),
+        };
+        let woken = self.feed_waiting(input, host);
+        self.send_depth += 1;
+        for id in woken {
+            // A thread an earlier one of them ended (`ExitAllThreads`) is gone.
+            if self
+                .threads
+                .get(&id)
+                .is_some_and(|t| matches!(t.state, ThreadState::Scheduled))
+            {
+                self.run_thread(id, host);
+            }
+        }
+        self.send_depth -= 1;
+    }
+
+    /// Feed `input` to every waiting thread (in thread order); the ones whose condition fired are
+    /// returned, state `Scheduled`, for the caller to queue or run.
+    fn feed_waiting(&mut self, input: Input<'_>, host: &mut dyn MacroHost) -> Vec<u32> {
+        let mut woken = Vec::new();
         let waiting: Vec<u32> = self
             .threads
             .iter()
@@ -884,11 +1340,17 @@ impl MacroRuntime {
             };
             let fired = self.fire(&expr, &mut arm, input, scope, host);
             if fired {
-                self.queue.set(key(id), self.tick, 0);
+                woken.push(id);
             } else if let Some(thread) = self.threads.get_mut(&id) {
                 thread.state = ThreadState::Waiting(expr, arm);
             }
         }
+        woken
+    }
+
+    /// Feed `input` to every armed handler (in arming order), starting a thread for each that
+    /// fires.
+    fn feed_handlers(&mut self, input: Input<'_>, host: &mut dyn MacroHost) {
         for i in 0..self.handlers.len() {
             if !self.handlers[i].active {
                 continue;
@@ -904,15 +1366,33 @@ impl MacroRuntime {
             let slot = &mut self.handlers[i];
             slot.arm = arm;
             if fired {
-                if !slot.repeat {
-                    slot.active = false;
+                if slot.repeat {
+                    slot.arm.rearm(&condition, self.tick);
+                } else {
+                    slot.active = !slot.arm.is_spent(&condition);
                 }
                 let root = Root {
                     function: slot.function,
                     handler: Some(slot.handler),
                 };
+                let inner = slot.inner.clone();
                 if self.threads.len() < MAX_THREADS {
-                    self.spawn(scope.instance, root, scope.this);
+                    let root = inner.as_ref().map_or(root, |i| i.root);
+                    let id = self.spawn(scope.instance, root, scope.this);
+                    if let Some(inner) = inner
+                        && let Some(t) = self.threads.get_mut(&id)
+                    {
+                        // The blocks around the handler's code are done with before they begin.
+                        t.frames[0].pc = usize::MAX;
+                        t.frames.extend(inner.steps.iter().map(|&step| Frame {
+                            step: Some(step),
+                            pc: usize::MAX,
+                            kind: FrameKind::Plain,
+                        }));
+                        if let Some(own) = t.frames.last_mut() {
+                            own.pc = 0;
+                        }
+                    }
                 } else {
                     self.count("Handler (thread limit)".to_string());
                 }
@@ -934,6 +1414,9 @@ impl MacroRuntime {
                 let Input::Event { name, object } = input else {
                     return false;
                 };
+                if arm.heard {
+                    return false;
+                }
                 let mut any = false;
                 for (i, (obj, event)) in events.iter().enumerate() {
                     if event != name {
@@ -952,6 +1435,7 @@ impl MacroRuntime {
                     }
                 }
                 if *kind != EventKind::All || !any {
+                    arm.heard = any;
                     return any;
                 }
                 // T09-027a: `event all(Group.Event)` waits for every member of the group, not for
@@ -976,57 +1460,57 @@ impl MacroRuntime {
                         return false;
                     }
                 }
-                arm.seen.iter_mut().for_each(Vec::clear);
+                arm.heard = true;
                 true
             }
             BoolExpr::Time(e) => {
-                if !matches!(input, Input::Tick) {
+                if arm.heard || !matches!(input, Input::Tick) {
                     return false;
                 }
                 let secs = self.eval(e, scope, host).number().unwrap_or(0.0) as f32;
-                let due = due_tick_after(arm.start, secs, self.tick_hz);
-                if self.tick >= due {
-                    arm.start = self.tick;
-                    return true;
-                }
-                false
+                arm.heard = self.tick >= due_tick_after(arm.start, secs, self.tick_hz);
+                arm.heard
             }
-            BoolExpr::Every(a) => self.fire(a, &mut arm.children[0], input, scope, host),
-            BoolExpr::Counter { count, inner } => {
-                if self.fire(inner, &mut arm.children[0], input, scope, host) {
-                    arm.count += 1;
-                    if arm.count >= (*count).max(1) {
-                        arm.count = 0;
-                        return true;
-                    }
+            BoolExpr::Every(a) => {
+                let fired = self.fire(a, &mut arm.children[0], input, scope, host);
+                if fired {
+                    arm.children[0].rearm(a, self.tick);
                 }
-                false
+                fired
+            }
+            BoolExpr::Counter { count, inner } => {
+                if !self.fire(inner, &mut arm.children[0], input, scope, host) {
+                    return false;
+                }
+                arm.children[0].rearm(inner, self.tick);
+                arm.count += 1;
+                arm.count == (*count).max(1)
             }
             BoolExpr::True => true,
             BoolExpr::False => false,
             BoolExpr::Or(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, scope, host);
-                let y = self.fire(b, &mut right[0], input, scope, host);
-                x || y
+                self.fire(a, &mut arm.children[0], input, scope, host)
+                    || self.fire(b, &mut arm.children[1], input, scope, host)
             }
             BoolExpr::And(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                let x = self.fire(a, &mut left[0], input, scope, host);
-                let y = self.fire(b, &mut right[0], input, scope, host);
-                x && y
+                self.fire(a, &mut arm.children[0], input, scope, host)
+                    && self.fire(b, &mut arm.children[1], input, scope, host)
             }
             BoolExpr::AndThen(a, b) => {
-                let (left, right) = arm.children.split_at_mut(1);
-                if arm.phase {
-                    if self.fire(b, &mut right[0], input, scope, host) {
-                        arm.phase = false;
-                        return true;
+                if !arm.phase {
+                    if !self.fire(a, &mut arm.children[0], input, scope, host) {
+                        return false;
                     }
-                } else if self.fire(a, &mut left[0], input, scope, host) {
                     arm.phase = true;
+                    // The seconds of the second part begin now.
+                    arm.children[1].rearm(b, self.tick);
                 }
-                false
+                let fired = self.fire(b, &mut arm.children[1], input, scope, host);
+                if fired {
+                    arm.children[0].rearm(a, self.tick);
+                    arm.children[1].rearm(b, self.tick);
+                }
+                fired
             }
             BoolExpr::Not(a) => !self.fire(a, &mut arm.children[0], input, scope, host),
             BoolExpr::Compare { .. } | BoolExpr::Object(_) => self.level(expr, scope, host),
@@ -1209,6 +1693,37 @@ impl MacroRuntime {
         }
     }
 
+    /// A line of the log (module docs): what the thread of `scope` did, and to whom.
+    fn note(
+        &self,
+        scope: Scope,
+        root: Root,
+        what: std::fmt::Arguments<'_>,
+        target: Option<&MacroValue>,
+        host: &dyn MacroHost,
+    ) {
+        let Some(instance) = self.instances.get(scope.instance) else {
+            return;
+        };
+        let function = instance.program.functions.get(root.function);
+        let targets: Vec<String> = target
+            .map(MacroValue::entities)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|t| host.name_of(t))
+            .collect();
+        tracing::debug!(
+            tick = self.tick,
+            thread = scope.thread,
+            this = %host.name_of(scope.this),
+            targets = %targets.join(", "),
+            "script {}.{}{}: {what}",
+            host.name_of(instance.entity),
+            function.map_or("?", |f| f.name.as_str()),
+            root.handler.map_or(String::new(), |h| format!(" handler {h}")),
+        );
+    }
+
     /// Run thread `id` until it blocks, finishes or uses up [`MAX_STEPS_PER_RUN`].
     #[allow(clippy::too_many_lines)]
     fn run_thread(&mut self, id: u32, host: &mut dyn MacroHost) {
@@ -1223,6 +1738,11 @@ impl MacroRuntime {
         };
         let instance = scope.instance;
         let root = thread.root;
+        let fresh = matches!(thread.frames.as_slice(), [f] if f.pc == 0);
+        let followed = tracing::enabled!(tracing::Level::DEBUG);
+        if followed && fresh {
+            self.note(scope, root, format_args!("starts"), None, host);
+        }
         let program = Arc::clone(&self.instances[instance].program);
         for _ in 0..MAX_STEPS_PER_RUN {
             let Some(thread) = self.threads.get_mut(&id) else {
@@ -1255,8 +1775,22 @@ impl MacroRuntime {
                     let target = self.eval(object, scope, host);
                     let args: Vec<MacroValue> =
                         args.iter().map(|a| self.variant(a, scope)).collect();
-                    if name == "StartFunction" && self.start_function_action(&target, &args) {
-                        continue;
+                    if name == "StartFunction"
+                        && let Some(child) = self.start_function_action(&target, &args)
+                    {
+                        if followed {
+                            let how = if *is_async { "async " } else { "" };
+                            let what = format_args!("{how}{name}{args:?} -> thread {child}");
+                            self.note(scope, root, what, Some(&target), host);
+                        }
+                        // T09-862: the action lasts as long as the function it started.
+                        if *is_async {
+                            continue;
+                        }
+                        if let Some(t) = self.threads.get_mut(&id) {
+                            t.state = ThreadState::Joined(child);
+                        }
+                        return;
                     }
                     // T09-793: the original warns of an action on an empty variable and goes on;
                     // an empty group is not worth a warning.
@@ -1264,7 +1798,13 @@ impl MacroRuntime {
                         self.count(format!("Action {name} (empty variable)"));
                         continue;
                     }
-                    match host.action(&target, name, &args) {
+                    let outcome = host.action(&target, name, &args);
+                    if followed {
+                        let how = if *is_async { "async " } else { "" };
+                        let what = format_args!("{how}{name}{args:?} -> {outcome:?}");
+                        self.note(scope, root, what, Some(&target), host);
+                    }
+                    match outcome {
                         ActionOutcome::Done => {}
                         ActionOutcome::Unsupported => self.count(format!("Action {name}")),
                         ActionOutcome::Yield if !*is_async => {
@@ -1318,7 +1858,7 @@ impl MacroRuntime {
                 }
                 MacroStatement::SendEvent { object, event } => {
                     let target = self.eval(object, scope, host);
-                    host.send_event(target.entity(), event);
+                    self.send_event(target.entity(), event, host);
                 }
                 MacroStatement::If { clauses, otherwise } => {
                     let mut chosen = None;
@@ -1412,14 +1952,20 @@ impl MacroRuntime {
                     let Some(t) = self.threads.get_mut(&id) else {
                         return;
                     };
+                    let mut handled = false;
                     while let Some(f) = t.frames.pop() {
+                        handled |= matches!(f.kind, FrameKind::Handled);
                         if matches!(f.kind, FrameKind::Foreach { .. } | FrameKind::For) {
                             break;
                         }
                     }
-                    if t.frames.is_empty() {
+                    let depth = t.frames.len();
+                    if depth == 0 {
                         self.finish(id);
                         return;
+                    }
+                    if handled {
+                        self.drop_inner_handlers(id, depth);
                     }
                 }
                 MacroStatement::ExitThread => {
@@ -1439,6 +1985,20 @@ impl MacroRuntime {
                     return;
                 }
                 MacroStatement::Block(_) => self.push(id, (index, 0), FrameKind::Plain),
+                MacroStatement::HandledBlock { handlers, .. } => {
+                    self.push(id, (index, 0), FrameKind::Handled);
+                    let depth = steps.len() + 2;
+                    for (h, handler) in handlers.iter().enumerate() {
+                        let mut to = steps.clone();
+                        to.push((index, h + 1));
+                        let inner = InnerHandler {
+                            root,
+                            steps: to,
+                            depth,
+                        };
+                        self.arm_handler(scope, handler, (root.function, h), true, Some(inner));
+                    }
+                }
             }
         }
         // Out of steps: resume next tick (a loop without a Wait must not hang the game).
@@ -1476,7 +2036,7 @@ impl MacroRuntime {
             return;
         };
         match &mut frame.kind {
-            FrameKind::Plain => {}
+            FrameKind::Plain | FrameKind::Handled => {}
             FrameKind::Foreach { var, items, next } => {
                 if let Some((at, item)) = next_member(items, *next, host) {
                     *next = at + 1;
@@ -1512,9 +2072,12 @@ impl MacroRuntime {
         let Some(thread) = self.threads.get_mut(&id) else {
             return;
         };
-        thread.frames.pop();
-        if thread.frames.is_empty() {
+        let left = thread.frames.pop();
+        let depth = thread.frames.len();
+        if depth == 0 {
             self.finish(id);
+        } else if left.is_some_and(|f| matches!(f.kind, FrameKind::Handled)) {
+            self.drop_inner_handlers(id, depth);
         }
     }
 }

@@ -124,6 +124,47 @@ fn the_player_s_weight_pushes_the_plate_down_and_it_comes_back_up() {
     assert!(offset(&world, ids[0]) > -0.01);
 }
 
+/// T09-867: who jumps on a plate brings his speed along; who steps on it only his weight.
+#[test]
+fn a_landing_drives_the_plate_down_faster_than_a_step() {
+    let after_a_step = |above: f32| {
+        let (mut world, ids) = world();
+        for y in [0.15 + above, 0.15] {
+            world.sync_player(0, Vec3::new(1.0, y, 0.0), true, 100.0);
+            world.step_plates(1.0 / 60.0);
+        }
+        let first = offset(&world, ids[0]);
+        stand(&mut world, ids[0], 1.0, 90);
+        assert_eq!(offset(&world, ids[0]), -0.3, "he stands on it");
+        first
+    };
+    // The second is put there from afar: no fall.
+    let (jumped, put) = (after_a_step(0.31), after_a_step(10.0));
+    assert!(jumped < -0.1 && put > -0.01, "{jumped} {put}");
+}
+
+/// T09-867: a prop's stretch does not change how far its slider lets it go.
+#[test]
+fn a_small_plate_goes_down_as_far_as_a_big_one() {
+    let (mut world, ids) = world();
+    let mut plate = world.props.remove(&ids[0]).unwrap();
+    plate.stretch = 0.5;
+    plate.slider = None;
+    world.fit_prop(&mut plate);
+    world.props.insert(ids[0], plate);
+    // It weighs half as much: a weaker motor, or it would carry him.
+    assert_eq!(
+        world.motor_action(&[ids[1]], "SetForceY", &[MacroValue::Int(3000)]),
+        Some(ActionOutcome::Done)
+    );
+    for _ in 0..90 {
+        let feet = Vec3::new(0.5, 0.075 + offset(&world, ids[0]), 0.0);
+        world.sync_player(0, feet, true, 100.0);
+        world.step_plates(1.0 / 60.0);
+    }
+    assert!(offset(&world, ids[0]) < -0.29);
+}
+
 #[test]
 fn three_carried_stones_hold_the_plate_down_where_two_do_not() {
     let (mut world, ids) = world();

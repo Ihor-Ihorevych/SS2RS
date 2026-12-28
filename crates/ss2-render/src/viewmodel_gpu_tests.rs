@@ -97,6 +97,7 @@ fn quad(skeleton: &SkeletonData, half_extent: f32) -> SkinnedMeshData {
         indices: vec![0, 1, 2, 0, 2, 3],
         inverse_bind: skeleton.inverse_binds(),
         lightmap_uvs: None,
+        shapes: Vec::new(),
     }
 }
 
@@ -128,7 +129,10 @@ fn viewmodel_draw(
         tint: RED,
         alpha_cutoff: None,
         transform,
-        palette: skeleton.model_transforms(&skeleton.rest_pose()).unwrap(),
+        palette: skeleton
+            .model_transforms(&skeleton.rest_pose())
+            .unwrap()
+            .into(),
         bounds: Aabb::new(Vec3::splat(-1.0), Vec3::splat(1.0)),
         lightmap: None,
         shade: None,
@@ -193,6 +197,42 @@ fn a_viewmodel_draw_lands_fully_on_top_even_behind_a_near_wall() {
     assert!(
         close(px(&after, 2, 2), BLUE_PX),
         "the wall still shows where the viewmodel does not draw"
+    );
+}
+
+#[test]
+fn a_weapon_is_drawn_in_the_worlds_depth_when_nothing_reads_it_after_and_makes_none_of_its_own() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let skeleton = one_bone();
+    let mesh = r.create_skinned_mesh(&quad(&skeleton, 0.3)).unwrap();
+    let vm = ViewModel {
+        draws: vec![viewmodel_draw(
+            mesh,
+            &skeleton,
+            Mat4::from_translation(Vec3::new(0.0, 0.0, -50.0)),
+        )],
+        fov_x_at_4_3: 1.0,
+        near: 0.1,
+    };
+    r.set_viewmodel(Some(vm.clone())).unwrap();
+    let image = r
+        .render_world_to_image(&Camera::default(), None, SKY)
+        .unwrap();
+    assert!(
+        close(
+            viewmodel_at(&image, &vm, Vec3::new(0.0, 0.0, -50.0)),
+            RED_PX
+        ),
+        "the weapon is drawn"
+    );
+    let (world_depth, _, weapon_depth) = r.held_world_targets();
+    assert!(world_depth, "the world has its depth");
+    assert!(
+        !weapon_depth,
+        "and the weapon uses it: 32 MiB less at 1920 x 1080 with four samples"
     );
 }
 
@@ -332,7 +372,7 @@ fn an_invalid_viewmodel_is_refused_and_nothing_changes() {
         "a zero near plane"
     );
     let mut short = good.clone();
-    short.palette = Vec::new();
+    short.palette = Vec::new().into();
     assert!(
         r.set_viewmodel(Some(ViewModel {
             draws: vec![short],
@@ -511,7 +551,7 @@ fn a_viewmodel_given_again_is_posed_anew_without_being_built_anew() {
     let vm = |mesh, x: f32, bone_y: f32, tint| {
         let place = Mat4::from_translation(Vec3::new(x, 0.0, -2.0));
         let mut draw = viewmodel_draw(mesh, &skeleton, place);
-        draw.palette = vec![Mat4::from_translation(Vec3::new(0.0, bone_y, 0.0))];
+        draw.palette = vec![Mat4::from_translation(Vec3::new(0.0, bone_y, 0.0))].into();
         draw.tint = tint;
         Some(ViewModel {
             draws: vec![draw],

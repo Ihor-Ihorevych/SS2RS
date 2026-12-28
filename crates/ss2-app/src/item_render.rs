@@ -67,15 +67,14 @@ use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::load::{
-    LoadOptions, StandaloneModel, load_model_parted_by_bone, load_standalone_model,
-    load_world_models,
-};
-use ss2_world::scene::ModelData;
+use ss2_world::load::{LoadOptions, StandaloneModel, load_model_parted_by_bone, load_world_models};
+use ss2_world::scene::{ModelData, ModelPart};
 
 use crate::level_session::{
     GlassPart, alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
 };
+use crate::load_ahead::{Prepared, key_of, memo};
+use crate::vis_things::VisThings;
 
 /// One model of an item, uploaded once and shared by every item whose record names it (module
 /// docs): its static mesh parts, the textures/materials they draw with, and the wrapper-to-prop
@@ -224,7 +223,10 @@ fn collect_models(
 /// here as plain static batches rather than skinned (module docs, "static, not skinned"). One that
 /// cannot be read, parsed or uploaded is left out with a logged reason.
 fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> Vec<ItemModel> {
-    resolve_prop_models(vfs, model_path)
+    let props = crate::load_ahead::memo("props", &crate::load_ahead::key_of(model_path), || {
+        resolve_prop_models(vfs, model_path)
+    });
+    props
         .into_iter()
         .filter_map(|prop| {
             let path = match VfsPath::new(&prop.path) {
@@ -234,7 +236,7 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
                     return None;
                 }
             };
-            let built = match load_standalone_model(vfs, &path, &LoadOptions::default()) {
+            let built = match crate::load_ahead::standalone(vfs, &path) {
                 Ok(b) => b,
                 Err(e) => {
                     tracing::warn!(model = model_path, error = %e, "item model not loaded");
@@ -328,6 +330,27 @@ fn upload(
     })
 }
 
+/// The name the two parts of a swung platform are set aside under by a plan, with [`parted_key`].
+const PARTED: &str = "parted model";
+
+fn parted_key(model_path: &str, bone: &str) -> String {
+    format!("{} {bone}", key_of(model_path))
+}
+
+/// A model and the parts of it that a bone moves, or why there are none.
+type ReadParted = Result<(StandaloneModel, Vec<ModelPart>), String>;
+
+fn read_parted(vfs: &dyn Vfs, model_path: &str, bone: &str) -> ReadParted {
+    let path = VfsPath::new(model_path).map_err(|e| e.to_string())?;
+    load_model_parted_by_bone(vfs, &path, bone, &LoadOptions::default()).map_err(|e| e.to_string())
+}
+
+/// Read the platform at `model_path` for the step that loads its parts ([`ItemModelCache::load_parted`]).
+pub(crate) fn plan_parted(vfs: &dyn Vfs, model_path: &str, bone: &str, out: &mut Prepared) {
+    let read = read_parted(vfs, model_path, bone);
+    out.put(PARTED, &parted_key(model_path, bone), read);
+}
+
 /// The model of a swung platform, uploaded as the part that stays and the part the bone `bone`
 /// moves (module docs).
 fn load_parted(
@@ -336,8 +359,10 @@ fn load_parted(
     model_path: &str,
     bone: &str,
 ) -> Option<[ItemModel; 2]> {
-    let path = VfsPath::new(model_path).ok()?;
-    let (rest, moved) = match load_model_parted_by_bone(vfs, &path, bone, &LoadOptions::default()) {
+    let read = memo(PARTED, &parted_key(model_path, bone), || {
+        read_parted(vfs, model_path, bone)
+    });
+    let (rest, moved) = match read {
         Ok(parted) => parted,
         Err(e) => {
             tracing::warn!(model = model_path, bone, error = %e, "platform not drawn in parts");
@@ -358,12 +383,26 @@ fn load_parted(
 struct Parts {
     solid: Vec<WorldBatch>,
     glass: Vec<RefractionBatch>,
+    /// Where the solid parts stand that are in a vis group, and the group (T04-145).
+    vis: Vec<(Mat4, Option<usize>)>,
 }
 
 impl Parts {
     /// `model`, each part instanced at `instances`.
     fn push(&mut self, model: &ItemModel, instances: &[Mat4]) {
+        self.push_in(model, instances, &[]);
+    }
+
+    /// [`Self::push`], with the vis group of each instance (`groups` is shorter or empty for instances in none).
+    fn push_in(&mut self, model: &ItemModel, instances: &[Mat4], groups: &[Option<usize>]) {
         let placed: Vec<Mat4> = instances.iter().map(|t| *t * model.local_offset).collect();
+        self.vis.extend(
+            placed
+                .iter()
+                .zip(groups)
+                .filter(|(_, g)| g.is_some())
+                .map(|(m, g)| (*m, *g)),
+        );
         push_placed(&mut self.solid, &mut self.glass, model, &placed);
     }
 }
@@ -422,6 +461,20 @@ impl ItemModelCache {
     /// rebuild drops every mesh/texture handle this cache holds).
     pub(crate) fn new() -> Self {
         Self::default()
+    }
+
+    /// The models for another game in the same level (T02-049): no item has turned yet.
+    pub(crate) fn begun_anew(self) -> Self {
+        let Self {
+            models,
+            parted,
+            born: _,
+        } = self;
+        Self {
+            models,
+            parted,
+            born: BTreeMap::new(),
+        }
     }
 
     /// Add to `batches` the model at `model_path` at every one of `instances` (T09-160's debris), and to `glass` its
@@ -483,6 +536,7 @@ impl ItemModelCache {
         draws: &ItemDraws,
         time: f64,
         glass: &mut Vec<RefractionBatch>,
+        drawn: &[bool],
     ) -> Vec<WorldBatch> {
         let mut batches = Vec::new();
         for (model_path, items) in &draws.turning {
@@ -492,12 +546,19 @@ impl ItemModelCache {
                 };
                 let placed: Vec<Mat4> = items
                     .iter()
-                    .map(|(entity, transform)| {
+                    .filter_map(|(entity, transform)| {
                         let born = *self.born.entry(*entity).or_insert(time);
-                        *transform * motion.at(time - born)
+                        // T04-145: the item of a group the eye is too far from is not drawn.
+                        let hidden = draws
+                            .groups
+                            .get(entity)
+                            .is_some_and(|&g| drawn.get(g) == Some(&false));
+                        (!hidden).then(|| *transform * motion.at(time - born))
                     })
                     .collect();
-                push_placed(&mut batches, glass, model, &placed);
+                if !placed.is_empty() {
+                    push_placed(&mut batches, glass, model, &placed);
+                }
             }
         }
         batches
@@ -523,6 +584,17 @@ impl ItemModelCache {
             self.models.insert(model_path.to_string(), models);
         }
         self.models.get(model_path).map_or(&[], Vec::as_slice)
+    }
+
+    /// Read and upload the two parts of the platform at `model_path` now, not in the frame its slab first swings (T03-109).
+    pub(crate) fn load_parted(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        model_path: &str,
+        bone: &str,
+    ) {
+        self.get_or_load_parted(renderer, vfs, model_path, bone);
     }
 
     /// The model `model_path` in its two parts about the bone `bone`, loaded the first time.
@@ -551,6 +623,9 @@ pub(crate) struct ItemDraws {
     turning: Vec<(String, Vec<(EntityId, Mat4)>)>,
     /// The glass of those that stand still, for [`Renderer::set_moving_refraction`].
     pub(crate) glass: Vec<RefractionBatch>,
+    /// The vis box of each item that is in a group and stands where the level put it (T04-145,
+    /// [`crate::vis_things`]): those that turn are judged by it each frame, and so are their glows.
+    pub(crate) groups: BTreeMap<EntityId, usize>,
 }
 
 impl ItemDraws {
@@ -618,6 +693,14 @@ pub(crate) fn warm_paths(
     paths
 }
 
+/// The platforms whose slab can swing, each model once: its path and the bone that moves the slab.
+pub(crate) fn hinged_models(world: &GameplayWorld) -> BTreeSet<(String, String)> {
+    let props = world.alive_props();
+    props
+        .filter_map(|p| Some((p.model_path.clone()?, p.hinged_bone()?.to_owned())))
+        .collect()
+}
+
 /// Resolve every still-in-the-world item's own model and build one static [`WorldBatch`] per
 /// model part, instanced once per item placement that shares it (module docs: the same "one
 /// mesh, one batch, many instances" convention `crate::level_session::upload` uses for the
@@ -634,8 +717,9 @@ pub(crate) fn rebuild(
     vfs: &dyn Vfs,
     world: &GameplayWorld,
     cache: &mut ItemModelCache,
+    vis: &mut VisThings,
 ) -> (Vec<WorldBatch>, ItemDraws, ItemModelReport) {
-    rebuild_with(renderer, vfs, world, cache, true)
+    rebuild_with(renderer, vfs, world, cache, vis, true)
 }
 
 /// [`rebuild`], with or without the pickups: the demo viewer draws those itself, as the original had
@@ -645,6 +729,7 @@ pub(crate) fn rebuild_with(
     vfs: &dyn Vfs,
     world: &GameplayWorld,
     cache: &mut ItemModelCache,
+    vis: &mut VisThings,
     pickups: bool,
 ) -> (Vec<WorldBatch>, ItemDraws, ItemModelReport) {
     // One instance-transform list per distinct model path, in first-seen order, plus which
@@ -652,6 +737,8 @@ pub(crate) fn rebuild_with(
     let mut order: Vec<String> = Vec::new();
     let mut instances: BTreeMap<String, Vec<Mat4>> = BTreeMap::new();
     let mut entities: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
+    // T04-145: the vis box of each, beside `instances`.
+    let mut groups: BTreeMap<String, Vec<Option<usize>>> = BTreeMap::new();
     let mut report = ItemModelReport::default();
     // T09-084: the placed props (crates, barrels) are drawn the same way, at their own placement
     // with their stretch, as the model they show now (a broken one shows its substitute, a gone
@@ -682,6 +769,10 @@ pub(crate) fn rebuild_with(
         let Some(model_path) = model_path.map(Cow::into_owned) else {
             continue;
         };
+        groups
+            .entry(model_path.clone())
+            .or_default()
+            .push(vis.group_of(world, entity, &transform));
         instances
             .entry(model_path.clone())
             .or_insert_with(|| {
@@ -695,6 +786,7 @@ pub(crate) fn rebuild_with(
     let items: BTreeSet<EntityId> = world.alive_items().map(|i| i.entity).collect();
     let mut parts = Parts::default();
     let mut resolved = BTreeSet::new();
+    let mut item_groups = BTreeMap::new();
     let mut turning = Vec::new();
     for model_path in &order {
         let models = cache.get_or_load(renderer, vfs, model_path);
@@ -705,15 +797,16 @@ pub(crate) fn rebuild_with(
         for model in models {
             // T09-273: an item on a turning wrapper is drawn each frame; a prop of the same model
             // is not.
-            let still: Vec<Mat4> = entities[model_path]
+            let (still, still_groups): (Vec<Mat4>, Vec<Option<usize>>) = entities[model_path]
                 .iter()
                 .zip(&instances[model_path])
-                .filter(|(entity, _)| model.motion.is_none() || !items.contains(entity))
-                .map(|(_, transform)| *transform)
-                .collect();
+                .zip(&groups[model_path])
+                .filter(|((entity, _), _)| model.motion.is_none() || !items.contains(entity))
+                .map(|((_, transform), group)| (*transform, *group))
+                .unzip();
             turns_any |= still.len() < instances[model_path].len();
             if !still.is_empty() {
-                parts.push(model, &still);
+                parts.push_in(model, &still, &still_groups);
             }
         }
         if turns_any {
@@ -726,6 +819,14 @@ pub(crate) fn rebuild_with(
             turning.push((model_path.clone(), turns));
         }
         resolved.extend(entities[model_path].iter().copied());
+        // The items that are in a vis group (T04-145), for what is drawn each frame and cannot go by its matrix.
+        item_groups.extend(
+            entities[model_path]
+                .iter()
+                .zip(&groups[model_path])
+                .filter(|(entity, _)| items.contains(entity))
+                .filter_map(|(entity, group)| Some((*entity, (*group)?))),
+        );
         report.resolved += entities[model_path].len();
     }
     for prop in world.alive_props() {
@@ -748,10 +849,13 @@ pub(crate) fn rebuild_with(
         resolved.insert(prop.entity);
         report.resolved += 1;
     }
+    // T04-145: what stands in a group is judged by the renderer, from the next batches on.
+    renderer.add_vis_placements(&parts.vis);
     let draws = ItemDraws {
         resolved,
         turning,
         glass: parts.glass,
+        groups: item_groups,
     };
     (parts.solid, draws, report)
 }

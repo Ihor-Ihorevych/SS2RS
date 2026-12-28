@@ -411,6 +411,10 @@ pub enum ServerEvent {
     },
 }
 
+/// A peer that has been silent for this long (microseconds) no longer keeps its name from somebody who comes with it:
+/// two keepalives are missing by then ([`SessionServer::give_up_silent`]).
+pub const NAME_KEPT_US: u64 = 4_000_000;
+
 /// What a server needs to know.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
@@ -567,6 +571,19 @@ impl SessionServer {
     /// How many peers' password failures are remembered (bounded by [`MAX_TRACKED_PEERS`]).
     pub fn tracked_failures(&self) -> usize {
         self.failures.len()
+    }
+
+    /// The length of every table of the server, by name (T08-029b): what a server that runs for days must see stay within a
+    /// bound whatever number of players came and went.
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("session peers", self.peers.len()),
+            ("session banned", self.banned.len()),
+            ("session failures", self.failures.len()),
+            ("session preferred", self.preferred.len()),
+            ("session reserved", self.reserved.len()),
+            ("session events", self.events.len()),
+        ]
     }
 
     /// Take what happened since the last call.
@@ -781,6 +798,26 @@ impl SessionServer {
         }
     }
 
+    /// Somebody says hello with `name`: a peer of that name that has been silent for [`NAME_KEPT_US`] is dropped now, as
+    /// it would be at the end of the idle timeout. A player whose game crashed is back before that end, and would be told
+    /// that his own name is taken. `true` if one was dropped.
+    pub fn give_up_silent(&mut self, name: &str, now_us: u64) -> bool {
+        let name = name.to_lowercase();
+        let silent = self.peers.iter().find(|(_, p)| {
+            p.name.to_lowercase() == name && now_us.saturating_sub(p.last_heard) >= NAME_KEPT_US
+        });
+        let Some(peer) = silent.map(|(id, _)| *id) else {
+            return false;
+        };
+        self.remove(peer, LeaveReason::TimedOut);
+        true
+    }
+
+    /// The player at `peer` is known to be somewhere else now: the peer is dropped as if it had been silent too long.
+    pub fn give_up(&mut self, peer: PeerId) {
+        self.remove(peer, LeaveReason::TimedOut);
+    }
+
     /// Advance time: drop peers that have been silent too long and send keepalives to quiet ones.
     /// `server_tick` is what new clients are told.
     pub fn tick(&mut self, now_us: u64, server_tick: u64) -> Vec<Outgoing> {
@@ -916,7 +953,7 @@ pub struct ClientConfig {
     pub password: Vec<u8>,
     /// An auth token, if there is one.
     pub token: Vec<u8>,
-    /// The first gap before sending hello again (microseconds); it doubles up to 4 seconds.
+    /// The first gap before sending hello again (microseconds); it doubles up to a second.
     pub hello_retry_us: u64,
     /// Give up joining after this long.
     pub connect_timeout_us: u64,
@@ -929,11 +966,19 @@ pub struct ClientConfig {
 impl ClientConfig {
     /// A configuration with sensible timings: retry after half a second, give up after 10 s,
     /// 10 s of silence ends a connection, a keepalive every 2 s.
+    ///
+    /// A name longer than [`MAX_NAME`] bytes is cut to it at a character's edge (T10-169): the menu counts characters, and a name of
+    /// Chinese or Korean letters of three bytes each, or of emoji, would otherwise be over the limit, which the server cannot even
+    /// decode (the player would wait for an answer that never comes).
     pub fn new(handshake: Handshake, name: &str) -> Self {
+        let mut end = name.len().min(MAX_NAME);
+        while !name.is_char_boundary(end) {
+            end -= 1;
+        }
         Self {
             handshake,
             mod_hash: 0,
-            name: name.to_owned(),
+            name: name[..end].to_owned(),
             password: Vec::new(),
             token: Vec::new(),
             hello_retry_us: 500_000,
@@ -944,7 +989,9 @@ impl ClientConfig {
     }
 }
 
-const MAX_HELLO_GAP_US: u64 = 4_000_000;
+/// The longest gap between two hellos. A link loses packets in bursts: with a gap that went on doubling only five hellos fitted into the
+/// ten seconds a player waits, and one burst could take all of them (T08-128).
+const MAX_HELLO_GAP_US: u64 = 1_000_000;
 
 /// The client side of the session layer.
 pub struct SessionClient {
@@ -1066,6 +1113,12 @@ impl SessionClient {
         if matches!(self.state, ClientState::Connected { .. }) {
             self.last_heard = self.last_heard.max(now_us);
         }
+    }
+
+    /// How long nothing at all has come from the server (T08-113).
+    #[must_use]
+    pub fn silence_us(&self, now_us: u64) -> u64 {
+        now_us.saturating_sub(self.last_heard)
     }
 
     /// Advance time: send hello again while joining, keepalives while connected, and give up on silence.
@@ -1467,6 +1520,33 @@ mod tests {
         assert_eq!(s.take_events().len(), 1);
     }
 
+    /// T08-128: a burst that takes the first five hellos is no "no answer from the host".
+    #[test]
+    fn a_player_asks_about_once_a_second_until_the_time_is_up() {
+        let cfg = ClientConfig::new(hs(), "Late");
+        let end = cfg.connect_timeout_us;
+        let mut client = SessionClient::new(cfg);
+        let mut asked = Vec::new();
+        for ms in 0..end / 1000 {
+            let now = ms * 1000;
+            let out = if ms == 0 {
+                client.start(now)
+            } else {
+                client.tick(now)
+            };
+            asked.extend(
+                out.iter()
+                    .filter(|m| matches!(m, Message::Hello { .. }))
+                    .map(|_| ms),
+            );
+        }
+        assert_eq!(asked[..4], [0, 500, 1500, 2500]);
+        assert_eq!(asked.len(), 11, "{asked:?}");
+        assert_eq!(*client.state(), ClientState::Connecting);
+        client.tick(end);
+        assert_eq!(*client.state(), ClientState::TimedOut);
+    }
+
     #[test]
     fn builds_that_cannot_talk_are_refused_with_a_reason_and_take_no_slot() {
         let mut w = World::new(server_config());
@@ -1543,12 +1623,34 @@ mod tests {
         );
     }
 
+    /// T10-169: a name the menu allows (16 characters) may be longer than the wire's limit in bytes; it is cut at a character, not refused.
+    #[test]
+    fn a_name_of_wide_letters_is_cut_to_the_limit_at_a_character() {
+        let chinese = "字".repeat(16);
+        assert!(chinese.len() > MAX_NAME);
+        let cut = ClientConfig::new(hs(), &chinese).name;
+        assert_eq!(cut.chars().count(), MAX_NAME / 3);
+        assert!(cut.len() <= MAX_NAME && name_is_valid(&cut));
+        // Letters of two bytes (Cyrillic, Greek, accents) fit as the menu counts them; short names are kept whole.
+        let russian = "Я".repeat(16);
+        assert_eq!(ClientConfig::new(hs(), &russian).name, russian);
+        assert_eq!(ClientConfig::new(hs(), "Sam").name, "Sam");
+        // The cut name joins.
+        let mut w = World::new(server_config());
+        let who = w.add(1, ClientConfig::new(hs(), &chinese), LinkConfig::default());
+        w.run(SECOND);
+        assert!(matches!(w.state(who), ClientState::Connected { .. }));
+    }
+
     #[test]
     fn names_must_be_sensible_and_unique() {
         let mut w = World::new(server_config());
         let long = "x".repeat(MAX_NAME + 1);
         let a = w.add(1, client_config(""), LinkConfig::default());
-        let b = w.add(2, client_config(&long), LinkConfig::default());
+        // `ClientConfig::new` cuts a name to the limit, so the name is put in after it.
+        let mut over = client_config("x");
+        over.name.clone_from(&long);
+        let b = w.add(2, over, LinkConfig::default());
         let c = w.add(3, client_config("bad\u{7}name"), LinkConfig::default());
         let d = w.add(4, client_config("Sam"), LinkConfig::default());
         let e = w.add(5, client_config("sam"), LinkConfig::default());
@@ -1579,6 +1681,40 @@ mod tests {
             matches!(w.state(e), ClientState::Refused(RefuseReason::NameTaken)),
             "names are compared without case: {:?}",
             w.state(e)
+        );
+    }
+
+    /// T08-115: a name is kept for whoever talks, not for a connection nothing is heard of.
+    #[test]
+    fn a_silent_peer_does_not_keep_its_name() {
+        let mut server = SessionServer::new(server_config());
+        let hello = |name: &str| Message::Hello {
+            handshake: hs(),
+            mod_hash: 0,
+            name: name.to_owned(),
+            password: vec![],
+            token: vec![],
+        };
+        server.handle(PeerId(1), hello("Sam"), 0);
+        assert!(server.heard_from(PeerId(1), SECOND));
+        let _ = server.take_events();
+        assert!(!server.give_up_silent("sam", SECOND + NAME_KEPT_US - 1));
+        assert!(!server.give_up_silent("Ann", SECOND + NAME_KEPT_US));
+        assert_eq!(server.connected(), 1);
+        assert!(server.give_up_silent("sam", SECOND + NAME_KEPT_US));
+        assert!(matches!(
+            server.take_events()[..],
+            [ServerEvent::Left {
+                slot: 0,
+                reason: LeaveReason::TimedOut,
+                ..
+            }]
+        ));
+        let out = server.handle(PeerId(2), hello("sam"), SECOND + NAME_KEPT_US);
+        assert!(
+            matches!(out[0].message, Message::Welcome { .. }),
+            "{:?}",
+            out[0].message
         );
     }
 

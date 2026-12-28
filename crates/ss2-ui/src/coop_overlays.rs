@@ -704,6 +704,11 @@ impl ChatBox {
                 // Older lines are older still, so none of them shows.
                 break;
             }
+            // T08-120: a line that does not fit whole is left out, not shown by its last rows (a lone "bridge!" at the top of the
+            // box was the end of a message whose beginning had gone); a newest line longer than the box shows its end.
+            if !out.is_empty() && out.len() + line.rows.len() > self.cfg.max_rows {
+                break 'lines;
+            }
             for row in line.rows.iter().rev() {
                 if out.len() >= self.cfg.max_rows {
                     break 'lines;

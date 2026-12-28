@@ -448,6 +448,67 @@ fn a_timed_wait_and_a_send_event_read() {
     );
 }
 
+/// T09-863: a block inside a function that has handlers of its own keeps them, and so does the
+/// block of a handler.
+#[test]
+fn a_nested_block_keeps_its_own_handlers() {
+    let inner = |meta: &mut MetaBuilder, id: u32, own: &[u32]| {
+        meta.object(
+            id,
+            BLOCK,
+            stmt(id as i32, Some(410))
+                .dynamic_container(&[411])
+                .dynamic_container(own)
+                .u32(1)
+                .finish(),
+        );
+    };
+    let handler = |meta: &mut MetaBuilder, id: u32, body: u32| {
+        meta.object(
+            id,
+            HANDLER,
+            code(id as i32)
+                .object_ref(Some(413))
+                .object_ref(Some(body))
+                .finish(),
+        );
+    };
+    let bytes = platform_world(&[500], |meta| {
+        inner(meta, 500, &[501]);
+        handler(meta, 501, 502);
+        inner(meta, 502, &[503]);
+        handler(meta, 503, 504);
+        inner(meta, 504, &[]);
+    });
+    let world = macro_world(&bytes).unwrap();
+    let program = world.programs[&400].as_ref().unwrap();
+    let empty = |id| MacroBlock {
+        id,
+        statements: vec![],
+    };
+    let handled = |id, own, body| MacroStatement::HandledBlock {
+        body: empty(id),
+        handlers: vec![MacroHandler {
+            id: own,
+            condition: BoolExpr::False,
+            body,
+        }],
+    };
+    let of_the_handler = MacroBlock {
+        id: 502,
+        statements: vec![handled(502, 503, empty(504))],
+    };
+    assert_eq!(
+        program.functions[0].body.statements[1..],
+        [handled(500, 501, of_the_handler)]
+    );
+    assert_eq!(
+        program.functions[0].handlers.len(),
+        1,
+        "the function's own stay its own"
+    );
+}
+
 #[test]
 fn an_unknown_statement_class_fails_that_program_loudly_but_not_the_file() {
     let bytes = platform_world(&[500], |meta| {

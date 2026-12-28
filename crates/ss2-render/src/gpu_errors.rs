@@ -10,6 +10,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::gpu::LostSignal;
+
 /// The two error scopes of one stretch of work. Dropping it without [`Scopes::end`] drops the errors.
 pub(crate) struct Scopes {
     memory: wgpu::ErrorScopeGuard,
@@ -69,7 +71,7 @@ enum Reaction {
     Log,
     /// Go on; it is known, or too many others are.
     Ignore,
-    /// Stop: every picture for [`GIVE_UP_AFTER`] had one.
+    /// Stop trusting the device: every picture for [`GIVE_UP_AFTER`] had one.
     GiveUp,
 }
 
@@ -94,22 +96,33 @@ impl Faults {
 /// Let a game go on after an error of `device` outside any [`Scopes`]: the picture it happened in is not drawn, the log
 /// says why (each different error once), and the next picture is tried. wgpu's own handler ends the program at the
 /// first one, though most last only as long as the player looks at what caused them. Errors that go on without a pause for
-/// [`GIVE_UP_AFTER`] still end it.
-pub(crate) fn go_on_after_errors(device: &wgpu::Device) {
+/// [`GIVE_UP_AFTER`] mean a device that does not work, however it came to that (a driver that was reset under it, a card that is
+/// full): the device is reported lost through `lost`, so that the renderer makes a new one, and ends with an error the
+/// app can answer (save, say it, leave) when the new one fails as well. The callback used to panic here, in the middle of
+/// the frame, which left a crash report and a message about an error in the program, and no save.
+pub(crate) fn go_on_after_errors(device: &wgpu::Device, lost: &LostSignal) {
     let faults = Mutex::new(Faults::default());
+    let lost = lost.clone();
     device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
-        let line = describe("drawing", &error);
-        // The lock is let go before the panic below.
-        let reaction = faults
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .error(&line, Instant::now());
-        match reaction {
-            Reaction::Log => tracing::error!("{line}"),
-            Reaction::Ignore => {}
-            Reaction::GiveUp => panic!("nothing could be drawn for some time: {line}"),
-        }
+        on_error(&faults, &lost, &error, Instant::now());
     }));
+}
+
+/// What [`go_on_after_errors`] does for one `error` at `now`.
+fn on_error(faults: &Mutex<Faults>, lost: &LostSignal, error: &wgpu::Error, now: Instant) {
+    let line = describe("drawing", error);
+    let reaction = faults
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .error(&line, now);
+    match reaction {
+        Reaction::Log => tracing::error!("{line}"),
+        Reaction::Ignore => {}
+        Reaction::GiveUp => {
+            tracing::error!("nothing could be drawn for some time: {line}");
+            lost.set(format!("nothing could be drawn for some time: {line}"));
+        }
+    }
 }
 
 /// The log line for `error`, which happened while `what`.
@@ -159,6 +172,28 @@ mod tests {
             .filter(|i| faults.error(&i.to_string(), at(200_000 + i * 2000)) == Reaction::Log)
             .count();
         assert_eq!(logged, LOGGED - 2);
+    }
+
+    #[test]
+    fn a_device_that_fails_every_picture_is_reported_lost_and_does_not_panic() {
+        let faults = Mutex::new(Faults::default());
+        let lost = LostSignal::new();
+        let error = wgpu::Error::Internal {
+            source: source(),
+            description: "device removed".into(),
+        };
+        let start = Instant::now();
+        // A picture with an error now and then is only logged.
+        for i in 0..20 {
+            on_error(&faults, &lost, &error, start + Duration::from_secs(i * 2));
+        }
+        assert!(!lost.is_set(), "now and then is not a lost device");
+        // Every picture for eleven seconds.
+        for ms in (100_000..111_000).step_by(100) {
+            on_error(&faults, &lost, &error, start + Duration::from_millis(ms));
+        }
+        let reason = lost.take().expect("the device is taken for lost");
+        assert!(reason.contains("device removed"), "{reason}");
     }
 
     #[test]

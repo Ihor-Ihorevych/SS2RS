@@ -316,8 +316,13 @@ pub enum Movement {
         /// The vertical take-off speed, metres per second.
         up: Option<f32>,
     },
-    /// A flier's air-attack mover ([`crate::air_pass`]): fly at this point.
-    Fly(Vec3),
+    /// A flier flies at this point, up or down too: its air-attack mover ([`crate::air_pass`]) or its run-over.
+    Fly {
+        /// The point.
+        to: Vec3,
+        /// Metres per second, `None` for the speed its mover has.
+        speed: Option<f32>,
+    },
 }
 
 /// The generic behaviour that is running.
@@ -479,6 +484,12 @@ impl ActionRunner {
         self.clips = clips;
     }
 
+    /// The clips of the puppet's model.
+    #[cfg(test)]
+    pub(crate) fn clip_table(&self) -> Option<&SharedClips> {
+        self.clips.as_ref()
+    }
+
     /// A clip of the animation `term` for this puppet's model, and the model's blend time: what
     /// a swing a script orders plays.
     pub(crate) fn swing_clip(&mut self, term: &str) -> Option<(PickedClip, f32)> {
@@ -525,6 +536,11 @@ impl ActionRunner {
         }
     }
 
+    /// The clips resolved for the puppet's model, when they are.
+    pub(crate) fn table(&self) -> Option<&SharedClips> {
+        self.clips.as_ref()
+    }
+
     /// The clip called `clip` among those resolved for the puppet's model, and the blend time.
     pub(crate) fn clip_called(&self, clip: &str) -> Option<(PickedClip, f32)> {
         let table = self.clips.as_ref()?;
@@ -561,6 +577,19 @@ impl ActionRunner {
                 Latent::Shoot(s) => s.clip(),
                 Latent::Leap(l) => l.clip(),
                 Latent::RunOver(r) => r.clip(),
+                Latent::List { child, .. } => child.as_deref().and_then(find),
+                _ => None,
+            }
+        }
+        self.latent.as_ref().and_then(find)
+    }
+
+    /// The way the running leap carries the puppet ([`LeapRun::way`]).
+    #[must_use]
+    pub(crate) fn leap_way(&self) -> Option<Vec3> {
+        fn find(l: &Latent) -> Option<Vec3> {
+            match l {
+                Latent::Leap(l) => l.way(),
                 Latent::List { child, .. } => child.as_deref().and_then(find),
                 _ => None,
             }
@@ -774,6 +803,19 @@ impl ActionRunner {
     // ---- one action ------------------------------------------------------------------------
 
     fn run_one(
+        &mut self,
+        brain: &PuppetBrain,
+        index: u32,
+        ctx: &ExecContext,
+        situation: &Situation,
+    ) -> Started {
+        let started = self.start_one(brain, index, ctx, situation);
+        #[cfg(test)]
+        watch::note(brain.def.action(index), &started);
+        started
+    }
+
+    fn start_one(
         &mut self,
         brain: &PuppetBrain,
         index: u32,
@@ -1014,6 +1056,7 @@ impl ActionRunner {
         for fire in fires {
             self.started.push(match fire {
                 Fire::Melee { damage, blow } => Executed::Melee { damage, blow },
+                Fire::Touch { damage, by, blow } => Executed::Touch { damage, by, blow },
                 Fire::Shoot {
                     projectile,
                     blast_count,
@@ -1189,7 +1232,7 @@ impl ActionRunner {
                 (
                     match (step.halt, air, step.forced_mover) {
                         (true, ..) => Movement::Halt,
-                        (false, Some(goal), _) => Movement::Fly(goal),
+                        (false, Some(to), _) => Movement::Fly { to, speed: None },
                         (false, None, Some(mover)) => Movement::Forced(mover),
                         (false, None, None) => Movement::Free,
                     },
@@ -1420,6 +1463,11 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
                 kind: AttackKind::Melee { damage },
                 geometry: AttackGeometry::Blow(blow),
             }),
+            Executed::Touch { damage, by, blow } => Some(AttackEvent {
+                attacker,
+                kind: AttackKind::Melee { damage },
+                geometry: AttackGeometry::Touch { by, blow },
+            }),
             Executed::Shoot {
                 projectile: Some(projectile),
                 blast_count,
@@ -1445,3 +1493,67 @@ pub fn attack_events(attacker: EntityId, started: &[Executed]) -> Vec<AttackEven
 #[cfg(test)]
 #[path = "action_run_tests.rs"]
 mod tests;
+
+/// What the actions did, for the tests that watch whole characters (T09-868).
+#[cfg(test)]
+pub(crate) mod watch {
+    use super::{ActionKind, Started};
+    use std::cell::RefCell;
+
+    thread_local! {
+        static STARTED: RefCell<Vec<(String, bool)>> = const { RefCell::new(Vec::new()) };
+        static SHOTS: RefCell<Vec<Shot>> = const { RefCell::new(Vec::new()) };
+    }
+
+    /// An action as a word: its kind and its id.
+    pub(crate) fn word(kind: &ActionKind) -> String {
+        match kind {
+            ActionKind::Melee { id } => format!("melee:{id}"),
+            ActionKind::Shoot(shoot) => format!("shoot:{}", shoot.id),
+            ActionKind::LeapOntoFoe { id } => format!("leap:{id}"),
+            ActionKind::RunOverFoe { id, .. } => format!("runover:{id}"),
+            ActionKind::Animation { id, .. } => format!("anim:{id}"),
+            ActionKind::PlaySound { id, .. } => format!("sound:{id}"),
+            ActionKind::ChangeState { state } => format!("state:{state}"),
+            ActionKind::List { name, .. } => format!("list:{name}"),
+            other => {
+                let all = format!("{other:?}");
+                let end = all.find([' ', '(', '{']).unwrap_or(all.len());
+                all[..end].to_lowercase()
+            }
+        }
+    }
+
+    pub(super) fn note(kind: Option<&ActionKind>, started: &Started) {
+        let refused = matches!(started, Started::Refused);
+        let word = kind.map_or_else(|| "none".to_owned(), word);
+        STARTED.with(|s| s.borrow_mut().push((word, !refused)));
+    }
+
+    /// One shot as it left: angles in degrees, heading (positive to the left) and pitch.
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Shot {
+        /// The way to the foe from there, from the body's front.
+        pub foe: (f32, f32),
+        /// Where the barrel's attachment points, from the body's front.
+        pub barrel: Option<(f32, f32)>,
+        /// How far it may bend.
+        pub window: (f32, f32),
+        /// How far from the foe it went, degrees; `None` when there was no way to hit him.
+        pub off: Option<f32>,
+    }
+
+    pub(crate) fn shot(shot: Shot) {
+        SHOTS.with(|s| s.borrow_mut().push(shot));
+    }
+
+    /// The shots since the last call.
+    pub(crate) fn take_shots() -> Vec<Shot> {
+        SHOTS.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+
+    /// Every action asked for since the last call, and whether it started.
+    pub(crate) fn take() -> Vec<(String, bool)> {
+        STARTED.with(|s| std::mem::take(&mut *s.borrow_mut()))
+    }
+}

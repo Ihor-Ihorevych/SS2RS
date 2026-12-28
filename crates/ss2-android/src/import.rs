@@ -19,6 +19,7 @@ use jni::errors::Result as JniResult;
 use jni::objects::{Global, JByteArray, JClass, JObject, JString};
 use jni::{Env, JValue, JValueOwned, jni_sig, jni_str};
 use ss2_import::saf::{PickAnswer, parse_listing, parse_pick, parse_root};
+use ss2_import::tree::skip_by_reading;
 use ss2_import::{Backend, ImportError, PickState, SourceEntry, SourceTree};
 
 use crate::system_ui::with_activity;
@@ -38,6 +39,7 @@ macro_rules! helper {
         $env.call_static_method($class, jni_str!($name), jni_sig!($sig), $args)
     };
 }
+pub(crate) use helper;
 
 /// Call a static method of the helper that returns a `String` (or null) and read it.
 macro_rules! helper_text {
@@ -46,9 +48,10 @@ macro_rules! helper_text {
         string_of($env, value)
     }};
 }
+pub(crate) use helper_text;
 
 /// The string a method returned, `None` for null.
-fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
+pub(crate) fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
     let object = value.l()?;
     if object.is_null() {
         return Ok(None);
@@ -57,8 +60,12 @@ fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
     Ok(Some(string.try_to_string(env)?))
 }
 
-/// Load the helper class from the embedded DEX.
-fn load_helper(env: &mut Env, activity: &JObject) -> JniResult<Global<JClass<'static>>> {
+/// Load the class `name` from the embedded DEX.
+pub(crate) fn load_helper(
+    env: &mut Env,
+    activity: &JObject,
+    name: &str,
+) -> JniResult<Global<JClass<'static>>> {
     let bytes = env.byte_array_from_slice(DEX)?;
     let buffer = env
         .call_static_method(
@@ -81,7 +88,7 @@ fn load_helper(env: &mut Env, activity: &JObject) -> JniResult<Global<JClass<'st
         jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
         &[JValue::Object(&buffer), JValue::Object(&parent)],
     )?;
-    let name = env.new_string(HELPER_CLASS)?;
+    let name = env.new_string(name)?;
     let class = env
         .call_method(
             &loader,
@@ -201,6 +208,23 @@ impl SourceTree for SafTree {
     }
 
     fn open(&self, id: &str) -> Result<Box<dyn Read + Send>, ImportError> {
+        Ok(Box::new(self.open_reader(id)?))
+    }
+
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        let mut reader = self.open_reader(id)?;
+        let left = offset.saturating_sub(reader.skip(offset));
+        skip_by_reading(&mut reader, left).map_err(|e| ImportError::Source {
+            file: short_name(id),
+            reason: e.to_string(),
+        })?;
+        Ok(Box::new(reader))
+    }
+}
+
+impl SafTree {
+    /// Open the document `id` at its start.
+    fn open_reader(&self, id: &str) -> Result<SafReader, ImportError> {
         let source_error = |reason: String| ImportError::Source {
             file: short_name(id),
             reason,
@@ -231,11 +255,11 @@ impl SourceTree for SafTree {
             })
             .map_err(|e| source_error(e.to_string()))?;
         match opened {
-            Some((handle, buffer)) => Ok(Box::new(SafReader {
+            Some((handle, buffer)) => Ok(SafReader {
                 shared: self.shared.clone(),
                 handle,
                 buffer,
-            })),
+            }),
             None => Err(source_error(self.shared.last_error())),
         }
     }
@@ -246,6 +270,34 @@ struct SafReader {
     shared: Arc<Shared>,
     handle: i64,
     buffer: Global<JByteArray<'static>>,
+}
+
+impl SafReader {
+    /// Jump over `count` bytes as far as the stream can: how many it did.
+    fn skip(&mut self, count: u64) -> u64 {
+        let mut done = 0;
+        while done < count {
+            let want = i64::try_from(count - done).unwrap_or(i64::MAX);
+            let jumped = self
+                .shared
+                .call(|env, _activity, class| {
+                    helper!(
+                        env,
+                        class,
+                        "skip",
+                        "(JJ)J",
+                        &[JValue::Long(self.handle), JValue::Long(want)]
+                    )?
+                    .j()
+                })
+                .unwrap_or(0);
+            match u64::try_from(jumped) {
+                Ok(n) if n > 0 => done += n,
+                _ => break,
+            }
+        }
+        done
+    }
 }
 
 impl Read for SafReader {
@@ -327,7 +379,10 @@ impl AndroidBackend {
                 "this build has no folder picker (it was built without the Java helper)".into(),
             );
         }
-        let class = with_activity(&self.app, load_helper).map_err(|e| {
+        let class = with_activity(&self.app, |env, activity| {
+            load_helper(env, activity, HELPER_CLASS)
+        })
+        .map_err(|e| {
             tracing::warn!("the folder helper could not be loaded: {e}");
             format!("the folder helper could not be loaded: {e}")
         })?;

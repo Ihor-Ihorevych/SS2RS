@@ -126,7 +126,7 @@ impl GameplayWorld {
         self.music.music.continue_from(&before.music.music);
     }
 
-    /// The chapter starts: the music starts over (`ResetWorldToChapter`).
+    /// The chapter starts: the music starts over (`ResetWorldToChapter`), before the scripts run.
     pub(super) fn boot_music(&mut self) {
         self.music.music.boot();
     }

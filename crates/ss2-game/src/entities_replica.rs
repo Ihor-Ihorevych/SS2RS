@@ -19,7 +19,7 @@
 use std::collections::BTreeSet;
 
 use ss2_core::math::{Mat4, Vec3};
-use ss2_sim::{EntityId, MemberKey, RecordValue};
+use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 
 use super::{Corpse, GameplayWorld, PuppetRuntime, moving_anim};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
@@ -40,6 +40,15 @@ pub fn kind_hash(text: &str) -> u32 {
         h = h.wrapping_mul(0x0100_0193);
     }
     h
+}
+
+/// The [`kind_hash`] of a template's parameter file as a puppet made from it reports it (0 for a
+/// template with none, as a puppet without one reports).
+fn template_kind(template: &Record) -> u32 {
+    match template.find(&MemberKey::named("SPuppetEntity", "en_pppPuppetParams")) {
+        Some(RecordValue::File(t) | RecordValue::Text(t)) => kind_hash(t),
+        _ => 0,
+    }
 }
 
 /// What a co-op host copied since the last call ([`GameplayWorld::net_tap_take`]).
@@ -100,8 +109,11 @@ pub struct PuppetNet {
     /// T08-089: how far the gun of a turret is tilted, thousandths of a radian, positive up.
     pub gun: i16,
     /// Host only (not sent): a boss, or one that attacks or plays a script; the relevancy filter
-    /// (T08-051) never sends such a puppet at a reduced rate.
+    /// (T08-051) never sends such a puppet at a reduced rate while a player is within
+    /// the filter's near range of it (T08-118: far away, one that attacks is told as any far one is).
     pub urgent: bool,
+    /// Host only (not sent): a boss; told at every snapshot wherever it is (T08-118).
+    pub boss: bool,
 }
 
 /// One item pickup, or one prop, as the host has it.
@@ -174,8 +186,24 @@ pub struct WorldNet {
 }
 
 impl GameplayWorld {
-    fn spawner_of(&self, id: EntityId) -> EntityId {
+    #[must_use]
+    pub fn spawner_of(&self, id: EntityId) -> EntityId {
         self.spawned_by.get(&id).copied().unwrap_or(EntityId::NULL)
+    }
+
+    /// The spawner of `id`; for a rider no spawner made (a ride's rider is made by the ride's own
+    /// think), the ride it sits in, or once it has fallen off what the ride came from, so that a
+    /// replica can make it too (T08-116).
+    fn spawner_or_ride_of(&self, id: EntityId) -> EntityId {
+        let spawner = self.spawner_of(id);
+        if spawner.is_null() {
+            self.ride_of(id)
+                .map(|(ride, _)| ride)
+                .or_else(|| self.placed_with(id))
+                .unwrap_or(EntityId::NULL)
+        } else {
+            spawner
+        }
     }
 
     /// The dynamic state of this world, for a replica ([`WorldNet`]).
@@ -186,7 +214,7 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, p)| PuppetNet {
                 id,
-                spawner: self.spawner_of(id),
+                spawner: self.spawner_or_ride_of(id),
                 kind: p.params_path.as_deref().map_or(0, kind_hash),
                 position: p.position,
                 transform: p.model_transform,
@@ -203,6 +231,7 @@ impl GameplayWorld {
                     .map_or(0, |slot| slot + 1),
                 tools: self.tools_net(p),
                 gun: (p.gun.pitch * 1000.0).round() as i16,
+                boss: p.script.boss,
                 urgent: p.script.boss
                     || p.ai.phase == crate::ai::AiPhase::Attack
                     || matches!(
@@ -219,7 +248,10 @@ impl GameplayWorld {
             .iter()
             .map(|(&id, i)| BodyNet {
                 id,
-                spawner: self.spawner_of(id),
+                // A pick lets the spawner go, but an item that stays for the others is still its copy (T08-116).
+                spawner: Some(self.spawner_of(id))
+                    .filter(|s| !s.is_null())
+                    .unwrap_or(i.made_by),
                 position: i.position,
                 transform: i.model_transform,
                 destroyed: false,
@@ -281,6 +313,39 @@ impl GameplayWorld {
         }
     }
 
+    /// T08-118, for tools: why a replica could or could not make the spawnee `host` (of `spawner`, with the parameter
+    /// file `params`) of the host, in a line.
+    #[must_use]
+    pub fn replica_diag(&self, host: EntityId, spawner: EntityId, params: Option<&str>) -> String {
+        let kind = params.map_or(0, kind_hash);
+        let tied = self.replica_ids.get(&host.to_u64());
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            return format!(
+                "tied {tied:?}; spawner {} not known here (made ones {}, resolves {:?})",
+                spawner.to_u64(),
+                self.replica_ids.len(),
+                self.replica_resolve(spawner.to_u64())
+            );
+        };
+        let multi = setup
+            .extras
+            .multi
+            .as_ref()
+            .filter(|m| !m.templates.is_empty());
+        let kinds: Vec<u32> = multi.map_or_else(
+            || vec![template_kind(&setup.template)],
+            |m| m.templates.iter().map(|(r, _)| template_kind(r)).collect(),
+        );
+        format!(
+            "tied {tied:?}; spawner {} known, multi {}, template kinds {kinds:?}, host kind {kind}, unmade says {}",
+            spawner.to_u64(),
+            multi.is_some(),
+            self.replica_unmade
+                .iter()
+                .any(|(s, k)| *s == spawner.to_u64() && *k == kind)
+        )
+    }
+
     /// The local entity standing for the host's `host` entity, made from the template of the
     /// spawner that made it when the replica has none yet. `None` when it cannot be made.
     fn replica_find_or_make(
@@ -301,29 +366,71 @@ impl GameplayWorld {
         if self.replica_ids.len() >= MAX_REPLICA_MADE {
             return None;
         }
-        let setup = self.spawner_setups.get(&spawner)?;
-        let mut candidates = vec![std::sync::Arc::clone(&setup.template)];
-        if let Some(multi) = &setup.extras.multi {
-            candidates.extend(
-                multi
+        let Some(setup) = self.spawner_setups.get(&spawner) else {
+            // T08-116: no spawner: the host's own think seated it in a ride (`spawner` is that ride).
+            let ride = self.replica_resolve(spawner.to_u64())?;
+            let local = self.replica_make_rider(ride, kind, position)?;
+            self.replica_tie(host.to_u64(), local);
+            return Some(local);
+        };
+        let template = match setup
+            .extras
+            .multi
+            .as_ref()
+            .filter(|m| !m.templates.is_empty())
+        {
+            // A multi-spawner's own record is no template: its spawnee is one of the templates it
+            // lists, the one whose parameter file the host's puppet reports. The file is read as
+            // the host's puppet reads it (a level's records name it as a file, ours as text; the
+            // path is the record's own on both sides, so it is hashed as it stands). Several
+            // templates of one file are the same kind to the replica: the first stands for all.
+            Some(multi) => multi
+                .templates
+                .iter()
+                .map(|(r, _)| r)
+                .find(|r| template_kind(r) == kind)
+                .cloned(),
+            None => Some(std::sync::Arc::clone(&setup.template)),
+        };
+        if template.as_ref().is_none_or(|t| template_kind(t) != kind) {
+            // T08-116: a rider that has fallen off is no spawnee: the spawner made its ride.
+            let ride = match setup
+                .extras
+                .multi
+                .as_ref()
+                .filter(|m| !m.templates.is_empty())
+            {
+                Some(multi) => multi
                     .templates
                     .iter()
-                    .map(|(r, _)| std::sync::Arc::clone(r)),
-            );
+                    .map(|(r, _)| r)
+                    .find(|r| self.has_rider_of(r, kind))
+                    .cloned(),
+                None => Some(std::sync::Arc::clone(&setup.template)),
+            };
+            if let Some(ride) = ride
+                && let Some(local) = self.replica_make_fallen_rider(&ride, kind, position)
+            {
+                self.replica_tie(host.to_u64(), local);
+                return Some(local);
+            }
         }
-        let key = MemberKey::named("SPuppetEntity", "en_pppPuppetParams");
-        let template = candidates
-            .iter()
-            .find(|r| {
-                kind != 0
-                    && matches!(r.find(&key), Some(RecordValue::Text(t)) if kind_hash(t) == kind)
-            })
-            .or_else(|| candidates.first())
-            .cloned()?;
+        let Some(template) = template else {
+            // The snapshot lists the entity again, so this is tried again at every snapshot: say
+            // so once per spawner and kind, not at every one.
+            if self.replica_unmade.insert((spawner.to_u64(), kind)) {
+                tracing::warn!(
+                    spawner = spawner.to_u64(),
+                    kind,
+                    "T08-110: no template of the spawner has the kind of the host's spawnee; it is not made"
+                );
+            }
+            return None;
+        };
         let (_, rotation, _) = transform.to_scale_rotation_translation();
         let local = self.spawn_copy(&template, position, rotation.to_array())?;
         self.spawned_by.insert(local, spawner);
-        self.replica_ids.insert(host.to_u64(), local);
+        self.replica_tie(host.to_u64(), local);
         Some(local)
     }
 
@@ -393,10 +500,37 @@ impl GameplayWorld {
     /// level placed.
     #[must_use]
     pub fn replica_local_id(&self, host: u64) -> EntityId {
-        self.replica_ids
-            .get(&host)
-            .copied()
-            .unwrap_or_else(|| EntityId::from_u64(host))
+        self.replica_resolve(host).unwrap_or(EntityId::NULL)
+    }
+
+    /// The local entity of the host's `host`, when there is one: the one made for it, or, for what the level placed, the
+    /// same id. A host id that nothing here was made for is **not** its own number here: a replica numbers what it
+    /// makes by itself, so that number may well be another entity's (T08-116).
+    pub(super) fn replica_resolve(&self, host: u64) -> Option<EntityId> {
+        if let Some(&local) = self.replica_ids.get(&host) {
+            return Some(local);
+        }
+        let same = EntityId::from_u64(host);
+        (!self.replica_made.contains(&same)).then_some(same)
+    }
+
+    /// Whether `local` was made here for an entity of the host's, and not placed by the level.
+    pub(super) fn replica_made_here(&self, local: EntityId) -> bool {
+        self.replica_made.contains(&local)
+    }
+
+    /// `local` was made here for the host's entity `host`.
+    fn replica_tie(&mut self, host: u64, local: EntityId) {
+        self.replica_ids.insert(host, local);
+        self.replica_made.insert(local);
+    }
+
+    /// The entities `gone` are no more.
+    fn replica_untie(&mut self, gone: &[EntityId]) {
+        self.replica_ids.retain(|_, local| !gone.contains(local));
+        for id in gone {
+            self.replica_made.remove(id);
+        }
     }
 
     /// Seat a player of a replica (`None`: he sits nowhere) as the host says (T08-091).
@@ -478,7 +612,11 @@ impl GameplayWorld {
     }
 
     /// A host's script line, shown here (T08-037).
-    pub fn inject_message(&mut self, message: super::ScriptMessage) {
+    pub fn inject_message(&mut self, mut message: super::ScriptMessage) {
+        // The host's character is this machine's own one here.
+        message.puppet = message
+            .puppet
+            .map(|host| self.replica_local_id(host.to_u64()));
         self.flow_push_message(message);
     }
 
@@ -503,6 +641,7 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            self.replica_keep_seated(local, n.spawner);
             self.tools_follow(local, &n.tools);
             match n.burning {
                 0 => self.replica_burning.remove(&local),
@@ -532,10 +671,13 @@ impl GameplayWorld {
                 self.puppets.remove(id);
                 self.replica_burning.remove(id);
                 self.replica_looks.remove(id);
+                // T08-112: the host drops this when the death is credited; nothing else would here.
+                self.spawned_by.remove(id);
                 let _ = self.model.destroy(*id);
             }
             self.roster_serial += 1;
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_rides_gone(&gone);
+            self.replica_untie(&gone);
         }
         missed
     }
@@ -558,7 +700,7 @@ impl GameplayWorld {
                 // A thrown tool: nothing placed it and no spawner made it.
                 match self.throw_item(class, model.as_deref(), n.position, Vec3::ZERO) {
                     Some(local) => {
-                        self.replica_ids.insert(n.id.to_u64(), local);
+                        self.replica_tie(n.id.to_u64(), local);
                     }
                     None => {
                         missed += 1;
@@ -602,12 +744,13 @@ impl GameplayWorld {
         };
         for id in &gone {
             self.items.remove(id);
+            self.spawned_by.remove(id);
             self.picked_items.insert(*id);
             let _ = self.model.destroy(*id);
             changed = true;
         }
         if !gone.is_empty() {
-            self.replica_ids.retain(|_, local| !gone.contains(local));
+            self.replica_untie(&gone);
         }
         if changed {
             self.items_revision += 1;
@@ -699,8 +842,13 @@ impl GameplayWorld {
     pub fn replica_advance(&mut self, dt: f32) {
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
+            p.hear_copy(dt);
         }
         self.step_shakes(dt);
         self.replica_advance_anims(dt);
     }
 }
+
+#[cfg(test)]
+#[path = "entities_replica_soak_tests.rs"]
+mod soak_tests;

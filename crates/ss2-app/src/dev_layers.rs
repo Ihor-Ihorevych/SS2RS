@@ -126,7 +126,7 @@ pub(crate) fn draw_vis_boxes(debug: &mut DebugDraw, scene: &LevelScene, drawn: &
             *field(h) += 1;
         }
     };
-    for &g in scene.vis_members.values() {
+    for &g in scene.vis_members.values().chain(scene.vis_things.values()) {
         count(g, |h| &mut h.models);
     }
     for &g in scene.vis_effects.values() {
@@ -274,6 +274,14 @@ pub(crate) fn draw(debug: &mut DebugDraw, session: &PlaySession) {
         }
     }
     if on(debug, DebugCategory::Misc) {
+        // T07-057: a mover has no model of its own; what it carries is drawn (T07-059).
+        let gameplay = session.gameplay();
+        let movers = gameplay.movers();
+        ss2_game::debug_viz::draw_movers(
+            debug,
+            movers.filter_map(|(id, _)| gameplay.mover_position(id)),
+            DebugColor::MAGENTA,
+        );
         let near = session.gameplay().inspect_near(centre, REACH);
         for e in near.into_iter().take(MARKED) {
             let top = e.position + Vec3::Y * 0.6;

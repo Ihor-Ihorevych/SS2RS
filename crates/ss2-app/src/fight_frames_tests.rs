@@ -2,6 +2,8 @@
 //! the same steps the interactive app takes each frame (the play session, the fight's effects, the particle system,
 //! the puppets' poses), then a picture from a chosen camera, with the effects and without them.
 
+use std::sync::Arc;
+
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_game::combat_fx::BurningPuppet;
 use ss2_game::play::{PlayInput, PlaySession};
@@ -10,9 +12,7 @@ use ss2_render_api::Camera;
 use ss2_render_api::particles::ParticleFrame;
 use ss2_sim::{Record, RecordValue, Transform};
 
-use super::{
-    GameData, SKY, WorldUpload, pose_attachments, pose_skinned, send_static_world, upload,
-};
+use super::{GameData, SKY, WorldUpload, pose_attachments, pose_skinned, upload};
 use crate::particles_view::LevelParticles;
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::test_frames::differing_pixels;
@@ -25,11 +25,11 @@ const SIZE: (u32, u32) = (640, 360);
 pub(super) struct Stage {
     pub(super) game: GameData,
     pub(super) renderer: Renderer,
-    uploaded: WorldUpload,
+    pub(super) uploaded: WorldUpload,
     pub(super) session: PlaySession,
-    cache: PuppetModelCache,
-    draws: PuppetDraws,
-    anims: crate::script_anim::ScriptDraw,
+    pub(super) cache: PuppetModelCache,
+    pub(super) draws: PuppetDraws,
+    pub(super) anims: crate::script_anim::ScriptDraw,
     pub(super) particles: LevelParticles,
     projectiles: crate::projectile_render::ProjectileModels,
     /// Projectiles to draw that the game does not have, for pictures.
@@ -43,11 +43,23 @@ pub(super) struct Stage {
     /// Sam's body, drawn while the view is behind him (T09-222), and the weapons in his hands.
     pub(super) body: puppet_render::PlayerBody,
     pub(super) hands: (Option<u16>, Option<u16>),
+    /// The power-ups that are seen on him (T04-164).
+    pub(super) power_ups: Vec<ss2_game::items::PowerUpIndex>,
 }
 
 impl Stage {
     /// The level `level` as the app plays it; `None` without a GPU adapter.
     pub(super) fn new(level: &str) -> Option<Self> {
+        Self::new_sized(level, SIZE, |_| {})
+    }
+
+    /// [`Stage::new`] with pictures of `size`, and the renderer set by `settings` before the level is sent to it (a change
+    /// of the samples drops the world).
+    pub(super) fn new_sized(
+        level: &str,
+        size: (u32, u32),
+        settings: impl FnOnce(&mut Renderer),
+    ) -> Option<Self> {
         match Renderer::new_offscreen((16, 16)) {
             Err(RenderError::NoAdapter(reason)) => {
                 eprintln!("SKIPPED (no GPU adapter): {reason}");
@@ -64,7 +76,8 @@ impl Stage {
         let wld = game.vfs().read(&info.wld).unwrap();
         session.spawn_gameplay_entities(&wld).unwrap();
         session.resolve_enemy_attacks(game.vfs());
-        let mut renderer = Renderer::new_offscreen(SIZE).unwrap();
+        let mut renderer = Renderer::new_offscreen(size).unwrap();
+        settings(&mut renderer);
         let uploaded = upload(&mut renderer, &scene).unwrap();
         renderer.set_world(uploaded.static_batches.clone()).unwrap();
         let mut particles = LevelParticles::load(session.gameplay(), game.vfs());
@@ -91,6 +104,7 @@ impl Stage {
             frames: 0,
             body: puppet_render::PlayerBody::default(),
             hands: (None, None),
+            power_ups: Vec::new(),
         };
         stage.puppets();
         Some(stage)
@@ -103,9 +117,13 @@ impl Stage {
             self.game.vfs(),
             self.session.gameplay(),
             &mut self.cache,
-            &self.uploaded.base_skinned,
+            self.uploaded.base_skinned.len(),
             self.time,
         );
+        let looks = self
+            .cache
+            .load_power_ups(&mut self.renderer, self.game.vfs());
+        self.body.has_power_ups(looks, self.power_ups.clone());
         self.body.add(
             &mut self.renderer,
             self.game.vfs(),
@@ -113,7 +131,7 @@ impl Stage {
             &mut draws,
         );
         self.draws = puppet_draws;
-        self.renderer.set_skinned(draws).unwrap();
+        draws.send(&mut self.renderer).unwrap();
         pose_skinned(&mut self.renderer, self.session.scene(), self.time).unwrap();
         self.body
             .update(
@@ -159,15 +177,12 @@ impl Stage {
             self.time,
         ));
         self.particles.set_bodies(glow);
-        // As the app: with nothing to add, `pose_attachments` sends nothing.
-        if held.is_empty() {
-            send_static_world(&mut self.renderer, &self.uploaded).unwrap();
-        }
         pose_attachments(
             &mut self.renderer,
             self.session.scene(),
-            &self.uploaded,
-            &held,
+            &mut self.uploaded,
+            &Arc::default(),
+            held,
             self.time,
         )
         .unwrap();
@@ -203,6 +218,11 @@ impl Stage {
                 bones: &bones,
             };
             self.particles.fight(fight, self.game.vfs());
+            if let Some(looks) = cache.power_ups() {
+                let me = std::iter::once((self.session.local_player(), &self.body));
+                let sparks = crate::power_up_look::sparks(looks, me);
+                self.particles.follow_power_ups(&sparks, self.game.vfs());
+            }
         }
         self.particles.update(self.session.gameplay_mut(), DT, eye);
         self.effect_seconds += started.elapsed().as_secs_f64();
@@ -246,8 +266,12 @@ impl Stage {
     pub(super) fn picture(&mut self, camera: &Camera, name: &str, particles: bool) -> Vec<u8> {
         self.puppets();
         if particles {
-            self.particles
-                .draw(&mut self.renderer, Some(self.game.vfs()), camera);
+            self.particles.draw(
+                &mut self.renderer,
+                Some(self.game.vfs()),
+                camera,
+                &Default::default(),
+            );
         } else {
             self.renderer
                 .set_particles(&ParticleFrame::default())
@@ -631,6 +655,54 @@ fn most_triangles_of_real_levels_have_a_physical_material() {
 /// A heavy fight: rockets and shotgun blasts as fast as they can be asked for among six burning Kleers; the cost of
 /// the effects' own work a frame, and of drawing a frame with and without them.
 fn heavy(stage: &mut Stage) {
+    let (cam, peak, worst, frames, effects, flames) = heavy_scene(stage, |_, _| {});
+    let mut time = |particles: bool| {
+        stage.picture(&cam, "heavy_fight", particles);
+        if particles {
+            stage.particles.draw(
+                &mut stage.renderer,
+                Some(stage.game.vfs()),
+                &cam,
+                &Default::default(),
+            );
+        }
+        let started = std::time::Instant::now();
+        for _ in 0..30 {
+            if particles {
+                stage.particles.draw(
+                    &mut stage.renderer,
+                    Some(stage.game.vfs()),
+                    &cam,
+                    &Default::default(),
+                );
+            }
+            stage
+                .renderer
+                .render_world_to_image(&cam, None, SKY)
+                .unwrap();
+        }
+        started.elapsed().as_secs_f64() * 1e3 / 30.0
+    };
+    let without = time(false);
+    let with = time(true);
+    stage.picture(&cam, "heavy_fight", true);
+    eprintln!(
+        "heavy fight: {frames:.0} frames, effects {effects:.3} ms a frame (worst {:.3}), peak {peak} particles, \
+         {} now, {flames} flames; a {}x{} frame with read-back {with:.2} ms with particles, {without:.2} ms without",
+        worst * 1e3,
+        stage.particles.live_particles(),
+        SIZE.0,
+        SIZE.1
+    );
+    assert!(peak > 500);
+}
+
+/// The fight of [`heavy`] up to its last frame: the camera, the most particles at once, the worst and the mean
+/// seconds of the effects' own step, the frames it took, and the flames.
+fn heavy_scene(
+    stage: &mut Stage,
+    mut each_frame: impl FnMut(&mut Stage, u32),
+) -> (Camera, usize, f64, f64, f64, usize) {
     stage.run(10.0, stage.session.camera().position);
     let eye = stage.session.camera().position;
     let (aim, _) = stage
@@ -639,10 +711,15 @@ fn heavy(stage: &mut Stage) {
     let flat = Vec3::new(aim.x, 0.0, aim.z).normalize();
     let side = flat.cross(Vec3::Y);
     let feet = stage.session.feet();
-    let kleers: Vec<_> = (0..6)
+    // `SS2_FIGHT_ENEMIES`: how many stand in view (6 as the fight was made, rows of 6 behind each other).
+    let count = std::env::var("SS2_FIGHT_ENEMIES")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(6);
+    let kleers: Vec<_> = (0..count)
         .map(|i| {
-            let at =
-                feet + flat * (7.0 + (i / 3) as f32 * 2.0) + side * ((i % 3) as f32 - 1.0) * 2.0;
+            let (row, column) = (i / 6, (i % 6) as f32 - 2.5);
+            let at = feet + flat * (7.0 + row as f32 * 2.5) + side * column * 2.0;
             stage.puppet(900_100 + i, KLEER, at, 1_000_000)
         })
         .collect();
@@ -664,44 +741,216 @@ fn heavy(stage: &mut Stage) {
         stage.tick(&PlayInput::default(), eye);
         worst = worst.max(stage.effect_seconds - before);
         peak = peak.max(stage.particles.live_particles());
+        each_frame(stage, frame);
     }
     let frames = f64::from(stage.frames - started_frames);
     let effects = (stage.effect_seconds - started_seconds) * 1e3 / frames;
     let flames = stage.particles.combat().live_flames();
     let cam = stage.session.rendered_camera(16.0 / 9.0);
-    let mut time = |particles: bool| {
-        stage.picture(&cam, "heavy_fight", particles);
-        if particles {
-            stage
-                .particles
-                .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
-        }
-        let started = std::time::Instant::now();
-        for _ in 0..30 {
-            if particles {
-                stage
-                    .particles
-                    .draw(&mut stage.renderer, Some(stage.game.vfs()), &cam);
+    (cam, peak, worst, frames, effects, flames)
+}
+
+/// The shadows of the puppets as the game draws them (`SS2_FIGHT_SHADOWS`): the outline pass is drawn into the renderer, as it
+/// is before every picture, and the quads that lay the shadows on the level come back.
+fn shadows(
+    stage: &mut Stage,
+    blob_shadows: &mut crate::blob_shadow::BlobShadows,
+    quality: Option<ss2_render_api::quality::ShadowQuality>,
+    cam: &Camera,
+) -> Option<Vec<crate::projectile_render::GlowRun>> {
+    let quality = quality?;
+    let casters = stage
+        .draws
+        .shadow_casters(&stage.cache, stage.session.gameplay());
+    let world = stage.session.collision_world();
+    let ground = crate::blob_shadow::ground_in(world);
+    let (draws, cache, time) = (&stage.draws, &stage.cache, stage.time);
+    let pose = |who| match who {
+        crate::blob_shadow::Character::Puppet(id) => draws.pose_of(cache, id, time),
+        crate::blob_shadow::Character::Player(_) => None,
+    };
+    let outlines =
+        crate::outline_shadow::style(quality).map(|style| crate::blob_shadow::Outlines {
+            style,
+            world,
+            pose: &pose,
+        });
+    Some(blob_shadows.runs(
+        &mut stage.renderer,
+        &casters,
+        (&ground, stage.session.gameplay().scenery_revision()),
+        cam,
+        16.0 / 9.0,
+        outlines.as_ref(),
+    ))
+}
+
+/// A tool, not a test (T04-156): the GPU time of each pass at a busy moment of the fight of [`heavy`], at the size of a
+/// real window, which stills of a level's start do not show (effects, burning characters, shots). It does nothing unless
+/// `SS2_FIGHT_GPU` is set (to the level, `1_1_jungle` for `1`); `SS2_FIGHT_SIZE` (`1920x1080`), `SS2_FIGHT_AA` (`fxaa`,
+/// `4` for four samples, `0`), `SS2_FIGHT_SCALE` (the render scale, 1) and `SS2_GPU_POWER` (`low`: the built-in chip)
+/// choose the rest. Every 20th frame of the fight from the 40th is drawn 12 times as it stands; each prints the live
+/// particles and the fastest tenth of every pass; the picture of the one with the most particles is kept as
+/// `gpu_fight.png` in `SS2_FRAMES_OUT`.
+#[test]
+#[ignore = "a measuring tool: needs SS2_FIGHT_GPU and the game's data"]
+fn gpu_time_of_a_busy_fight() {
+    let Ok(level) = std::env::var("SS2_FIGHT_GPU") else {
+        return;
+    };
+    let level = if level == "1" {
+        "1_1_jungle".into()
+    } else {
+        level
+    };
+    let _gpu = crate::test_frames::gpu_guard();
+    let _dir = ss2_testkit::require_game_data!();
+    let size = std::env::var("SS2_FIGHT_SIZE")
+        .ok()
+        .and_then(|s| {
+            let (w, h) = s.split_once('x')?;
+            Some((w.parse().ok()?, h.parse().ok()?))
+        })
+        .unwrap_or((1920, 1080));
+    let Some(mut stage) = Stage::new_sized(&level, size, |renderer| {
+        let aa = std::env::var("SS2_FIGHT_AA").unwrap_or_else(|_| "fxaa".into());
+        match aa.as_str() {
+            "fxaa" => {
+                renderer.set_msaa(1);
+                renderer.set_fxaa(true);
             }
+            n => {
+                renderer.set_fxaa(false);
+                renderer.set_msaa(n.parse().expect("SS2_FIGHT_AA: fxaa or a sample count"));
+            }
+        }
+        if let Some(scale) = std::env::var("SS2_FIGHT_SCALE")
+            .ok()
+            .and_then(|s| s.parse().ok())
+        {
+            renderer.set_render_scale(scale);
+        }
+    }) else {
+        return;
+    };
+    assert!(stage.renderer.set_gpu_timing(true), "no timestamp queries");
+    let mut best: Option<usize> = None;
+    let mut blob_shadows = crate::blob_shadow::BlobShadows::default();
+    let shadow_quality = std::env::var("SS2_FIGHT_SHADOWS")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .map(|v| match v.as_str() {
+            "low" => ss2_render_api::quality::ShadowQuality::Low,
+            "medium" => ss2_render_api::quality::ShadowQuality::Medium,
+            _ => ss2_render_api::quality::ShadowQuality::High,
+        });
+    heavy_scene(&mut stage, |stage, frame| {
+        if frame < 40 || frame % 20 != 0 {
+            return;
+        }
+        stage.puppets();
+        let cam = stage.session.rendered_camera(16.0 / 9.0);
+        let runs = shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+        if let Some(runs) = runs {
+            stage.particles.set_shadows(runs);
+        }
+        stage.particles.draw(
+            &mut stage.renderer,
+            Some(stage.game.vfs()),
+            &cam,
+            &Default::default(),
+        );
+        stage
+            .renderer
+            .set_fog(stage.session.scene().fog_at(cam.position))
+            .unwrap();
+        while stage.renderer.prepare_pipelines() {}
+        let mut passes: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut frames: Vec<f64> = Vec::new();
+        for _ in 0..12 {
+            shadows(stage, &mut blob_shadows, shadow_quality, &cam);
             stage
                 .renderer
                 .render_world_to_image(&cam, None, SKY)
                 .unwrap();
+            for pass in stage.renderer.gpu_pass_times().unwrap_or_default() {
+                let Some(ms) = pass.ms else { continue };
+                match passes.iter_mut().find(|(name, _)| *name == pass.name) {
+                    Some((_, times)) => times.push(ms),
+                    None => passes.push((pass.name.clone(), vec![ms])),
+                }
+            }
+            frames.extend(stage.renderer.gpu_frame_ms());
         }
-        started.elapsed().as_secs_f64() * 1e3 / 30.0
-    };
-    let without = time(false);
-    let with = time(true);
-    stage.picture(&cam, "heavy_fight", true);
-    eprintln!(
-        "heavy fight: {frames:.0} frames, effects {effects:.3} ms a frame (worst {:.3}), peak {peak} particles, \
-         {} now, {flames} flames; a {}x{} frame with read-back {with:.2} ms with particles, {without:.2} ms without",
-        worst * 1e3,
-        stage.particles.live_particles(),
-        SIZE.0,
-        SIZE.1
-    );
-    assert!(peak > 500);
+        frames.sort_by(f64::total_cmp);
+        let whole = frames.get(frames.len() / 10).copied().unwrap_or(0.0);
+        let mut total = 0.0;
+        let mut line = String::new();
+        for (name, times) in &mut passes {
+            times.sort_by(f64::total_cmp);
+            let ms = times[times.len() / 10];
+            total += ms;
+            line += &format!(" {name} {ms:.2}");
+        }
+        let live = stage.particles.live_particles();
+        eprintln!(
+            "FIGHT frame {frame}: {live} particles, total {total:.2} ms, first to last command {whole:.2} ms |{line}"
+        );
+        if std::env::var_os("SS2_FIGHT_CPU").is_some() {
+            // What the processor spends on a frame: no read-back, no wait for the picture (it is made best on a card that
+            // is not the slow part, `SS2_GPU_POWER=high`).
+            stage.renderer.set_offscreen_frames(true);
+            stage.renderer.set_gpu_timing(false);
+            let none = ss2_ui::DrawList::default();
+            for _ in 0..10 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            stage.renderer.finish_gpu_work();
+            let started = std::time::Instant::now();
+            for _ in 0..60 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            let cpu = started.elapsed().as_secs_f64() * 1e3 / 60.0;
+            stage.renderer.finish_gpu_work();
+            eprintln!("FIGHT frame {frame}: the processor takes {cpu:.2} ms a frame");
+            // The same frames one after another on a chip that is the slow part: the time between two of them is the
+            // GPU's, and what the frame's own timestamps say it is shows what the wait on the processor's side adds.
+            stage.renderer.set_gpu_timing(true);
+            for _ in 0..10 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+            }
+            stage.renderer.finish_gpu_work();
+            let started = std::time::Instant::now();
+            let mut gpu = Vec::new();
+            for _ in 0..60 {
+                shadows(stage, &mut blob_shadows, shadow_quality, &cam);
+                stage.renderer.render_world(&cam, &none, SKY).unwrap();
+                gpu.extend(stage.renderer.gpu_frame_ms());
+            }
+            stage.renderer.finish_gpu_work();
+            let period = started.elapsed().as_secs_f64() * 1e3 / 60.0;
+            gpu.sort_by(f64::total_cmp);
+            eprintln!(
+                "FIGHT frame {frame}: a frame every {period:.2} ms with timing on, the GPU's own median {:.2} ms",
+                gpu.get(gpu.len() / 2).copied().unwrap_or(0.0)
+            );
+            stage.renderer.set_offscreen_frames(false);
+            stage.renderer.set_gpu_timing(true);
+        }
+        if best.is_none_or(|n| live > n) {
+            let image = stage
+                .renderer
+                .render_world_to_image(&cam, None, SKY)
+                .unwrap();
+            let dir = std::env::var_os("SS2_FRAMES_OUT")
+                .map_or_else(std::env::temp_dir, std::path::PathBuf::from);
+            crate::screenshot::save_png(&dir.join("gpu_fight.png"), &image).unwrap();
+            best = Some(live);
+        }
+    });
 }
 
 /// The muzzle flash on a real level (T04-050): the Colt, the double shotgun, the minigun and the plasma rifle at the

@@ -123,6 +123,10 @@ pub struct ScatterRing {
     pub max: f32,
 }
 
+/// The most bullets one blast fires. The retail blasts fire a few dozen at most; a file that says billions (a mod, a
+/// slip of a digit) would otherwise set aside memory for all of them and loop through them.
+pub const MOST_BULLETS: u32 = 1000;
+
 /// What one shooting blast fires when it has bullets: `CBulletFireing` (module docs); how they
 /// are aimed and scattered is the blast's [`crate::aim::AimSpec`].
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -159,7 +163,7 @@ impl BulletShot {
                 .unwrap_or(default)
         };
         Some(Self {
-            count: count as u32,
+            count: count.min(i64::from(MOST_BULLETS)) as u32,
             damage: number(fireing, "bf_slBulletDamage").unwrap_or(0.0) as f32,
             damage_type: fireing
                 .find("bf_dtDamageType")

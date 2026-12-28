@@ -3437,6 +3437,29 @@ Mod testmod (\"Test Mod\"): 1 layer, 4 files, 1 override base files
         assert_eq!(installed_mod_names(dir.path()), ["TestMod"]);
     }
 
+    /// T13-009b: a loose file stored as `THUMB.Tex` answers a reference written `thumb.tex`, and a folder written `TESTMOD` the mod
+    /// `TestMod`. This is the case that a case-sensitive disk (Linux, macOS formatted so) would get wrong; CI runs it there.
+    #[test]
+    fn names_are_matched_in_any_case_against_loose_files_and_folders() {
+        let dir = install_with_mod();
+        let p = dir.path();
+        std::fs::rename(
+            p.join("Content/TestMod/thumb.tex"),
+            p.join("Content/TestMod/thumb.tmp"),
+        )
+        .unwrap();
+        std::fs::rename(
+            p.join("Content/TestMod/thumb.tmp"),
+            p.join("Content/TestMod/THUMB.Tex"),
+        )
+        .unwrap();
+        std::fs::rename(p.join("Content/TestMod"), p.join("Content/TESTMOD.tmp")).unwrap();
+        std::fs::rename(p.join("Content/TESTMOD.tmp"), p.join("Content/TESTMOD")).unwrap();
+        let r = check_install_mods(p, &[ModSpec::Installed("TestMod".into())]);
+        assert_eq!(codes(&r), ["MOD042", "MOD050"], "{:#?}", r.findings);
+        assert_eq!(r.mods[0].layers, 2);
+    }
+
     #[test]
     fn the_newest_patch_ties_are_broken_by_name_and_only_folders_with_archives_are_mods() {
         let dir = install_with_mod();

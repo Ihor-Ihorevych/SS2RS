@@ -353,6 +353,45 @@ fn the_frame_draws_emitters_back_to_front_and_faces_the_camera() {
     assert!(normal.dot(turned.forward()).abs() > 0.999);
 }
 
+/// T04-158: a fire is one effect of a flame and a smoke that lie almost as far from the camera as each other. They keep the
+/// order the file lists them in whichever way the camera looks, as the original draws an effect (one sort key for the whole
+/// effect): sorted by where their particles are, the two changed places as the camera moved a hair, and the smoke covered
+/// the flame in one frame and lay behind it in the next.
+#[test]
+fn the_emitters_of_an_effect_keep_their_listed_order_as_the_camera_moves() {
+    let mut smoke = particle_effect(machine(5.0, 10.0, 0.0));
+    smoke.rendering.blend = 501;
+    smoke.texture.texture = Some("Smoke.tex".into());
+    let mut flame = particle_effect(machine(5.0, 10.0, 0.0));
+    flame.texture.texture = Some("Flame.tex".into());
+    // The flame's middle is a hand's breadth to the side of the smoke's.
+    flame.placement.offset[0] = c(0.2);
+    let mut fx = effect(1, 10.0, smoke);
+    fx.particle_effects.push(flame);
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    sys.spawn(
+        Arc::new(fx),
+        owner_at(Vec3::new(0.0, 0.0, -30.0)),
+        1.0,
+        1,
+        true,
+        false,
+    );
+    run(&mut sys, 1.0);
+    let key = |name: &str| sys.textures().iter().position(|t| t == name).unwrap() as u32;
+    let (smoke_key, flame_key) = (key("Smoke.tex"), key("Flame.tex"));
+    let mut frame = ParticleFrame::default();
+    for yaw in [-0.05f32, -0.01, 0.0, 0.01, 0.05] {
+        let camera = Camera {
+            rotation: Quat::from_rotation_y(yaw),
+            ..Camera::default()
+        };
+        sys.build_frame(&camera, &mut frame);
+        let order: Vec<_> = frame.batches.iter().map(|b| b.texture).collect();
+        assert_eq!(order, [Some(smoke_key), Some(flame_key)], "yaw {yaw}");
+    }
+}
+
 #[test]
 fn back_to_front_particles_within_an_emitter() {
     let mut m = machine(20.0, 10.0, 3.0);

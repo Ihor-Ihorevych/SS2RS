@@ -145,7 +145,7 @@ pub(super) struct Chapters {
     /// The next level path of the last activated chapter that has one.
     pub(super) level_exit: Option<String>,
     /// `SBaseEntity.1` of every placed entity that names a chapter.
-    linked: BTreeMap<EntityId, EntityId>,
+    pub(super) linked: BTreeMap<EntityId, EntityId>,
     /// The weapons of the pickups placed in each chapter, a bit per index (T09-834). Kept apart
     /// from the items, which are gone once taken.
     placed_weapons: BTreeMap<EntityId, u32>,
@@ -270,7 +270,6 @@ impl GameplayWorld {
     /// gets `Finished` (`SetCurrentChapter` from the first chapter, section 3 step 19), it gets
     /// `Started`, then `Booted`. Called once, right after the macro boot.
     pub(super) fn start_first_chapter(&mut self) {
-        self.boot_music();
         let Some(target) = self.chapters.start.or(self.chapters.first) else {
             return;
         };
@@ -307,6 +306,16 @@ impl GameplayWorld {
     pub fn chapter_start(&self) -> Option<&ChapterStart> {
         let id = self.chapters.start.or(self.chapters.first)?;
         self.chapters.starts.get(&id)
+    }
+
+    /// A bit per weapon that any chapter of the level adds to the players (T08-112): what the presentation reads before
+    /// play so that a chapter that starts later does not read it in its first frame.
+    #[must_use]
+    pub fn all_chapter_weapons(&self) -> u32 {
+        self.chapters
+            .starts
+            .values()
+            .fold(0, |bits, c| bits | c.weapons)
     }
 
     /// What the chapter the player is in gives: the current one, and before the scripts boot the
@@ -497,6 +506,9 @@ impl GameplayWorld {
     /// and [`Self::replica_reset`]).
     fn carry_into_reset(&mut self, next: &mut Self) {
         next.spawn_effective = self.spawn_effective;
+        // T08-125: whose screen this is, and whose turn: the copy of the level is from before anybody had a seat.
+        next.local_slot = self.local_slot;
+        next.acting_slot = self.acting_slot;
         next.door_collision = self.door_collision;
         next.door_collider_half_extents = std::mem::take(&mut self.door_collider_half_extents);
         next.door_resolved = std::mem::take(&mut self.door_resolved);
@@ -664,6 +676,12 @@ impl GameplayWorld {
             0.0,
             TRIGGER_TICK_HZ,
         );
+    }
+
+    /// T08-126: whether `chapter` is the one being played: current and not finished.
+    #[must_use]
+    pub(crate) fn chapter_is_running(&self, chapter: EntityId) -> bool {
+        self.chapters.current == Some(chapter) && !self.chapters.finished.contains(&chapter)
     }
 
     /// The current chapter (`en_henCurrentChapter`): the first chapter once the scripts have

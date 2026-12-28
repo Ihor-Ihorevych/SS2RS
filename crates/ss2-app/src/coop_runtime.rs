@@ -7,6 +7,7 @@
 //! The level travels on the command line: the host starts with `--level NAME --host`, a client joins with the same
 //! `--level NAME --connect IP:PORT`. Slot 0 is the host's own player.
 
+use crate::profiling;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::OnceLock;
 
@@ -22,8 +23,54 @@ pub const DEFAULT_PORT: u16 = 25600;
 /// The most ticks one frame may run to catch up; beyond it the lost time is dropped (a stall, not a stream).
 const MAX_CATCH_UP: u32 = 5;
 
+/// The buttons that ask for one thing each: a shot, the second kind of shot, a jump (T03-107).
+const ONE_THING: u16 = held::FIRE | held::ALT_FIRE | held::JUMP;
+
+/// What the local player did in the frames since the last tick (T03-107). A tick is 1/60 s and a frame on a faster screen is
+/// shorter, so most frames run no tick: what the player pressed in such a frame (the use key, the grenade, the mark) or tapped
+/// (a fire or jump key that came up again before the next tick) was dropped with the frame's input, 60 times in 144 frames of
+/// a use key's press in a game at 144 a second, and 9 of 10 at 500. [`Self::first_tick`] gives it to the next tick that runs.
+#[derive(Debug, Default)]
+struct SinceTick {
+    pressed: u16,
+    /// The one-thing buttons that went down since the last tick.
+    buttons: u16,
+    /// The buttons of the frame before.
+    before: u16,
+}
+
+impl SinceTick {
+    /// Take in the input of a frame, before the ticks it runs (if any). A button that was already down is no new tap: it was
+    /// seen by the tick it was down at, and one let go in a frame without a tick must not stay on for one more.
+    fn note(&mut self, local: &NetInput) {
+        self.pressed |= local.pressed;
+        self.buttons |= local.buttons & !self.before & ONE_THING;
+        self.before = local.buttons;
+    }
+
+    /// The input of the first tick of a frame: this frame's, with what was pressed or tapped since the last tick.
+    fn first_tick(&mut self, local: &NetInput) -> NetInput {
+        let mut input = *local;
+        input.pressed |= self.pressed;
+        input.buttons |= self.buttons;
+        self.pressed = 0;
+        self.buttons = 0;
+        input
+    }
+}
+
 /// The most inputs of one remote player kept waiting; older ones are merged away so a late burst cannot lag them.
 const MAX_QUEUED_INPUTS: usize = 6;
+
+/// T09-029b: a client from which no input arrives for this many ticks (half a second, chosen: the inputs go out in
+/// every packet with the ones before them, so a gap that long is a link that is gone, not a lost packet) lets go of
+/// its keys on the host: it keeps looking where it looked, but no longer walks, fires or holds anything down for the
+/// seat's hold of a minute.
+const SILENT_RELEASE_TICKS: u32 = 30;
+
+/// T08-114: after this many silent ticks (ten seconds, when the link too takes him for lost and only holds his seat)
+/// what he carries or drives is let go: a prop a door waits for, the only vehicle of the chapter.
+const LET_GO_TICKS: u32 = 10 * TICK_HZ;
 
 /// How long the host holds a joiner's stream while its game loads the level before it gives up waiting for its
 /// "ready" and streams anyway (T08-013b); a very slow disk can take a minute.
@@ -55,6 +102,8 @@ pub struct CoopArgs {
     pub dedicated: bool,
     /// `--password WORD` (T08-090): what a host asks for and a client gives; empty for none.
     pub password: String,
+    /// `--max-players N` (T08-131): how many can play, a host at home included; `None`: as the options say.
+    pub max_players: Option<u8>,
 }
 
 static LAUNCH: OnceLock<CoopArgs> = OnceLock::new();
@@ -69,11 +118,11 @@ pub fn launch_args() -> Option<&'static CoopArgs> {
     LAUNCH.get()
 }
 
-/// Takes `--host [PORT]`, `--dedicated` and `--name NAME` out of `args` and returns what is left; `--connect` stays for the
-/// shared launch options. `Ok(None)` when no co-op flag is there.
+/// Takes `--host [PORT]`, `--dedicated`, `--max-players N`, `--password WORD` and `--name NAME` out of `args` and returns what
+/// is left; `--connect` stays for the shared launch options. `Ok(None)` when no co-op flag is there.
 ///
 /// # Errors
-/// A bad port, a missing name, `--host` with `--connect`, or a flag given twice.
+/// A bad port or number of players, a missing name, `--host` with `--connect`, or a flag given twice.
 pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>), String> {
     let mut rest = Vec::with_capacity(args.len());
     let mut host: Option<u16> = None;
@@ -81,6 +130,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let mut connect: Option<String> = None;
     let mut dedicated = false;
     let mut password = String::new();
+    let mut max_players: Option<String> = None;
     let mut words = args.into_iter().peekable();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -104,6 +154,12 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
                     .next()
                     .filter(|p| !p.is_empty() && p.len() <= MAX_PASSWORD)
                     .ok_or("--password needs a word of up to 128 bytes")?;
+            }
+            "--max-players" => {
+                let value = words.next().ok_or("--max-players needs a number")?;
+                if max_players.replace(value).is_some() {
+                    return Err("--max-players was given twice".into());
+                }
             }
             "--name" => {
                 let value = words
@@ -130,10 +186,19 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         }
         host = host.or(Some(DEFAULT_PORT));
     }
-    let name = name.unwrap_or_else(|| if dedicated { "SS2RS server" } else { "Sam" }.to_owned());
+    let name = name.unwrap_or_else(|| {
+        if dedicated {
+            "SS2RS server".to_owned()
+        } else {
+            crate::coop_lan::first_name()
+        }
+    });
     let role = match (host, connect) {
         (Some(_), Some(_)) => return Err("--host and --connect cannot be used together".into()),
         (Some(port), None) => CoopRole::Host { port },
+        (None, _) if max_players.is_some() => {
+            return Err("--max-players needs --host or --dedicated".into());
+        }
         (None, Some(addr)) => CoopRole::Client {
             addr: with_default_port(&addr),
         },
@@ -142,11 +207,23 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         }
         (None, None) => return Ok((None, rest)),
     };
+    let (fewest, most) = if dedicated {
+        (1, crate::coop_net::MAX_ON_DEDICATED)
+    } else {
+        crate::coop_lan::PLAYER_LIMITS
+    };
+    let max_players = max_players
+        .map(|text| {
+            let n = text.parse().ok().filter(|n| (fewest..=most).contains(n));
+            n.ok_or_else(|| format!("--max-players: {text:?} is not from {fewest} to {most}"))
+        })
+        .transpose()?;
     let args = CoopArgs {
         role,
         name,
         dedicated,
         password,
+        max_players,
     };
     Ok((Some(args), rest))
 }
@@ -300,6 +377,11 @@ pub enum HostLinkEvent {
         /// Its player name.
         name: String,
     },
+    /// A client whose connection was lost won it back, in the seat that was kept for it (T08-113).
+    Rejoined {
+        /// Its seat.
+        slot: u8,
+    },
     /// A client left or timed out.
     Left {
         /// Its seat.
@@ -336,6 +418,10 @@ pub trait HostLink {
     fn poll(&mut self, now_us: u64) -> Vec<HostLinkEvent>;
     /// Sends a client its snapshot of host tick `tick`; `acked_input_tick` is its last used input.
     fn send_snapshot(&mut self, slot: u8, tick: u32, acked_input_tick: u32, bytes: &[u8]);
+    /// Whether the line of `slot` takes a snapshot now (T08-142).
+    fn takes_snapshot(&self, _slot: u8) -> bool {
+        true
+    }
     /// The ticks of the snapshots `slot` confirmed lately, oldest first (T08-056); empty when the
     /// link cannot tell.
     fn acked_snapshots(&self, _slot: u8) -> Vec<u32> {
@@ -365,6 +451,9 @@ pub enum ClientLinkEvent {
         /// Its seat.
         slot: u8,
     },
+    /// The host that answers after a lost connection is another one, started since (T08-114): what is known of the
+    /// level and its number is of the one before.
+    AnotherHost,
     /// The host said no.
     Refused {
         /// Why.
@@ -500,11 +589,16 @@ struct RemoteInputs {
     last: NetInput,
     /// The last client tick fed to the game.
     used_tick: u32,
+    /// T09-029b: how many ticks in a row no input of the client was there to use.
+    silent_ticks: u32,
     /// The player's name, kept for the next level's session.
     name: String,
     /// T08-013b: since when (the app clock) the client's game is loading the level; it gets no snapshots and its body
     /// is protected until it says it is ready. `None`: streaming.
     loading_since: Option<u64>,
+    /// T08-113: the level has changed under him and he has not said that he is in the new one: the inputs that still come
+    /// were made on the one before (they wait in the link while this machine loads).
+    of_old_level: bool,
     /// T08-021b: how many of the client's inputs could not be read or were nothing an honest client sends.
     refused: u32,
     /// T10-014b: what the player said lately, as time in microseconds that has to pass ([`SAY_COST_US`] each), and when
@@ -516,6 +610,8 @@ struct RemoteInputs {
 /// T10-014b: a player may say one thing a second in the long run and five at once (chosen); the host drops the rest.
 const SAY_COST_US: u64 = 1_000_000;
 const MAX_SAY_DEBT_US: u64 = 5 * SAY_COST_US;
+/// How many things one player said wait for the next frame of a host that is busy with something else; the debt lets as many through.
+const MAX_DEFERRED_SAYS: usize = 5;
 
 /// T08-021b: a client with this many refused inputs is thrown out (chosen: an honest one has none, the transport's
 /// checksums drop damaged packets before they come here).
@@ -533,9 +629,32 @@ pub struct HostRuntime<L: HostLink> {
     deferred: Vec<HostLinkEvent>,
     /// The app clock at the last frame or idle call (T08-013b: when a joiner started loading).
     now_us: u64,
+    /// What the host's player did since the last tick.
+    since: SinceTick,
+    /// T08-119: what the host's loop itself cost since it was last asked (wall time).
+    cost: HostCost,
+}
+
+/// T08-119: the host's own time in the loop, wall clock, since it was last taken ([`HostRuntime::take_cost`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HostCost {
+    /// The game's step of every tick, nanoseconds.
+    pub step_ns: u64,
+    /// Writing and handing over every client's snapshot, nanoseconds.
+    pub send_ns: u64,
+    /// How many ticks the step took, and how many of them sent snapshots.
+    pub ticks: u32,
+    pub sends: u32,
+    /// The longest send of one tick, nanoseconds.
+    pub worst_send_ns: u64,
 }
 
 impl<L: HostLink> HostRuntime<L> {
+    /// What the loop cost since the last call.
+    pub fn take_cost(&mut self) -> HostCost {
+        std::mem::take(&mut self.cost)
+    }
+
     /// A host loop over `link`; the host's own player (slot 0) must already be seated in the game.
     pub fn new(link: L) -> Self {
         Self {
@@ -550,7 +669,15 @@ impl<L: HostLink> HostRuntime<L> {
             }),
             deferred: Vec::new(),
             now_us: 0,
+            since: SinceTick::default(),
+            cost: HostCost::default(),
         }
+    }
+
+    /// How far into the next tick the last frame ended, seconds (T03-107): what the game has not been stepped through yet.
+    #[must_use]
+    pub fn ahead(&self) -> f32 {
+        self.acc
     }
 
     /// The seats whose clients are still loading the level and get no snapshots yet (T08-013b).
@@ -565,6 +692,18 @@ impl<L: HostLink> HostRuntime<L> {
     #[cfg(test)]
     fn deferred_len(&self) -> usize {
         self.deferred.len()
+    }
+
+    /// The length of every list of the loop, by name (T08-029b): seats, inputs waiting, events that wait for the next frame.
+    pub fn sizes(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("remote seats", self.remotes.len()),
+            (
+                "inputs waiting",
+                self.remotes.values().map(|r| r.queue.len()).sum(),
+            ),
+            ("deferred link events", self.deferred.len()),
+        ]
     }
 
     /// The level announced to the clients.
@@ -600,6 +739,7 @@ impl<L: HostLink> HostRuntime<L> {
                     seat.last = NetInput::default();
                     // The client loads the new level: no stream until it says it is ready for it.
                     seat.loading_since = Some(self.now_us);
+                    seat.of_old_level = true;
                 }
             } else {
                 tracing::warn!(slot, "co-op: no room for a player in the new level");
@@ -631,6 +771,18 @@ impl<L: HostLink> HostRuntime<L> {
                     self.deferred.retain(
                         |e| !matches!(e, HostLinkEvent::Ready { slot: s, .. } if *s == slot),
                     );
+                }
+                // T08-029b: nor does a player who says things without end fill the host while it loads or shows the statistics
+                // (a hosted game may stay there for minutes): the frame lets through five at once and drops the rest anyway.
+                if let HostLinkEvent::Said { slot, .. } = &event {
+                    let waiting = self
+                        .deferred
+                        .iter()
+                        .filter(|e| matches!(e, HostLinkEvent::Said { slot: s, .. } if s == slot))
+                        .count();
+                    if waiting >= MAX_DEFERRED_SAYS {
+                        continue;
+                    }
                 }
                 self.deferred.push(event);
             }
@@ -701,6 +853,16 @@ impl<L: HostLink> HostRuntime<L> {
                         self.link.kick(slot, "the game is full");
                     }
                 }
+                HostLinkEvent::Rejoined { slot } => {
+                    // T08-113: a level is announced once and the event kept for seconds only, his seat for a minute:
+                    // he may not know which level is played. One he knows already changes nothing.
+                    if let Some(seat) = self.remotes.get_mut(&slot) {
+                        if let Some(since) = &mut seat.loading_since {
+                            *since = now_us;
+                        }
+                        self.announce();
+                    }
+                }
                 HostLinkEvent::Left { slot } => {
                     if self.remotes.remove(&slot).is_some() {
                         game.remove_player(PlayerSlot(slot));
@@ -714,6 +876,7 @@ impl<L: HostLink> HostRuntime<L> {
                         && current == Some(stamp)
                     {
                         seat.loading_since = None;
+                        seat.of_old_level = false;
                         // Its first snapshot is the whole world as it is now.
                         game.resync_client(slot);
                         self.link.reset_baseline(slot);
@@ -753,7 +916,9 @@ impl<L: HostLink> HostRuntime<L> {
                         continue;
                     };
                     // Late or repeated inputs are of no use.
-                    if tick <= seat.used_tick || seat.queue.back().is_some_and(|(t, _)| tick <= *t)
+                    if tick <= seat.used_tick
+                        || seat.queue.back().is_some_and(|(t, _)| tick <= *t)
+                        || seat.of_old_level
                     {
                         continue;
                     }
@@ -771,6 +936,7 @@ impl<L: HostLink> HostRuntime<L> {
 
         let step_dt = 1.0 / TICK_HZ as f32;
         self.acc += dt.max(0.0);
+        self.since.note(local);
         let mut ran = 0;
         let mut first = true;
         while self.acc >= step_dt {
@@ -780,11 +946,15 @@ impl<L: HostLink> HostRuntime<L> {
                 break;
             }
             ran += 1;
-            let mut local_now = *local;
-            if !first {
+            let local_now = if first {
+                self.since.first_tick(local)
+            } else {
                 // A press happened once, however many ticks the frame ran.
-                local_now.pressed = 0;
-            }
+                NetInput {
+                    pressed: 0,
+                    ..*local
+                }
+            };
             first = false;
             self.run_tick(game, local_now, step_dt);
         }
@@ -800,20 +970,39 @@ impl<L: HostLink> HostRuntime<L> {
             if let Some((tick, input)) = seat.queue.pop_front() {
                 seat.used_tick = tick;
                 seat.last = input;
+                seat.silent_ticks = 0;
             } else {
                 // No news: keep going as before, without pressing again.
                 seat.last.pressed = 0;
+                seat.silent_ticks = seat.silent_ticks.saturating_add(1);
+                if seat.silent_ticks > SILENT_RELEASE_TICKS {
+                    // ... until the silence is too long for a lost packet: the keys come up.
+                    seat.last.movement = [0; 3];
+                    seat.last.buttons = 0;
+                }
+                if seat.loading_since.is_none() && seat.silent_ticks.is_multiple_of(LET_GO_TICKS) {
+                    game.let_go(PlayerSlot(*slot));
+                }
             }
             inputs.push((PlayerSlot(*slot), seat.last));
         }
-        game.step(&inputs, dt);
         self.tick = self.tick.wrapping_add(1);
+        // T12-027: a new level's game counts on with the connection, for the shots are judged by this clock.
+        game.set_host_tick(self.tick);
+        let stepped = std::time::Instant::now();
+        game.step(&inputs, dt);
+        self.cost.step_ns += stepped.elapsed().as_nanos() as u64;
+        self.cost.ticks += 1;
 
         for event in game.take_events() {
             self.link.send_event(&event);
         }
         if self.tick.is_multiple_of((TICK_HZ / SNAPSHOT_HZ).max(1)) {
+            // T08-018b: the host's send path (write every client's snapshot and hand it to the transport).
+            profiling::profile_scope!("coop_send_snapshots");
             let counter = self.level.as_ref().map_or(0, |l| l.counter as u8);
+            let sending = std::time::Instant::now();
+            let mut viewers: Vec<PlayerSlot> = Vec::new();
             for (slot, seat) in &mut self.remotes {
                 if let Some(since) = seat.loading_since {
                     if self.now_us.saturating_sub(since) < READY_TIMEOUT_US {
@@ -822,16 +1011,32 @@ impl<L: HostLink> HostRuntime<L> {
                     // Never said it was ready (another build, or a load that never ends): stream anyway.
                     tracing::warn!(slot, "co-op: a joining player never said it was ready");
                     seat.loading_since = None;
+                    seat.of_old_level = false;
                     game.resync_client(*slot);
                     self.link.reset_baseline(*slot);
                 }
+                if !self.link.takes_snapshot(*slot) {
+                    continue;
+                }
                 game.set_client_ack(*slot, self.tick, &self.link.acked_snapshots(*slot));
+                viewers.push(PlayerSlot(*slot));
+            }
+            // T08-119: what the snapshots of this tick have in common is made once for all of them.
+            let snapshots = game.snapshots(&viewers);
+            for (viewer, snapshot) in viewers.iter().zip(snapshots) {
+                let Some(seat) = self.remotes.get(&viewer.0) else {
+                    continue;
+                };
                 // The first byte says which start of the level the snapshot is of (the client drops the others).
                 let mut bytes = vec![counter];
-                bytes.extend(game.snapshot(PlayerSlot(*slot)));
+                bytes.extend(snapshot);
                 self.link
-                    .send_snapshot(*slot, self.tick, seat.used_tick, &bytes);
+                    .send_snapshot(viewer.0, self.tick, seat.used_tick, &bytes);
             }
+            let took = sending.elapsed().as_nanos() as u64;
+            self.cost.send_ns += took;
+            self.cost.sends += 1;
+            self.cost.worst_send_ns = self.cost.worst_send_ns.max(took);
         }
     }
 }
@@ -868,7 +1073,16 @@ pub struct ClientRuntime<L: ClientLink> {
     manual_adopt: bool,
     /// T08-013b: a snapshot of the level start the game follows has been applied, so the host knows we are ready.
     heard_snapshot: bool,
+    /// T08-113: the seat given while no game was there to be told of it ([`ClientRuntime::idle`]): the next frame tells it.
+    seat_due: Option<u8>,
+    /// T08-114: how many hosts were started again under this client.
+    hosts_before: u32,
+    /// What the player did since the last tick (T03-107).
+    since: SinceTick,
 }
+
+/// The `session_counter` of a game that follows a host who is gone: no level start of the next one has this number.
+const OF_ANOTHER_HOST: u32 = u32::MAX;
 
 /// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
 const MAX_EVENTS_PER_FRAME: usize = 256;
@@ -886,6 +1100,12 @@ enum Delivery {
 }
 
 impl<L: ClientLink> ClientRuntime<L> {
+    /// How far into the next tick the last frame ended, seconds (T03-107): what the game has not been predicted through yet.
+    #[must_use]
+    pub fn ahead(&self) -> f32 {
+        self.acc
+    }
+
     /// A client loop over a link that is already connecting.
     pub fn new(link: L) -> Self {
         Self {
@@ -897,6 +1117,9 @@ impl<L: ClientLink> ClientRuntime<L> {
             session_counter: 0,
             manual_adopt: false,
             heard_snapshot: false,
+            seat_due: None,
+            hosts_before: 0,
+            since: SinceTick::default(),
         }
     }
 
@@ -937,6 +1160,11 @@ impl<L: ClientLink> ClientRuntime<L> {
         self.session_counter
     }
 
+    /// How many hosts were started again under this client: level starts are counted anew by each.
+    pub fn hosts_before(&self) -> u32 {
+        self.hosts_before
+    }
+
     /// The announcement of a level start this client's game is not (yet) a replica of.
     pub fn pending_level(&self) -> Option<&LevelAnnounce> {
         self.announced
@@ -958,6 +1186,7 @@ impl<L: ClientLink> ClientRuntime<L> {
     pub fn rebind<G: CoopReplica>(&mut self, game: &mut G) {
         self.adopt_announced();
         self.acc = 0.0;
+        self.seat_due = None;
         if let ConnState::Connected(slot) = self.state {
             game.become_replica(slot);
         }
@@ -977,6 +1206,15 @@ impl<L: ClientLink> ClientRuntime<L> {
                 self.heard_snapshot = false;
                 Some(Delivery::Seat(slot))
             }
+            ClientLinkEvent::AnotherHost => {
+                tracing::info!("co-op: the host was started again");
+                self.hosts_before += 1;
+                self.announced = None;
+                if self.session_counter != 0 {
+                    self.session_counter = OF_ANOTHER_HOST;
+                }
+                None
+            }
             ClientLinkEvent::Refused { reason } => {
                 tracing::warn!(%reason, "co-op: the host refused us");
                 self.state = ConnState::Refused(reason);
@@ -995,7 +1233,7 @@ impl<L: ClientLink> ClientRuntime<L> {
                 // Only the snapshots of the level start the game follows: the first byte is the host's counter.
                 let (&c, rest) = bytes.split_first()?;
                 let wanted = matches!(self.state, ConnState::Connected(_))
-                    && self.session_counter != 0
+                    && ![0, OF_ANOTHER_HOST].contains(&self.session_counter)
                     && c == self.session_counter as u8;
                 if wanted && !self.heard_snapshot {
                     self.heard_snapshot = true;
@@ -1039,16 +1277,25 @@ impl<L: ClientLink> ClientRuntime<L> {
     /// announcements and drops the snapshots.
     pub fn idle(&mut self, now_us: u64) {
         for event in self.link.poll(now_us) {
-            let _ = self.absorb(event);
+            if let Some(Delivery::Seat(slot)) = self.absorb(event) {
+                self.seat_due = Some(slot);
+            }
         }
         self.link.flush(now_us);
     }
 
     /// One app frame. `local` is this frame's input of the local player.
     pub fn frame<G: CoopReplica>(&mut self, game: &mut G, local: &NetInput, dt: f32, now_us: u64) {
+        // T08-018b: the client's receive path (poll the transport, read and apply what arrived).
+        profiling::profile_scope!("coop_receive");
+        if let Some(slot) = self.seat_due.take() {
+            game.become_replica(PlayerSlot(slot));
+        }
         let mut game_events = 0;
         for event in self.link.poll(now_us) {
-            if matches!(event, ClientLinkEvent::Event { .. }) {
+            // The announcement of a level is told once: it does not count, or the player stayed behind.
+            if matches!(&event, ClientLinkEvent::Event { bytes } if bytes.first() != Some(&ANNOUNCE_TAG))
+            {
                 game_events += 1;
                 if game_events > MAX_EVENTS_PER_FRAME {
                     // A host that floods events: the rest of this frame's are dropped.
@@ -1070,6 +1317,7 @@ impl<L: ClientLink> ClientRuntime<L> {
         if matches!(self.state, ConnState::Connected(_)) && self.pending_level().is_none() {
             let step_dt = 1.0 / TICK_HZ as f32;
             self.acc += dt.max(0.0);
+            self.since.note(local);
             let mut ran = 0;
             let mut first = true;
             while self.acc >= step_dt {
@@ -1079,10 +1327,14 @@ impl<L: ClientLink> ClientRuntime<L> {
                     break;
                 }
                 ran += 1;
-                let mut input = *local;
-                if !first {
-                    input.pressed = 0;
-                }
+                let input = if first {
+                    self.since.first_tick(local)
+                } else {
+                    NetInput {
+                        pressed: 0,
+                        ..*local
+                    }
+                };
                 first = false;
                 self.input_tick = self.input_tick.wrapping_add(1);
                 self.link.send_input(self.input_tick, &encode_input(&input));
@@ -1091,7 +1343,7 @@ impl<L: ClientLink> ClientRuntime<L> {
         }
         // T08-013b: until the first snapshot of this level start arrives, the host hears that the game is ready for it.
         let want = (matches!(self.state, ConnState::Connected(_))
-            && self.session_counter != 0
+            && ![0, OF_ANOTHER_HOST].contains(&self.session_counter)
             && !self.heard_snapshot
             && self.pending_level().is_none())
         .then_some(self.session_counter);
@@ -1108,3 +1360,7 @@ impl<L: ClientLink> ClientRuntime<L> {
 #[cfg(test)]
 #[path = "coop_runtime_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coop_churn_tests.rs"]
+mod churn_tests;

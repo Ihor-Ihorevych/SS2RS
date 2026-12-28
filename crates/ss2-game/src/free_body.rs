@@ -338,6 +338,19 @@ impl SurfaceTable {
             .map_or(1.0, |s| s.multiplier)
     }
 
+    /// Whether any material of the table slows or hurts what is not a player: a level without one needs
+    /// no look at the floor under its characters (T03-100).
+    #[must_use]
+    pub fn acts_on_puppets(&self) -> bool {
+        self.speeds
+            .iter()
+            .any(|s| !s.players_only && s.multiplier != 1.0)
+            || self
+                .damages
+                .iter()
+                .any(|d| d.amount > 0.0 && !d.players_only)
+    }
+
     /// What standing on material `id` costs, `None` when it costs nothing.
     #[must_use]
     pub fn damage(&self, id: PhysMaterialId) -> Option<MaterialDamage> {

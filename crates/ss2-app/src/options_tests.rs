@@ -296,11 +296,14 @@ fn the_video_page_has_an_auto_detect_button_that_chooses_the_detected_tier() {
     assert!(out.auto_detect && !out.applied);
     assert!(p.apply_auto_detect("low").applied);
     assert_eq!(p.screen().applied("quality_preset"), Some("low"));
+    // (the decals row is not offered: a preset leaves its value be)
+    let mut low = ss2_render_api::quality::QualitySettings::preset(QualityTier::Low);
+    low.max_decals = GameSettings::default().quality.max_decals;
     assert_eq!(
         ss2_game::settings::applied_settings(p.screen())
             .unwrap()
             .quality,
-        ss2_render_api::quality::QualitySettings::preset(QualityTier::Low)
+        low
     );
     // without a renderer's report there is no button
     let mut p = build(false);
@@ -436,4 +439,146 @@ fn the_cutscene_white_flash_is_softened_and_a_fade_to_black_is_not() {
         Some([0.0, 0.0, 0.0, 1.0])
     );
     assert_eq!(frame(2.0).soften_flash(1.0), frame(2.0));
+}
+
+/// T10-168: a window size kept from a bigger screen is brought down to this one, and one that fits is left as it was.
+#[test]
+fn a_saved_window_size_is_no_larger_than_the_monitor() {
+    let small = MonitorInfo {
+        size: (1366, 768),
+        ..monitor(&[(1366, 768), (1280, 720)], true)
+    };
+    let other = MonitorInfo {
+        size: (3840, 2160),
+        ..monitor(&[(3840, 2160)], false)
+    };
+    let both = [other, small];
+    assert_eq!(
+        fit_saved_size((2560, 1440), &both),
+        (1366, 768),
+        "the primary decides"
+    );
+    assert_eq!(fit_saved_size((3840, 1080), &both), (1366, 768));
+    assert_eq!(
+        fit_saved_size((1280, 720), &both),
+        (1280, 720),
+        "what fits stays"
+    );
+    assert_eq!(fit_saved_size((1366, 768), &both), (1366, 768));
+    assert_eq!(
+        fit_saved_size((2560, 1440), &[]),
+        (2560, 1440),
+        "no monitor, no change"
+    );
+    let unknown = MonitorInfo {
+        size: (0, 0),
+        ..monitor(&[], true)
+    };
+    assert_eq!(fit_saved_size((2560, 1440), &[unknown]), (2560, 1440));
+}
+
+/// T03-112: a phone's screen is always filled whole. Its video page has no rows of a window, says nothing about Apply, and
+/// what the settings hold of the window stays as it was.
+#[test]
+fn a_phone_is_offered_no_window_to_choose() {
+    use ss2_core::input::NavInput;
+    use ss2_ui::UiInput;
+    let mut game = GameSettings::default();
+    game.video.resolution = (1600, 900);
+    let line = |phone: bool| {
+        let hidden = hidden_rows(phone, false);
+        let net = crate::net_options::rows();
+        let screen = build_screen_with_all_rows(
+            &game,
+            &[(1600, 900)],
+            CONFIRM_SECS,
+            &hidden,
+            Vec::new(),
+            Vec::new(),
+            net,
+        )
+        .unwrap();
+        for id in WINDOW_ROWS {
+            assert_eq!(screen.row(id).is_none(), phone, "{id}");
+        }
+        assert_eq!(applied_settings_over(&screen, &game).unwrap(), game);
+        let mut panel = OptionsPanel::new(screen);
+        // From the tabs down to the first row, and on to one without a line of its own.
+        while panel.screen().focused() != "vsync" {
+            panel.handle(UiInput::Nav(NavInput::Down));
+        }
+        panel.view().hint.to_owned()
+    };
+    assert!(line(false).contains("wait for Apply"));
+    assert_eq!(
+        line(true),
+        "Left and right change a value; it takes effect at once."
+    );
+}
+
+/// T10-053: a row of the options that only this game has, its hint and its words are said in German. The words that read the same in both
+/// languages are named here.
+#[test]
+fn every_row_the_original_has_no_box_for_is_said_in_german() {
+    use ss2_game::settings::labels;
+    const SAME: [&str; 10] = [
+        "Normal",
+        "Ultra",
+        "Gamma",
+        "Bloom",
+        "FXAA",
+        "Magenta",
+        "Cyan",
+        "Serious",
+        "Tourist",
+        "Uzi / Minigun",
+    ];
+    let german = ss2_ui::l10n::own_table("deu");
+    let build = |strings: &StringTable| {
+        panel(
+            &GameSettings::default(),
+            &[(1920, 1080), (1280, 720)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            Some(ss2_platform::touch_controls::TouchSettings::default()),
+            true,
+            strings,
+            &crate::options::NetShown {
+                languages: &["deu".to_owned()],
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: true,
+            },
+        )
+        .unwrap()
+    };
+    let (english, said) = (build(&StringTable::new()), build(&german));
+    let mut missing = Vec::new();
+    for tab in 0..english.screen().tab_names().len() {
+        for row in english.screen().rows_in(tab) {
+            let other = said.screen().row(&row.id).unwrap();
+            let named = labels::row_key(&row.id).is_some();
+            if !named && other.label == row.label && !SAME.contains(&row.label.as_str()) {
+                missing.push(format!("ROW {} | {}", row.id, row.label));
+            }
+            let hint = ss2_ui::say_menu(&german, "Panel", row.hint);
+            if !row.hint.is_empty() && hint == row.hint {
+                missing.push(format!("HINT {} | {}", row.id, row.hint));
+            }
+            for (word, shown) in english.screen().words_of(&row.id) {
+                let Some(key) = labels::word_key(&row.id, &word, &shown) else {
+                    continue;
+                };
+                if german.translate(&format!("{key}={shown}")) == shown
+                    && !SAME.contains(&shown.as_str())
+                    && !key.contains(".Option")
+                {
+                    missing.push(format!("WORD {key} | {shown}"));
+                }
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }

@@ -80,6 +80,9 @@ DCO sign-off.
    ```
    `replace` turns `[Unreleased]` in `CHANGELOG.md` into the new version with today's date and adds a
    fresh empty `[Unreleased]`.
+   Then write down what this version saves, so that no later one refuses its saves (T08-129, [SAVES.md](SAVES.md)); a test fails
+   until this is done: `SS2_BLESS_SAVE=1 SS2_BLESS_SAVE_TYPES=1 cargo test -p ss2-game --lib -- save_types an_earlier_build_s_save`,
+   and commit what it changes in `testdata/saves/`.
 4. **Commit and tag by hand** (DCO):
    ```
    git switch -c release-v0.2.0
@@ -95,9 +98,16 @@ DCO sign-off.
    matches the workspace version, builds the binaries for each platform with the `dist` profile,
    packages them, and creates a **draft** GitHub release with the archives, a `SHA256SUMS` file and
    the changelog section as notes.
-6. **Verify, then publish.** Download an archive on each platform you can reach, run
+6. **Verify, then publish.** For a platform you cannot reach, read in the log of its `package` job that the window opened there ("it starts", T03-114; for Android the jobs `the APK starts`, T03-124) and the smoke test ran on
+   the system the package promises (Linux: the oldest one, T12-030). Download an archive on each platform you can reach, run
    `ss2-app --smoke-frames 5`, confirm it contains **no game content** (§4), then publish the draft.
-   A release is only ever published by a human.
+   A release is only ever published by a human. **Publishing reaches the players:** the game looks for the newest release at its start
+   and offers it (T12-029, [PACKAGING.md](PACKAGING.md) section 5). It finds it by the names of section 4 and by GitHub's "latest"
+   mark, so leave "Set as the latest release" on and "Set as a pre-release" off, and never replace or rename a file of a published
+   release: a fault is mended with the next patch version.
+7. **Look at the `after-release` run.** Publishing starts it by itself: on Windows, Linux (the oldest system promised and the newest)
+   and macOS the game's own updater finds the release, downloads it, checks it, puts it in place of a program and starts it (T12-031).
+   A red one means that players on that system cannot get or start the version.
 
 To rehearse the packaging without a tag, run the **release** workflow manually
 (*Actions > release > Run workflow*); it builds and uploads the archives as workflow artifacts and
@@ -114,7 +124,7 @@ Names are `ss2rs-<version>-<target>.<ext>` where `<target>` is the Rust target t
 | Windows (x64) | `ss2rs-0.2.0-x86_64-pc-windows-msvc.zip` |
 | Linux (x64) | `ss2rs-0.2.0-x86_64-unknown-linux-gnu.tar.gz` |
 | macOS (Apple Silicon) | `ss2rs-0.2.0-aarch64-apple-darwin.tar.gz` |
-| Android (arm64-v8a + x86_64 in one APK, debug-signed, tried on one phone) | `ss2rs-0.2.0-android.apk` ([ANDROID.md](ANDROID.md)) |
+| Android (arm64-v8a + x86_64 in one APK, signed with the release key, tried on one phone) | `ss2rs-0.2.0-android.apk` ([ANDROID.md](ANDROID.md)) |
 
 Each archive unpacks into a single folder of the same name containing exactly: `ss2-app` and
 `ss2-server` (`.exe` on Windows), `LICENSE`, `NOTICE`, `README.md`. **No game content, ever**: the
@@ -144,6 +154,8 @@ The same commit gives the same release bytes (roadmap T12-008). Three things mak
   cargo home (`/cargo`), the rustup home (`/rustup`) and, when `CARGO_TARGET_DIR` is set, the target folder (`/target`), so
   the folders the build ran in are not in the binary; and, on Windows, the linker flag `/Brepro`, which puts a hash instead of the
   build time in the executable. `release.yml` builds with `RUSTFLAGS="$(scripts/dist-flags.sh)"`.
+  On Windows it also builds Microsoft's C runtime into the programs (`+crt-static`), so they start on a PC without the
+  Visual C++ package; `release.yml` stops if a packaged program names `vcruntime*.dll` or `msvcp*.dll` (T12-022).
 - **`scripts/make_archive.py`** makes the `.tar.gz` or `.zip`: entries sorted, the time of the **commit** (`SOURCE_DATE_EPOCH`,
   never the clock), no owner, normalised modes, no time or name in the gzip header, a zip that says it was made on Unix. Its tests
   run in CI (`python3 -m unittest discover -s scripts`).
@@ -175,6 +187,6 @@ To check by hand: `scripts/repro-check.sh ss2-server ss2-app`.
 - **Code signing and notarization** (Windows SmartScreen, macOS Gatekeeper): until M8 the binaries
   are unsigned and the OS will warn; the release notes say so. Tracked with T03-035 and T03-010.
 - **Linux packaging** (AppImage/Flatpak, Steam Deck): T03-011.
-- **Android** (release key, AAB, store policies): the debug-signed APK ships with every release and nightly build (T03-006); a release key, an AAB and the store policies are T03-048, T03-024 and T12-018.
+- **Android** (AAB, store policies): the APK ships with every release and nightly build, signed with the project's release key (T03-103, [ANDROID.md](ANDROID.md)); an AAB and the store policies are T03-024 and T12-018.
 - **Publishing crates to crates.io**: T00-025 decides which crates, if any; see [PUBLISHING.md](PUBLISHING.md).
 - **SBOM and license audit per release**: T12-010; `cargo deny check` already gates every PR.

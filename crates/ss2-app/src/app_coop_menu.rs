@@ -29,6 +29,7 @@ pub(crate) fn args_of(request: &CoopRequest) -> CoopArgs {
         role,
         name: request.name.clone(),
         dedicated: false,
+        max_players: None,
         password: request.password.clone(),
     }
 }
@@ -58,6 +59,7 @@ impl CoopUx {
             .and_then(std::path::Path::parent)
             .map(|dir| dir.join("coop.toml"));
         let prefs = path.as_deref().map(CoopPrefs::load).unwrap_or_default();
+        let prefs = prefs.named();
         Self {
             path,
             prefs,
@@ -125,7 +127,7 @@ impl App {
             .coop_name
             .clone()
             .or_else(|| self.coop_ux.prefs.name.clone())
-            .unwrap_or_else(|| "Sam".to_owned());
+            .unwrap_or_else(crate::coop_lan::first_name);
         let mut screen = CoopMenu::new(self.levels.shown_entries(), DEFAULT_LEVEL, &name);
         screen.set_port(self.coop_ux.prefs.host_port());
         screen.set_max_players(
@@ -186,7 +188,10 @@ impl App {
             if raw_reason.contains("wrong password") {
                 screen.ask_join_password(&self.coop_ux.join_password);
             } else {
-                screen.show_join_problem(&ss2_ui::coop_addr::explain_end(raw_reason));
+                screen.show_join_problem(&ss2_ui::coop_addr::explain_end_with_mods(
+                    raw_reason,
+                    &crate::coop_net::mod_names(),
+                ));
             }
         }
     }
@@ -346,10 +351,8 @@ impl App {
             let rules = crate::coop_setup::chosen(self.game.rules, &request.rules);
             if rules != self.game.rules {
                 self.game.rules = rules;
-                if let Some(path) = &self.options_path
-                    && let Err(e) = crate::options::save(path, &self.game)
-                {
-                    tracing::warn!("cannot save the options: {e}");
+                if let Some(path) = &self.options_path {
+                    crate::options::save_telling(path, &self.game);
                 }
             }
         } else {

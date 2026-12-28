@@ -28,6 +28,7 @@ use crate::difficulty::Difficulty;
 use crate::entities::Speaker;
 use crate::radar::RadarPlace;
 use crate::rules::GameRuleToggles;
+use crate::weapon_switch::AutoChangeWeapon;
 use ss2_platform_api::{DisplayRequest, WindowMode};
 use ss2_render_api::quality::{OptionDesc, OptionKind, QualitySettings, QualityTier};
 use ss2_ui::accessibility::{AccessibilitySettings, OPTION_NAMES};
@@ -90,8 +91,8 @@ pub struct VideoSettings {
     pub fov: f32,
     /// How the UI meets the window (aspect mode and the player's smaller-UI scale).
     pub ui: ScaleSettings,
-    /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples), or `None` when the player has not chosen one: the level
-    /// then comes from the install's `Sam2.ini`, as the original reads it. Applied when the next level loads.
+    /// The multisampling level of the original's `gfx_iAntiAliasing` (0 to 4, `1 << level` samples; [`AA_FXAA_LEVEL`]), or `None` when the player has not chosen
+    /// one: the level then comes from the install's `Sam2.ini`, as the original reads it, or is a cheaper one where the graphics chip is slow. Applied when the next level loads.
     pub anti_aliasing: Option<u8>,
     /// The most frames a second the game draws (the original's "Maximum FPS" box: 30, 60, 90, 120, 144 or 240), or `0` for no limit. The game waits out
     /// the rest of a frame's time (T10-130).
@@ -162,8 +163,18 @@ fn max_fps_of(text: &str) -> Option<u32> {
 pub const AA_LEVEL_WORDS: [&str; 6] = ["off", "2x", "4x", "8x", "16x", "FXAA"];
 /// The level of the FXAA word: no multisampling, a pass over the finished picture instead.
 pub const AA_FXAA_LEVEL: u8 = 5;
-/// The level the row shows before the player has chosen one: the one the install's `Sam2.ini` ships with (`4x`).
+/// The level the install's `Sam2.ini` ships with (`4x`): what the row shows before the player has chosen one, until the host says
+/// which level it draws with then ([`offer_anti_aliasing`]).
 pub const DEFAULT_AA_LEVEL: u8 = 2;
+
+/// The level the row shows before the player has chosen one.
+static UNCHOSEN_AA_LEVEL: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(DEFAULT_AA_LEVEL);
+
+/// The word of the row before the player has chosen a level.
+fn unchosen_aa_word() -> &'static str {
+    shown_aa_word(UNCHOSEN_AA_LEVEL.load(std::sync::atomic::Ordering::Relaxed))
+}
 
 /// Which multisampling levels (bit `n` for `1 << n` samples) the anti-aliasing row offers: all of them until the host says what the device has.
 static OFFERED_AA_LEVELS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0b1_1111);
@@ -177,8 +188,9 @@ fn aa_level_bits(counts: &[u32]) -> u8 {
 
 /// Tell the anti-aliasing row which sample counts the device can multisample the world with (`Renderer::msaa_counts`): the row then lists "off", those levels
 /// and FXAA, so that each word does what it says (T04-029b). Call before the options screen is built. A level the player saved that the device lacks shows
-/// as the nearest lower one, as the renderer lowers it.
-pub fn offer_anti_aliasing(counts: &[u32]) {
+/// as the nearest lower one, as the renderer lowers it. `unchosen` is the level the host draws with while the player has chosen none.
+pub fn offer_anti_aliasing(counts: &[u32], unchosen: u8) {
+    UNCHOSEN_AA_LEVEL.store(unchosen, std::sync::atomic::Ordering::Relaxed);
     OFFERED_AA_LEVELS.store(aa_level_bits(counts), std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -412,8 +424,18 @@ pub struct GameplaySettings {
     /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, off unless chosen; T10-130).
     pub sprinting: bool,
     /// The profile's "Auto aim" (`en_bAutoAiming`, `opslAutoAim`; T09-240): shots bend towards a puppet near the view ray (`crate::auto_aim`). On unless
-    /// chosen otherwise (the engine's own default; the original's profile default was not read).
+    /// chosen otherwise, which is the engine's own choice: a new profile of the original has it off (T09-891, `T09-893`).
     pub auto_aiming: bool,
+    /// The profile's "Auto weapon change" (`opslAutoWeaponChange`, T09-891): whether a weapon picked up comes to hand. Always, unless chosen
+    /// otherwise, as in a new profile of the original.
+    pub auto_weapon_change: AutoChangeWeapon,
+    /// The profile's "View bobbing" (`opslViewBobbing`, T09-891): the view leans as Sam goes sideways. On, as in the original.
+    pub view_bobbing: bool,
+    /// The profile's "Use auto jump" (`opslUseAutoJump`, T09-891): Sam jumps onto what is in his way by himself. On, as in the original.
+    pub auto_jump: bool,
+    /// The profile's "Flip fire buttons" (`opslFlipFireButtons`, T09-891): with a weapon of his choice in each hand, the first fire button fires
+    /// the left hand and the second the right one. On, as in the original; on a gamepad it means the opposite, there too.
+    pub flip_fire_buttons: bool,
     /// The profile's "Prefers third person view" (`en_bPrefersThirdPersonView`, `opslPrefersThirdPersonView`; T09-224): a level starts with the camera behind Sam.
     pub prefers_third_person: bool,
     /// The profile option "weapons list": `false` is the list across the top of the screen (the original's default), `true` the list at the right edge
@@ -444,6 +466,10 @@ impl Default for GameplaySettings {
             combo_weapons: false,
             sprinting: false,
             auto_aiming: true,
+            auto_weapon_change: AutoChangeWeapon::On,
+            view_bobbing: true,
+            auto_jump: true,
+            flip_fire_buttons: true,
             prefers_third_person: false,
             vertical_weapons_list: false,
             puppet_radar: RadarPlace::Off,
@@ -568,6 +594,18 @@ pub const COOP_ONLY_ROWS: [&str; 8] = [
     "ammo_stays",
     "health_armor_stay",
     "disable_serious_bombs",
+];
+/// The rows that change nothing in the game today, which the app leaves off its screens (`hidden` of [`build_screen_without`]) so that no player moves a row that
+/// does nothing; the values stay in the settings and in `options.toml`, and the screen reads them back from the settings in force (T10-168).
+///
+/// * `max_decals`: the original leaves no bullet hole, scorch or stain on a surface (`QualitySettings::max_decals`), so there is nothing to cap.
+/// * `connection_type`, `max_bps_down`, `max_bps_up`: the original's limits of a connection; the co-op game's own netcode (`ss2_game::coop`) does not read them (a
+///   snapshot has its own byte budget, `coop_relevancy::Budget`), and the figures, 7,500 bytes a second up by default, would only starve it.
+pub const UNUSED_ROWS: [&str; 4] = [
+    "max_decals",
+    "connection_type",
+    "max_bps_down",
+    "max_bps_up",
 ];
 /// The largest values of the rule rows (their ends).
 const MAX_LIVES_ROW: u32 = 99;
@@ -897,7 +935,7 @@ pub const AUDIO_ROWS: [&str; 6] = [
 ];
 
 /// The names of the rows of the Gameplay tab (T09-002, T09-192, T09-186, T04-052), in screen order.
-pub const GAMEPLAY_ROWS: [&str; 32] = [
+pub const GAMEPLAY_ROWS: [&str; 36] = [
     "difficulty",
     "netricsa_voice",
     "netricsa_subtitles",
@@ -910,6 +948,10 @@ pub const GAMEPLAY_ROWS: [&str; 32] = [
     "combo_weapons",
     "sprinting",
     "auto_aim",
+    "auto_weapon_change",
+    "view_bobbing",
+    "auto_jump",
+    "flip_fire_buttons",
     "prefers_third_person",
     "vertical_weapons_list",
     "crosshair_picture",
@@ -1196,7 +1238,7 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             RowKind::Choice(aa_words(
                 OFFERED_AA_LEVELS.load(std::sync::atomic::Ordering::Relaxed),
             )),
-            shown_aa_word(DEFAULT_AA_LEVEL),
+            unchosen_aa_word(),
         )
         .hint("Multisampling (2x to 16x) or FXAA; takes effect when the next level loads."),
         // The original's texture size and quality boxes (its Video page lists them after the anti-aliasing box); the texture row is the same setting the
@@ -1504,6 +1546,39 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
             on_off(defaults.auto_aiming),
         ),
         RowSpec::new(
+            "auto_weapon_change",
+            "Auto weapon change",
+            RowKind::Choice(
+                AutoChangeWeapon::WORDS
+                    .iter()
+                    .map(|w| w.0.to_owned())
+                    .collect(),
+            ),
+            defaults.auto_weapon_change.word(),
+        )
+        .hint("A weapon you pick up comes to your hand at once."),
+        RowSpec::new(
+            "view_bobbing",
+            "View bobbing",
+            RowKind::Toggle,
+            on_off(defaults.view_bobbing),
+        )
+        .hint("The view leans as you go sideways."),
+        RowSpec::new(
+            "auto_jump",
+            "Use auto jump",
+            RowKind::Toggle,
+            on_off(defaults.auto_jump),
+        )
+        .hint("Sam jumps onto low things by himself. In a friend's game he always does."),
+        RowSpec::new(
+            "flip_fire_buttons",
+            "Flip fire buttons",
+            RowKind::Toggle,
+            on_off(defaults.flip_fire_buttons),
+        )
+        .hint("Combo weapons: the first fire button is the left hand's. On a gamepad it is the reverse."),
+        RowSpec::new(
             "prefers_third_person",
             "Prefers third person view",
             RowKind::Toggle,
@@ -1743,7 +1818,9 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
         ("max_fps".to_owned(), max_fps_text(v.max_fps).to_owned()),
         (
             "msaa".to_owned(),
-            shown_aa_word(v.anti_aliasing.unwrap_or(DEFAULT_AA_LEVEL)).to_owned(),
+            v.anti_aliasing
+                .map_or_else(unchosen_aa_word, shown_aa_word)
+                .to_owned(),
         ),
         (
             "crumbs".to_owned(),
@@ -1816,6 +1893,14 @@ fn values_of(settings: &GameSettings) -> Vec<(String, String)> {
     ));
     out.push(("sprinting".to_owned(), on_off(g.sprinting).to_owned()));
     out.push(("auto_aim".to_owned(), on_off(g.auto_aiming).to_owned()));
+    for (id, word) in [
+        ("auto_weapon_change", g.auto_weapon_change.word()),
+        ("view_bobbing", on_off(g.view_bobbing)),
+        ("auto_jump", on_off(g.auto_jump)),
+        ("flip_fire_buttons", on_off(g.flip_fire_buttons)),
+    ] {
+        out.push((id.to_owned(), word.to_owned()));
+    }
     out.push((
         "prefers_third_person".to_owned(),
         on_off(g.prefers_third_person).to_owned(),
@@ -2012,7 +2097,13 @@ pub fn build_screen_with_all_rows(
         )));
     }
     // The quality row stands for the graphics rows: without one of them (a host left it out) it would show a value it cannot set.
-    let link = quality_link();
+    // A row nothing reads ([`UNUSED_ROWS`]) may be left out all the same: the presets have nothing to set there.
+    let mut link = quality_link();
+    for (_, values) in &mut link.presets {
+        values.retain(|(id, _)| {
+            !(UNUSED_ROWS.contains(&id.as_str()) && hidden.contains(&id.as_str()))
+        });
+    }
     let quality_row_fits = link
         .presets
         .iter()
@@ -2271,6 +2362,12 @@ fn read_back(
     s.gameplay.combo_weapons = get("combo_weapons")? == "on";
     s.gameplay.sprinting = get("sprinting")? == "on";
     s.gameplay.auto_aiming = get("auto_aim")? == "on";
+    let change = get("auto_weapon_change")?;
+    s.gameplay.auto_weapon_change = AutoChangeWeapon::from_word(&change)
+        .ok_or_else(|| format!("auto_weapon_change {change:?} is not a rule"))?;
+    s.gameplay.view_bobbing = get("view_bobbing")? == "on";
+    s.gameplay.auto_jump = get("auto_jump")? == "on";
+    s.gameplay.flip_fire_buttons = get("flip_fire_buttons")? == "on";
     s.gameplay.prefers_third_person = get("prefers_third_person")? == "on";
     s.gameplay.vertical_weapons_list = get("vertical_weapons_list")? == "on";
     let radar = get("puppet_radar")?;
@@ -2477,6 +2574,31 @@ impl GameSettings {
             out.push_str(&format!("{LAST_LEVEL_LINE} = \"{}\"\n", self.last_level));
         }
         out
+    }
+
+    /// These settings with the rule `id` ([`RULE_ROWS`]) set to `value`, spelled as the options file spells it (T08-132).
+    ///
+    /// # Errors
+    /// There is no such rule, or it does not take that value: what it takes, to be shown to whoever typed it.
+    pub fn with_rule(&self, id: &str, value: &str) -> Result<GameSettings, String> {
+        if !RULE_ROWS.contains(&id) {
+            return Err(format!("there is no rule called {id:?}"));
+        }
+        let mut screen = build_screen(self, &[], 15.0).map_err(|e| e.to_string())?;
+        screen.load(id, value).map_err(|e| e.to_string())?;
+        Ok(self
+            .clone()
+            .with_options_text(&format!("{id} = \"{value}\"")))
+    }
+
+    /// The rules that are not as they normally are, each as `rule=value`.
+    pub fn changed_rules(&self) -> Vec<String> {
+        let normal = values_of(&GameSettings::default());
+        values_of(self)
+            .into_iter()
+            .filter(|row| RULE_ROWS.contains(&row.0.as_str()) && !normal.contains(row))
+            .map(|(id, value)| format!("{id}={value}"))
+            .collect()
     }
 
     /// These settings with the values of an options text ([`GameSettings::options_text`]) put over them. **Never fails**: a line that is not `name = "value"`, a

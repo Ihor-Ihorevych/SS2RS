@@ -4,7 +4,9 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
+use ss2_core::crew::{Crew, both, stop_if_given_up};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::GameplayError;
 use ss2_game::play::{PlaySession, SpawnedLevel};
@@ -99,6 +101,8 @@ pub(crate) fn build_session(
     // T09-050: each puppet's own `GetKillScore`.
     let scored = session.resolve_kill_scores(vfs);
     tracing::info!(scored, "kill scores resolved");
+    // T03-109: what a shot of each weapon needs, so that no first shot reads it.
+    session.read_shot_files(vfs);
     // T09-222: the player's third-person camera.
     session.resolve_player_cameras(vfs);
     // T09-345: the level's spawner tweaks (`spawnertweaks.rsc`).
@@ -240,7 +244,7 @@ impl Levels {
         let LoadedWorld {
             mut scene,
             wld_bytes,
-            spawned,
+            mut spawned,
         } = self.scene(id, spawn, progress)?;
         // T02-021: the texels leave the scene, to be dropped once they are on the GPU.
         let textures = scene.take_textures();
@@ -250,7 +254,15 @@ impl Levels {
             done: 0,
             total: 1,
         });
-        let physics = build_static(&scene).map_err(|e| format!("collision of {id}: {e}"))?;
+        let (physics, ()) = both(
+            || build_static(&scene),
+            || {
+                if let (Some(Ok(spawned)), Some(vfs)) = (&mut spawned, self.vfs()) {
+                    spawned.read_ahead(vfs);
+                }
+            },
+        );
+        let physics = physics.map_err(|e| format!("collision of {id}: {e}"))?;
         progress(LoadProgress {
             stage: LoadStage::Collision,
             done: 1,
@@ -275,6 +287,7 @@ impl Levels {
         progress: &mut dyn FnMut(LoadProgress),
     ) -> LoadResult {
         let (mut level, spawned) = self.load_spawning(id, true, progress)?;
+        stop_if_given_up();
         let physics = std::mem::replace(
             &mut level.physics,
             build_static(&LevelScene::test_room()).map_err(|e| e.to_string())?,
@@ -289,13 +302,79 @@ impl Levels {
             id,
             difficulty,
         );
+        stop_if_given_up();
         let particles = vfs.map(|vfs| {
             let mut particles = LevelParticles::load(session.gameplay(), vfs);
             particles.load_fight(session.scene(), session.gameplay(), vfs);
             particles
         });
+        stop_if_given_up();
         level.prepared = Some(Box::new(Prepared { session, particles }));
         Ok(level)
+    }
+
+    /// Another game in the level `id`, which was being played (T02-049): its scene, its collision world, its navigation
+    /// mesh and the effect files it had read are those of the game before, and its session is made of the level's file
+    /// by the same steps as [`Self::load_to_play`]'s, so that nothing of that game is in it.
+    fn load_again(
+        &self,
+        id: &str,
+        difficulty: Difficulty,
+        played: Played,
+        progress: &mut dyn FnMut(LoadProgress),
+    ) -> LoadResult {
+        let world_stage = |done| LoadProgress {
+            stage: LoadStage::World,
+            done,
+            total: 1,
+        };
+        progress(world_stage(0));
+        let Played { session, particles } = played;
+        let ground = session
+            .into_ground()
+            .map_err(|e| format!("collision of {id}: {e}"))?;
+        let vfs = self.vfs();
+        let (wld_bytes, spawned) = if id == TEST_ROOM_ID {
+            (Vec::new(), None)
+        } else {
+            let game = self.game.as_ref().ok_or("there is no game data")?;
+            let level = game
+                .find(id)
+                .ok_or_else(|| format!("no level named '{id}'"))?;
+            let (bytes, spawned) = game.spawn_again(level, ground.nav)?;
+            (bytes, Some(Ok(spawned)))
+        };
+        stop_if_given_up();
+        progress(world_stage(1));
+        let scene = ground.scene;
+        let session = build_session(
+            scene.clone(),
+            ground.physics,
+            &wld_bytes,
+            spawned,
+            vfs,
+            id,
+            difficulty,
+        );
+        stop_if_given_up();
+        let particles = particles
+            .zip(vfs)
+            .map(|(particles, vfs)| particles.begun_anew(&scene, session.gameplay(), vfs));
+        stop_if_given_up();
+        Ok(LoadedLevel {
+            physics: build_static(&LevelScene::test_room()).map_err(|e| e.to_string())?,
+            scene,
+            textures: Vec::new(),
+            wld_bytes,
+            prepared: Some(Box::new(Prepared { session, particles })),
+        })
+    }
+
+    /// Whether the last level was loaded with the crumbs level `level` ([`Self::set_crumbs_level`]).
+    pub(crate) fn crumbs_level_is(&self, level: Option<u8>) -> bool {
+        self.game
+            .as_ref()
+            .is_none_or(|game| game.crumbs_level() == level)
     }
 
     /// The options screen's crumbs level, for the levels loaded from now on.
@@ -335,7 +414,8 @@ impl Levels {
     /// level is loaded again for them (the load is deterministic, so the order is the same); empty when it fails.
     pub(crate) fn reload_textures(&self, id: &str) -> Vec<TextureData> {
         let started = std::time::Instant::now();
-        match self.scene(id, false, &mut |_| {}) {
+        let crew = Crew::new(crate::load_ahead::worker_count());
+        match crew.scope(|| self.scene(id, false, &mut |_| {})) {
             Ok(LoadedWorld { mut scene, .. }) => {
                 let textures = scene.take_textures();
                 tracing::info!(
@@ -487,6 +567,12 @@ pub(crate) fn display_name(name: &str) -> &str {
     }
 }
 
+/// What a game that ended gives the loading thread for the next one in the same level (T02-049).
+pub(crate) struct Played {
+    pub(crate) session: PlaySession,
+    pub(crate) particles: Option<LevelParticles>,
+}
+
 enum Message {
     Progress(LoadProgress),
     Done(Box<LoadResult>),
@@ -505,22 +591,65 @@ pub(crate) struct Loading {
     reported: [u64; 4],
     /// The worker's result, held until the bar has been shown full.
     result: Option<Box<LoadResult>>,
+    /// The threads of the load, to give it up (T02-048).
+    crew: Crew,
+    /// The rest of the game before, when it was in this same level and only a new session is made for it (T02-049).
+    pub(crate) kept: Option<Box<crate::app::again::Kept>>,
+    /// Until when the loading screen stands, whatever is there before ([`Self::show_for`]).
+    shown_until: Option<Instant>,
 }
 
 impl Loading {
     /// Start loading `id` from `levels` on a new thread.
     pub(crate) fn start(levels: Arc<Levels>, id: &str, difficulty: Difficulty) -> Self {
+        Self::start_with(levels, id, difficulty, None)
+    }
+
+    /// Start another game in the level `id`, which has just been played (T02-049): `played` is the loading thread's,
+    /// `kept` waits here for the level to be entered. When it fails, the level is still to be loaded ([`Self::start`]).
+    pub(crate) fn start_again(
+        levels: Arc<Levels>,
+        id: &str,
+        difficulty: Difficulty,
+        played: Played,
+        kept: Box<crate::app::again::Kept>,
+    ) -> Self {
+        let mut loading = Self::start_with(levels, id, difficulty, Some(played));
+        loading.kept = Some(kept);
+        loading
+    }
+
+    fn start_with(
+        levels: Arc<Levels>,
+        id: &str,
+        difficulty: Difficulty,
+        played: Option<Played>,
+    ) -> Self {
         let (tx, rx) = channel();
         let name = levels.name_of(id);
         let worker_id = id.to_string();
+        // The same number of threads as read ahead for the entry (T02-047), which begins when these have ended.
+        let crew = Crew::new(crate::load_ahead::worker_count());
+        let loader = crew.clone();
         std::thread::Builder::new()
             .name(format!("load {id}"))
             .spawn(move || {
                 let progress_tx = tx.clone();
-                let result = levels.load_to_play(&worker_id, difficulty, &mut |p| {
-                    let _ = progress_tx.send(Message::Progress(p));
+                let result = loader.run(|| {
+                    let mut progress = |p| {
+                        let _ = progress_tx.send(Message::Progress(p));
+                    };
+                    match played {
+                        Some(played) => {
+                            levels.load_again(&worker_id, difficulty, played, &mut progress)
+                        }
+                        None => levels.load_to_play(&worker_id, difficulty, &mut progress),
+                    }
                 });
-                let _ = tx.send(Message::Done(Box::new(result)));
+                // Given up: nobody waits for it.
+                if let Ok(result) = result {
+                    let _ = tx.send(Message::Done(Box::new(result)));
+                }
             })
             .map(drop)
             .unwrap_or_else(|e| tracing::error!("cannot start the loading thread: {e}"));
@@ -544,7 +673,16 @@ impl Loading {
             stages,
             reported: [0; 4],
             result: None,
+            crew,
+            kept: None,
+            shown_until: None,
         }
+    }
+
+    /// Hold a level that is there sooner than `least` from now until then: a loading screen that is gone at once is a
+    /// flash and not a picture.
+    pub(crate) fn show_for(&mut self, least: Duration) {
+        self.shown_until = Some(Instant::now() + least);
     }
 
     fn index(s: LoadStage) -> usize {
@@ -561,6 +699,9 @@ impl Loading {
     /// screen while the level is entered.
     pub(crate) fn poll(&mut self, dt: f32) -> Option<LoadResult> {
         if self.result.is_some() {
+            if self.shown_until.is_some_and(|until| Instant::now() < until) {
+                return None;
+            }
             return self.result.take().map(|r| *r);
         }
         while self.result.is_none() {
@@ -608,6 +749,13 @@ impl Loading {
     }
 }
 
+impl Drop for Loading {
+    /// Leaving the loading screen, or another load, gives this one up: its threads end after the file they are at.
+    fn drop(&mut self) {
+        self.crew.give_up();
+    }
+}
+
 const HINT: Color = Color([0.85, 0.85, 0.9, 1.0]);
 
 /// The developer's line of help while flying (the level and the keys). The game's own text over the world,
@@ -634,6 +782,10 @@ pub(crate) fn draw_hud(out: &mut DrawList, level: &str, flying: bool) {
 }
 
 #[cfg(test)]
+#[path = "first_half_tests.rs"]
+mod first_half_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -647,6 +799,89 @@ mod tests {
             }
             assert!(Instant::now() < until, "loading never finished");
             std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// T03-101: a loading thread that panics drops its end of the channel; the frame must hear that and not wait for a level that
+    /// will never come (the screen would stay on the loading bar for good).
+    #[test]
+    fn a_loading_thread_that_died_is_an_error_and_not_a_wait_for_ever() {
+        let mut loading = Loading::start(
+            Arc::new(Levels::new(None)),
+            TEST_ROOM_ID,
+            Difficulty::Normal,
+        );
+        // The worker is replaced by one that ended in a panic: its channel has no sender left.
+        let (sender, dead) = channel();
+        drop(sender);
+        loading.rx = dead;
+        let result = loading.poll(0.016).expect("an answer at once");
+        let error = result.err().expect("an error");
+        assert!(error.contains("stopped without a result"), "{error}");
+    }
+
+    /// Leaving the loading screen gives the load up: its thread ends after the file it is at, instead of making a level
+    /// nobody will play (T02-048).
+    #[test]
+    fn a_load_nobody_waits_for_ends_after_the_file_it_is_at() {
+        /// Holds the reader of the world until it is let go, and counts the models read.
+        struct Gate {
+            files: ss2_vfs::MemoryVfs,
+            reached: std::sync::mpsc::Sender<()>,
+            go: std::sync::Mutex<Receiver<()>>,
+            models: AtomicUsize,
+        }
+
+        impl Vfs for Gate {
+            fn stat(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+                self.files.stat(path)
+            }
+
+            fn open(
+                &self,
+                path: &ss2_vfs::VfsPath,
+            ) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+                if path.as_str().ends_with(".wld") {
+                    self.reached.send(()).unwrap();
+                    self.go.lock().unwrap().recv().unwrap();
+                } else if path.as_str().ends_with(".mdl") {
+                    self.models.fetch_add(1, Ordering::Relaxed);
+                }
+                self.files.open(path)
+            }
+
+            fn list(&self, dir: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+                self.files.list(dir)
+            }
+        }
+
+        for leave in [false, true] {
+            let (reached, at_the_world) = channel();
+            let (go, wait_for_go) = channel();
+            let vfs = Arc::new(Gate {
+                files: box_level(),
+                reached,
+                go: std::sync::Mutex::new(wait_for_go),
+                models: AtomicUsize::new(0),
+            });
+            let levels = Arc::new(Levels::new(Some(GameData::from_vfs(vfs.clone()).unwrap())));
+            let loading = Loading::start(levels.clone(), "box", Difficulty::Normal);
+            at_the_world.recv().unwrap();
+            let kept = if leave {
+                drop(loading);
+                None
+            } else {
+                Some(loading)
+            };
+            go.send(()).unwrap();
+            // The loading thread holds the levels as long as it runs.
+            let since = std::time::Instant::now();
+            while Arc::strong_count(&levels) > 1 {
+                assert!(since.elapsed() < Duration::from_secs(60), "it runs on");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(vfs.models.load(Ordering::Relaxed) == 0, leave);
+            drop(kept);
         }
     }
 
@@ -705,9 +940,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_level_load_reads_its_world_once_and_gives_the_same_session() {
-        // The synthetic world of the fuzz seeds: static models, a spawn marker and a chapter.
+    /// The files of a level "box", the synthetic world of the fuzz seeds: static models, a spawn marker and a chapter.
+    fn box_level() -> ss2_vfs::MemoryVfs {
         let seeds = ss2_fuzzkit::TARGETS
             .iter()
             .find(|t| t.name == "format_wld")
@@ -723,8 +957,13 @@ mod tests {
                 b"LEVEL\nNAME = \"Box\"\n".to_vec(),
             )
             .unwrap();
+        files
+    }
+
+    #[test]
+    fn a_level_load_reads_its_world_once_and_gives_the_same_session() {
         let vfs = Arc::new(WorldReads {
-            files,
+            files: box_level(),
             worlds: AtomicUsize::new(0),
         });
         let levels = Levels::new(Some(GameData::from_vfs(vfs.clone()).unwrap()));

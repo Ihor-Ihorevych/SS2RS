@@ -51,6 +51,23 @@
 //!   wall, [`crate::navigation`], T09-141).
 //! - A hit whose normal is vertical (a floor, a ceiling seen edge-on) does not stop a move: the
 //!   floor is [`crate::ground`]'s.
+//! - **A model's face stops a body from its front only** (T09-870): a triangle touches a body while the
+//!   middle of the body is in front of it, as in the original, whose every primitive hull meets every
+//!   model hull so (read in the engine's code; [`crate::entities::BarrierSet`] has the same rule). An
+//!   enemy that a level makes inside a tent, a hut or a rock walks out of it through the wall and
+//!   cannot go back. A surface flagged double-sided stops from both sides. The floor, the player's
+//!   walker and what movers carry do not know the rule (T07-062).
+//! - **What a body stands in and leaves does not stop it, and nothing more** (T09-876): each thing it
+//!   touches is asked by itself, as each contact of a rigid body is, so a shoulder in one wall does not
+//!   take the body through the next. Which way is out of a face that goes right through it (the head
+//!   through a sloping roof) is told by the side the middle of the body is on, not by the way it goes:
+//!   it can always go back out.
+//! - **What a body came down into does not shut it in** (T09-878): a jump or a throw can end between rocks or the
+//!   stumps of columns closer together than the body is wide, where whichever way it goes is into one. The
+//!   original's body would never be down there: its round bottom rides on them and its solver pushes it off them.
+//!   Here one that stands there with no way to go ([`is_shut_in`]) is swept as thin as [`SQUEEZED_RADIUS`] until it
+//!   has come away from the place or jumps ([`slide_squeezed`], **stand-in**). Its core still crosses no face: it
+//!   comes out through a gap, never through a wall.
 //! - Dead puppets, items and fliers are not obstacles; the other puppets are handled by
 //!   [`Crowd`], not by the sweep. The other half, the player's walker meeting the puppets, is
 //!   [`crate::solid_bodies`] (T09-205).
@@ -731,10 +748,15 @@ enum Band {
     Lower,
 }
 
-fn filter(statics: bool) -> QueryFilter {
+/// What the body of `hull` at `feet` is stopped by: a model's faces only from their front, the middle of the body
+/// decides (module docs, T09-870). What it stands in and leaves neither stops it nor hides what else is on its way
+/// (T09-876).
+pub(crate) fn filter_of(hull: &Hull, feet: Vec3, statics: bool) -> QueryFilter {
     QueryFilter {
         mask: Layers(!PUPPET_LAYER.0),
         statics,
+        middle: Some(feet + Vec3::Y * (0.5 * (hull.bottom + hull.top))),
+        leaves: true,
         ..QueryFilter::default()
     }
 }
@@ -746,7 +768,12 @@ pub fn feel<S: SpatialQuery + ?Sized>(
     feet: Vec3,
     probe: crate::steer::Probe,
 ) -> Option<f32> {
-    let filter = filter(true);
+    // As the original's rays: through a face from behind.
+    let filter = QueryFilter {
+        mask: Layers(!PUPPET_LAYER.0),
+        front_only: true,
+        ..QueryFilter::default()
+    };
     let from = feet + Vec3::Y * probe.height;
     if probe.radius > 0.0 {
         let ball = Shape::Sphere {
@@ -775,7 +802,8 @@ pub fn slide<S: SpatialQuery + ?Sized>(
     flat: Vec3,
     statics: bool,
 ) -> Slide {
-    sweep(physics, hull, climb, feet, flat, statics, Band::Upper)
+    let whole = (Band::Upper, f32::MAX);
+    sweep(physics, hull, climb, feet, flat, statics, whole)
 }
 
 /// [`slide`] for the hull's lower band (T09-134): from [`RIDE`] above the feet up to the upper
@@ -790,7 +818,52 @@ pub fn slide_low<S: SpatialQuery + ?Sized>(
     flat: Vec3,
     statics: bool,
 ) -> Slide {
-    sweep(physics, hull, climb, feet, flat, statics, Band::Lower)
+    let whole = (Band::Lower, f32::MAX);
+    sweep(physics, hull, climb, feet, flat, statics, whole)
+}
+
+/// [`slide`] and then [`slide_low`] for a body that things shut in, as thin as [`SQUEEZED_RADIUS`] (T09-878, module
+/// docs): the core of each band's capsule, so what the round ends ride over is still ridden over.
+pub fn slide_squeezed<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    climb: f32,
+    feet: Vec3,
+    flat: Vec3,
+    statics: bool,
+) -> (Slide, Slide) {
+    let thin = |flat, band| {
+        let core = (band, SQUEEZED_RADIUS);
+        sweep(physics, hull, climb, feet, flat, statics, core)
+    };
+    let upper = thin(flat, Band::Upper);
+    let lower = thin(upper.delta, Band::Lower);
+    (upper, lower)
+}
+
+/// The radius of a body that comes out from between things that shut it in, metres (**stand-in**, module docs).
+pub const SQUEEZED_RADIUS: f32 = 0.1;
+/// The ways [`is_shut_in`] tries.
+const WAYS_OUT: u32 = 8;
+
+/// Whether the puppet at `feet`, which is held on its way along `flat`, can go no other way either, not half its own
+/// radius (T09-878, module docs). The way back is asked first, so one that pushes against a wall costs two sweeps.
+pub fn is_shut_in<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    climb: f32,
+    feet: Vec3,
+    flat: Vec3,
+    statics: bool,
+) -> bool {
+    let back = (-flat.z).atan2(-flat.x);
+    (0..WAYS_OUT).all(|i| {
+        let angle = back + i as f32 * std::f32::consts::TAU / WAYS_OUT as f32;
+        let way = Vec3::new(angle.cos(), 0.0, angle.sin()) * hull.radius;
+        let upper = slide(physics, hull, climb, feet, way, statics);
+        let lower = slide_low(physics, hull, climb, feet, upper.delta, statics);
+        lower.delta.length() < 0.5 * hull.radius
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -801,7 +874,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
     feet: Vec3,
     flat: Vec3,
     statics: bool,
-    part: Band,
+    (part, thin): (Band, f32),
 ) -> Slide {
     let flat = Vec3::new(flat.x, 0.0, flat.z);
     let free = Slide {
@@ -815,7 +888,6 @@ fn sweep<S: SpatialQuery + ?Sized>(
     if flat.length() < MIN_MOVE || !flat.is_finite() || !feet.is_finite() {
         return free;
     }
-    let filter = filter(statics);
     let mut at = feet;
     let mut rest = flat;
     let mut first: Option<(Vec3, Vec3, bool, Option<u64>)> = None;
@@ -825,13 +897,14 @@ fn sweep<S: SpatialQuery + ?Sized>(
             break;
         }
         let direction = rest / length;
+        let filter = filter_of(hull, at, statics);
         let found = match part {
             Band::Upper => {
                 // A floor or a ceiling is no wall: the hull's upper part under a ceiling lower
                 // than it is left out, the part above the climb goes on.
                 // A long body is swept at its feet and at its front (the nearer contact wins).
                 let ahead = direction * hull.ahead();
-                let offsets: &[Vec3] = if hull.ahead() > 0.01 {
+                let offsets: &[Vec3] = if hull.ahead() > 0.01 && thin > hull.radius {
                     &[Vec3::ZERO, ahead]
                 } else {
                     &[Vec3::ZERO]
@@ -841,7 +914,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
                     let (centre, half_height, radius) = hull.probe(at, climb, band);
                     let shape = Shape::Capsule {
                         half_height,
-                        radius,
+                        radius: radius.min(thin),
                     };
                     let mut cast: Result<
                         Option<ss2_physics::query::Hit>,
@@ -881,7 +954,7 @@ fn sweep<S: SpatialQuery + ?Sized>(
                     match physics.shapecast(
                         &Shape::Capsule {
                             half_height,
-                            radius,
+                            radius: radius.min(thin),
                         },
                         centre,
                         rest,
@@ -907,11 +980,6 @@ fn sweep<S: SpatialQuery + ?Sized>(
             break;
         };
         let into = rest.dot(normal);
-        if hit.started_overlapping && into >= 0.0 {
-            // Already inside, and leaving: let it.
-            at += rest;
-            break;
-        }
         if !hit.started_overlapping && into >= -1e-6 && hit.distance <= TOUCH {
             // Only touched and not moved into: the sweep reports it at distance 0 whichever way
             // the move goes, and it hides what lies beyond. Step off it and sweep again.
@@ -953,6 +1021,20 @@ pub fn overlaps<S: SpatialQuery + ?Sized>(
     feet: Vec3,
     shrink: f32,
 ) -> Option<bool> {
+    overlaps_from(physics, hull, step_up, band, feet, feet, shrink)
+}
+
+/// [`overlaps`] at `feet` for a body whose middle is on the sides of the faces it was on at `from`
+/// (T09-870): what [`overlaps`] says and this does not is a face the step has brought it out through.
+pub fn overlaps_from<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    hull: &Hull,
+    step_up: f32,
+    band: f32,
+    from: Vec3,
+    feet: Vec3,
+    shrink: f32,
+) -> Option<bool> {
     let (centre, half_height, radius) = hull.probe(feet, step_up, band);
     let mut out = Vec::new();
     physics
@@ -962,7 +1044,7 @@ pub fn overlaps<S: SpatialQuery + ?Sized>(
                 radius: (radius - shrink).max(0.0),
             },
             centre,
-            &filter(true),
+            &filter_of(hull, from, true),
             &mut out,
         )
         .ok()?;
@@ -1144,19 +1226,8 @@ impl Crowd {
         let reach = (me.radius + self.widest) * CROWD_SPACING + 0.5;
         let lo = cell_of(from.x.min(to.x) - reach, from.z.min(to.z) - reach);
         let hi = cell_of(from.x.max(to.x) + reach, from.z.max(to.z) + reach);
-        let mut near: Vec<u32> = Vec::new();
-        for cx in lo.0..=hi.0 {
-            for cz in lo.1..=hi.1 {
-                if let Some(members) = self.cells.get(&(cx, cz)) {
-                    near.extend(
-                        members
-                            .iter()
-                            .copied()
-                            .filter(|&s| self.ids[s as usize] != id),
-                    );
-                }
-            }
-        }
+        let mut near = self.puppets_in(lo, hi);
+        near.retain(|&s| self.ids[s as usize] != id);
         near.extend(self.players_from as u32..self.bodies.len() as u32);
         let mut target = to;
         // Sliding along one body may push into the next: a few passes settle a small crowd.
@@ -1188,6 +1259,17 @@ impl Crowd {
             target = self.settle(&near, id, me, from, to);
         }
         target
+    }
+
+    /// The puppets whose cells lie from `lo` to `hi`, cell by cell. Only the cells with somebody in them are gone through
+    /// (T03-104): the widest body of a level decides how far everybody looks, and around one as big as a building that is
+    /// tens of thousands of empty cells for every puppet and tick.
+    fn puppets_in(&self, lo: (i32, i32), hi: (i32, i32)) -> Vec<u32> {
+        self.cells
+            .range((lo.0, i32::MIN)..=(hi.0, i32::MAX))
+            .filter(|((_, z), _)| (lo.1..=hi.1).contains(z))
+            .flat_map(|(_, members)| members.iter().copied())
+            .collect()
     }
 
     /// [`Self::constrain`] for a body whose slides do not agree (a pocket between bodies).

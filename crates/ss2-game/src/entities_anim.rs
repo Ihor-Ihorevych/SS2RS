@@ -36,7 +36,10 @@
 //!   layer is cleared first); `PlayAnimWait(id, blend, offset)` plays once and waits `length -
 //!   offset - L` s, `L` being the puppet's own default animation lerp time (`.ep`
 //!   `pbp_fDefaultAnimationLerpTime`, 0.2 s when absent or negative), and only when that is
-//!   positive. `StopAnim` clears the layer.
+//!   positive. `StopAnim` clears the layer. A character has **one latent slot** for its clips,
+//!   swings and patrols (`entities_patrol`): the command that takes it ends the earlier wait, and
+//!   what ends later of the earlier command ends nothing (T09-863). **Stand-in:** a patrol goes on
+//!   under a clip or a swing, while the original's brain leaves it for them.
 //! * **Camera.** `PlayAnimWait(id)` (the camera's own animation name when omitted) enters the
 //!   playing state, one step later looks the clip up in the camera's own animation set and
 //!   schedules the end that length later; the end returns the camera to idle, raises the event
@@ -61,6 +64,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use ss2_core::crew::{KEPT, has_helpers, in_order};
 use ss2_format_ans::Animation;
 use ss2_format_mdl::AnimSetSource;
 use ss2_sim::{EntityId, Record, SpawnReport, ThinkQueue, Transform, due_tick_after};
@@ -235,6 +239,9 @@ pub(super) struct MacroAnims {
     static_clips: BTreeMap<EntityId, Arc<ModelClips>>,
     /// Each character kind's model clips and default lerp time, by parameter file.
     pub(super) puppet_clips: BTreeMap<String, (Arc<ModelClips>, f32)>,
+    /// How each character kind's upper body bends, by parameter file (T09-871); read again with the files, not saved.
+    #[serde(skip)]
+    pub(super) puppet_spines: BTreeMap<String, Arc<crate::spine_look::LookParams>>,
     playing: BTreeMap<EntityId, Vec<MacroAnimation>>,
     /// `en_idLatentAnim`: the clip the pending think removes when it fires.
     latent_clip: BTreeMap<EntityId, String>,
@@ -253,6 +260,15 @@ pub(super) struct MacroAnims {
     /// T08-077, replica: the part of a tick its clock is ahead.
     #[serde(skip)]
     replica_part: f32,
+}
+
+impl MacroAnims {
+    /// Another command took character `id`'s one latent slot over (T09-863): the end of its clip
+    /// ends no wait any more.
+    pub(super) fn forget_wait(&mut self, id: EntityId) {
+        self.thinks.clear(id);
+        self.ended.retain(|&e| e != id);
+    }
 }
 
 /// How long a play lasts, as far as the world knows.
@@ -275,6 +291,7 @@ impl MacroAnims {
         for (params, clips) in &fresh.puppet_clips {
             self.puppet_clips.insert(params.clone(), clips.clone());
         }
+        self.puppet_spines.clone_from(&fresh.puppet_spines);
         for (id, clips) in &fresh.static_clips {
             self.static_clips.insert(*id, Arc::clone(clips));
         }
@@ -445,6 +462,17 @@ impl GameplayWorld {
             .chain(self.anims.static_auto_start.keys().copied())
             .collect();
         counts.targeted = targets.len();
+        if has_helpers() {
+            let models: BTreeSet<&String> = targets
+                .iter()
+                .filter_map(|t| self.anims.static_models.get(t)?.as_ref())
+                .collect();
+            let models: Vec<&String> = models.into_iter().collect();
+            let read = |model: &&String| {
+                let _ = ModelClips::shared(vfs, model, &mut SetCache::default());
+            };
+            in_order(&models, KEPT, read, |_, ()| {});
+        }
         for t in targets {
             // An embedded model's clips came with the level.
             if matches!(self.anims.static_models.get(&t), Some(None))
@@ -459,13 +487,7 @@ impl GameplayWorld {
             };
             let clips = by_path
                 .entry(path.clone())
-                .or_insert_with(|| match ModelClips::load_cached(vfs, &path, &mut cache) {
-                    Ok(m) => Some(Arc::new(m)),
-                    Err(why) => {
-                        tracing::warn!("animation lengths: {why}");
-                        None
-                    }
-                })
+                .or_insert_with(|| ModelClips::shared(vfs, &path, &mut cache))
                 .clone();
             match clips {
                 Some(c) => {
@@ -654,6 +676,14 @@ impl GameplayWorld {
                 1 => self.puppet_command(t, name, args),
                 _ => self.camera_command(t, name, args),
             };
+            if began {
+                // T09-863: this wait took the slot over, so an end that belongs to the earlier one
+                // (a camera stopped, a patrol) must not end it.
+                self.anims.ended.retain(|&e| e != t);
+                if let Some(puppet) = self.puppets.get_mut(&t) {
+                    puppet.patrol.release_script();
+                }
+            }
             if began && latent.is_none() {
                 latent = Some(t);
             }
@@ -1035,9 +1065,9 @@ impl GameplayWorld {
             let record = p.brain.as_ref()?.attacks.swing_named(attack)?.clone();
             let (picked, lerp) = p.actions.swing_clip(&record.animation)?;
             p.actions.set_last_melee(attack);
-            Some((record, picked, lerp))
+            Some((record, picked, lerp, p.actions.table().cloned()))
         });
-        let Some((record, picked, lerp)) = swing else {
+        let Some((record, picked, lerp, table)) = swing else {
             return self.finish_wait_at_once(id, true);
         };
         // T09-020f: the clip's macro events are sent as those of a clip a script plays (the
@@ -1058,7 +1088,9 @@ impl GameplayWorld {
         self.owe_clip_events(id, events);
         self.anims.playing.remove(&id);
         let remaining = picked.seconds - lerp;
-        for planned in crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0)) {
+        for planned in
+            crate::attack_run::planned_blows(&picked, &record, remaining.max(0.0), table.as_deref())
+        {
             self.owe_blow(
                 planned.at,
                 super::ScriptBlow {
@@ -1066,6 +1098,7 @@ impl GameplayWorld {
                     damage: planned.damage,
                     blow: planned.blow,
                 },
+                planned.joints,
             );
         }
         self.start_clip(
@@ -1320,6 +1353,30 @@ impl GameplayWorld {
         Some((model, *self.anims.static_ranges.get(&id)?))
     }
 
+    /// Every static model entity with the model files it may show: the one placed, then those its broken phases put in
+    /// its place (T06-069).
+    pub fn static_model_files(&self) -> impl Iterator<Item = (EntityId, Vec<&str>)> + '_ {
+        self.anims.static_models.iter().map(|(&id, placed)| {
+            let mut files: Vec<&str> = placed.as_deref().into_iter().collect();
+            if let Some(breakable) = self.static_breakable(id) {
+                files.extend(breakable.models().filter(|m| Some(*m) != placed.as_deref()));
+            }
+            (id, files)
+        })
+    }
+
+    /// The model file static model `id` shows now: the placed one or that of its broken phase; `None` when nothing is
+    /// left of it, when it was taken away, and for any other entity. One that a script hides still counts (T06-069).
+    #[must_use]
+    pub fn static_model_now(&self, id: EntityId) -> Option<&str> {
+        let placed = self.anims.static_models.get(&id)?.as_deref();
+        self.model.world_transform(id).ok()?;
+        match self.static_breakable(id) {
+            Some(breakable) => breakable.model(),
+            None => placed,
+        }
+    }
+
     /// The static model entity whose serial in the level file is `serial` (`CEntity.1`), the link
     /// from a baked placement ([`ss2_world::scene::SkinnedInstance::entity`]) to its entity.
     #[must_use]
@@ -1380,6 +1437,20 @@ impl GameplayWorld {
     pub fn camera_clip_name(&self, id: EntityId) -> Option<&str> {
         let camera = self.anims.cameras.get(&id)?;
         (camera.state == CameraState::Playing).then_some(camera.asked.as_str())
+    }
+
+    /// Every camera of the level and the clip it plays when a script names none, or its first (T03-109: for a tool
+    /// that plays them).
+    pub fn cameras(&self) -> impl Iterator<Item = (EntityId, &str)> + '_ {
+        self.anims.cameras.iter().map(|(id, camera)| {
+            let own = |name: &str| camera.animations.iter().any(|a| a.name == name);
+            let first = camera.animations.first().map(|a| a.name.as_str());
+            let clip = match first {
+                Some(first) if !own(&camera.default_clip) => first,
+                _ => camera.default_clip.as_str(),
+            };
+            (*id, clip)
+        })
     }
 
     /// T08-075: a client shows the host's camera: camera `id` plays `clip` from its own data, from the world's
@@ -1557,6 +1628,39 @@ fn clip_moments(
 }
 
 impl GameplayWorld {
+    /// How many parts of `puppet`'s mechanism carry hulls, how many of them hang on a bone its upper body bends,
+    /// and how far the middle of a hull moves, metres, when the upper body is bent to its limit sideways and
+    /// upwards (T09-871); `None` for one without a spine file or hulls on bones. What the scenario tool tells.
+    #[cfg(test)]
+    pub(crate) fn spine_hulls(
+        &self,
+        puppet: &crate::entities::PuppetRuntime,
+    ) -> Option<(usize, usize, f32, f32)> {
+        use crate::spine_look::Aiming;
+        let params = puppet.params_path.as_deref()?;
+        let rig = self.anims.puppet_clips.get(params)?.0.bone_rig()?;
+        let spine = self.anims.puppet_spines.get(params)?;
+        let shift = |bend: (f32, f32)| {
+            let parts = rig.parts(&[], Some((spine, Aiming { model: 0.0, bend })));
+            puppet
+                .solids
+                .iter()
+                .filter_map(|s| {
+                    let moved = parts.iter().find(|m| m.part == s.part)?;
+                    let to = moved.moved.transform_point3(s.centre);
+                    Some(to.distance(s.centre) * puppet.puppet_stretch())
+                })
+                .fold(0.0, f32::max)
+        };
+        let (h, v) = (spine.limits.max_heading, spine.limits.max_pitch);
+        Some((
+            rig.hulled_count(),
+            rig.parts_on_spine(spine),
+            shift((h, 0.0)),
+            shift((0.0, v)),
+        ))
+    }
+
     /// T09-450: every living puppet whose hulls follow its bones takes the pose its own clips
     /// give ([`PuppetRuntime::follow_bones`]); called once a tick after the puppets have
     /// thought.
@@ -1579,7 +1683,11 @@ impl GameplayWorld {
                 .playing
                 .get(&puppet.entity)
                 .map_or(&[][..], Vec::as_slice);
-            puppet.follow_bones(rig, dt, scripts, macro_now);
+            let spine = puppet
+                .params_path
+                .as_deref()
+                .and_then(|p| anims.puppet_spines.get(p));
+            puppet.follow_bones(rig, spine.map(|s| &**s), dt, scripts, macro_now);
         }
     }
 }

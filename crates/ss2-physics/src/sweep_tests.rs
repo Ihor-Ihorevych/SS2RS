@@ -348,6 +348,89 @@ fn of_two_triangles_hit_at_once_the_lower_index_wins() {
 
 // ---- capsules: against the references ---------------------------------------------------------
 
+/// T03-109: what is skipped as too far away is never what the close look finds, to the last bit: near and far from the
+/// origin, for steps of a centimetre and shots of a hundred metres, for a rat and a giant, and for whoever already has a
+/// touch on the way.
+#[test]
+fn a_sweep_that_skips_what_is_out_of_reach_finds_the_same() {
+    let mut rng = Lcg(109);
+    let (mut hits, mut skipped) = (0, 0);
+    for i in 0..60_000 {
+        let from = rng.vec([0.0, 300.0, 4000.0][i % 3]);
+        let mut tri = rng.triangle(3.0);
+        for p in [&mut tri.a, &mut tri.b, &mut tri.c] {
+            *p += from;
+        }
+        let r = rng.range(0.05, [0.4, 1.0, 8.0][i / 3 % 3]);
+        let half = Vec3::Y * rng.range(0.0, 2.0 * r);
+        let center = from + rng.vec(4.0 + 2.0 * r);
+        let (a, b) = (center - half, center + half);
+        let delta = rng.vec([0.01, 0.5, 100.0][i / 9 % 3]);
+        let len = delta.length();
+        // The touch he has already.
+        let found = rng.range(0.0, 1.0) * len;
+        let near = |hit: &SweepHit| hit.t * len <= found;
+        let whole = tri.capsule_sweep(a, b, r, delta, f32::INFINITY);
+        assert_eq!(tri.sweep_capsule(a, b, r, delta), whole, "case {i}");
+        assert_eq!(
+            tri.capsule_sweep(a, b, r, delta, found).filter(near),
+            whole.filter(near),
+            "case {i}"
+        );
+        let whole_ball = tri.sphere_sweep(center, r, delta, f32::INFINITY);
+        assert_eq!(tri.sweep_sphere(center, r, delta), whole_ball, "case {i}");
+        assert_eq!(
+            tri.sphere_sweep(center, r, delta, found).filter(near),
+            whole_ball.filter(near),
+            "case {i}"
+        );
+        hits += usize::from(whole.is_some());
+        let apart = segment_distance(&tri, a, b) - r - delta.length();
+        skipped += usize::from(apart > 0.05);
+    }
+    assert!(hits > 3_000 && skipped > 30_000, "{hits} {skipped}");
+}
+
+/// T03-109: a giant who is pushed a hundred metres stands in the floor already, and yet every triangle on the way had the
+/// whole close look.
+#[test]
+fn a_mesh_tells_each_triangle_which_touch_it_has_to_beat() {
+    let (mut points, mut indices) = (Vec::new(), Vec::new());
+    for i in 0..400_u32 {
+        let at = Vec3::new((i % 20) as f32 - 10.0, 0.0, (i / 20) as f32 - 10.0);
+        points.extend([at, at + Vec3::Z, at + Vec3::X]);
+        indices.extend([i * 3, i * 3 + 1, i * 3 + 2]);
+    }
+    let mesh = TriMesh::new(&points, &indices).unwrap();
+    let (center, r, delta) = (Vec3::Y * 9.0, 10.0, Vec3::X * 100.0);
+    let told = std::cell::RefCell::new(Vec::new());
+    let hit = mesh.first_touch(
+        center,
+        Vec3::splat(r),
+        delta,
+        Layers::ALL,
+        |_, t, within| {
+            told.borrow_mut().push(within);
+            t.sphere_sweep(center, r, delta, within)
+        },
+    );
+    assert_eq!(hit.unwrap().0.t, 0.0, "he stands in it");
+    let told = told.into_inner();
+    let first = told.iter().position(|within| *within == 0.0);
+    let first = first.expect("nobody was told of the touch");
+    assert!(told[first..].iter().all(|within| *within == 0.0));
+    assert!(first < 100 && told.len() > 200, "{first} of {}", told.len());
+    // And one who is told does not look at what lies farther.
+    let ahead = Triangle::new(
+        Vec3::new(30.0, 0.0, -5.0),
+        Vec3::new(30.0, 0.0, 5.0),
+        Vec3::new(30.0, 20.0, 0.0),
+    );
+    let (a, b) = (center - Vec3::Y, center + Vec3::Y);
+    assert!(ahead.capsule_sweep(a, b, r, delta, f32::MAX).is_some());
+    assert!(ahead.capsule_sweep(a, b, r, delta, 0.0).is_none());
+}
+
 #[test]
 fn capsule_sweeps_match_the_sampled_distance_to_the_triangle() {
     let mut rng = Lcg(41);

@@ -237,6 +237,66 @@ fn a_puppet_that_overlaps_a_wall_may_leave_it_but_not_go_deeper() {
     assert!(out.delta.x < 0.05, "not deeper: {out:?}");
 }
 
+/// T09-876: a body with a shoulder in one thing went its whole step as long as it was leaving that one: what it was
+/// leaving hid everything else on its way.
+#[test]
+fn what_a_puppet_leaves_does_not_let_it_through_the_next_wall() {
+    type Sweep = fn(&QueryWorld, &Hull, f32, Vec3, Vec3, bool) -> Slide;
+    let bands: [Sweep; 2] = [slide, slide_low];
+    let across = (Vec3::new(-1.0, -1.0, 3.0), Vec3::new(5.0, 4.0, 4.0));
+    for (left_is_a_door, sweep) in [false, true]
+        .into_iter()
+        .flat_map(|d| bands.map(|b| (d, b)))
+    {
+        let mut level = Boxes::default();
+        level.block(across.0, across.1);
+        let world = if left_is_a_door {
+            let mut world = level.world();
+            world.set_dynamic(vec![DynamicCollider {
+                position: Vec3::new(-0.2, 1.0, 0.0),
+                ..door(Vec3::ZERO)
+            }]);
+            world
+        } else {
+            level.block(Vec3::new(-1.0, -1.0, -20.0), Vec3::new(0.0, 4.0, 20.0));
+            level.world()
+        };
+        // Its shoulder is in the first; it goes along the first and a little away from it.
+        let at = Vec3::new(0.1, 0.0, 0.0);
+        let still = sweep(&world, &HULL, STEP, at, Vec3::new(-0.01, 0.0, 0.0), true);
+        assert!(still.blocked, "it stands in the first: {still:?}");
+        let out = sweep(&world, &HULL, STEP, at, Vec3::new(0.1, 0.0, 6.0), true);
+        assert!(
+            out.blocked && out.delta.z < 3.0,
+            "{left_is_a_door}: {out:?}"
+        );
+        assert!(out.delta.z > 1.5, "it leaves the first: {out:?}");
+    }
+}
+
+/// T09-876: a neanderthal of `1_2_approachingvillage` that a blow had thrown into a hut stood there with its head
+/// through the sloping roof for as long as anybody waited: whichever way it went, the roof was in its way.
+#[test]
+fn a_puppet_with_its_head_through_a_sloping_roof_walks_out_from_under_it() {
+    let mut level = Boxes::default();
+    let p = Vec3::new;
+    // 4 m high at z = -2 and down to the floor at z = 2: 1.3 m over the feet at z = 0.7.
+    level.quad(
+        p(-9.0, 4.0, -2.0),
+        p(9.0, 4.0, -2.0),
+        p(9.0, 0.0, 2.0),
+        p(-9.0, 0.0, 2.0),
+    );
+    let world = level.world();
+    let at = p(0.0, 0.0, 0.7);
+    for way in [p(0.0, 0.0, -0.1), p(0.1, 0.0, 0.0), p(-0.1, 0.0, -0.05)] {
+        let out = walk(&world, &HULL, at, way);
+        assert!((out.delta - way).length() < 0.01, "{way}: {out:?}");
+    }
+    let deeper = walk(&world, &HULL, at, p(0.0, 0.0, 0.1));
+    assert!(deeper.delta.length() < 0.01, "{deeper:?}");
+}
+
 #[test]
 fn a_puppet_left_touching_a_wall_still_moves_away_from_it_and_along_it() {
     // The wall's face is at x = 0; each band's capsule stands exactly its own radius from it, so it
@@ -293,6 +353,44 @@ fn two_puppets_do_not_end_up_inside_each_other() {
     let gap = (me.x - 3.0).hypot(me.z);
     assert!(gap >= 0.85 - 1e-3, "closed in to {gap}");
     assert!(me.x > 1.9, "it walked up to it: {me:?}");
+}
+
+/// T03-104: only cells with somebody in them are gone through, and what comes out is what going from cell to cell gave,
+/// in the same order (the slides depend on it).
+#[test]
+fn a_crowd_is_looked_through_cell_by_cell_without_the_empty_ones() {
+    let mut crowd = Crowd::new();
+    for id in 0..200u64 {
+        let (a, b) = ((id * 37 % 101) as f32, (id * 53 % 89) as f32);
+        crowd.add_puppet(id, body(Vec3::new(a * 0.7 - 35.0, 0.0, b * 0.7 - 31.0)));
+    }
+    let mut found = 0;
+    for (lo, hi) in [
+        ((-9, -9), (8, 8)),
+        ((-40, -1), (40, 0)),
+        ((5, 5), (5, 5)),
+        ((60, 60), (70, 70)),
+    ] {
+        let mut each_cell = Vec::new();
+        for x in lo.0..=hi.0 {
+            for z in lo.1..=hi.1 {
+                each_cell.extend(crowd.cells.get(&(x, z)).into_iter().flatten().copied());
+            }
+        }
+        assert_eq!(crowd.puppets_in(lo, hi), each_cell);
+        found += each_cell.len();
+    }
+    assert!(found > 20, "{found}");
+    // One as wide as a country far above: its reach is more cells than could be gone through one by one.
+    crowd.add_puppet(
+        999,
+        Body {
+            radius: 1.0e6,
+            ..body(Vec3::new(0.0, 5000.0, 0.0))
+        },
+    );
+    let (from, to) = (Vec3::new(100.0, 0.0, 0.0), Vec3::new(100.1, 0.0, 0.0));
+    assert_eq!(crowd.constrain(1000, &body(from), from, to), to);
 }
 
 #[test]

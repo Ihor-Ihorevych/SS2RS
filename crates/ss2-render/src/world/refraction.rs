@@ -15,13 +15,15 @@ use ss2_core::math::{Mat4, Vec3, Vec4};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 use ss2_render_api::{Aabb, Camera};
-use wgpu::util::DeviceExt;
 
 use super::{
     DEPTH_FORMAT, GpuMesh, GpuSkinnedDraw, GpuSkinnedMesh, MeshHandle, SkinnedVertex,
     TextureHandle, WorldGpu, multisample,
 };
 use crate::context::RenderError;
+use crate::drawing::Drawing;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// A refracting surface drawn at many places ([`crate::Renderer::set_refraction`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -172,6 +174,8 @@ pub(super) struct RefractionGpu {
     /// Both stretch and refraction filter the stored colors through a non-sRGB scratch texture.
     scratch_format: wgpu::TextureFormat,
     mip: u32,
+    /// The three pipelines were made (T04-153): otherwise nothing refracts and the surfaces that would are left out.
+    ok: bool,
 }
 
 /// Floats of the material uniform (6 vectors, `refraction.wgsl`'s `Refraction`).
@@ -191,9 +195,8 @@ impl RefractionGpu {
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
         palette_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("refraction"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/refraction.wgsl",
@@ -289,7 +292,7 @@ impl RefractionGpu {
             |layout: &wgpu::PipelineLayout,
              entry: &str,
              buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
                     label: Some("refraction"),
                     layout: Some(layout),
                     vertex: wgpu::VertexState {
@@ -319,12 +322,13 @@ impl RefractionGpu {
                     }),
                     multisample: multisample(samples, false),
                     multiview_mask: None,
-                    cache,
+                    cache: None,
                 })
             };
-        let pipeline = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
-        let skinned_pipeline = draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
-        let view = device.create_buffer(&wgpu::BufferDescriptor {
+        let (pipeline, made) = draw_pipeline(&pipeline_layout, "vs_refraction", &buffers);
+        let (skinned_pipeline, skinned_made) =
+            draw_pipeline(&skinned_layout, "vs_skinned", &skinned_buffers);
+        let view = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("refraction view"),
             size: 32,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -338,7 +342,7 @@ impl RefractionGpu {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let stretch_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let stretch_shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("stretch refraction crop"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/refraction_copy.wgsl",
@@ -351,7 +355,7 @@ impl RefractionGpu {
             immediate_size: 0,
         });
         let scratch_format = format.remove_srgb_suffix();
-        let stretch = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let (stretch, stretch_made) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
             label: Some("stretch refraction crop"),
             layout: Some(&stretch_layout),
             vertex: wgpu::VertexState {
@@ -382,7 +386,7 @@ impl RefractionGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache,
+            cache: None,
         });
         Self {
             pipeline,
@@ -400,6 +404,7 @@ impl RefractionGpu {
             none: None,
             scratch_format,
             mip: 0,
+            ok: made && skinned_made && stretch_made,
         }
     }
 
@@ -407,11 +412,14 @@ impl RefractionGpu {
         self.batches.clear();
         self.placed = 0;
         self.draws.clear();
+        // The pictures the refraction was copied from (T04-157): made again when a level refracts.
+        self.source = None;
+        self.scratch.clear();
     }
 
     /// Whether anything refracts this frame (as [`RefractionGpu::update`] found): only then is the picture copied.
     pub(super) fn is_empty(&self) -> bool {
-        self.draws.is_empty()
+        self.draws.is_empty() || !self.ok
     }
 
     /// Rewrite every batch's and refracting skinned draw's placements for `camera` on a `size` target (their screen
@@ -501,16 +509,32 @@ impl RefractionGpu {
             .is_none_or(|s| s.texture.size() != size || s.texture.format() != format)
         {
             let stored = format.remove_srgb_suffix();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("unscaled refraction crop"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[stored],
-            });
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("unscaled refraction crop"),
+                    size,
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[stored],
+                },
+            ) else {
+                // Nothing to copy the picture to: the surfaces read the mid-grey one, as for a target that cannot be copied.
+                self.source = None;
+                if self.none.is_none() {
+                    self.none = Some(picture_group(
+                        device,
+                        &self.behind_layout,
+                        &self.sampler,
+                        &self.view,
+                        white,
+                    ));
+                }
+                return;
+            };
             let view = texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(stored),
                 ..Default::default()
@@ -545,7 +569,7 @@ impl RefractionGpu {
             .filter(|_| target.usage().contains(wgpu::TextureUsages::COPY_SRC))
         else {
             if let Some(picture) = &self.none {
-                let mut pass = encoder.begin_render_pass(pass_desc);
+                let mut pass = Drawing::new(encoder.begin_render_pass(pass_desc));
                 pass.set_bind_group(0, camera, &[]);
                 pass.set_bind_group(2, picture, &[]);
                 for draw in &self.draws {
@@ -557,20 +581,26 @@ impl RefractionGpu {
         for draw in &self.draws {
             let rect = draw.source;
             let size = rect.scratch_size(self.mip);
-            let scratch = self.scratch.entry(size).or_insert_with(|| {
-                let texture = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("scaled refraction crop"),
-                    size: extent(size),
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: self.scratch_format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                });
+            if let std::collections::btree_map::Entry::Vacant(slot) = self.scratch.entry(size) {
+                let Some(texture) = crate::guarded::texture(
+                    device,
+                    &wgpu::TextureDescriptor {
+                        label: Some("scaled refraction crop"),
+                        size: extent(size),
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: self.scratch_format,
+                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        view_formats: &[],
+                    },
+                ) else {
+                    // This surface is left out; the next one may fit.
+                    continue;
+                };
                 let view = texture.create_view(&Default::default());
-                Scratch {
+                slot.insert(Scratch {
                     group: picture_group(
                         device,
                         &self.behind_layout,
@@ -579,8 +609,9 @@ impl RefractionGpu {
                         &view,
                     ),
                     view,
-                }
-            });
+                });
+            }
+            let scratch = &self.scratch[&size];
             encoder.copy_texture_to_texture(
                 wgpu::TexelCopyTextureInfo {
                     origin: wgpu::Origin3d {
@@ -594,6 +625,7 @@ impl RefractionGpu {
                 extent((rect.width, rect.height)),
             );
             {
+                let stamp = crate::gpu_timer::stamp("refraction");
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("stretch refraction crop"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -605,6 +637,7 @@ impl RefractionGpu {
                             store: wgpu::StoreOp::Store,
                         },
                     })],
+                    timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
                     ..Default::default()
                 });
                 pass.set_pipeline(&self.stretch);
@@ -623,7 +656,11 @@ impl RefractionGpu {
                     pass.draw(0..3, instance..instance + 1);
                 }
             }
-            let mut pass = encoder.begin_render_pass(pass_desc);
+            let stamp = crate::gpu_timer::stamp("refraction");
+            let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
+                ..pass_desc.clone()
+            }));
             pass.set_bind_group(0, camera, &[]);
             pass.set_bind_group(2, &scratch.group, &[]);
             self.encode_draw(&mut pass, draw, geometry);
@@ -631,7 +668,7 @@ impl RefractionGpu {
     }
 
     /// Draw one surface; the camera and the picture behind are bound.
-    fn encode_draw(&self, pass: &mut wgpu::RenderPass<'_>, draw: &Draw, geometry: Geometry<'_>) {
+    fn encode_draw(&self, pass: &mut Drawing<'_>, draw: &Draw, geometry: Geometry<'_>) {
         match draw.surface {
             Surface::Batch { batch, instance } => {
                 let batch = &self.batches[batch];
@@ -644,8 +681,8 @@ impl RefractionGpu {
                 pass.set_vertex_buffer(0, mesh.vertices.slice(..));
                 pass.set_vertex_buffer(1, batch.instances.slice(..));
                 pass.set_vertex_buffer(2, mask_uvs.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, instance..instance + 1);
+                pass.set_index_buffer(mesh.indices.slice(..));
+                pass.draw_indexed(0..mesh.index_count, instance..instance + 1);
             }
             Surface::Skinned(i) => {
                 let d = &geometry.skinned[i];
@@ -656,11 +693,11 @@ impl RefractionGpu {
                 pass.set_pipeline(&self.skinned_pipeline);
                 pass.set_bind_group(1, &r.look.material, &[]);
                 pass.set_bind_group(3, &d.palette_group, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, d.vertices(mesh));
                 pass.set_vertex_buffer(1, r.instance.slice(..));
                 pass.set_vertex_buffer(2, mesh.second_uvs().slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                pass.set_index_buffer(mesh.indices.slice(..));
+                pass.draw_indexed(0..mesh.index_count, 0..1);
             }
         }
     }
@@ -896,7 +933,7 @@ impl WorldGpu {
             if b.instances.is_empty() {
                 continue;
             }
-            let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            let instances = device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("refraction instances"),
                 size: (b.instances.len() * INSTANCE_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
@@ -929,7 +966,7 @@ impl WorldGpu {
         };
         let bump = view(look.bump.map(|(t, _)| t))?;
         let mask = view(look.mask.map(|(t, _)| t))?;
-        let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("refraction material"),
             contents: bytemuck::cast_slice(&uniform_of(look, &look.frame(), self.srgb)),
             usage: if look.animation.is_some() {
@@ -988,7 +1025,7 @@ impl WorldGpu {
         }
         Ok(GpuSkinnedRefraction {
             look: self.refraction_look(device, look)?,
-            instance: device.create_buffer(&wgpu::BufferDescriptor {
+            instance: device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("skinned refraction instance"),
                 size: (INSTANCE_FLOATS * 4) as u64,
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

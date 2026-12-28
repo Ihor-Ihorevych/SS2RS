@@ -9,7 +9,13 @@ use crate::layout::{SLIDER_TRACK_W, SLIDER_TRACK_X};
 use crate::menu::{
     Item, Menu, MenuCommand, SliderSetting, UiInput, focusable, items, set_slider, slider_value,
 };
-use crate::menu::{MAX_STEPS, STEP};
+use crate::menu::{MAX_STEPS, STEP, ScreenId};
+use crate::side_actions::Side;
+
+/// What [`Menu`] was pressed on when it was none of the screen's items: the button bar's Back.
+const BACK: usize = usize::MAX;
+/// The difficulty screen's way to the set-up.
+const SETUP: usize = usize::MAX - 1;
 
 impl Menu {
     /// Whether letting the pointer go at `p` uses a button: the one it was pressed on, or an answer of an open question.
@@ -30,7 +36,15 @@ impl Menu {
     pub fn press_activates(&self, p: Vec2) -> bool {
         self.release_activates(p)
             || self.question.is_none()
-                && crate::menu_skin::back_rect(self.screen()).is_some_and(|r| r.contains(p))
+                && (self.setup_at(p)
+                    || crate::menu_skin::back_rect(self.screen()).is_some_and(|r| r.contains(p)))
+    }
+
+    /// Whether `p` is on the difficulty screen's way to the set-up, in its button bar.
+    fn setup_at(&self, p: Vec2) -> bool {
+        self.is_original()
+            && self.screen() == ScreenId::Difficulty
+            && Side::at(p) == Some(Side::First)
     }
 
     pub(crate) fn handle_pointer(&mut self, input: UiInput) -> Vec<MenuCommand> {
@@ -51,7 +65,11 @@ impl Menu {
                 Vec::new()
             }
             UiInput::PointerPressed(p) => {
-                self.pressed = None;
+                self.pressed = match crate::menu_skin::back_rect(self.screen()) {
+                    Some(back) if back.contains(p) => Some(BACK),
+                    _ if self.setup_at(p) => Some(SETUP),
+                    _ => None,
+                };
                 let Some(i) = hit(p) else { return Vec::new() };
                 self.focus = i;
                 if let Item::Slider { setting, .. } = list[i] {
@@ -63,11 +81,19 @@ impl Menu {
                 self.pressed = Some(i);
                 Vec::new()
             }
+            // The bar's own entries. The button must have gone down on them too: a fire button let go over a pause menu that
+            // has just opened is not a click.
             UiInput::PointerReleased(p)
-                if crate::menu_skin::back_rect(self.screen()).is_some_and(|r| r.contains(p)) =>
+                if self.pressed == Some(BACK)
+                    && crate::menu_skin::back_rect(self.screen())
+                        .is_some_and(|r| r.contains(p)) =>
             {
                 self.pressed = None;
                 self.perform(crate::menu::Action::Back)
+            }
+            UiInput::PointerReleased(p) if self.pressed == Some(SETUP) && self.setup_at(p) => {
+                self.pressed = None;
+                self.side(Side::First)
             }
             UiInput::PointerReleased(p) => match (self.pressed.take(), hit(p)) {
                 (Some(a), Some(b)) if a == b => {

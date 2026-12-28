@@ -104,6 +104,14 @@ fn fxaa_smooths_the_edge_of_a_square_and_leaves_flat_colour_alone() {
         px(&scaled, 32, 32)
     );
     assert!(close(px(&scaled, 0, 0), SKY_PX, 3));
+    // T04-151: the smoothing is done at the size the world was drawn at, a quarter of the pixels at half the size, and the
+    // upscale carries the result.
+    assert_eq!(r.fxaa_scene_size_for_tests(), Some((32, 32)));
+    r.set_render_scale(1.0);
+    let _ = turned_square(&mut r);
+    assert_eq!(r.fxaa_scene_size_for_tests(), Some((64, 64)));
+    r.set_render_scale(0.5);
+    let _ = turned_square(&mut r);
     // Off again: exactly the plain picture.
     r.set_render_scale(1.0);
     r.set_fxaa(false);

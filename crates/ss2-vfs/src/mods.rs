@@ -110,8 +110,8 @@ pub struct Nfo {
 }
 
 impl Nfo {
-    /// Parse the bytes of a `.nfo` file: UTF-8 (a byte-order mark is skipped), or Latin-1 when
-    /// the bytes are not valid UTF-8 (the install has one such file).
+    /// Parse the bytes of a `.nfo` file, read as [`crate::decode_text`] does: UTF-16 or UTF-8 by its mark, else UTF-8, or
+    /// Windows-1252 when the bytes are not valid UTF-8 (the install has one such file).
     ///
     /// Syntax: an optional kind word on its own line, then assignments `KEY = "value"` with an
     /// optional closing `;`; the value may be on the next line; a value that is not quoted runs to
@@ -120,11 +120,7 @@ impl Nfo {
     /// # Errors
     /// [`Error::Invalid`] on an assignment without `=`, or a quoted value that is not closed.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
-        let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-        let text = match std::str::from_utf8(bytes) {
-            Ok(s) => s.to_string(),
-            Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
-        };
+        let text = ss2_core::text::decode_text(bytes);
         let mut tokens = Tokens::new(&text);
         let mut nfo = Self::default();
         tokens.skip_space();
@@ -553,6 +549,25 @@ mod tests {
         assert_eq!(n.get("NAME"), Some("TTRS:1_1_Mdigbo_Jungle.Name=JUNGLE"));
         assert_eq!(n.get("OUTRO_MOVIE"), Some("b.ogv"));
         assert_eq!(n.get("MISSING"), None);
+    }
+
+    #[test]
+    fn nfo_accepts_utf16_of_either_order() {
+        for little in [true, false] {
+            let mut bytes = if little {
+                vec![0xFF, 0xFE]
+            } else {
+                vec![0xFE, 0xFF]
+            };
+            for unit in "NAME = \"Гарик\" ;\r\n".encode_utf16() {
+                bytes.extend(if little {
+                    unit.to_le_bytes()
+                } else {
+                    unit.to_be_bytes()
+                });
+            }
+            assert_eq!(Nfo::parse(&bytes).unwrap().get("NAME"), Some("Гарик"));
+        }
     }
 
     #[test]

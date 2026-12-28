@@ -83,6 +83,8 @@ pub struct CopyView {
     pub headline: String,
     /// `1.2 GB of 3.1 GB`.
     pub detail: String,
+    /// `45 MB a second, about 2 minutes left`; empty while nobody can tell.
+    pub pace: String,
     /// The file being copied.
     pub current: String,
     /// What is left behind, and why (one sentence), when something is.
@@ -495,15 +497,19 @@ impl ImportScreen {
                         "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
                          Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
                          then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
-                         nothing leaves the device. You can leave and come back: files that are already copied are kept.",
+                         nothing leaves the device. You can leave and come back: what is already copied is kept.",
                     )
                 } else {
+                    let then = if self.access == AccessState::Needed {
+                        "Allow access and switch it on"
+                    } else {
+                        "Look for the folder again"
+                    };
                     format!(
                         "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds \
-                         All_PC_01.gro) to this phone as {PHONE_FOLDER}, in the main storage next to DCIM and Download, then tap \
-                         Allow access and switch it on. The game is played from that folder, nothing is copied. \
-                         Folder names it looks for: SeriousSam2, Serious Sam 2, SS2RS, Games/Serious Sam 2. \
-                         Not on the phone yet? Choose game folder copies the archives (about 3 GB) into the app instead."
+                         All_PC_01.gro) to this phone or its memory card, for example as {PHONE_FOLDER} next to DCIM and Download, \
+                         then tap {then}. The game finds the folder and is played from there, nothing is copied. \
+                         Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app."
                     )
                 };
                 if let Some(name) = remembered {
@@ -586,18 +592,21 @@ impl ImportScreen {
         );
         Self::centered(list, 440.0, 44.0, theme::TEXT, copy.headline.clone());
         Self::centered(list, 505.0, 38.0, DIM, copy.detail.clone());
+        if !copy.pace.is_empty() {
+            Self::centered(list, 557.0, 38.0, theme::TEXT, copy.pace.clone());
+        }
         if !copy.current.is_empty() {
-            Self::centered(list, 570.0, 32.0, DIM, shorten_middle(&copy.current, 70));
+            Self::centered(list, 612.0, 30.0, DIM, shorten_middle(&copy.current, 70));
         }
         if let Some(note) = &copy.note {
-            Self::paragraph(list, 650.0, DIM, note, 3);
+            Self::paragraph(list, 664.0, DIM, note, 3);
         }
         Self::centered(
             list,
-            800.0,
+            806.0,
             30.0,
             DIM,
-            "Keep the app open. Cancelling keeps the files already copied.",
+            "Keep the app open. If the copy is stopped, the next one goes on from there.",
         );
     }
 

@@ -16,7 +16,7 @@ use ss2_game::weapon_data::{self, AmmoKind};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{QueryFilter, SpatialQuery};
 use ss2_physics::spatial::Layers;
-use ss2_platform_api::{ScriptStep, run_script};
+use ss2_platform_api::run_script;
 use ss2_sim::EntityId;
 use std::time::Instant;
 
@@ -29,16 +29,64 @@ mod pyramid;
 #[path = "boss_full_tests.rs"]
 mod boss_full;
 
+#[path = "boss_fights_tests.rs"]
+mod boss_fights;
+
 #[path = "campaign_city_tests.rs"]
 mod city;
+
+#[path = "campaign_answers_tests.rs"]
+mod answers;
 
 #[path = "campaign_auto_tests.rs"]
 mod auto;
 
+#[path = "campaign_endings_tests.rs"]
+mod endings;
+
+#[path = "campaign_heard_tests.rs"]
+mod heard;
+
+#[path = "campaign_starts_tests.rs"]
+mod starts;
+
+#[path = "campaign_arrive_tests.rs"]
+mod arrive;
+
+#[path = "campaign_behind_tests.rs"]
+mod behind;
+
+#[path = "campaign_guest_tests.rs"]
+mod guest;
+
+#[path = "campaign_stuck_tests.rs"]
+mod stuck;
+
+#[path = "campaign_doors_tests.rs"]
+mod doors;
+
+#[path = "campaign_scenes_tests.rs"]
+mod scenes;
+
 #[path = "campaign_sweep_tests.rs"]
 mod sweep;
+pub(super) use sweep::asked_levels;
+
+#[path = "reckless_tests.rs"]
+mod reckless;
+
+#[path = "save_audit_tests.rs"]
+mod audit;
+
+#[path = "pace_tests.rs"]
+mod pace;
+
+#[path = "campaign_rides_tests.rs"]
+mod rides;
 
 const DT: Duration = Duration::from_nanos(16_666_667);
+/// When a door was first seen unlocked and first not shut, and what it is (T07-099).
+type DoorSeen = (Option<f32>, Option<f32>, String);
 /// The minigun: the weapon the player is given to kill what the level waits to be killed.
 const MINIGUN: u16 = 5;
 
@@ -47,6 +95,8 @@ struct Driver {
     frames: u64,
     /// Seconds of play, `(time, "Event@Object")`: every named event the scripts were given.
     events: Vec<(f32, String)>,
+    /// The object of each of [`Self::events`].
+    objects: Vec<Option<EntityId>>,
     firing: bool,
     walking: bool,
     /// Trigger areas, by name, that [`Self::kill`] does not shoot from: ones that move the level
@@ -56,8 +106,12 @@ struct Driver {
     continues: u32,
     /// The health and armour given back before every frame ([`Self::frame`]).
     refill: (f32, f32),
+    /// Whether [`Self::refill`] is given at all (T09-877: a pilot is hurt as a player is).
+    top_up: bool,
     /// Only with `SS2_FRAMES_OUT`: where pictures go, and the renderer that draws them.
     pictures: Option<(std::path::PathBuf, Option<Renderer>)>,
+    /// With `Some` (T07-099): for each door, when it was first seen unlocked (a script ran) and when it was first seen open.
+    door_log: Option<std::collections::BTreeMap<EntityId, DoorSeen>>,
 }
 
 impl Driver {
@@ -69,8 +123,18 @@ impl Driver {
     /// An app on the real install playing `level` from its chapter called `chapter` (the app's
     /// `--chapter`), or from its first; `None` without game data.
     fn start_at(level: &str, chapter: Option<&str>) -> Option<Self> {
+        Self::start_with(level, chapter, |_, _| {})
+    }
+
+    /// [`Self::start_at`], the app made ready by `with` before it loads the level.
+    fn start_with(
+        level: &str,
+        chapter: Option<&str>,
+        with: impl FnOnce(&mut App, std::sync::Arc<dyn ss2_vfs::Vfs>),
+    ) -> Option<Self> {
         let dir = ss2_testkit::game_data_dir().ok()?;
         let game = crate::level_session::GameData::open(&dir).expect("the real install mounts");
+        let files = game.shared_vfs();
         let mut a = App::new(
             Settings::for_platform(ss2_core::settings::PlatformClass::current()),
             None,
@@ -78,18 +142,22 @@ impl Driver {
             None,
             Levels::new(Some(game)),
         );
+        with(&mut a, files);
         a.start_level = Some(level.to_string());
         a.start_chapter = chapter.map(str::to_string);
         let mut driver = Self {
             a,
             frames: 0,
             events: Vec::new(),
+            objects: Vec::new(),
             firing: false,
             walking: false,
             keep_out: &[],
             continues: 0,
             refill: (100.0, 100.0),
+            top_up: true,
             pictures: std::env::var_os("SS2_FRAMES_OUT").map(|d| (d.into(), None)),
+            door_log: None,
         };
         driver.until_loaded();
         Some(driver)
@@ -98,11 +166,15 @@ impl Driver {
     /// Run frames until a level is loaded and being played (loading takes real time on its
     /// own thread), then switch the event log on.
     fn until_loaded(&mut self) {
-        let until = Instant::now() + Duration::from_secs(60);
+        let until = Instant::now() + Duration::from_secs(180);
         while !self.a.is_playing() {
             assert!(Instant::now() < until, "the level never finished loading");
-            // A zero time step: the clock of the level must not run while it loads.
-            run_script(&mut self.a, [ScriptStep::Frame]);
+            // A zero time step (asked for outright: `run_script` frames always let time pass): the
+            // clock of the level must not run while it loads.
+            let _ = self.a.frame(&FrameInfo {
+                index: self.frames,
+                delta: Duration::ZERO,
+            });
             std::thread::sleep(Duration::from_millis(5));
         }
         let gameplay = self.playing_mut().session.gameplay_mut();
@@ -112,6 +184,15 @@ impl Driver {
         gameplay.set_door_collision(true);
         // No one presses fire for this driver: a death respawns at once (T10-020b).
         self.playing_mut().session.set_respawn_on_fire(false);
+    }
+
+    /// The doors as the app has them once it has drawn them: the hulls, the open clip and the detection box of each door's model
+    /// (T07-099; [`Self::until_loaded`] alone leaves the 1.6 m ball and the doorway slab).
+    fn solid_doors(&mut self) {
+        let levels = self.a.levels.clone();
+        if let Some(vfs) = levels.vfs() {
+            crate::door_render::make_solid(vfs, self.playing_mut().session.gameplay_mut());
+        }
     }
 
     fn playing(&self) -> Option<&Playing> {
@@ -168,7 +249,12 @@ impl Driver {
             return false;
         }
         let (health, armor) = self.refill;
-        self.playing_mut().session.set_vitals(health, armor);
+        // T08-121: the top-up is for the living: a player who lies dead and waits for the fire key stays dead (it used
+        // to give him full health again, so the host's bot saw himself alive, never pressed fire and stayed on foot for
+        // good: a fault of this tool, found in the Pyramid fight).
+        if self.top_up && self.playing().is_some_and(|p| p.session.health() > 0.0) {
+            self.playing_mut().session.set_vitals(health, armor);
+        }
         let before = self
             .playing()
             .map(|p| (p.session.deaths(), p.session.feet()));
@@ -267,7 +353,30 @@ impl Driver {
             return false;
         };
         let gameplay = playing.session.gameplay_mut();
+        if let Some(log) = &mut self.door_log {
+            for (id, door) in gameplay.doors() {
+                let seen = log.entry(id).or_insert_with(|| {
+                    (
+                        None,
+                        None,
+                        format!(
+                            "{} #{} at {:?}",
+                            gameplay.entity_name(id).unwrap_or("?"),
+                            id.index(),
+                            gameplay.door_placement(id).map(|p| p.position)
+                        ),
+                    )
+                });
+                if !door.locked && seen.0.is_none() {
+                    seen.0 = Some(time);
+                }
+                if door.state != DoorState::Closed && seen.1.is_none() {
+                    seen.1 = Some(time);
+                }
+            }
+        }
         for (name, object) in gameplay.take_event_log() {
+            self.objects.push(object);
             let object = object.and_then(|o| gameplay.entity_name(o)).unwrap_or("?");
             self.events.push((time, format!("{name}@{object}")));
         }
@@ -357,16 +466,21 @@ impl Driver {
     /// The key that is bound to "use": the install's own profile is imported into the controls
     /// (`E` is not the use key of every profile), so the drive asks the bindings.
     fn use_key(&self) -> KeyCode {
+        self.key_for(crate::controls::USE)
+    }
+
+    /// The key that is bound to `action`.
+    fn key_for(&self, action: &str) -> KeyCode {
         self.a
             .controls
             .keys()
-            .bindings(crate::controls::USE)
+            .bindings(action)
             .iter()
             .find_map(|b| match b {
                 ss2_platform_api::Binding::Key(key) => Some(*key),
                 _ => None,
             })
-            .expect("the use action has a key")
+            .expect("the action has a key")
     }
 
     fn key(&mut self, key: KeyCode, pressed: bool) {

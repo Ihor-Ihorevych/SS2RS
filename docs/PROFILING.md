@@ -55,6 +55,9 @@ cargo run --release -p ss2-app
 frame stats: 488 frames in 5.0 s of frame time; ms mean/p99/worst: logic 0.93/1.64/2.38, particles 0.03/0.05/0.12, ...
 ```
 
+Behind it the line names the steps of a frame by their mean, the dearest first (`steps, ms mean: simulation 0.75, aim and HUD state 0.08, ...`,
+T09-883). It works on a dedicated server too, where five seconds of frame time can take minutes to come together.
+
 The line goes to the terminal and to `ss2-app.log` (on Windows `%LOCALAPPDATA%\SS2RS\logs`). Only frames of a running
 level are counted: not the menus, the pause screen, loading or the frame that enters a level.
 
@@ -69,6 +72,24 @@ level are counted: not the menus, the pause screen, loading or the frame that en
 | `frame` | the whole of the app's frame |
 
 The times are the main thread's. Turn vsync off (Options, or `--set vsync=off`), or waiting for the display counts.
+
+## Reads from the archives in a frame of play (T03-098)
+
+Whatever a level holds is read behind its loading screen; a file the main thread still has to open or read in a frame of
+play is a gap in that, and it is written down without any switch:
+
+- a read that took 2 ms or more is logged at once, `read on the frame in play file=... ms=...` (at most 40 lines a run);
+- a `slow frame:` line (above) ends with `N reads from the archives in this frame, X ms in all, the longest Y ms (file)`
+  when its frame made any.
+
+Only the main thread counts (`crates/ss2-app/src/frame_reads.rs`); the sound bank, the music streams, the save writer and
+the threads that read a movie or a character read on their own and are not what it looks for. A name in such a line is
+a file to add to what the level reads at its start (`level_preload.rs`, `app_entry.rs`). What is left that is known, and
+its sizes, is in the roadmap line T03-098; `cargo test -p ss2-app --lib first_use_costs -- --ignored --nocapture` times those
+first uses on a real install, and `preload_measure` (T06-009) lists the files a scripted fight still opens, the longest frames with what each read, and
+with `SS2_MEASURE_WHO=1` the functions that asked. A test that plays has to give its frames time (`App::frame` with a
+delta): `run_script` with one frame at a time plays a game that stands still, which is how the gaps T03-099 closed were
+missed.
 
 ## Measured 2026-12-14 (T03-042)
 
@@ -192,6 +213,191 @@ What follows for the AI budget (the constants stay):
 
 Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
 
+## The busiest moment of every chapter (T03-104)
+
+`busy_moment_tests::the_busiest_moments` in `ss2-app` measures, without a window, what the processor pays for the
+heaviest fight each chapter's data allows. It is run by name, on an optimised build, and needs the game's data:
+
+```powershell
+$env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
+$env:SS2_BUSY_LEVEL = "2_3_branchester"      # or several with commas, or: all
+$env:SS2_BUSY_OUT = "C:\some\folder"         # one table per chapter
+cargo test --release -p ss2-app --lib the_busiest_moments -- --ignored --nocapture --test-threads=1
+```
+
+| Variable | Meaning |
+|---|---|
+| `SS2_BUSY_LEVEL` | level ids with commas between them, or `all` for the campaign; without it nothing runs |
+| `SS2_BUSY_CHAPTER` | only this chapter, by its number from 0 |
+| `SS2_BUSY_PART` | `1/4`: every fourth level from the second on (they count from 0), to split a run |
+| `SS2_BUSY_ENEMIES` | how many enemies the started spawners may keep alive between them (60) |
+| `SS2_BUSY_SECONDS` | how long the fight is measured (5) |
+| `SS2_BUSY_OUT` | a folder for a table per chapter: a line per frame with what was there (enemies, corpses, pieces, particles, voices, files read) and the microseconds of every stage and named step |
+| `SS2_BUSY_PICTURES` | with `SS2_BUSY_OUT`: the last picture of each chapter too |
+
+Of a chapter's own spawners those that stand closest together are started at once and keep their groups alive; the
+player stands in their midst, cannot be hurt, and fires the minigun and then the rocket launcher. The renderer draws
+into a texture of 1280x720 and the sound goes to a device that plays nothing; the time of the graphics card is waited
+for outside of the measured frame. Every frame lets a sixtieth of a second pass, so a build plays the same fight every
+time, and each line begins with two digests: of where every living character is and of the sounds asked for. The run ends
+with digests of the whole saved state and of the last picture. **Two builds that should do the same must agree in all
+four**; that is how the changes below were checked. Start both the same way for that, one process for each level: a level
+played after others in the same process does not go quite as it does when it is played first (why was not looked into).
+The line `READ` names what a frame of play still reads from the archives (0.5 ms or more).
+
+The times are only as quiet as the machine. Play the old and the new build one after the other, and compare the median, or
+the smallest time each frame had over several runs; the worst frame of one run is mostly somebody else's.
+
+### Measured 2026-12-25
+
+A laptop (22 logical processors, 24 GB, Windows) on which up to seven other builds ran at the same time: the old and the new
+build played each level in turns, and only the comparison counts. Milliseconds of processor time for a frame. Ten of the
+dearest chapters were each played twice by both builds (old, new, new, old), and each frame has the smaller of its two
+times; the last three rows are single runs of whole levels. `3_3` is not in them: something else took the machine while the
+old build played it.
+
+| Chapter | Enemies | Median, before | after | 99th percentile, before | after | Median |
+|---|---|---|---|---|---|---|
+| `7_7_mental`, 8 | 51 | 39.4 | 8.7 | 53.9 | 12.7 | -78 % |
+| `7_7_mental`, 6 | 25 | 24.5 | 8.0 | 31.2 | 9.7 | -67 % |
+| `7_7_mental`, 10 | 34 | 20.5 | 8.4 | 29.7 | 12.0 | -59 % |
+| `7_7_mental`, 13 | 35 | 17.1 | 7.7 | 35.2 | 14.5 | -55 % |
+| `7_7_mental`, 7 | 12 | 13.9 | 6.4 | 24.6 | 11.4 | -54 % |
+| `7_7_mental`, 12 | 21 | 13.6 | 5.8 | 19.2 | 8.8 | -57 % |
+| `7_7_mental`, 11 | 13 | 13.5 | 6.4 | 19.5 | 10.3 | -53 % |
+| `3_2_chifang_city`, 6 | 33 | 11.2 | 7.7 | 19.6 | 11.7 | -31 % |
+| `1_6_inside_temple`, 4 | 21 | 9.9 | 8.4 | 12.3 | 11.3 | -15 % |
+| `3_3_chaolin_chambers`, 6 | 5 | 8.2 | 5.8 | 13.5 | 9.2 | -29 % |
+| 22 other levels (148 chapters) | | 8.3 | 6.1 | 16.9 | 13.0 | -26 % |
+| the last level (18 chapters) | | 16.8 | 8.2 | 29.2 | 14.8 | -51 % |
+| these 23 levels together (166 chapters) | | 9.3 | 6.4 | 18.2 | 13.2 | -31 % |
+
+| Step, mean of a frame | Before | After | |
+|---|---|---|---|
+| render | 4.34 | 3.35 | -23 % |
+| simulation | 2.14 | 1.44 | -33 % |
+| upload | 1.37 | 0.77 | -44 % |
+| particles and shadows | 1.37 | 0.64 | -53 % |
+| moving models sent | 0.56 | 0.25 | -56 % |
+| scenery poses | 0.24 | 0.15 | -36 % |
+| weapons and pickups | 0.13 | 0.09 | -26 % |
+| weapon in view | 0.09 | 0.05 | -50 % |
+| puppets and doors | 0.08 | 0.02 | -82 % |
+| door poses | 0.07 | 0.00 | -95 % |
+
+All 287 chapters of the 42 levels were played by the old and the new build, both on the `main` of that morning (62 of them
+with the last change, the crowd, in too). Where every character is in each of 300 frames, the sounds asked for, the saved
+state and the last picture are the same. One chapter (`7_3_arenas_desertstadium`, 5) ends the level after 25 frames, and
+its saved state is not the same in every run of the old build either; the new build ended in one that the old one had too.
+
+What was done for nothing, dearest first:
+
+- **In the last level every enemy looked through 46,000 places for its neighbours, in every tick.**
+  `hull::Crowd` keeps the characters in cells of 2 m, and each looks as far as the widest body of the level reaches. In
+  `7_7_mental` that is the pyramid, whose hull has a radius of 252 m: 0.7 to 1 ms for each enemy, 68 % of the whole frame.
+  Only cells with somebody in them are gone through now; the same bodies come out in the same order.
+- **Every spawn and every death made all animated models of the level anew.** The level's own few hundred animated plants,
+  flags and machines were copied, compared, lit and sent again because one enemy came or went: 3 to 14 ms in one frame. Only
+  what comes behind them is made now (`Renderer::set_skinned_after`).
+- **After a death of the player the pieces of everything that bursts or breaks were read again** in the frame in which they
+  first flew: 10 to 23 ms each time. What was read stays now, only the pieces in flight go.
+- **The level's static batches were copied and compared every frame** because items and weapons move behind them
+  (`Renderer::set_world_after`).
+- **Every draw had a small buffer of its own**, written one by one: 90 to 260 writes a frame are 8 to 28 now (one pool,
+  written in runs).
+- **The same mesh, material and light were bound again for each draw**: of 5600 calls 2100 are left in `2_3`, of 6200 4800 in
+  `1_5`; neighbours that go on where the last draw ended are drawn as one.
+- **The outlines of the enemies' shadows were a submission of their own**; they are the start of the frame's now.
+- **Still things were posed or cast again**: a body at the end of its clip, a closed door, the ground under a blob shadow, a
+  bone palette once for each part of a model.
+- **A weapon's file was opened, unpacked and parsed at every shot** (twice for a rocket), and the list of everything that
+  can be hit grew step by step, two or three times a tick.
+
+What is still the dearest: `render`, about half of a frame. Of it the larger part is not ours but the checking of
+the recorded passes in `wgpu` and the driver's own work, and it grows with the number of passes, meshes and materials in
+view. After it come the simulation (the hulls of everything that moves are gathered and sorted twice a tick, in
+`7_7_mental` a quarter of a frame; the enemies' thinking), the particles, and in the levels with many sounding things
+the sounds' distances.
+
+## What play does for the first time (T03-109)
+
+A frame that opens a file or makes a texture, a mesh or a pipeline takes longer than the frames around it, and one that
+does it for a whole weapon is a picture that stands still. All of that belongs behind the loading screen.
+`first_use_tests::what_a_level_does_for_the_first_time` in `ss2-app` finds what does not: it loads a level as the app does
+and then does everything in it once. Every weapon is taken out and fired (those the level has, then all others with
+`give all`, one and a pair), the sniper zooms, a grenade is thrown, the bomb goes off; every kind of enemy of the level comes
+(one, then two more), is hurt, dies and bursts; every kind of thing that lies about is taken, every ride ridden and fired
+from, every kind of prop and scenery broken; every camera plays; the player dies, starts again, and does some of it once
+more; every chapter begins and saves.
+
+```powershell
+$env:SS2_DATA_DIR = "C:\path\to\Serious Sam 2"
+$env:SS2_BUSY_LEVEL = "1_1_jungle"           # full level ids with commas, or: all
+$env:SS2_BUSY_OUT = "C:\some\folder"         # one table per level
+cargo test --release -p ss2-app --lib what_a_level_does_for_the_first_time -- --ignored --nocapture --test-threads=1
+```
+
+It prints a line for each step that read or made something, with the files' names. `SS2_FIRST_PARTS` picks parts
+(`weapons`, `enemies`, `items`, `rides`, `breaking`, `cameras`, `death`, `chapters`), `SS2_READ_WHO=1` adds to each file the
+functions that asked for it (needs `CARGO_PROFILE_RELEASE_DEBUG=line-tables-only`, and slows the frames that read).
+The table has a line per frame: what was going on, its time, the counts and the five longest steps. **Counts do not depend
+on the machine's load, so rank by them first.** Times do: compare the cheapest of several runs of the same frame.
+
+`a_minute_with_every_weapon_and_every_enemy_reads_no_file` is the guard. With the game's data at hand it is one of the
+ordinary tests: the campaign's first level (or `SS2_BUSY_LEVEL`), every weapon and every kind of enemy at twice the pace, and
+no file may be read in a frame. `MAY_BE_READ` in the same file is the list of exceptions with the reason for each.
+
+What a player has that no level foresees (the console's `give`, a co-op partner's gift) is read by two threads as soon as
+he has it, and sent to the graphics card a megabyte a frame (`late_steps.rs`).
+
+### Measured 2026-12-25
+
+All 42 levels of the campaign, before and after; the counts of one run each (a second run of 14 levels gave the same ones). The times are of
+14 levels, each played twice by the old and the new build in turns on a laptop on which other builds ran, and each frame
+has the smaller of its two times. "Over their neighbours" is against the median of the twenty frames around it.
+
+| What happens | Files read, before | in frames | Files read now | Longest frame, before | now | Frames 8 ms over their neighbours, before | now |
+|---|---|---|---|---|---|---|---|
+| a weapon the level does not have is taken out (`give all`) | 8,354 | 451 | 0 | 93 ms | 15 ms | 111 | 15 |
+| its shots | 1,563 | 422 | 0 | 12 ms | 10 ms | 0 | 0 |
+| one of the level's own is taken out | 764 | 346 | 0 | 12 ms | 10 ms | 0 | 0 |
+| its shots | 995 | 384 | 0 | 11 ms | 11 ms | 0 | 0 |
+| a weapon after a death | 264 | 171 | 0 | 15 ms | 10 ms | 1 | 0 |
+| the Serious Bomb comes out and goes off | 588 | 85 | 0 | 75 ms | 14 ms | 11 | 0 |
+| the sniper zooms and fires | 169 | 127 | 0 | 8 ms | 8 ms | 0 | 0 |
+| a hand grenade | 210 | 42 | 0 | 8 ms | 8 ms | 0 | 0 |
+| a cut-scene, the view from behind | 187 | 17 | 0 | 31 ms | 8 ms | 9 | 0 |
+| the player dies and starts again | 91 | 85 | 0 | 112 ms | 18 ms | 17 | 8 |
+| an enemy comes, is hurt, dies, bursts | 82 | 50 | 0 | 82 ms | 37 ms | 34 | 19 |
+| a chapter begins and saves | 77 | 5 | 0 | 155 ms | 11 ms | 3 | 0 |
+| something is picked up | 32 | 9 | 0 | 32 ms | 8 ms | 1 | 0 |
+| something breaks | 29 | 22 | 0 | 12 ms | 9 ms | 0 | 0 |
+| everything else | 33 | 9 | 0 | 14 ms | 11 ms | 1 | 0 |
+| **together** | 13,438 | 2,225 | 0 | 155 ms | 37 ms | 188 | 42 |
+
+The game makes 3,856 textures, meshes and large buffers in 866 of these frames before, and 5,011 in 1,920 after. More, because a
+weapon handed out by `give all` is made as the body seen from outside holds it too, and in smaller portions: 4,617 of them
+are such weapons. Without them it is 854 before and 394 after.
+
+What still stands out, all of it 8 to 12 ms over the frames around it but the last: a single picture of 5.6 MB of a weapon that
+`give all` handed out (a picture goes to the card whole); the frame in which the player starts again after a death (the
+chapter's state is put back, 6 to 8 ms of simulation); the console's `spawn` itself; and a T-Mech, eleven metres wide, whom
+`spawn` puts into the scenery of `6_1_compound` and who is pushed out of it ten centimetres at a time in one tick (30 ms, 75
+before). Whether a spawner of the level ever puts one into the scenery was not looked at.
+
+Loading takes as long as before: of seven levels, each loaded 7 to 13 times by both builds in turns, the shortest times differ
+by -0.29 to +0.02 s (1.4 to 3.6 s), and the median memory of the process as the level is entered, about 1 GB, by -43 to
++9 MB. Three of them again with the finished code, four times each: -0.38 to -0.08 s and -13 to +10 MB. The runs of one build
+on one level lie 40 to 130 MB apart.
+
+What is still made on the graphics card in play, and stays:
+
+| What | Why |
+|---|---|
+| the pictures and meshes of a weapon the level does not foresee | read by threads, spread over the frames in which it is taken out |
+| another megabyte for the instances, uniforms and palettes, or for the particles | the pool grows with what is in view, once each time it is full |
+| the target a refraction samples, and that of the outlines | as large as the picture; made when something that refracts or an outline is first seen |
+
 ## Settings
 
 | `SS2_PROFILE` | Effect |
@@ -227,4 +433,3 @@ feature's dependencies, run `cargo deny --all-features check` (the CI run does n
 - Tracy is not integrated: its client library compiles C++ and the viewer must match the library version, which
   makes setups fragile. If a developer needs it, a `profile-tracy` feature can be added next to `profile` later.
 - Network profiling (`net_graph`, T08-018) and frame pacing (T03-013) have their own tasks.
-- `ss2-server` is not instrumented yet.

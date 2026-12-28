@@ -600,6 +600,18 @@ fn a_phone_prefers_the_main_storage_folder_and_a_pc_folder_is_not_a_phone_folder
         phone_candidate(&discover(&env, None)),
         Some(PathBuf::from("/storage/emulated/0/Serious Sam 2"))
     );
+    // T03-121: half a copy does not stand in the way of a whole one.
+    let half = FakeEnvironment::new(Os::Android)
+        .with_dir("/storage/emulated/0/SeriousSam2", &["All_PC_01.gro"])
+        .with_dir("/storage/emulated/0", &["SeriousSam2", "Download"])
+        .with_dir(
+            "/storage/emulated/0/Download",
+            &["All_PC_01.gro", "All_PC_02.gro"],
+        );
+    assert_eq!(
+        phone_candidate(&discover(&half, None)),
+        Some(PathBuf::from("/storage/emulated/0/Download"))
+    );
     // A folder that is only the current folder is not a phone place.
     let mut cwd = FakeEnvironment::new(Os::Android).with_dir("/work", &["All_PC_01.gro"]);
     cwd.current_dir = Some(PathBuf::from("/work"));
@@ -614,4 +626,84 @@ fn a_pc_start_does_not_look_at_phone_folders() {
         startup(&TestEnv::none(), None, &rig.store()),
         Startup::NeedsWizard(WizardReason::FirstRun)
     ));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// What was picked is corrected before it is checked (T10-037)
+
+fn host_answer(command: WizardCommand) -> crate::data_location::Answer {
+    let tmp = tempfile::tempdir().unwrap();
+    let env = ss2_vfs::FakeEnvironment::new(Os::Windows);
+    Host::new(&env, tmp.path().join("data_location.toml"), 1).answer(command)
+}
+
+fn report_of(path: &Path) -> ss2_ui::data_wizard::WizardReport {
+    match host_answer(WizardCommand::Validate(path.to_path_buf())) {
+        crate::data_location::Answer::Report(r) => r,
+        other => panic!("not a report: {other:?}"),
+    }
+}
+
+#[test]
+fn a_picked_exe_or_archive_checks_the_folder_it_is_in_and_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Serious Sam 2");
+    make_install(&dir, &COMPLETE);
+    fs::write(dir.join("Sam2.exe"), b"x").unwrap();
+    for file in ["Sam2.exe", "All_PC_01.gro"] {
+        let r = report_of(&dir.join(file));
+        assert!(r.usable, "{:?}", r.lines);
+        assert_eq!(r.dir, dir);
+        assert!(
+            r.lines[0].starts_with("NOTE: You chose the file"),
+            "{:?}",
+            r.lines
+        );
+    }
+}
+
+#[test]
+fn a_parent_folder_with_one_install_inside_is_followed_down() {
+    let tmp = tempfile::tempdir().unwrap();
+    let inner = tmp.path().join("common").join("Serious Sam 2");
+    make_install(&inner, &COMPLETE);
+    let r = report_of(&tmp.path().join("common"));
+    assert!(r.usable);
+    assert_eq!(r.dir, inner);
+    assert!(r.lines[0].contains("inside the one you chose"));
+}
+
+#[test]
+fn a_folder_inside_the_install_goes_up_to_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Serious Sam 2");
+    make_install(&dir, &COMPLETE);
+    fs::create_dir_all(dir.join("Bin")).unwrap();
+    let r = report_of(&dir.join("Bin"));
+    assert!(r.usable);
+    assert_eq!(r.dir, dir);
+    assert!(r.lines[0].contains("folder above"));
+}
+
+#[test]
+fn a_right_folder_has_no_note_and_a_wrong_one_has_none_either() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("Serious Sam 2");
+    make_install(&dir, &COMPLETE);
+    assert!(!report_of(&dir).lines.iter().any(|l| l.starts_with("NOTE")));
+    let empty = tmp.path().join("Downloads");
+    fs::create_dir_all(&empty).unwrap();
+    let r = report_of(&empty);
+    assert!(!r.usable);
+    assert!(!r.lines.iter().any(|l| l.starts_with("NOTE")));
+}
+
+#[test]
+fn a_dropped_shortcut_is_explained() {
+    let tmp = tempfile::tempdir().unwrap();
+    let link = tmp.path().join("Serious Sam 2.lnk");
+    fs::write(&link, b"x").unwrap();
+    let r = report_of(&link);
+    assert!(!r.usable);
+    assert!(r.lines[0].contains("Open file location"), "{:?}", r.lines);
 }

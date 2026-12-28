@@ -287,6 +287,7 @@ fn the_bar_is_as_long_as_the_fraction() {
             fraction,
             headline: "Copying file 1 of 3".into(),
             detail: "1 GB of 3 GB".into(),
+            pace: "45 MB a second, about a minute left".into(),
             current: "All_PC_01.gro".into(),
             note: Some("Not copied: Bin, Content".into()),
         })

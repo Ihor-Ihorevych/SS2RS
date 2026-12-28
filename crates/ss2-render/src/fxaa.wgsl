@@ -99,21 +99,19 @@ fn fs_fxaa(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var end_p = luma(fetch(pos_p)) - l_edge;
     var done_n = abs(end_n) >= gradient;
     var done_p = abs(end_p) >= gradient;
+    // Both ends are read at every step, the one already found where it lies: pixels are worked out many at a time, and
+    // a branch for each end made the group wait for the pixels that took it, which cost more than the reads it saved.
     for (var i = 0; i < 12; i = i + 1) {
         if (done_n && done_p) {
             break;
         }
         let k = select(select(1.0, 2.0, i >= 4), 4.0, i >= 8);
-        if (!done_n) {
-            pos_n = pos_n - along * k;
-            end_n = luma(fetch(pos_n)) - l_edge;
-            done_n = abs(end_n) >= gradient;
-        }
-        if (!done_p) {
-            pos_p = pos_p + along * k;
-            end_p = luma(fetch(pos_p)) - l_edge;
-            done_p = abs(end_p) >= gradient;
-        }
+        pos_n = pos_n - along * select(k, 0.0, done_n);
+        pos_p = pos_p + along * select(k, 0.0, done_p);
+        end_n = luma(fetch(pos_n)) - l_edge;
+        end_p = luma(fetch(pos_p)) - l_edge;
+        done_n = abs(end_n) >= gradient;
+        done_p = abs(end_p) >= gradient;
     }
     let dist_n = select(uv.y - pos_n.y, uv.x - pos_n.x, horizontal);
     let dist_p = select(pos_p.y - uv.y, pos_p.x - uv.x, horizontal);

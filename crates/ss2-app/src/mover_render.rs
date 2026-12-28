@@ -21,19 +21,24 @@
 //! `pose_skinned`'s `0..n` range.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use ss2_core::math::Mat4;
 use ss2_game::entities::GameplayWorld;
-use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WaterBatch};
+use ss2_render::{
+    LayeredBatch, MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WaterBatch,
+};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::MeshData;
 use ss2_render_api::skinning::{SkinnedMeshData, SkinnedVertex};
-use ss2_world::scene::{AnimationPlayer, LevelScene, ModelPart};
+use ss2_world::scene::{AnimationPlayer, Instance, LevelScene, ModelPart};
 
 use crate::level_session::{
-    MeshUvs, alpha_cutoff, create_skinned_part_mesh, model_part_uvs, part_lightmap, pass_looks,
-    refraction_look, shade_look, skinned_part_uvs, skinned_refraction, water_batch,
+    MeshUvs, alpha_cutoff, create_skinned_part_mesh, layered_batch, model_part_uvs, part_lightmap,
+    pass_looks, refraction_look, shade_look, skinned_part_uvs, skinned_refraction, water_batch,
 };
+use crate::puppet_glide::Ahead;
+use ss2_game::coop::TICK_HZ;
 
 /// A static mesh as a skinned one with a single bone every vertex follows fully (module docs).
 pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
@@ -59,6 +64,26 @@ pub(crate) fn one_bone(mesh: &MeshData) -> SkinnedMeshData {
         indices: mesh.indices.clone(),
         inverse_bind: vec![Mat4::IDENTITY],
         lightmap_uvs: mesh.lightmap_uvs.clone(),
+        shapes: Vec::new(),
+    }
+}
+
+/// Upload a static model part's mesh as a skinned one with a single bone ([`one_bone`]), with the further coordinates
+/// `uvs` says its material reads.
+pub(crate) fn create_one_bone_mesh(
+    renderer: &mut Renderer,
+    part: &ModelPart,
+    uvs: MeshUvs,
+) -> Result<SkinnedMeshHandle, ss2_render::RenderError> {
+    let mesh = one_bone(&part.mesh);
+    match (&part.mask_uvs, &part.third_uvs) {
+        (Some(second), Some(third)) if uvs.second && uvs.third => {
+            renderer.create_skinned_mesh_with_third_uvs(&mesh, second, third)
+        }
+        (Some(second), _) if uvs.second => {
+            renderer.create_skinned_mesh_with_second_uvs(&mesh, second)
+        }
+        _ => renderer.create_skinned_mesh(&mesh),
     }
 }
 
@@ -95,6 +120,8 @@ struct PartDraws {
     animated: Option<(usize, AnimationPlayer)>,
     /// The water batches (one instance each, [`CarriedWater`]) of its water parts, moved with it (T04-088).
     water: Vec<usize>,
+    /// The same of its layered ground parts ([`CarriedLayered`], T04-154).
+    layered: Vec<usize>,
 }
 
 /// What [`build`] drew: the detached placements' draws in the renderer's skinned pool, in the order
@@ -106,9 +133,21 @@ pub(crate) struct MoverDraws {
     last: Vec<Mat4>,
     /// The pool was sent again since: the renderer has the baked matrices, whatever `last` says.
     resent: bool,
+    /// A co-op host's tick and how far into the next one the frame is, seconds (T09-882): every part is drawn on from the
+    /// tick as far as that. `None` in a game stepped with the frame.
+    ahead: Option<(u32, f32)>,
+    /// Each part's way over the last tick ([`Ahead`]).
+    on: Vec<Ahead>,
 }
 
 impl MoverDraws {
+    /// Say where the frame is in the host's ticks (`None` for a game that is stepped to the end of every frame): the parts are
+    /// drawn on from the last tick by that, so that a lift moves with every frame at any frame rate and the walker it carries,
+    /// whose view is drawn on the same way, does not slide on it.
+    pub(crate) fn ahead_of_tick(&mut self, ahead: Option<(u32, f32)>) {
+        self.ahead = ahead;
+    }
+
     /// Say that the renderer's skinned pool was replaced by one that starts with the draws [`build`]
     /// appended: every placement stands where it was baked again, so the next [`pose`] places them
     /// all anew (a script's broken door would otherwise be drawn again).
@@ -195,6 +234,68 @@ pub(crate) fn build_water(
     Ok((batches, CarriedWater { of_placement }))
 }
 
+/// The layered ground parts of the placements a mover carries (T04-154: a cave's door, a bridge), as [`CarriedWater`]:
+/// batches of one instance each that [`pose`] moves with `Renderer::set_layered_transform`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CarriedLayered {
+    /// For each of the scene's static carried placements, the numbers of its batches in the list given to
+    /// `Renderer::set_layered`.
+    of_placement: Vec<Vec<usize>>,
+}
+
+/// Whether part `p` of a carried placement is drawn as a layered batch of its own, and not by its skinned draw.
+fn is_layered(scene: &LevelScene, inst: &Instance, p: usize, part: &ModelPart) -> bool {
+    let material = scene.part_material(inst.materials, p, part.material) as usize;
+    scene.materials[material].layered.is_some() && part.mask_uvs.is_some()
+}
+
+/// The layered batches of `scene`'s carried static placements, as [`build_water`] makes the water's.
+///
+/// # Errors
+/// When a mesh cannot be uploaded.
+pub(crate) fn build_layered(
+    renderer: &mut Renderer,
+    scene: &LevelScene,
+    textures: &[TextureHandle],
+    first: usize,
+) -> Result<(Vec<LayeredBatch>, CarriedLayered), String> {
+    let mut batches = Vec::new();
+    let mut of_placement = Vec::new();
+    let mut meshes: BTreeMap<(u32, usize), MeshHandle> = BTreeMap::new();
+    for inst in &scene.movable.instances {
+        let model = &scene.models[inst.model as usize];
+        let lightmap = inst.lightmap.map(|t| textures[t as usize]);
+        let mut numbers = Vec::new();
+        for (p, part) in model.parts.iter().enumerate() {
+            let material =
+                &scene.materials[scene.part_material(inst.materials, p, part.material) as usize];
+            let (Some(look), Some(mask_uvs)) = (&material.layered, &part.mask_uvs) else {
+                continue;
+            };
+            let mesh = match meshes.get(&(inst.model, p)) {
+                Some(&m) => m,
+                None => {
+                    let m = renderer
+                        .create_layered_mesh(&part.mesh, mask_uvs)
+                        .map_err(|e| format!("carried ground of {}: {e}", model.name))?;
+                    meshes.insert((inst.model, p), m);
+                    m
+                }
+            };
+            numbers.push(first + batches.len());
+            batches.push(layered_batch(
+                mesh,
+                look,
+                textures,
+                vec![inst.transform.matrix()],
+                part_lightmap(lightmap, part.mesh.lightmap_uvs.is_some(), material),
+            ));
+        }
+        of_placement.push(numbers);
+    }
+    Ok((batches, CarriedLayered { of_placement }))
+}
+
 /// Upload the meshes of `scene`'s detached placements and append one skinned draw per part of each to
 /// `draws` (module docs), at the matrix each was baked with. Returns how they are laid out for [`pose`].
 ///
@@ -205,9 +306,10 @@ pub(crate) fn build(
     scene: &LevelScene,
     textures: &[TextureHandle],
     draws: &mut Vec<SkinnedDraw>,
-    water: &CarriedWater,
+    (water, layered): (&CarriedWater, &CarriedLayered),
 ) -> Result<MoverDraws, String> {
     let mut out = MoverDraws::default();
+    let one_bone_pose: Arc<[Mat4]> = [Mat4::IDENTITY].into();
     // One upload per model part, however many placements use the model.
     let mut static_meshes: BTreeMap<u32, Vec<SkinnedMeshHandle>> = BTreeMap::new();
     for (placement, inst) in scene.movable.instances.iter().enumerate() {
@@ -216,23 +318,14 @@ pub(crate) fn build(
             let handles = model
                 .parts
                 .iter()
-                .map(|p| match &p.mask_uvs {
+                .map(|p| {
                     // T04-084: with its second coordinates when its shade textures read them.
-                    Some(uvs) if second_uvs_of(scene, p).second || mask_uvs_of(scene, p) => match p
-                        .third_uvs
-                        .as_deref()
-                        .filter(|_| second_uvs_of(scene, p).third)
-                    {
-                        Some(third) => renderer.create_skinned_mesh_with_third_uvs(
-                            &one_bone(&p.mesh),
-                            uvs,
-                            third,
-                        ),
-                        None => {
-                            renderer.create_skinned_mesh_with_second_uvs(&one_bone(&p.mesh), uvs)
-                        }
-                    },
-                    _ => renderer.create_skinned_mesh(&one_bone(&p.mesh)),
+                    let uvs = second_uvs_of(scene, p);
+                    let uvs = MeshUvs {
+                        second: uvs.second || mask_uvs_of(scene, p),
+                        third: uvs.third,
+                    };
+                    create_one_bone_mesh(renderer, p, uvs)
                 })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|e| format!("carried model {}: {e}", model.name))?;
@@ -253,17 +346,20 @@ pub(crate) fn build(
             // ([`CarriedWater`]); what is under it refracts in this draw, and with nothing to refract the draw
             // discards everything (it keeps the placement's draw numbering).
             let water_part = material.water.is_some();
+            // T04-154: a layered ground is a batch of its own too ([`CarriedLayered`]).
+            let elsewhere =
+                water_part && material.refraction.is_none() || is_layered(scene, inst, p, part);
             draws.push(SkinnedDraw {
                 mesh: *mesh,
                 texture: material.base_texture.map(|t| textures[t as usize]),
                 tint: material.base_color,
-                alpha_cutoff: if water_part && material.refraction.is_none() {
+                alpha_cutoff: if elsewhere {
                     Some(f32::MAX)
                 } else {
                     alpha_cutoff(material)
                 },
                 transform: inst.transform.matrix(),
-                palette: vec![Mat4::IDENTITY],
+                palette: Arc::clone(&one_bone_pose),
                 bounds: part
                     .mesh
                     .bounds()
@@ -294,6 +390,11 @@ pub(crate) fn build(
                 .get(placement)
                 .cloned()
                 .unwrap_or_default(),
+            layered: layered
+                .of_placement
+                .get(placement)
+                .cloned()
+                .unwrap_or_default(),
         });
         out.last.push(inst.transform.matrix());
     }
@@ -312,7 +413,7 @@ pub(crate) fn build(
         let bounds = model
             .culling_bounds()
             .unwrap_or_else(|| Aabb::new(Default::default(), Default::default()));
-        let palette = model.palette_of(&inst.animation, 0.0);
+        let palette: Arc<[Mat4]> = model.palette_of(&inst.animation, 0.0).into();
         let lightmap = inst.lightmap.map(|t| textures[t as usize]);
         let first = draws.len();
         for (p, (part, mesh)) in model
@@ -346,6 +447,7 @@ pub(crate) fn build(
             count: model.parts.len(),
             animated: Some((inst.model as usize, inst.animation)),
             water: Vec::new(),
+            layered: Vec::new(),
         });
         out.last.push(inst.transform.matrix());
     }
@@ -375,6 +477,15 @@ pub(crate) fn pose(
             return Ok(moved);
         }
         let matrix = world.mover_part_matrix(i);
+        let matrix = match draws.ahead {
+            Some((tick, seconds)) => {
+                if draws.on.len() != draws.parts.len() {
+                    draws.on.resize(draws.parts.len(), Ahead::default());
+                }
+                draws.on[i].show(matrix, tick, seconds * TICK_HZ as f32)
+            }
+            None => matrix,
+        };
         if draws.resent || matrix != draws.last[i] {
             for draw in part.first..part.first + part.count {
                 renderer
@@ -386,14 +497,19 @@ pub(crate) fn pose(
                     .set_water_transform(batch, 0, matrix)
                     .map_err(|e| e.to_string())?;
             }
+            for &batch in &part.layered {
+                renderer
+                    .set_layered_transform(batch, 0, matrix)
+                    .map_err(|e| e.to_string())?;
+            }
             draws.last[i] = matrix;
             moved += 1;
         }
         if let Some((model, player)) = &part.animated {
-            let palette = scene.skinned_models[*model].palette_of(player, time);
+            let palette: Arc<[Mat4]> = scene.skinned_models[*model].palette_of(player, time).into();
             for draw in part.first..part.first + part.count {
                 renderer
-                    .set_bone_palette(draw, &palette)
+                    .set_bone_palette_shared(draw, &palette)
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -612,6 +728,112 @@ mod tests {
             Ok(1)
         );
         assert_eq!(shot(&mut renderer), after);
+    }
+
+    /// T04-154: a layered ground part looks on a mover exactly as it does standing in the level (it was the first
+    /// layer's texture alone, stretched once over the part), and goes where the mover goes.
+    #[test]
+    fn a_carried_layered_part_looks_as_it_does_in_the_level_and_moves() {
+        use ss2_render::RenderError;
+        use ss2_render_api::scene_data::{LayeredMaterial, MaterialData, MaterialLayer};
+        use ss2_sim::{Record, Transform};
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match Renderer::new_offscreen((160, 90)) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        // The step of the test room, of a model of its own: two layers through a mask, tiled.
+        let mut room = LevelScene::test_room();
+        let layer = |texture, colour, tiles| {
+            Some(MaterialLayer {
+                texture,
+                colour,
+                uv: [tiles, tiles, 0.0, 0.0],
+            })
+        };
+        let mut model = room.models[0].clone();
+        model.parts[0].material = room.materials.len() as u32;
+        model.parts[0].mask_uvs = Some(model.parts[0].mesh.vertices.iter().map(|v| v.uv).collect());
+        room.materials.push(MaterialData {
+            base_texture: Some(0),
+            layered: Some(LayeredMaterial {
+                mask: 0,
+                mask_uv: [1.0, 1.0, 0.0, 0.0],
+                layers: [
+                    layer(0, [0.5, 0.1, 0.1, 1.0], 4.0),
+                    layer(0, [0.1, 0.5, 0.1, 1.0], 3.0),
+                    None,
+                    None,
+                    None,
+                ],
+                turns: [0.0, 0.0],
+                shades: [None, None],
+                animation: None,
+            }),
+            ..MaterialData::FALLBACK
+        });
+        room.instances[6].model = room.models.len() as u32;
+        room.instances[6].entity = Some(50);
+        room.models.push(model);
+        room.validate().unwrap();
+        let camera = crate::level_session::start_camera(&room);
+        let shot = |renderer: &mut Renderer| {
+            renderer
+                .render_world_to_image(&camera, None, crate::level_session::SKY)
+                .unwrap()
+                .pixels
+        };
+        crate::level_session::upload(&mut renderer, &room).unwrap();
+        let standing = shot(&mut renderer);
+
+        let records = [
+            Record {
+                placement: Some(Transform::from_translation([0.0; 3])),
+                ..Record::new(1, "SAnimatedMoverEntity")
+            },
+            Record {
+                parent: Some(1),
+                placement: Some(Transform::from_translation([-3.0, 0.5, -3.0])),
+                ..Record::new(2, "CStaticModelEntity")
+            }
+            .member("CEntity", "1", ss2_sim::RecordValue::Int(50)),
+        ];
+        assert_eq!(
+            room.detach_entities(&ss2_game::entities::mover_child_serials(&records)),
+            1
+        );
+        let mut uploaded = crate::level_session::upload(&mut renderer, &room).unwrap();
+        assert_eq!(uploaded.report.layered, 1);
+        assert!(
+            shot(&mut renderer) == standing,
+            "carried, it looks as in the level"
+        );
+        let mut world = GameplayWorld::new();
+        let mover = world.spawn_records(&records).entities[0].1.unwrap();
+        world.register_mover_parts(&room);
+        world.set_mover_envelope(mover, lift_6m());
+        world.mover_play(mover, 1.0);
+        world.think_mechanisms(1.0);
+        assert_eq!(
+            pose(&mut renderer, &mut uploaded.movers, &room, &world, 0.0),
+            Ok(1)
+        );
+        assert!(shot(&mut renderer) != standing, "it went with its mover");
+        assert!(
+            renderer
+                .set_layered_transform(1, 0, Mat4::IDENTITY)
+                .is_err(),
+            "no such batch"
+        );
+        assert!(
+            renderer
+                .set_layered_transform(0, 0, Mat4::from_translation(ss2_core::math::Vec3::NAN))
+                .is_err()
+        );
     }
 
     fn lift_6m() -> ss2_format_ans::Animation {

@@ -10,11 +10,13 @@ use std::sync::Arc;
 use ss2_core::math::{Mat4, Quat};
 use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
-use wgpu::util::DeviceExt;
 
 use super::lighting::{SH_FLOATS, Sh};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
+use crate::drawing::Drawing;
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
 
 /// A water surface drawn at many places ([`crate::Renderer::set_water`]).
 #[derive(Clone, Debug, PartialEq)]
@@ -123,9 +125,8 @@ impl WaterGpu {
         format: wgpu::TextureFormat,
         samples: u32,
         camera_layout: &wgpu::BindGroupLayout,
-        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("water"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "world/water.wgsl",
@@ -199,7 +200,7 @@ impl WaterGpu {
             }),
         ];
         let pipelines = [false, true].map(|opaque| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            device.create_render_pipeline_guarded(&wgpu::RenderPipelineDescriptor {
                 label: Some("water"),
                 layout: Some(&pipeline_layout),
                 vertex: wgpu::VertexState {
@@ -229,7 +230,7 @@ impl WaterGpu {
                 }),
                 multisample: multisample(samples, false),
                 multiview_mask: None,
-                cache,
+                cache: None,
             })
         });
         Self {
@@ -297,7 +298,7 @@ impl WaterGpu {
     }
 
     /// Draw the batches. The camera bind group must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut wgpu::RenderPass<'_>, meshes: &[GpuMesh]) {
+    pub(super) fn encode(&self, pass: &mut Drawing<'_>, meshes: &[GpuMesh]) {
         if self.batches.is_empty() {
             return;
         }
@@ -317,8 +318,8 @@ impl WaterGpu {
             pass.set_vertex_buffer(0, mesh.vertices.slice(..));
             pass.set_vertex_buffer(1, b.instances.slice(..));
             pass.set_vertex_buffer(2, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..mesh.index_count, 0, 0..b.count);
+            pass.set_index_buffer(mesh.indices.slice(..));
+            pass.draw_indexed(0..mesh.index_count, 0..b.count);
         }
     }
 }
@@ -443,7 +444,7 @@ impl WorldGpu {
             if b.instances.is_empty() {
                 continue;
             }
-            let params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let params = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water material"),
                 contents: bytemuck::cast_slice(&uniform_of(b, &b.frame(), self.srgb)),
                 usage: if b.animation.is_some() {
@@ -494,7 +495,7 @@ impl WorldGpu {
                     instance_of(*m, &light)
                 })
                 .collect();
-            let instances = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            let instances = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("water instances"),
                 contents: bytemuck::cast_slice(&matrices),
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

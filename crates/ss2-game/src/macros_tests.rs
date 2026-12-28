@@ -21,6 +21,8 @@ fn eid(i: u32) -> EntityId {
 #[derive(Default)]
 struct Log {
     lines: Vec<String>,
+    /// Every `Send`, `(event, object)`, in order.
+    sent: Vec<(String, Option<EntityId>)>,
 }
 
 impl MacroHost for Log {
@@ -37,6 +39,7 @@ impl MacroHost for Log {
 
     fn send_event(&mut self, object: Option<EntityId>, name: &str) {
         self.lines.push(format!("event {name} {object:?}"));
+        self.sent.push((name.to_string(), object));
     }
 
     fn call(&mut self, _t: &MacroValue, name: &str, _a: &[MacroValue]) -> Option<MacroValue> {
@@ -555,7 +558,7 @@ fn the_same_calls_always_give_the_same_host_calls() {
 // ---- latent actions (T09-073) ---------------------------------------------------------------
 
 /// A host with one latent command, `LatentSlot`, that takes the slot of its target entity and
-/// ends it when the runtime's tick reaches `end_at` (recorded per slot).
+/// ends it when the runtime's tick reaches `end_at` (recorded per slot) or at `EndSlot`.
 #[derive(Default)]
 struct SlotHost {
     lines: Vec<String>,
@@ -572,6 +575,10 @@ impl MacroHost for SlotHost {
                     self.end_at.insert(slot, at);
                 }
                 ActionOutcome::Latent(slot)
+            }
+            ("EndSlot", Some(slot)) => {
+                self.end_at.insert(slot, 0);
+                ActionOutcome::Done
             }
             _ => ActionOutcome::Done,
         }
@@ -647,6 +654,120 @@ fn an_async_latent_action_does_not_suspend_the_caller() {
         1,
         "the hidden thread still holds the slot"
     );
+}
+
+// ---- T09-863: a block inside a function with handlers of its own ----------------------------
+
+/// `{ LatentSlot } On (0.5 sec) do { EndSlot … TimedOut }`, then `After`: what `2_6_bossarena`
+/// does with its boss's way to a flower.
+fn walk_with_a_time_limit() -> Arc<MacroProgram> {
+    let slot = || ObjExpr::Var("slot".into());
+    main_fn(
+        vec![
+            MacroStatement::HandledBlock {
+                body: block(vec![action(slot(), "LatentSlot", false)]),
+                handlers: vec![on(
+                    BoolExpr::Time(ObjExpr::Float(0.5)),
+                    vec![
+                        action(slot(), "EndSlot", false),
+                        MacroStatement::Block(block(vec![wait_secs(0.1), send("TimedOut")])),
+                    ],
+                )],
+            },
+            send("After"),
+            wait_secs(2.0),
+        ],
+        vec![],
+    )
+}
+
+/// The boss who does not reach the flower within the time is let go: the handler of the block ends
+/// the wait inside it, which nothing else would.
+#[test]
+fn a_block_s_own_handler_ends_the_wait_inside_the_block() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), walk_with_a_time_limit(), "Main", slot_vars());
+    let mut host = SlotHost::default();
+    rt.boot(&mut host);
+    let heard = |host: &SlotHost, name: &str| host.lines.iter().any(|l| l.contains(name));
+    for _ in 0..HZ / 2 - 1 {
+        rt.think(DT, &mut host);
+    }
+    assert!(!heard(&host, "After"), "{:?}", host.lines);
+    for _ in 0..2 {
+        rt.think(DT, &mut host);
+    }
+    assert!(heard(&host, "After"), "{:?}", host.lines);
+    assert!(!heard(&host, "TimedOut"), "the handler is its own thread");
+    for _ in 0..HZ / 5 {
+        rt.think(DT, &mut host);
+    }
+    assert!(heard(&host, "TimedOut"), "and runs to its end");
+}
+
+/// The boss who is there in time is not sent anywhere afterwards: the handler ends with its block.
+#[test]
+fn a_block_s_own_handler_is_not_heard_after_the_block() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(1), walk_with_a_time_limit(), "Main", slot_vars());
+    let mut host = SlotHost {
+        plan: vec![(eid(50), 10)],
+        ..SlotHost::default()
+    };
+    rt.boot(&mut host);
+    for _ in 0..HZ {
+        rt.think(DT, &mut host);
+    }
+    assert!(host.lines.iter().any(|l| l.contains("After")));
+    assert!(
+        !host.lines.iter().any(|l| l.contains("EndSlot")),
+        "{:?}",
+        host.lines
+    );
+}
+
+/// The caller of the phone booth in `7_6_city_part_iii` hangs up when the camera is over; what the
+/// function's own handlers do is not touched, and `Break` leaves the block too.
+#[test]
+fn a_block_s_handlers_hear_events_inside_it_and_end_with_a_break() {
+    let program = main_fn(
+        vec![
+            count_loop(
+                3,
+                vec![MacroStatement::HandledBlock {
+                    body: block(vec![wait_secs(0.5), MacroStatement::Break]),
+                    handlers: vec![on(
+                        BoolExpr::Every(Box::new(event_on("Boss", "Go"))),
+                        vec![send("Inner")],
+                    )],
+                }],
+            ),
+            MacroStatement::Wait(BoolExpr::False),
+        ],
+        vec![on(
+            BoolExpr::Every(Box::new(event_on("Boss", "Go"))),
+            vec![send("Outer")],
+        )],
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Boss", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    assert_eq!(event_names(&log), ["Outer", "Inner", "Outer", "Inner"]);
+    for _ in 0..HZ {
+        rt.think(DT, &mut log);
+    }
+    log.lines.clear();
+    log.sent.clear();
+    rt.deliver_event("Go", Some(eid(2)), &mut log);
+    assert_eq!(event_names(&log), ["Outer"], "the block is over");
 }
 
 #[test]
@@ -1335,4 +1456,915 @@ fn a_slip_of_the_script_is_told_from_what_the_engine_lacks() {
             "RunAsync Main (empty variable)",
         ]
     );
+}
+
+// ---- T09-857: a `Send` runs the threads waiting for it before the sender goes on -------------
+
+fn known(name: &str) -> MacroStatement {
+    action(ObjExpr::This, name, false)
+}
+
+fn function(
+    name: &str,
+    statements: Vec<MacroStatement>,
+    handlers: Vec<MacroHandler>,
+) -> MacroFunction {
+    MacroFunction {
+        name: name.into(),
+        class: String::new(),
+        body: block(statements),
+        handlers,
+    }
+}
+
+fn on(condition: BoolExpr, statements: Vec<MacroStatement>) -> MacroHandler {
+    MacroHandler {
+        id: 0,
+        condition,
+        body: block(statements),
+    }
+}
+
+/// A sender entity 1 (`Send This.Go`, then `KnownAfter`) and a waiter entity 2 that waits for
+/// `Go` of entity 1 and then does `KnownWoken`.
+fn sender_and_waiter(rt: &mut MacroRuntime) {
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownWoken"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+}
+
+fn names(log: &Log) -> Vec<String> {
+    log.lines
+        .iter()
+        .map(|l| l.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+        .collect()
+}
+
+/// The thread that waits for the event goes on inside the send, before the sender's next
+/// statement (`main-loop.md` section 7: "runs them at once, inside the send, before it returns").
+#[test]
+fn a_waiting_thread_runs_inside_the_send_before_the_sender_goes_on() {
+    let mut rt = MacroRuntime::new(HZ);
+    sender_and_waiter(&mut rt);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownWoken", "action KnownAfter"],
+    );
+}
+
+/// The copy of the event that comes back from the host does not wake the thread a second time,
+/// nor one that began to wait after the send ("an event sent before the `Wait` was reached is not
+/// heard").
+#[test]
+fn the_copy_that_comes_back_from_the_host_wakes_no_waiter() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    // Waits for `Go` twice: the second wait begins after the send.
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownFirst"),
+                MacroStatement::Wait(event_on("Sender", "Go")),
+                known("KnownSecond"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert!(names(&log).contains(&"action KnownFirst".to_string()));
+    assert!(
+        !names(&log).contains(&"action KnownSecond".to_string()),
+        "the second wait began after the send: {:?}",
+        log.lines
+    );
+    // A genuine second `Go` (from the engine) is heard.
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert!(names(&log).contains(&"action KnownSecond".to_string()));
+}
+
+/// A handler is started by the send as a new thread and runs after the sender goes on: the
+/// original does not run it inside the send.
+#[test]
+fn a_handler_still_runs_after_the_sender_goes_on() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("Go"), known("KnownAfter")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(BoolExpr::False)],
+            vec![on(event_on("Sender", "Go"), vec![known("KnownHandler")])],
+        ),
+        "Main",
+        vars(&[("Sender", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    // What the host does with the queued event: hand it back.
+    rt.deliver_event("Go", Some(eid(1)), &mut log);
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownAfter", "action KnownHandler"],
+    );
+}
+
+/// An event the engine raises (a hit's `Damaged`, a death) is not a script's send: waiters and
+/// handlers both hear it, as before, and the handler's thread runs after the event.
+#[test]
+fn an_event_of_the_engine_wakes_waiters_and_handlers_alike() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Boss", "Damaged")),
+                known("KnownWaiter"),
+            ],
+            vec![on(event_on("Boss", "Damaged"), vec![known("KnownHandler")])],
+        ),
+        "Main",
+        vars(&[("Boss", MacroValue::Entity(eid(9)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Damaged", Some(eid(9)), &mut log);
+    assert_eq!(names(&log), ["action KnownWaiter", "action KnownHandler"]);
+}
+
+/// A woken thread that sends in its turn settles its own waiters before it goes on, and all of
+/// that before the first sender's next statement.
+#[test]
+fn nested_sends_settle_depth_first() {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![wait_secs(0.1), send("One"), known("KnownLast")],
+            vec![],
+        ),
+        "Main",
+        BTreeMap::new(),
+    );
+    // Wakes on One, sends Two, then acts.
+    rt.add_instance(
+        eid(2),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("First", "One")),
+                known("KnownB1"),
+                send("Two"),
+                known("KnownB2"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("First", MacroValue::Entity(eid(1)))]),
+    );
+    // Wakes on Two.
+    rt.add_instance(
+        eid(3),
+        main_fn(
+            vec![
+                MacroStatement::Wait(event_on("Second", "Two")),
+                known("KnownC"),
+            ],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Second", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        [
+            "event One",
+            "action KnownB1",
+            "event Two",
+            "action KnownC",
+            "action KnownB2",
+            "action KnownLast",
+        ],
+    );
+}
+
+/// A woken thread that ends every thread of its interpreter takes the sender with it: the sender
+/// does not run on, and nothing is left half done.
+#[test]
+fn a_woken_thread_that_ends_the_sender_stops_it_for_good() {
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Waiter".into(),
+                        is_async: true,
+                    },
+                    wait_secs(0.1),
+                    send("Go"),
+                    known("KnownAfter"),
+                ],
+                vec![],
+            ),
+            function(
+                "Waiter",
+                vec![
+                    MacroStatement::Wait(event_on("Me", "Go")),
+                    known("KnownWoken"),
+                    MacroStatement::ExitAllThreads,
+                ],
+                vec![],
+            ),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Me", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(names(&log), ["event Go", "action KnownWoken"]);
+    assert_eq!(rt.thread_count(), 0);
+}
+
+/// A chain of waiting threads, each sending the event the next waits for, does not nest without
+/// limit: past [`MAX_SEND_DEPTH`] the rest wakes after the sender blocks (and is counted), the way
+/// every send did before, and the whole chain still runs to its end.
+#[test]
+fn a_chain_of_sends_stops_nesting_at_the_depth_limit() {
+    let links = MAX_SEND_DEPTH as usize + 8;
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![wait_secs(0.1), send("E")], vec![]),
+        "Main",
+        BTreeMap::new(),
+    );
+    for k in 2..=links as u32 {
+        rt.add_instance(
+            eid(k),
+            main_fn(
+                vec![MacroStatement::Wait(event_on("Prev", "E")), send("E")],
+                vec![],
+            ),
+            "Main",
+            vars(&[("Prev", MacroValue::Entity(eid(k - 1)))]),
+        );
+    }
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..10 {
+        rt.think(DT, &mut log);
+    }
+    assert!(
+        rt.unsupported()
+            .contains_key("Send (nested too deep, woken after the sender)"),
+        "the limit was reached"
+    );
+    let sent = |log: &Log| log.lines.len();
+    assert!(sent(&log) <= MAX_SEND_DEPTH as usize + 2, "{}", sent(&log));
+    // What the host does with the events: hand each back, in order, until nothing new comes.
+    let mut handed = 0;
+    while handed < log.sent.len() {
+        let (name, object) = log.sent[handed].clone();
+        handed += 1;
+        rt.deliver_event(&name, object, &mut log);
+    }
+    assert_eq!(log.sent.len(), links, "every link of the chain sent");
+}
+
+/// A game saved before the interpreter remembered its own sends has no such list: it loads, with
+/// none.
+#[test]
+fn a_runtime_saved_before_sends_were_remembered_loads() {
+    let mut rt = MacroRuntime::new(HZ);
+    sender_and_waiter(&mut rt);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    let bytes = rmp_serde::to_vec_named(&rt).expect("encodes");
+    let mut whole: rmpv::Value = rmpv::decode::read_value(&mut &*bytes).expect("reads back");
+    let rmpv::Value::Map(pairs) = &mut whole else {
+        panic!("the runtime is a map");
+    };
+    let before = pairs.len();
+    pairs.retain(|(key, _)| key.as_str() != Some("inline_sends"));
+    assert_eq!(pairs.len(), before - 1, "the field was there");
+    let mut older = Vec::new();
+    rmpv::encode::write_value(&mut older, &whole).expect("encodes");
+    let loaded: MacroRuntime = rmp_serde::from_slice(&older).expect("an older save loads");
+    assert_eq!(loaded.thread_count(), rt.thread_count());
+    assert!(loaded.inline_sends.is_empty());
+    // And the loaded game goes on.
+    let mut loaded = loaded;
+    for _ in 0..10 {
+        loaded.think(DT, &mut log);
+    }
+    assert_eq!(
+        names(&log),
+        ["event Go", "action KnownWoken", "action KnownAfter"],
+    );
+}
+
+/// The shape of `4_4_bossarena`'s closing hand: the circle's handler sends `DiamondDestroyed` and
+/// only then marks the diamond as gone; the hand, waiting for it with a time limit, asks the mark
+/// as it wakes. In the original's order it still sees the diamond whole and does not set the boss
+/// back to `Standard` (after the chapter had set it to see through walls).
+#[test]
+fn a_waiter_woken_by_a_send_still_sees_what_the_sender_changes_next() {
+    let program = Arc::new(MacroProgram {
+        functions: vec![
+            function(
+                "Main",
+                vec![
+                    MacroStatement::Assign {
+                        var: "Status".into(),
+                        value: ObjExpr::Int(1),
+                    },
+                    MacroStatement::Run {
+                        object: ObjExpr::This,
+                        function: "Hand".into(),
+                        is_async: true,
+                    },
+                    wait_secs(0.5),
+                    send("Destroyed"),
+                    MacroStatement::Assign {
+                        var: "Status".into(),
+                        value: ObjExpr::Int(0),
+                    },
+                    wait_secs(1.0),
+                ],
+                vec![],
+            ),
+            function(
+                "Hand",
+                vec![
+                    MacroStatement::Wait(BoolExpr::Or(
+                        Box::new(BoolExpr::Time(ObjExpr::Float(2.0))),
+                        Box::new(event_on("Me", "Destroyed")),
+                    )),
+                    MacroStatement::If {
+                        clauses: vec![(
+                            BoolExpr::Compare {
+                                op: CompareOp::Eq,
+                                left: var("Status"),
+                                right: ObjExpr::Int(0),
+                            },
+                            block(vec![known("KnownStandard")]),
+                        )],
+                        otherwise: None,
+                    },
+                    known("KnownHandDone"),
+                ],
+                vec![],
+            ),
+        ],
+    });
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(
+        eid(1),
+        program,
+        "Main",
+        vars(&[("Me", MacroValue::Entity(eid(1)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..120 {
+        rt.think(DT, &mut log);
+    }
+    assert_eq!(names(&log), ["event Destroyed", "action KnownHandDone"]);
+}
+
+/// `Action Object.StartFunction("Main")`.
+fn start_main(object: &str, is_async: bool) -> MacroStatement {
+    MacroStatement::Action {
+        object: var(object),
+        name: "StartFunction".into(),
+        args: vec![MacroVariant::Str("Main".into())],
+        is_async,
+    }
+}
+
+/// The start of `2_2_deserted_base`: the chapter's script starts the scene of the Bulldroid behind
+/// the gate, which lasts until the Bulldroid is dead, and then says that the chapter is over.
+fn chapter_with_a_scene(is_async: bool) -> (MacroRuntime, Log) {
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(event_on("Tank", "Killed"))],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Tank", MacroValue::Entity(eid(5)))]),
+        false,
+    );
+    rt.add_instance(
+        eid(1),
+        main_fn(
+            vec![start_main("Scene", is_async), send("ChapterEnded")],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    for _ in 0..60 {
+        rt.think(DT, &mut log);
+    }
+    (rt, log)
+}
+
+/// T09-862: the action lasts as long as the function it started, so the chapter does not end (and
+/// the gate does not go) while the scene plays.
+#[test]
+fn start_function_waits_for_the_function_it_started() {
+    let (mut rt, mut log) = chapter_with_a_scene(false);
+    assert_eq!(event_names(&log), Vec::<&str>::new(), "the scene plays");
+    rt.deliver_event("Killed", Some(eid(5)), &mut log);
+    assert_eq!(event_names(&log), ["ChapterEnded"]);
+    assert_eq!(rt.thread_count(), 0);
+    assert!(rt.unsupported().is_empty(), "{:?}", rt.unsupported());
+}
+
+#[test]
+fn an_async_start_function_goes_on_at_once() {
+    let (rt, log) = chapter_with_a_scene(true);
+    assert_eq!(event_names(&log), ["ChapterEnded"]);
+    assert_eq!(rt.thread_count(), 1, "the scene still plays");
+}
+
+/// A function the target does not have starts nothing, so there is nothing to wait for.
+#[test]
+fn start_function_of_a_missing_function_does_not_wait() {
+    let mut rt = MacroRuntime::new(HZ);
+    let mut missing = start_main("Scene", false);
+    if let MacroStatement::Action { args, .. } = &mut missing {
+        *args = vec![MacroVariant::Str("Missing".into())];
+    }
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(vec![], vec![]),
+        "Main",
+        BTreeMap::new(),
+        false,
+    );
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![missing, send("After")], vec![]),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2)))]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    assert_eq!(log.sent, [("After".to_string(), Some(eid(1)))]);
+    assert_eq!(rt.unsupported().get("Action StartFunction"), Some(&1));
+}
+
+/// The handlers of a function whose body only waits for another one end with it, as after a `Wait`.
+#[test]
+fn a_function_that_waits_for_a_started_one_ends_its_handlers_with_it() {
+    let mut rt = MacroRuntime::new(HZ);
+    let tank = MacroValue::Entity(eid(5));
+    rt.add_instance_with_auto_start(
+        eid(2),
+        main_fn(
+            vec![MacroStatement::Wait(event_on("Tank", "Killed"))],
+            vec![],
+        ),
+        "Main",
+        vars(&[("Tank", tank.clone())]),
+        false,
+    );
+    let handler = MacroHandler {
+        id: 1,
+        condition: event_on("Tank", "Late"),
+        body: block(vec![send("Late")]),
+    };
+    rt.add_instance(
+        eid(1),
+        main_fn(vec![start_main("Scene", false)], vec![handler]),
+        "Main",
+        vars(&[("Scene", MacroValue::Entity(eid(2))), ("Tank", tank)]),
+    );
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    rt.deliver_event("Killed", Some(eid(5)), &mut log);
+    rt.deliver_event("Late", Some(eid(5)), &mut log);
+    assert_eq!(event_names(&log), Vec::<&str>::new());
+}
+
+/// A runtime with one instance: `Main` waits for `Hall.Over` and has `handlers`; `Hall` is
+/// entity 1, `Lift` 2, `Switch` 3, and the instance has the variable `X`, which is 0.
+fn a_hall(handlers: Vec<(BoolExpr, &str)>) -> (MacroRuntime, Log) {
+    let handlers = handlers
+        .into_iter()
+        .map(|(condition, event)| MacroHandler {
+            id: 0,
+            condition,
+            body: block(vec![send(event)]),
+        })
+        .collect();
+    let program = main_fn(
+        vec![MacroStatement::Wait(event_on("Hall", "Over"))],
+        handlers,
+    );
+    let mut rt = MacroRuntime::new(HZ);
+    let bound = vars(&[
+        ("Hall", MacroValue::Entity(eid(1))),
+        ("Lift", MacroValue::Entity(eid(2))),
+        ("Switch", MacroValue::Entity(eid(3))),
+        ("X", MacroValue::Int(0)),
+    ]);
+    rt.add_instance(eid(9), program, "Main", bound);
+    let mut log = Log::default();
+    rt.boot(&mut log);
+    (rt, log)
+}
+
+/// Let `seconds` pass.
+fn pass(rt: &mut MacroRuntime, log: &mut Log, seconds: u32) {
+    for _ in 0..seconds * HZ {
+        rt.think(DT, log);
+    }
+}
+
+fn sent(log: &Log, event: &str) -> usize {
+    log.sent.iter().filter(|(e, _)| e == event).count()
+}
+
+fn seconds(s: f64) -> BoolExpr {
+    BoolExpr::Time(ObjExpr::Float(s))
+}
+
+fn both<T>(a: T, b: T) -> (Box<T>, Box<T>) {
+    (Box::new(a), Box::new(b))
+}
+
+/// T09-866: `On ((event(Hall.Entered)) and then (220 sec))`: the seconds are counted from the
+/// event, not from when the handler was armed (`7_2_city_part_ii`'s general came at once).
+#[test]
+fn the_seconds_after_and_then_begin_with_the_first_part() {
+    let (a, b) = both(event_on("Hall", "Entered"), seconds(20.0));
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "General")]);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "General"), 0, "nobody entered yet");
+    rt.deliver_event("Entered", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 19);
+    assert_eq!(sent(&log, "General"), 0, "not before its time");
+    pass(&mut rt, &mut log, 2);
+    assert_eq!(sent(&log, "General"), 1);
+    pass(&mut rt, &mut log, 21);
+    assert_eq!(sent(&log, "General"), 2, "the second part begins again");
+    rt.deliver_event("Over", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "General"), 2, "the function has ended");
+}
+
+/// T09-866: once the first part of an `and then` has been, every further second part runs the
+/// handler again (the secret lift of `2_3_branchester` goes down, and up, and down).
+#[test]
+fn an_and_then_hears_its_second_part_again_and_again() {
+    let (a, b) = both(
+        BoolExpr::Every(Box::new(event_on("Lift", "Down"))),
+        event_on("Switch", "Used"),
+    );
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "Up")]);
+    rt.deliver_event("Used", Some(eid(3)), &mut log);
+    assert_eq!(sent(&log, "Up"), 0, "the lift is not down yet");
+    for times in 1..=3 {
+        rt.deliver_event("Down", Some(eid(2)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        rt.deliver_event("Used", Some(eid(3)), &mut log);
+        assert_eq!(sent(&log, "Up"), times);
+    }
+}
+
+/// T09-866: `On ((event(This.Died)) and then (X==0))`: the comparison is asked as the event is
+/// heard, not a tick later, when the function has ended with the same event (the rider of
+/// `7_4_arenas_junglestadium`'s fighter falls with it).
+#[test]
+fn an_and_then_asks_a_comparison_at_once() {
+    for (value, times) in [(0, 1), (1, 0)] {
+        let (a, b) = both(
+            event_on("Hall", "Over"),
+            BoolExpr::Compare {
+                op: CompareOp::Eq,
+                left: var("X"),
+                right: ObjExpr::Int(value),
+            },
+        );
+        let (mut rt, mut log) = a_hall(vec![(BoolExpr::AndThen(a, b), "Fall")]);
+        pass(&mut rt, &mut log, 1);
+        rt.deliver_event("Over", Some(eid(1)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        assert_eq!(sent(&log, "Fall"), times, "X == {value}");
+    }
+}
+
+/// T09-866: each part of an `or` is heard once by itself, so the handler may run for both.
+#[test]
+fn each_part_of_an_or_runs_the_handler_once() {
+    let (a, b) = both(seconds(30.0), event_on("Hall", "Cleared"));
+    let (mut rt, mut log) = a_hall(vec![(BoolExpr::Or(a, b), "Next")]);
+    pass(&mut rt, &mut log, 5);
+    for _ in 0..2 {
+        rt.deliver_event("Cleared", Some(eid(1)), &mut log);
+    }
+    assert_eq!(sent(&log, "Next"), 1, "the event is heard once");
+    pass(&mut rt, &mut log, 100);
+    assert_eq!(sent(&log, "Next"), 2, "and the time once");
+}
+
+/// T09-866: an `every` inside another condition goes on being heard: the press button of
+/// `6_3_snow_base` (`(every …) and (X==0)`) and the cans of `5_6_skyislands` (`(every …) or …`)
+/// worked only once.
+#[test]
+fn an_every_inside_another_condition_is_heard_each_time() {
+    let used = || Box::new(BoolExpr::Every(Box::new(event_on("Switch", "Used"))));
+    let alive = Box::new(BoolExpr::Compare {
+        op: CompareOp::Eq,
+        left: var("X"),
+        right: ObjExpr::Int(0),
+    });
+    let (mut rt, mut log) = a_hall(vec![
+        (BoolExpr::And(used(), alive), "Press"),
+        (
+            BoolExpr::Or(used(), Box::new(event_on("Lift", "Down"))),
+            "Round",
+        ),
+    ]);
+    for times in 1..=3 {
+        rt.deliver_event("Used", Some(eid(3)), &mut log);
+        pass(&mut rt, &mut log, 1);
+        assert_eq!((sent(&log, "Press"), sent(&log, "Round")), (times, times));
+    }
+    for _ in 0..2 {
+        rt.deliver_event("Down", Some(eid(2)), &mut log);
+    }
+    assert_eq!(sent(&log, "Round"), 4, "the other part has no `every`");
+}
+
+/// T09-866: `2 times ((event(Hall.Kill)) or (10 sec))`: each time either part counts, both begin
+/// again (the waves of `1_8_bossarena`).
+#[test]
+fn a_count_begins_its_seconds_again_each_time() {
+    let (a, b) = both(event_on("Hall", "Kill"), seconds(10.0));
+    let twice = BoolExpr::Counter {
+        count: 2,
+        inner: Box::new(BoolExpr::Or(a, b)),
+    };
+    let (mut rt, mut log) = a_hall(vec![(twice, "Wave")]);
+    pass(&mut rt, &mut log, 7);
+    rt.deliver_event("Kill", Some(eid(1)), &mut log);
+    pass(&mut rt, &mut log, 8);
+    assert_eq!(sent(&log, "Wave"), 0, "ten seconds from the kill");
+    pass(&mut rt, &mut log, 3);
+    assert_eq!(sent(&log, "Wave"), 1);
+    pass(&mut rt, &mut log, 60);
+    assert_eq!(sent(&log, "Wave"), 1, "two times, once");
+}
+
+/// T09-867: what a script waits for behind another wait is not listened for yet, but named.
+#[test]
+fn every_event_a_script_names_is_told_before_it_is_waited_for() {
+    let handler = MacroHandler {
+        id: 65,
+        condition: event_on("Later", "Destroyed"),
+        body: block(vec![MacroStatement::Wait(event_on("Last", "Used"))]),
+    };
+    let program = main_fn(
+        vec![
+            MacroStatement::Wait(event_on("First", "Activated")),
+            MacroStatement::Wait(event_on("Second", "Started")),
+        ],
+        vec![handler],
+    );
+    let objects = vars(&[
+        ("First", MacroValue::Entity(eid(1))),
+        ("Second", MacroValue::Entity(eid(2))),
+        ("Later", MacroValue::Entity(eid(3))),
+        ("Last", MacroValue::Entity(eid(4))),
+    ]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(9), program, "Main", objects);
+    rt.boot(&mut Log::default());
+    let named: Vec<(EntityId, EntityId, String)> = [
+        (1, "Activated"),
+        (2, "Started"),
+        (3, "Destroyed"),
+        (4, "Used"),
+    ]
+    .map(|(object, name)| (eid(9), eid(object), name.to_owned()))
+    .to_vec();
+    assert_eq!(rt.events_named(), named);
+    assert!(!rt.awaited_events().contains(&(eid(2), "Started".into())));
+}
+
+/// A host with `players` players: asks for them, counts them, and notes which spawner was started.
+struct Crowd {
+    players: usize,
+    started: Vec<String>,
+}
+
+impl MacroHost for Crowd {
+    fn action(&mut self, target: &MacroValue, name: &str, _args: &[MacroValue]) -> ActionOutcome {
+        self.started.push(format!("{name} {:?}", target.entity()));
+        ActionOutcome::Done
+    }
+
+    fn send_event(&mut self, _object: Option<EntityId>, _name: &str) {}
+
+    fn call(&mut self, target: &MacroValue, name: &str, _a: &[MacroValue]) -> Option<MacroValue> {
+        let _ = target;
+        match name {
+            "GetAllPlayersInRange" => Some(MacroValue::Entities(
+                (0..self.players as u32).map(eid).collect(),
+            )),
+            "macGetMembersCount" => Some(MacroValue::Int(self.players as i64)),
+            _ => None,
+        }
+    }
+}
+
+/// T08-126: the script of the Transformer's helicopters (`6_5`), as it is built: wait, ask for the players of the chapter,
+/// count them, start the group for that number, then wait for ever with a handler for what is made.
+fn vehicle_count_program() -> Arc<MacroProgram> {
+    let ask = MacroStatement::Assign {
+        var: "AllPlayers".into(),
+        value: ObjExpr::Call {
+            object: Some(Box::new(var("WorldInfo"))),
+            name: "GetAllPlayersInRange".into(),
+            args: vec![MacroVariant::Var("Chapter".into()), MacroVariant::Int(1000)],
+        },
+    };
+    let count = MacroStatement::Assign {
+        var: "n".into(),
+        value: ObjExpr::Call {
+            object: None,
+            name: "macGetMembersCount".into(),
+            args: vec![MacroVariant::Var("AllPlayers".into())],
+        },
+    };
+    let one = |op, k| BoolExpr::Compare {
+        op,
+        left: var("n"),
+        right: ObjExpr::Int(k),
+    };
+    let decide = MacroStatement::If {
+        clauses: vec![
+            (
+                one(CompareOp::Eq, 1),
+                block(vec![action(var("Alone"), "RespawnByGroup", false)]),
+            ),
+            (
+                one(CompareOp::Gt, 1),
+                block(vec![action(var("Together"), "RespawnByGroup", false)]),
+            ),
+        ],
+        otherwise: None,
+    };
+    let handler = MacroHandler {
+        id: 1,
+        condition: BoolExpr::Every(Box::new(event_on("Alone", "SpawneeAvailable"))),
+        body: block(vec![action(var("Alone"), "KnownSet", false)]),
+    };
+    Arc::new(MacroProgram {
+        functions: vec![MacroFunction {
+            name: "SpawnVehicles".into(),
+            class: String::new(),
+            body: block(vec![
+                wait_secs(0.1),
+                ask,
+                count,
+                decide,
+                MacroStatement::Wait(BoolExpr::False),
+            ]),
+            handlers: vec![handler],
+        }],
+    })
+}
+
+/// T08-126: a player who comes in while the chapter is played is counted by the script that makes the vehicles: the
+/// group for the new number starts, once, without a second thread of the whole script and without its handlers
+/// armed again; before the chapter runs, or for a player who only comes back, nothing starts.
+#[test]
+fn a_player_who_comes_in_is_counted_again_by_the_script_that_makes_vehicles() {
+    let objects = vars(&[
+        ("WorldInfo", MacroValue::Entity(eid(100))),
+        ("Chapter", MacroValue::Entity(eid(101))),
+        ("Alone", MacroValue::Entity(eid(102))),
+        ("Together", MacroValue::Entity(eid(103))),
+    ]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(9), vehicle_count_program(), "SpawnVehicles", objects);
+    let mut host = Crowd {
+        players: 1,
+        started: Vec::new(),
+    };
+    let running = |c: EntityId| c == eid(101);
+    let nothing = |_: EntityId| false;
+    assert_eq!(rt.count_players_again(1, &running), 0, "before the boot");
+    rt.boot(&mut host);
+    for _ in 0..12 {
+        rt.think(DT, &mut host);
+    }
+    assert_eq!(
+        host.started,
+        [format!("RespawnByGroup {:?}", Some(eid(102)))]
+    );
+    let handlers = rt.handlers.len();
+    let threads = rt.thread_count();
+
+    assert_eq!(rt.count_players_again(1, &running), 0, "the baseline");
+    assert_eq!(rt.count_players_again(1, &running), 0, "nobody new");
+    // Two players, but the chapter is not the one played: nothing starts.
+    host.players = 2;
+    assert_eq!(rt.count_players_again(2, &nothing), 0);
+    // Three: the script counts again, three, and the group for "together" starts.
+    host.players = 3;
+    assert_eq!(rt.count_players_again(3, &running), 1);
+    for _ in 0..12 {
+        rt.think(DT, &mut host);
+    }
+    assert_eq!(
+        host.started,
+        [
+            format!("RespawnByGroup {:?}", Some(eid(102))),
+            format!("RespawnByGroup {:?}", Some(eid(103))),
+        ]
+    );
+    assert_eq!(
+        rt.handlers.len(),
+        handlers,
+        "the handlers are not armed twice"
+    );
+    assert_eq!(rt.thread_count(), threads, "the copy ended at its cut");
+    // A fourth: the copy is there already and runs again; a player who leaves and comes back is not new.
+    host.players = 4;
+    assert_eq!(rt.count_players_again(4, &running), 1);
+    assert_eq!(rt.instances[0].program.functions.len(), 2, "one copy only");
+    assert_eq!(rt.count_players_again(3, &running), 0);
+    assert_eq!(rt.count_players_again(4, &running), 0);
 }

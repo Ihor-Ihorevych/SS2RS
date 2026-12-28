@@ -16,7 +16,7 @@ A value that is not understood is a **warning in the log and the default**, neve
 
 ## Asking for limits
 
-`request_gpu` asks for an adapter (hardware, then the software one unless forced), then for a device with each `LimitTier` in turn: **`Default`** (wgpu's default limits: a PC, a recent phone) and then **`Downlevel`** (the least a GLES 3.0 or old Vulkan device offers, raised to the adapter's own texture size). A device that cannot give the default limits is therefore not refused, it is given less, and the report says so. This is what a later Android port needs; **it has not been run on a device that needs the second tier** (the test only checks that an adapter able to give the default limits is asked for them).
+`request_gpu` asks for an adapter (hardware, then the software one unless forced), then for a device with each `LimitTier` in turn: **`Default`** (wgpu's default limits: a PC, a recent phone) then **`Downlevel`** (the least an OpenGL ES 3.1 or old Vulkan device offers, raised to the adapter's own texture size) and last **`Least`** (OpenGL ES 3.0: no compute shaders and no storage buffers, which the renderer does not use; T03-124). A device that cannot give the default limits is therefore not refused, it is given less, and the report says so. This is what a later Android port needs; **it has not been run on a device that needs the second tier** (the test only checks that an adapter able to give the default limits is asked for them).
 
 ## The report
 

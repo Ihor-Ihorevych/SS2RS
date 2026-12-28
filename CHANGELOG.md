@@ -12,7 +12,143 @@ mod author.
 
 ### Added
 
-- **Graphics driver cache on Vulkan:** the game now keeps what the Vulkan driver compiled in its cache folder and starts from it next time, meant for phones, whose drivers keep none; on a PC the driver has its own, so expect no change in load time. A damaged or outdated file is ignored and written again, and DirectX and other graphics APIs are unchanged (T05-008).
+- Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
+- Android: the game finds your Serious Sam 2 folder wherever you put it: under any name, in Download, inside another folder or on a memory card. Before, it had to be called `SeriousSam2` and lie at the top of the phone's storage.
+- Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
+- Android: "Telegram Group" in the main menu can also send such a report at any time, for a picture that is black, wrong or slow.
+- Android: the page that copies the game's files says how fast it goes and about how long it still takes.
+- With Vulkan (nearly every phone): what the graphics driver prepares for the game is kept, so that it need not be done again after every start. Meant to shorten the first loading screen on a phone; on a PC most drivers do this themselves, so expect no difference there.
+
+### Fixed
+
+- Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
+- Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
+- Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
+- Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
+- The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
+
+## [0.1.2] - 2026-12-28
+
+The game comes closer to the original: how enemies aim, leap and guide their shots, options and keys that were missing, faces and hands that move, and many sounds, in co-op above all. **It plays together with 0.1.0 and 0.1.1**; only with mods on does everybody need this version. Two habits change, as in the original: every weapon you pick up comes to your hand, and with combo weapons and a mouse the left button fires the left hand. Both can be switched back under Options, Game ("Auto weapon change", "Flip fire buttons"). On a host that still has 0.1.0 or 0.1.1, let the Colts reload by themselves: such a host does not know the new reload key, and some of your shots after it may do no damage until you change the weapon. The known issues listed under 0.1.0 still apply.
+
+### Added
+
+- Four more of the original's options, on the Game page: "Auto weapon change", "View bobbing", "Use auto jump" and "Flip fire buttons". They start as in the original, which changes two things: every new weapon you pick up now comes to your hand (it was only a stronger one; choose "only if stronger" to have that back), and with combo weapons and a mouse the left button now fires the left hand.
+- Two keys of the original: **R** reloads the Colts before they are empty, and **X** switches sprinting on and off without holding a key (when "Enable sprinting" is on). Both can be changed under Controls. If you already use R or X for something else, it stays that, and you choose the new keys yourself.
+- A power-up shows on the player who has it, as in the original: shiny blue while invulnerable, a few glints while invisible, glowing magma and sparks with serious damage, sparks with serious speed. You see it on the weapons in your hands, on your own body in the view from behind and on the other players in co-op.
+- The screens on the rocket and the grenade launcher work: they show the rocket or the grenade and count it down after a shot. A grenade waits in the launcher's tube, and the Serious Bomb's lighter has a flame and its fuse a spark.
+- Faces and hands move as in the original: Prince Chan sings with his mouth, a co-op partner's hands close around the weapon, the fuse of the Serious Bomb burns down as you light it, and Klodovik blinks.
+- Small movements that were missing: the rotors of helicopters and saucers turn, the villagers blink, the key in the wind-up rhino's back goes round, the flying commander's rotor spins and ZumZum beats its wings. A line of the co-op chat has the original's sound.
+- The character chosen on the page of characters in the pause menu is worn at once in the game that is running, in single player and in co-op (the others see it too); single player wears the choice from the start of every level.
+- Co-op with mods: the host and the guest must have the same mods, in the same version and order, not only the same names. A guest with other mods is told which mods it has on and what to do, and a game on the LAN list that plays with other mods says "OTHER MODS" before you try to join it. Players without mods are not affected. With mods on, 0.1.1 and this version refuse each other; without mods they play together.
+
+### Fixed
+
+- Enemies aim at your chest, not at your eyes: fewer shots pass over your head while you stand, and crouching gets you out of the way of most of a volley, as in the original game. Ducking behind something low no longer makes them lose sight of you.
+- Guided shots of the enemies look for their target themselves, within their range and what is ahead of them, as in the original game: they no longer turn after you from the moment they are fired at any distance, and in co-op they may choose any player or ally. When you ride, they aim ahead of the ride by its speed.
+- Enemies that leap (kleers, cavemen, spiders, dogs) hurt the first one they land on, another player or another enemy too, and still hurt when they run into you after the landing. The giant bosses do not count: everybody in their arena stands inside their body.
+- Trees, bushes and houses that are shot to pieces keep their own colours when you look at them from further away: broken palms no longer turn white.
+- Getting on and off a ride looks as in the original: the view glides to the ride's camera and back instead of jumping, and off again you look the way you climbed down. The vehicle's health and shots show only while you sit in it.
+- The hover craft (fighter and saucer) brakes as hard as in the original: from full speed it stands after half the way it needed before. It also goes where you look while it is still turning, as in the original, and the forward and side keys together no longer add up to more than its top speed.
+- The hover craft, the helicopter and the rolling ball sound as they move while you drive them. The helicopter and the ball were silent, and the hover craft only hummed as they do standing still.
+- Co-op: a guest hears enemies move, as the host does: the scream of a Kamikaze that runs at them, the hoofs of a Kleer, the engines of tanks and planes. The host needs no new version for it.
+- An enemy no longer cries out twice at the same time when its animation has a cry of its own (centaurs, rhinos and bosses when they die), and the shots of a fast craft are heard where the craft is, not where it was.
+- The balloons that collect power over ChiFang crackle with electricity, as in the original game. The rocket launchers that shoot by themselves no longer leave one more plume of smoke at their exhaust with every shot, and the smoke of some bosses ends with the move it belongs to.
+- See-through objects with two sides, such as the glass walls of the last city, are drawn far side first, as in the original. Before, the far side could be painted over the near one.
+- Netricsa and Sam stop talking when you die, there is no crosshair while you carry something, and Sam does not look bored right after he threw a hand grenade.
+- With the camera behind Sam you can look up 70 degrees at most, as in the original, and a mod's own cameras are used, for Sam and for what they ride (Serious Sam 2 Renovation has one that comes nearer as you look up).
+- Long messages are shown whole and inside their box, such as the one that says the host plays with other mods. That one is in German too.
+- Netricsa's page follows the text size set under Accessibility, and is no longer too small to read on a small screen.
+- German: what was still English is now German: the save, mod and profile lists and their messages, the whole mod page, the co-op found games' marks (PASSWORD, OLDER VERSION) and address hints, the banners and notes while you play, the update notices, the single player settings, the level list and about a hundred and twenty options rows and hints (keys, accessibility, controller, touch, co-op rules).
+- Gamepads: the first pull of a trigger after the pad is connected fires on pads whose triggers are on or off, with nothing in between.
+- Co-op: a player who sends chat messages without end can no longer make a host that is loading a level or showing the statistics use more and more memory.
+- Linux (X11): the mouse no longer turns the view twice as fast as it should. If you turned the mouse sensitivity down for that, turn it up again.
+- Linux (X11): when a level is ready while you are in another window, the game no longer catches the mouse pointer, and a click into the game always gives it the mouse.
+- Linux (Wayland): a co-op game no longer stops for everybody while the host's window is on another workspace or behind another window. A game of your own pauses then, as when the window is minimised.
+- macOS: the game no longer uses a whole processor core while its window is hidden, and a game of your own pauses.
+- Linux and macOS: a mod's `ReplaceHistory.txt` that lies loose in its folder is found whatever the case of its name, as on Windows.
+
+## [0.1.1] - 2026-12-27
+
+Fixes for 0.1.0, most of them for co-op, for Linux and for people who host a server. **0.1.0 and 0.1.1 play together.** If 0.1.0 does not update itself, download this version by hand once: it cannot update in a folder with Cyrillic, Chinese or other letters that are not those of the system's language, and its Linux package starts on very new systems only. The known issues listed under 0.1.0 still apply.
+
+### Added
+
+- `--max-players N` sets how many can play in a game that `--host`, `--dedicated` or `ss2-server` hosts.
+- A server started with `--level last` goes on in the level and chapter its game had reached, after a restart or an update.
+- `map LEVEL` typed on a server's console takes everybody to another level.
+- A server's owner chooses the difficulty and the co-op rules on the command line (`--set difficulty=hard --set friendly_fire=on`) or in the server's settings file.
+
+### Changed
+
+- A server with nobody on it uses about a quarter of the processor time it did, and no longer fills its log.
+
+### Fixed
+
+- Co-op: friends who never typed a name can play together. Everybody was called "Sam", and a host turns away a second player of the same name; now each starts as "Sam" with a number.
+- Co-op: a dedicated server for four players lets four in. It counted a player of its own machine, who is not there, and refused the fourth.
+- Co-op: on a slow connection, or with a host whose upload is slow, a big fight no longer runs seconds behind. The host notices that a player's line is full and sends fewer updates instead of late ones.
+- Co-op: with a far away friend on a bad line, the sounds, kills and messages of a busy fight no longer come more than a second late, and a host sends a far away player far less data.
+- Co-op: when a player's connection drops for a moment, the host no longer sends many times the usual amount of data into it.
+- Co-op: a player whose network address changes in the middle of the game (a phone that goes from Wi-Fi to mobile data, a router that hands out another port) goes on at once. Until now the game stood still for about seven seconds.
+- Co-op through a tunnel (ngrok): when the connection hangs, the game connects again by itself after five seconds. Until now it waited until the player's seat was lost.
+- Co-op: a forged request to join can no longer make a host or server send its whole game to somebody who never asked for it, and a player who never got in does not keep a seat taken for a minute.
+- `ss2-server` is a server. The program of that name in 0.1.0 opened an empty world that nobody could join; now it hosts a co-op game without a window, as `ss2-app --dedicated` does, and takes its settings from a file if you like (`ss2-server --print-config` shows one).
+- Windows: the game can update itself in a folder with Cyrillic, Chinese or other letters that are not those of the system's language.
+- Windows: the screen no longer goes dark while you play with a gamepad, watch a long cutscene or wait for the other players.
+- Linux: the game starts on Ubuntu 22.04 and 24.04, Debian 12 and other systems with glibc 2.35 or newer. The package of 0.1.0 started only on a system as new as Ubuntu 26.04.
+- Linux: the sound no longer crackles as soon as the processor is busy, and no longer breaks up all the time where PipeWire is set to longer steps.
+- Linux: when the game cannot start or stops with an error, a message window says why. Started with a double click it used to end without a word.
+- Linux: on a desktop without the library `libxkbcommon-x11` the game says which package to install. Until now it only crashed.
+- Linux and macOS: the game finds your Serious Sam 2 in more places by itself: Steam from Ubuntu's store, the Heroic launcher, and CrossOver on a Mac.
+- Linux and macOS: Ctrl+V (on a Mac also Command+V) pastes a copied folder path or server address (on Linux with `wl-clipboard`, `xclip` or `xsel` installed). Until now it did nothing there.
+- Android: the game starts in the phone's language when your copy of Serious Sam 2 has it (Options can still choose another). Until now it was always English.
+- Linux, macOS and Android: the dates in the save list are in your own time zone.
+- A sound or movie file in a mod that is damaged on purpose can no longer close the game.
+
+## [0.1.0] - 2026-12-27
+
+The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of *Serious Sam 2*; no game files are included.
+
+### Added
+
+- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives and difficulty. The game saves by itself at each chapter; you can save and load at any time.
+- **Co-op for 2 to 8 players**: one hosts, the others join from the list of games on the network or by address, also in the middle of a level. Passwords, a text chat, marks for the team, eight characters to choose from, and rules for lives, enemies and items.
+- **A dedicated server** without a window, for a PC or a Linux machine that stays on (`ss2-app --dedicated`).
+- **The original's menus**, HUD, Netricsa, loading screens and story movies, drawn from your own game files. Every menu works with the mouse, the keyboard or a gamepad alone.
+- **The original's look and sound**, with quality presets for slower and faster graphics cards, wide screens, and options for colour blindness, text size and flashing.
+- **Updates from inside the game**: when a new version is out, the game asks, downloads it and restarts. On a phone the browser opens the new APK. You can switch this off under Options, Network.
+- **Telegram group**: the main menu leads to it, for questions and reports.
+- **Mods**: the MODS page switches data mods such as Sam 2 Renovation on and off.
+- **Packages** for Windows, Linux and macOS, and an experimental Android version with touch controls and gamepad support.
+
+### Known issues
+
+- Nobody has played the whole campaign to its end in this version yet. `1_6`, `3_3` and `5_6` have been tried least. If a chapter stops going on, load the last save, and please tell us the level and what you did.
+- Co-op is young. It has mostly been tested by bots and by two players. Everybody needs the same version.
+- Co-op over the internet needs a forwarded UDP port on the host's side, or a server of your own. The connection is not encrypted, so play with people you know.
+- On a slow connection your position can jump a little when an enemy hits you.
+- The Linux and macOS versions are built and tested automatically, but we know of nobody who has played them.
+- Android has been tried on one phone only.
+- Updating from inside the game is new in this version, so nobody has gone from one release to the next with it yet. If it does not work, download the new version from the release page by hand.
+- On Windows a second window with text opens beside the game. It shows the log; closing it closes the game.
+- Mods with program code of their own, such as InSamnity 2, do not run.
+- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.
+
+## [Before 0.1.0]
+
+What changed in the nightly builds on the way to the first release, in detail.
+
+### Added
+
+- First start on Windows: if the game was not found by itself, drag its folder (or `Sam2.exe`, or any file in it) onto the window instead of typing the path; a folder one level too high or too low, or the `Sam2.exe` itself, is corrected and the screen says what it did (T10-037).
+- The game looks for new versions when it starts and can update itself: it asks first, downloads in the background and offers a restart. On a phone the browser opens the new APK. Switch it off under Options, Network (T12-029).
+- The main menu has TELEGRAM GROUP: it opens the project's group, for questions and reports (T10-171).
+- Co-op over a bad connection: joining asks the host about once a second instead of only five times in ten seconds, so "no answer from the host" comes up less often (T08-128).
+- Other languages and alphabets: a Steam library in a folder with Cyrillic, Polish or Chinese letters is found, translation files and texts saved as UTF-16, with a byte-order mark or in Windows-1252 are read, a letter the menu font lacks is drawn as its plain letter instead of a gap, the console opens on German and other keyboards where the back-quote key is a dead key, and a long name of Chinese or Korean letters joins a co-op game (T10-169).
+- Co-op: the host's net graph shows which parts of a snapshot (enemies, props, items, effects and so on) take the most bytes, so a laggy game can be explained at a glance (T08-018b).
+- Saves survive updates of the game: a save made by an older beta still loads, and one that a version cannot read (made by a newer or by a much older version) is refused with a plain sentence in the load list instead of crashing, and is never touched; the quick save and the automatic save also cost less time in the middle of play (T08-022c).
+- Co-op for four: a host and three guests were tried in every level of the campaign, by bots and not yet by people: each guest sees what a single guest sees and joins within a moment, a guest's bad connection does not slow the others, a fifth player is told the host is full, and the host prepares what it sends once for all the guests instead of once for each (over a third less work for three guests). A home line of 5 Mbit/s upload carries four players, 10 Mbit/s the biggest waves (T08-119).
 - Co-op: the host's pause menu shows, under Players, the address the others join at, so you can invite somebody at any time (T08-099).
 - Co-op: the host's pause menu has PLAYERS: who is in the game with which ping, and a player chosen there can be thrown out (T10-018b).
 - The plasma rifle's glowing tubes show its ammunition, as in the original: each shot draws one in, and they slide out again when you stop firing (T09-803).
@@ -49,10 +185,18 @@ mod author.
 - The character choice page shows each character's picture (T09-783).
 - Menus: F1 in the pause menu opens the cheat panel when `sv_cheats` is on; Extras lists the movies by episode; up to 64 profiles. "Restart Chapter" left the pause menu, as the PC original has none (T10-157).
 - **Pad buttons in the options:** a Controller page (under Controls, and from Profile Settings) shows and changes what each pad button does, and Netricsa's page shows the pad's buttons while you play with a pad (T10-054).
+- **Play with what you hold:** every menu and screen now works with a gamepad alone, the keyboard alone or the mouse alone. The bar at the bottom shows the pad's buttons as soon as you touch it and the mouse pointer goes away; X and Y make and delete profiles and find or create a match; the right mouse button goes back everywhere. New on the pad: Y looks from behind, D-pad left toggles combo weapons, D-pad right opens the chat, the right stick's click shows the scoreboard (controls you have changed stay; the new buttons join them where they are free). Pulling the pad out pauses the game, and choosing a demo in PLAY DEMOS plays it (T10-166, T10-167).
+- **Phone menus:** with the touch controls on, every row and button of the menus is at least 7 mm tall and lists scroll by dragging (the title, set-up, options pages, level, profile, save and host lists, the first-start screen), so a thumb hits what it aims at; a drag never moves a slider on its way; the pause and game-over menus use two columns. On a PC nothing changes (T03-106).
 - Items that enemies and friends throw are as big as in the original (the double shotgun a Simba throws you is 1.75 times its size) (T09-818).
+- The Texture size option now really saves graphics memory: Medium sends a quarter and Low a sixteenth of the textures to the card, and the menu no longer keeps the last level's picture buffers. A card with little memory starts on a lower quality, and a level that does not fit sends you back to the list of levels with a sentence instead of closing the game (T04-157). `docs/QUALITY.md` says what to set on a card with 1 or 2 GB.
+- The game takes 150 to 170 MB less main memory in a level (T03-110).
 - A tipped vehicle rights itself twice as fast, leaning towards you while it turns (T09-817).
+- Levels load faster: the models of the enemies, weapons, items and pieces a fight needs are read and prepared on several threads of your processor while the loading screen runs, not one after another. On a 4-core PC the second half of the wait is about half as long (the jungle 2.9 s to 1.2 s, the village 3.3 s to 1.5 s); the picture, the sound and the game are the same (T02-047).
+- Levels, saved games, restarts and a co-op guest's levels load faster once more: the level itself (models, textures, grass and pebbles, enemies, effects) is now read on several threads of your processor too, and no file is worked through twice. On a 4-core PC the whole wait is about 40 % shorter (the jungle 3.6 s to 2.1 s, the last level 5.5 s to 3 s), a saved game no longer stops for half a second as it appears, and leaving the loading screen really stops the load (T02-048).
+- Loading a saved game of the level you are in (F9, "Load Game" after a death) and "Restart Level" take about half a second instead of two or three, for a co-op host and his guests too: the level stays in memory and on the graphics card, and only the game in it begins anew. A saved game also appears without the short standstill it had (T02-049).
 - Console cheats `slowmotion`, `timeslower` and `timefaster` change the speed of a single-player game (T09-817).
 - **For mod authors:** `asset-export png2tex` makes a `.tex` from a PNG, `gro-tool pack` makes a mod's `.gro` and refuses what a mod may not hold, and a second example mod (`examples/mods/HelloSound`) replaces a menu sound (T13-010b).
+- **For mod authors:** start the game with the environment variable `SS2_LOG=ss2_game::macros=debug` and the log tells what the scripts of a level do: each function that starts and each action, with its time, whom it was for and what came of it (T09-864).
 - The console `spawn` cheat works: it makes characters of the level in front of you.
 - The in-game menu has "Profile Settings", as in the original: change your name, controls or options without leaving the game, and choose the character for your next co-op game (T10-163).
 - The right mouse button goes back in the menus, as in the original (T10-163).
@@ -82,13 +226,69 @@ mod author.
   place with your name and how far it is, for six seconds; a mark on an enemy is red.
 - Co-op: the statistics at a level's end list each player's score, kills and deaths, and everybody reads how a player died (a fall,
   the cold, his own blast, another player).
+- Phones: a gamepad (such as an Xbox one) now works in the menus and in play, with the same buttons as on a PC. The on-screen buttons hide
+  while you use it and come back when you touch the screen, and the screen no longer goes dark while the game is open.
 - Touch screens: every on-screen button and the move stick have their own colourful picture, sharp at every size, that lights up under the
   thumb. In the left-handed layout the previous and next weapon buttons no longer swap sides.
+- Touch screens: drag every button and the move stick to where you like them (Options, Game options, Controls, MOVE TOUCH BUTTONS;
+  RESET puts them all back). RUN is a switch now: one tap to sprint, another to stop; it sits beside FIRE, where the second fire
+  button was, and that one shows up only when it does something (the sniper rifle's scope, a second gun). With "Combo weapons" on
+  there is a button for them between the weapon arrows: tap it for a second weapon, choose that one with the arrows, tap it again
+  to put it away (T03-105).
 - The app has an icon of its own: a lit bomb, on Android's home screen and in the window's title bar on a PC.
 - Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
 ### Fixed
 
+- Jumping on a moving lift or platform works as in the original: you fly along with it and come down where you jumped, instead of being left behind or falling through a lift that goes up fast, and whoever jumps or walks off one keeps its speed (T07-100).
+- Co-op over a slow connection: whom a portal, a respawn or a late moment of the connection puts on a fast lift stands on it at once, instead of hanging over it until it stops (T07-100).
+- Co-op host: at high frame rates lifts and platforms moved with every second or third frame and the view of a player riding one stood still between steps; they now move with every frame (T09-882).
+- Characters no longer stop for a moment at the end of every step: every walk, run and idle held its last pose for a thirtieth of a second and then jumped to the first (up to 66 degrees on a leg, for every enemy and friend); the loop now goes on from its end to its start. At 144 frames a second, bodies that stood and turned no longer flicker between two poses, and in co-op the host's enemies move with every frame instead of every second or third (T09-881).
+- Co-op with four to eight players, seen in pictures: the names over the heads of players who stand together no longer lie on each other (they move apart, a long one is cut), the chat ends above the lines of the level's scripts and no longer shows the end of a message without its beginning, "Watching ..." stands on a dark strip clear of the script lines, the death lines are not drawn under the score table, and a very wide name is cut to its column of the table (T08-120).
+- Co-op, the Pyramid fight: a player who came in late was put into a fighter that stood inside another player's; now it stands 5 m aside, where there is room (it stays where it is when a wall or another craft is in the way), and craft that merely stand near each other are never moved. On a dedicated server the empty host seat no longer gets a fighter of its own that nobody rides. Names over the heads of players at nearly the same distance no longer swap places from one frame to the next (T08-121).
+- Co-op: a player who comes in during the Transformer's fight, or in a chapter of the city levels (`7_1`, `7_4`) that hands out aircraft, turrets or balls by the number of players, gets one too, like the players who were there at the start (T08-126).
+- Items, props and doors that the level draws only near are no longer drawn far away, as in the original, which also spares the graphics card; a hidden door still blocks you (T04-145).
+- Walking through a level, fires no longer blink between bright and dim, and a house, tower or wall that a level tints no longer changes colour in one step where it changes to its simpler model (T04-158).
+- Computers whose graphics card has only OpenGL (no Vulkan or DirectX 12) can play: the game stopped as soon as a level opened. Anti-aliasing there is FXAA (T04-149).
+- A mod or damaged file can no longer close or freeze the game from a few places: models that break into each other, a looped sound of a few frames played fast, a throw with its speed limits the wrong way round, a shot of a billion bullets; and the touch controls no longer stop the game in a window much taller than wide (T12-025).
+- The view no longer stutters on a screen that does not run at 60: at 75, 90, 100, 144, 165, 240 Hz and above, walking and running stood still for a frame now and then and jumped on the next (smooth only at exactly 60 and 120 a second); it moves evenly now at any rate, in the third person too. A click or a jump tap shorter than one frame is no longer lost, which happened on a slow computer (about 20 frames a second or fewer, a tap is some 40 ms) and for a jump above 120 frames a second; in a co-op game the use key, the grenade and the mark pressed in a frame that ran no step of the game are no longer lost either (T03-107).
+- A graphics driver that refuses one thing no longer blanks the picture: a shader it will not compile, a texture too large or of a format it does not take, a post effect (bloom, FXAA, the display ramp) it cannot make is left out or drawn plain, and the rest is drawn as before; what failed is named once in the log (T04-153).
+- A game left running for many hours stays right: the enemies' clock and the time played no longer drift by minutes in a level left running overnight, and the folder of crash reports keeps the newest 50 instead of every one ever written (T03-108).
+- Less stutter in play: the body of a character other than Sam (third person, co-op) is read while the level loads or in the background, not in the frame it first shows (46 to 129 ms before), a quick save and a screenshot are written in the background, and a slow frame's log line now names the file the game had to read in it (T03-098).
+- On a phone: the menus no longer show keys a phone does not have (Esc, Enter, INS, DEL), "back" and the other words at the bottom are buttons to press, the level list and the game settings have a "back" too, and the prompts name the button on the screen ("Press USE to use"). A cutscene is skipped by two taps anywhere. A tap while the Controls page waits for a key no longer makes a button on the screen fire as well (T03-112).
+- Portals: in single player they no longer stand about without doing anything (the original has none there), and in co-op one is seen from the moment it takes you to your team (T08-125).
+- Co-op: ammunition, health and weapons a guest takes disappear from his screen after the team has died or the chapter was restarted, too, and one who joins or comes back over a bad connection no longer sees coins and other items that were taken before (T08-125).
+- The ground of the snow base and of four other levels has its second texture at the original's angle (T04-148).
+- Co-op: on a dedicated server you no longer see a second player called "Player" who is not there, and somebody who left the game is no longer kept in the other guests' list of players (T08-127).
+- Co-op: after your connection was gone for about two seconds, or your game froze for a while, enemies that died and items that were taken meanwhile no longer stay on your screen for good (T09-029b).
+- Big fights run lighter: with 100 or more enemies on screen a frame takes about a sixth less time on the same PC (kicks between characters, the floor under each enemy and the models' positions no longer cost time for every enemy each frame); nothing in the game changes (T03-100).
+- Faster and sharper on a laptop's built-in graphics (Intel, AMD): until you choose an anti-aliasing yourself, the game takes the cheaper FXAA there instead of the original's 4x multisampling, which made it lower the picture's resolution (T04-150).
+- Faster on a laptop's built-in graphics: the game smooths the picture (FXAA) at the size it draws it at instead of after stretching it, lowers its resolution by what your graphics chip really takes, raises it again where a level is lighter, and no longer stays small for good after one slow moment (T04-151).
+- The same picture for less work of your graphics card: walls, models, grass and ground are drawn with only the steps each of them needs. On a laptop's built-in graphics that is a fifth to a third less, so the game can keep a sharper picture at the same frame rate, and on a gaming card a tenth to a quarter less; nothing is left out and no setting is lowered (T04-155).
+- A little more for a laptop's built-in graphics: the bloom glow no longer makes a full-screen copy of the picture, and grass and models are drawn nearest first. A picture costs such a chip 0 to 6 % less (3 % on average in eight levels), so the game settles at a slightly higher resolution; the picture is the same (T04-156).
+- On a computer whose processor is the slow part, the picture no longer loses resolution in a big fight, which did not make it any faster (T04-152).
+- Co-op: when a player's connection breaks without a goodbye, his character no longer keeps running or firing for the minute the host holds his seat; it stands still after half a second (T09-029b).
+- Windows: the downloaded game starts on a PC without Microsoft's Visual C++ package, instead of saying that `VCRUNTIME140.dll` was not found (T12-022).
+- Co-op: with a slow connection, the saw, the beam gun, auto-aimed shots and the guns of turrets and vehicles now hit the enemy you see, as bullets mostly did, and this holds up to about 400 ms of ping (T08-010b).
+- Co-op: what the second player meets is what the host meets: enemies and pickups no longer turn up on his screen seconds late or not at all, the riders of mounts (the Commanders on the lizards of the approach to the city) are there, in the saddle and after they fell off it, a pickup that stays for others is there for somebody who joins later, and a mushroom breaks no further on his screen than on the host's; all players need this version (T08-116).
+- Co-op: the Use key of the player who joined shows the markers of the way (beacon and objectives) on his screen too (T08-111).
+- Less stutter in play: the weapons that a later chapter of a level hands out are read while the level loads, not in the frame they are first held (T08-112).
+- Co-op: when the player who joined dies, his view sinks over the body as the host's does, and after a fall out of the level it stays where he fell and watches the body fall (T08-111).
+- Fights no longer stutter when an enemy is blown apart for the first time or a weapon, ammunition or armour first drops: what they need is read behind the loading screen, which takes a moment longer (T03-099).
+- Kleerofski's arena (`4_4`): if the last circle closes while his hand is closing a diamond, he now keeps seeing through walls for the second part of the fight, as in the original, instead of being set back to normal sight a moment later (T09-857).
+- Enemies hit what they aim at: tanks, walkers with a gun that turns and other machines that shoot while they drive or turn past you no longer miss by the angle of their body (a driving tank now hits many times as often), and the giant tank of `5_2` reaches you with its arm. The harpies of `5_5` and `5_6` swoop down at you instead of passing over your head, jetpack soldiers, helicopters and floating spawners no longer tremble in the air, and an enemy killed by another enemy's shot gives you no score, as in the original (T09-868).
+- Co-op: the others no longer hear and see a gun fired while a player throws a prop or fires the guns of a vehicle (T08-111).
+- Co-op: a game goes on well after its first level. A player whose connection came back after the host had gone on follows him to the new level instead of staying behind in the old one, the others can move at once when the host has loaded (their keys could be dead for up to ten seconds), whoever takes the seat of a player who left is not mistaken for him, and a second co-op game does not begin with the chat of the first (T08-113).
+- Co-op: joining, leaving and coming back at a bad moment. A player whose connection breaks is waited for as long as his seat is held, a minute instead of half of one, with the seconds left on his screen; one whose game crashed gets his seat back as soon as he starts it again, with his kills; whoever leaves or goes silent lets go of the vehicle or the thing he holds; "Game over" ends when somebody with lives joins; the others are no longer drawn late in the first second of a level; and a game to host that you backed out of no longer turns your next single player game into a hosted one (T08-114, T08-115).
+- Co-op: the other player sees every enemy that a spawner of several kinds sends; some of them were missing from his game while they shot at him (T08-110).
+- More of the levels is drawn as the original draws it: flames lick along the lava shores of Kleer's levels and the lava stadium, the windows of the night city's towers are lit, the swamp ripples, conveyor belts run, a switch that waits for you fades in and out, and the cave door of the first level, two moving bridges and a tunnel no longer wear one stretched texture (T04-154).
+- Camera scenes show Sam where he stands, his weapon in his hands, as in the original: at the arrival in `5_3 Town City` and at the rocket launcher of `4_1 Wasteland`, for example. The pink wire boxes that marked gates, lifts and rocks that move, in the scenes and in play, are gone. Co-op: the names and marks of your team no longer float over a scene, where they pointed at the wrong places (T09-869).
+- Minimising the window holds the level behind the pause menu instead of letting enemies shoot you unseen, and a co-op host with its window minimised no longer keeps a processor core busy (T03-101).
+- Coming back to the game with Alt+Tab gives the mouse back to the game at once; a pause of many seconds (the computer slept, a program held the game) no longer counts as playing time or lets enemies and shots jump ahead (T03-101).
+- If the graphics card stops working in the middle of a level (a driver reset or update), the game saves, says so in plain words and ends, and no longer ends with a crash report (T03-101).
+- After a reset of the graphics driver the game waits a few seconds for the card and goes on, instead of ending at the first try (T03-102).
+- A level that cannot be loaded says why over the level list (T03-102).
+- The game no longer stops for a moment when you change weapons with the camera behind Sam (T03-046).
 - Co-op: launch pads throw the other players the moment they step on one, without a jerk (T08-097).
 - Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way, and so does who joins in the middle of a level (T08-096, T08-098).
 - Co-op: gates, closed arenas, launch pads and hidden scenery now change for every player when the level's scripts change them. A gate that had opened could go on stopping the other players (T08-095).
@@ -96,11 +296,17 @@ mod author.
 - Co-op: in a busy fight, sounds, explosions and messages no longer reach the other players up to two seconds late, or not at all (T08-094).
 - Co-op: every player now sees the flash an enemy appears in, bullet tracers, the sparks of the others' saw and beam, bubbles, splashes and thrown-away weapons, and no longer sees and hears the hits of their own bullets twice (T08-093).
 - Co-op: the pieces of what explodes, bursts or breaks fly on with its speed for every player, not only for the host (T09-829).
+- `2_2 Deserted Base`: the gate at the start is there and closed, and the Bulldroid behind it hammers on it and breaks it down once its guards are dead. Level scripts that wait for another scene to end now do so everywhere: the bridge of `4_1` ends the chapter when it has fallen, and scenes that came too early come in their turn (T09-862).
+- The dropships of `1_1` and `1_4` open their doors before the troops come out, ZumZum of `2_6` no longer stays away from his healing flower for ever when something is in his way, and the phone booth of `7_6` counts as a secret (T09-863).
+- Things you do in a level now answer where they did not: the trumpets that hide secrets in `2_1` and `2_2` and the shotgun of `3_1` count when you pick them up, every key of the big piano in `2_5` plays when you stand or land on it (one of them needs a jump), and the arm in `5_1` can be taken. A trigger that stands turned no longer goes off before you, or the ball you throw at the hoops of `1_1` and `1_7`, are really in it, and nothing goes off for a player who is dead (T09-867).
+- The secret lift of `2_3 Branchester` goes up and down as often as you use it (it stopped for good after one trip each way), the stall of `5_6` where you throw balls at cans gives its reward in every round and not only the first, the press of `6_3` works each time, and the tank general of `7_2` comes 220 seconds after you enter his area and not at once (T09-866).
 - An error of the graphics card in the middle of a game costs a picture instead of ending the game, and the log says what it was (T04-001b).
 - A crash when some copies of a shiny piece of scenery were near and others too far away to be drawn (T03-046).
 - Icicles and other cut-out surfaces with a soft second layer keep their soft edges in front of walls too, not only against the sky; what is outside the view costs the graphics card nothing (T03-046).
 - The game does less work in every frame of play: the weapon in view and the level's scenery are no longer built anew each time, and the shadows of large enemies such as Kwongo cost less (T03-046).
 - Co-op: a player the host throws out stays out; when the one message that told him was lost on the way, his game came back by itself (T10-018b).
+- The picture no longer stands still the first time something happens: taking out a weapon that the level does not have itself (50 to 100 ms), the bomb, a cut-scene that shows your body, the first shot of a gun, now and then a chapter that begins or the first enemy, burst or pickup of a kind read their files in the very frame you saw them in. They are read while the level loads now, or in the background; what breaks in a large level and a chapter's own save hold the frame for less, too (T03-109).
+- Smoother fights on a slow processor: a frame of the busiest fights takes a quarter to a third less of the processor's time, the game no longer stutters each time an enemy appears or dies, and after you died the next enemies that burst apart no longer hold the picture for a moment. In the last level of the campaign, where every enemy cost the processor many times what it costs elsewhere, a crowd no longer slows the game down (T03-104).
 - Enemies' shadows take much less work, most of all where many enemies are close on detailed ground, and the shadow of a very big one such as Kwongo no longer misses pieces (T04-011).
 - Fewer freezes in play: graphics memory is taken in small pieces instead of large ones, each of which could hold a frame for 50 to 100 ms, and a level is handed to the graphics card completely behind the loading screen (T03-046).
 - The game no longer uses up more and more memory while its window is minimised or hidden and the game goes on, as in co-op (T03-046).
@@ -136,6 +342,8 @@ mod author.
 - Sounds recorded at a low sample rate no longer carry a harsh false top end.
 - The enemies' rolling balls roll by their own spin, slip on ice, and knock other enemies aside instead of passing through them.
 - Enemies that are knocked out, such as the zombie agents, fall the way they were hit, lie there for a moment and get up again from where they lie. They used to freeze and then snap back to their feet.
+- Enemies get to you: those a level makes inside a tent, a hut, a closet or a rock walk out of it instead of standing in it for good, those on a balcony or a roof jump down to you, and flying ones go round what is in their way instead of hanging at it. Far fewer waves wait for an enemy that nobody can reach, most of all in Chi Fang City, the military compound (`6_1`) and the third part of the city (`7_6`), where the big spiders of the last fight now climb over the houses to the street (T09-870).
+- An enemy that a blast or a launcher throws onto a roof or a ledge outside the level no longer lives there for ever while the fight waits for its death: it falls and dies, as in the original. Enemies also no longer slip through a wall when they are half in another one, no longer stand for good with their head in a roof, and a giant of Kwongo's arena that gets in under the edge of its floor comes up through it much sooner (T09-876).
 - With an enemy multiplier the first enemy of a fight no longer takes a place under the level's limit, as in the original.
 - NETRICSA's first message of a chapter is heard again when the chapter starts over after a death.
 - A level's command to a group of enemies reaches the rest of the group when some of them are dead already.
@@ -156,6 +364,7 @@ mod author.
 - Many grunts, tanks, gunners, witches and others in 20 levels fight as their level tells them to, most of them firing short bursts while they run at you, instead of all alike.
 - Platforms, bridges and doors that move and stand at an angle are solid exactly where you see them, instead of in a bigger block around them.
 - Android: the game no longer hangs when you swipe it away and open it again, or open it again after EXIT.
+- Android: from now on a newer version installs over the older one and keeps your saves. A test build from before has to be removed one last time (T03-103).
 - Shots no longer stop at walls that are not there: an enemy in plain view inside a container or a house, or seen out of one, gets the crosshair's marker and can be hit, with every weapon. Enemies see and shoot through the same places.
 - Co-op: turning the mouse wheel fast could leave a second player with one gun on the screen while another one fired. The two can no longer differ, and a stronger weapon a second player picks up comes to the hand.
 - Co-op: a second player's scoped sniper shots do their full damage (four times as much as before), and two guns at once work for them too.
@@ -213,6 +422,7 @@ mod author.
 - Options: the quality preset box no longer sticks at the end of its list, and the two bandwidth limits follow the connection type.
 - Platforms, doors, towers and other models that carry their own collision shapes collide with those, as in the original, and no longer with the shape of their mesh (T09-139).
 - Loose crates and other box-shaped things are stopped by walls and floors at their own sides, not by a small ball inside them (T09-814).
+- When something breaks inside the game it goes on and says so: a damaged sound or music file costs only that sound, a sound system that crashes is started again with the music going, a damaged cutscene is skipped and the story goes on, and settings or best times that cannot be saved (full disk, folder you cannot write to) show one notice on the screen and no longer wipe the file that was there (T07-096).
 - Co-op: after a death you come back with your own weapons, not the host's from the start of the chapter, and a player who joins gets what the team's current chapter gives (T09-834).
 - Weapons that lay in earlier chapters of a level now come with a later chapter, as in the original (T09-834).
 - The "serious score" power-up no longer multiplies the score of things you pick up, only of kills, and an ammunition pack scores 5 points instead of 30 (T09-834).
@@ -224,6 +434,7 @@ mod author.
 - A homing shot that gets stuck, such as one of the Klodovik creatures, now blows up within about half a second, as in the original, instead of lying there until its time runs out (T09-846).
 - "Restart Chapter" now takes the playing time back with the chapter, so the time spent on the lost attempt no longer counts against the level's time bonus (T09-852).
 - With the console open in single player, the level's sounds now stop with the world (T09-852).
+- Co-op: on every level after the first, a guest's shots again hit a running enemy where he sees it (he had to aim ahead of it by his ping); a guest whose connection drops for a moment is no longer turned round, and sees every enemy if the host restarted the chapter meanwhile. And in a loaded game, a thing you had carried or thrown far no longer vanishes while you stand near it (T12-027).
 - After loading a saved game, enemy rockets and other missiles can be shot out of the air again, and they push and pierce as they should (T09-852).
 - Enemies react sooner and keep acting as in the original: they strike as soon as you step into reach instead of waiting out a slower pause, go on deciding what to do while you are out of sight, and act right after their first "spotted you" animation (T09-840).
 - Hopping off lava or deadly swamp and back on no longer burns you again at once; the ticks keep their own beat (T04-144).
@@ -232,12 +443,21 @@ mod author.
 - Enemies of one kind no longer hurt each other with their ordinary attacks, only with explosions, as in the original (T09-843).
 - A heavy thing you carry hangs from where you took hold of it, not from its middle (T09-829).
 - A window without the focus is held to 20 frames a second, as in the original; a co-op host is not (T09-854).
+- Co-op: two players who start the last level of the seventh world (the Pyramid) together each get a hover fighter now; before, only the second player did, and the host stood on foot far from the fight with no way to join it (T08-117).
+- Co-op: in the biggest fights (the waves of the last levels) an enemy could reach the second player's screen up to half a minute late on a bad connection. In the test it is now 3.5 seconds at worst, and 1.8 seconds near a player (T08-118).
+- Co-op over a bad connection (a phone's, a server far away): enemies near you no longer jump a metre or more in one frame when a snapshot is late or lost. The picture runs at an even pace, a runner is no longer put back where it was 0.15 s ago, and one whose last step was lost slides to its place; for a quarter of a second after that a shot can pass up to a metre or two beside it. On a good connection nothing changes (T08-123).
 - Co-op: the pause menu and Netricsa's page no longer silence the level while the game goes on (T09-853).
 - Co-op: after "Restart Chapter" (or "Continue Playing" from the game-over screen) every player starts at the chapter, not only the host; a friend no longer stays where he stood in the reset level.
+- The Transformer, in the air, goes for the place where the player was a few seconds ago and flies on past it, as in the original, instead of following a helicopter that keeps moving, and his touch counts only where his body touches the helicopter: before, it killed the helicopter at full health from about 8 m away (T09-877).
+- The keys of the numeric pad, Caps Lock, Num Lock, Scroll Lock, Pause, the menu key and the extra key beside the left Shift of European keyboards can be bound to actions (before, the game did not see them at all), a profile of the original that uses them keeps them, and the Enter of the numeric pad works in menus, chat, the console and Netricsa like the other Enter (T10-170).
+- Options: "Maximum decals" and the three connection rows of the Network page (connection type, Max BPS) are gone from the screens, because nothing in the game reads them; F12 (the screenshot key) can no longer be given to an action, where it would never have worked; a window size saved on a bigger screen no longer opens a window larger than yours; and one value in `settings.toml` or one action in `bindings.toml` that cannot be read now costs that setting only, not all your options (T10-168).
 - Models change to their coarser shapes at the distances your original game uses: the `ren_fLODBias` of its `Sam2.ini` (a quarter at the highest quality, so detail stays four times as far) is now followed.
+- Co-op: a player who joins is no longer put in the air beside the chapter's start when the start is at the edge of a ledge or a platform (he used to fall off at once); he stands on the start's floor (T07-097).
 - The mental fighters no longer brake or back up for a goal behind them: they fly on at full speed and come round, as in the original. The dropship and the bomber, turning as hard as they can for long, slow down sooner for a point they cannot turn to.
 - Enemies no longer hang in mid-air when the lift or door they stand on goes away, and a script order can no longer leave an enemy that never attacks again (T09-855).
+- Enemies on a mount (the Commander on a lizard, a rider on a hover fighter) now turn to face you and shoot at you from their seat, and the upper body of the Neanderthals and of the Transformer boss turns with the model in the hits you land on them; a boss's swing ordered by a level's script reaches from where its arm is turned (T09-871).
 - After "Restart Chapter" the view is no longer left zoomed when the sniper scope was up, and in co-op a friend no longer keeps the grip, keys or grenade wait of the world before.
+- A game saved while Netricsa or someone else is talking says the rest of the conversation when you load it; the line and everything after it used to be lost (T09-875).
 - "Restart Chapter" after "Continue Playing" with no lives left no longer starts the score and the playing time counting again.
 - Sounds that belong to the first round of a repeating animation no longer repeat every round (T09-844).
 - Far-off scenery that the level groups in a "vis box" is no longer drawn beyond that box's distance, as in the original (T04-145).
@@ -304,11 +524,9 @@ mod author.
 - An enemy that a patrol route kills or removes at its end no longer strikes or shoots in that same moment (T09-855).
 - After loading a game, grenades, loose things and shots meet props and doors as what they are made of again, not as a default material (T09-855).
 - The blast of an exploding enemy, barrel or crate no longer counts as a shot at the targets and switches that only a direct hit should set off (T09-855).
-- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - A level script that sent a character on a patrol no longer waits for ever when the character dies on the way.
 - Enemies now ride a moving platform that can be broken, or that a script watches for hits, as the player does.
 - The save list shows each save's date in your own time zone, summer time included (Windows).
-- Co-op: after a respawn, a teleport or getting on a ride, the other players face the right way (T08-096).
 - Co-op: a level that ends while the host has the pause menu, Netricsa or the save list open shows its statistics to him too, not behind the menu (T09-855).
 - A loaded game keeps the view it was saved in (first or third person); after a death or a chapter restart you are back in the view chosen in the options, as in the original (T09-855).
 - A chapter restart while the beam gun or the saw runs no longer leaves its beam or its sound behind (T09-855).
@@ -336,11 +554,6 @@ mod author.
 - In co-op a dead player's body now goes limp as enemies' do.
 - Explosions beside an enemy are now stopped by its shield or armour on that side, and the Pyramid's doors swing instead of jumping.
 - Ice and snow are now slippery under the player.
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
-- The short freeze about a tenth of a second after a level starts is gone: the graphics card finishes taking the level in behind the loading screen, and the pictures of explosions, smoke and blood are read there too (T03-046).
 - A kung-fu zombie that leaps at you now turns to face you after it lands and plays the end of its leap, as in the original (T09-849).
 - A boss that heals now begins and stops at health that follows the difficulty, as in the original: on an easy level it no longer heals from the start unhurt (T09-849).
 - The footballer now carries his ball (T09-849).
@@ -373,6 +586,7 @@ mod author.
 - Enemies of the formations that turn them round now face the way they do in the original.
 - Doors open from where the original's do: wide doors open from further off, and a door made to open from one side no longer opens from the other.
 - Many sounds close to you (hits, steps, enemies) no longer swing from ear to ear, and a sound whose range is shorter than its full-volume radius is heard out to that radius (T06-066).
+- The levels sound as they should: the whole last level, the arenas and most boss fights have their music (it was missing), trees rustle, and lamps, machines, windmills, fountains, force fields and lava are heard where they stand; barrels and glass burst with a sound of their own; rockets and fireballs hum as long as they fly; the shaman of the temple is heard and his words are written instead of a file's name; the spiked gate of the canyon grinds; an extra life has its sound; and in a big fight the sounds beside you are no longer cut by those far away (T06-069).
 - Enemies' melee blows now throw you as hard as in the original (about five times harder than before).
 - Ambient sounds behave as in the original: near ones no longer swing from ear to ear, the ones without a place are heard everywhere, music-like ones follow the music volume, the few with a direction are quieter off it, and the fire or smoke (and its sound) on something you destroy stops.
 - The game stands still while the developer console is open in single player, as in the original.
@@ -423,30 +637,7 @@ mod author.
   no longer takes the place of a damaged one.
 - Levels full of animated props (swaying plants and the like) take less of each frame: props that move the same way share one pose.
 - Big fights with many enemies in view cost less: their animation poses are sent to the graphics card only for the parts that are really drawn (about 3 ms of a frame less with 200 enemies in view).
-
-## [0.1.0] - 2026-12-22
-
-The first release, a **beta**: the campaign and co-op can be played, and rough edges are expected. You need your own copy of
-*Serious Sam 2*; no game files are included.
-
-### Added
-
-- **The single-player campaign**: levels, enemies, bosses, weapons, vehicles, pickups, secrets, scoring, lives, saving and loading,
-  and an automatic save at each chapter start.
-- **Co-op over the network** for 2 to 8 players: one hosts, the others join from the list of games on the network or by address, also
-  into a level that already runs. Difficulty and the number of players are chosen before the game starts.
-- **The original's menus**, HUD and Netricsa, drawn from your own game files, with options for video, audio, controls, gamepad
-  and accessibility.
-- **The original's look and sound**: lightmapped worlds, normal-mapped and shiny surfaces, water, skies, particles, shaped shadows, story movies, music, effects and voices.
-- **Packages** for Windows, Linux and macOS, and an experimental Android build with touch controls.
-
-### Known issues
-
-- Some levels have not been finished by a tester in this build, `3_3`, `5_6` and the end of `1_6` among them. A chapter may stall or an
-  event fire late; loading the last save or restarting the chapter can help.
-- Co-op is young. Your position can jump slightly when enemies hit you on a slow connection, and all players need the same build.
-- Playing co-op over the internet needs a forwarded UDP port or a tunnel on the host's side. Joining through a tunnel is untested.
-- Wide bosses can pass through scenery. Glass and some special surfaces look different from the original.
-- Mods and a dedicated server are not supported yet.
-- Android has been tried on one phone only. A new APK may have to be installed after removing the old one, which deletes its saves.
-- On purpose, unlike the original: your own weapons do not destroy houses, towers and walls.
+- Windows: when the game cannot start or stops with an error, the text window beside it no longer closes at once. It says what happened, where the log is and what to do, and waits for Enter (`SS2_NO_PAUSE=1` turns the waiting off) (T12-023).
+- A missing or old graphics driver is now explained in plain words (update the driver from NVIDIA, AMD or Intel) and the log says when the picture is drawn by the processor, which makes the game far too slow (T12-023).
+- The first window now fits the screen: on a 1080p laptop with 150 % scaling or on a 1366 x 768 screen it opened bigger than the screen (T12-023).
+- The README in the zip says how to get past Windows's warning and where the log is, no longer calls mods "not done", and no longer says that model detail does nothing (T12-023).

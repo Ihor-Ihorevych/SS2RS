@@ -983,3 +983,40 @@ fn a_corpse_beside_the_lift_keeps_nothing_and_stays() {
     lie(&mut rig, 90);
     assert_eq!(corpse_of(&rig).0, from);
 }
+
+/// T07-100: the player of a session who jumps on a platform that goes sideways comes down where he stood on it. The
+/// platform went on alone under a player in the air: he lost its speed as his feet left it.
+#[test]
+fn a_player_who_jumps_on_a_moving_platform_stays_on_it() {
+    let mut rig = rig(true);
+    let mut sideways = lift_animation();
+    sideways.translations[0].keys[1].value = [6.0, 0.0, 0.0];
+    rig.world.set_mover_envelope(rig.mover, sideways);
+    let mut s = crate::play::PlaySession::new(std::sync::Arc::new(rig.scene), rig.physics);
+    *s.gameplay_mut() = rig.world;
+    s.teleport(Vec3::new(0.0, 0.5, 0.0));
+    let idle = crate::play::PlayInput::default();
+    let jump = crate::play::PlayInput {
+        jump: true,
+        ..crate::play::PlayInput::default()
+    };
+    for _ in 0..60 {
+        s.update(&idle, 1.0 / 60.0);
+    }
+    assert_eq!(s.stands_on_part(), Some(0));
+    s.gameplay_mut().mover_play(rig.mover, 1.0);
+    for _ in 0..4 {
+        s.update(&idle, 1.0 / 60.0);
+    }
+    s.update(&jump, 1.0 / 60.0);
+    assert!(!s.grounded());
+    for _ in 0..50 {
+        s.update(&idle, 1.0 / 60.0);
+    }
+    assert!(s.grounded() && s.stands_on_part() == Some(0));
+    let on_it = s.feet()
+        - s.gameplay()
+            .mover_part_matrix(0)
+            .transform_point3(Vec3::ZERO);
+    assert!(on_it.x.abs() < 0.1, "{on_it}");
+}

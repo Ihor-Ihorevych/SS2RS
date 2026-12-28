@@ -199,10 +199,194 @@ fn late_snapshots_extrapolate_for_150_ms_and_then_hold() {
     let p = i.placement(1, t).unwrap();
     assert!(matches!(i.sample(1, t), Sample::Extrapolated(_)));
     assert!((p.feet.x - 4.0).abs() < 0.05, "{p:?}");
-    // 300 ms past: held at the last snapshot, not run away.
+    // 300 ms past: held where the guess ended (150 ms on: 3 m further), not run away and not snapped back (T08-123).
     let t = tick_time_us(12) + 300_000;
     assert!(matches!(i.sample(1, t), Sample::Stale(_)));
-    assert!((i.placement(1, t).unwrap().feet.x - 2.0).abs() < 1.0e-3);
+    assert!((i.placement(1, t).unwrap().feet.x - 5.0).abs() < 0.05);
+    let before = i.placement(1, tick_time_us(12) + 150_000).unwrap();
+    assert!(
+        (i.placement(1, t).unwrap().feet - before.feet).length() < 0.05,
+        "no step at the end of the guess"
+    );
+}
+
+/// T08-123: a runner at 20 m/s whose render time is found 50 ms ahead every tenth frame (a late snapshot, then the
+/// next on time) was drawn a metre further in that frame; with the even clock the step is that of the time that passed.
+#[test]
+fn a_running_puppet_is_not_drawn_with_a_step_when_the_found_render_time_jitters() {
+    use ss2_net::snapshots::RenderSlew;
+    let mut i = RemoteInterpolator::<u8, PlayerPose>::default();
+    for tick in 0..240u32 {
+        i.push_all(tick, &[(1, pose(tick as f32 * 20.0 / 60.0))]);
+    }
+    let frame = 16_667u64;
+    let mut clock = RenderSlew::default();
+    let (mut raw_worst, mut even_worst) = (0.0f32, 0.0f32);
+    let (mut raw_before, mut even_before) = (None::<f32>, None::<f32>);
+    for f in 0..180u64 {
+        let now = 2_000_000 + f * frame;
+        // The found render time: the real run, 50 ms ahead for 3 frames out of every 10, then back.
+        let found = now - 1_000_000 + if f % 10 < 3 && f > 20 { 50_000 } else { 0 };
+        let even = clock.update(now, found);
+        for (time, before, worst) in [
+            (found, &mut raw_before, &mut raw_worst),
+            (even, &mut even_before, &mut even_worst),
+        ] {
+            let x = i.placement(1, time).unwrap().feet.x;
+            if let Some(was) = *before {
+                *worst = worst.max((x - was).abs());
+            }
+            *before = Some(x);
+        }
+    }
+    assert!(
+        raw_worst > 1.0,
+        "found afresh the runner steps over a metre: {raw_worst}"
+    );
+    assert!(
+        even_worst < 0.5,
+        "made even he steps no more than a frame and a quarter's run: {even_worst}"
+    );
+}
+
+/// T08-123: a runner whose guessed place turns out to be 2 m wrong (it stopped; the guess ran on) was drawn back there in
+/// one frame; now the difference slides away over a quarter of a second, at 60 and at 30 frames a second alike.
+#[test]
+fn a_wrong_guess_slides_to_the_right_place_instead_of_stepping() {
+    for fps in [60.0f32, 30.0] {
+        let dt = 1.0 / fps;
+        let mut ease = Ease::new(Vec3::ZERO);
+        let mut x = 0.0f32;
+        // Half a second at 15 m/s: nothing to ease.
+        for _ in 0..(fps / 2.0) as u32 {
+            x += 15.0 * dt;
+            assert_eq!(
+                ease.next(Vec3::new(x, 0.0, 0.0), dt),
+                Vec3::ZERO,
+                "{fps} fps"
+            );
+        }
+        // The right place is 2 m back (the runner stood still and the guess ran on), and stays.
+        let right = x - 2.0;
+        let mut drawn = x;
+        let mut worst = 0.0f32;
+        let quarter = (fps / 4.0) as u32;
+        for frame in 1..=(fps as u32) {
+            let shown = right + ease.next(Vec3::new(right, 0.0, 0.0), dt).x;
+            worst = worst.max((drawn - shown).abs());
+            drawn = shown;
+            if frame == quarter {
+                assert!(
+                    (shown - right).abs() < 0.5,
+                    "{fps} fps: a quarter of a second on, {shown} against {right}"
+                );
+            }
+        }
+        assert!(
+            worst < 0.9,
+            "{fps} fps: no step over what the slide makes in a frame: {worst}"
+        );
+        assert!(
+            (drawn - right).abs() < 0.05,
+            "{fps} fps: and it is there: {drawn} against {right}"
+        );
+    }
+}
+
+/// T08-123: a hitch of the guest's own machine (a frame of 100 ms between frames of 16) makes a runner at 15 m/s step 1.5 m
+/// instead of 0.25 m, which is what he did in that time: nothing was wrong, and nothing is eased, at any frame.
+#[test]
+fn a_hitch_of_the_own_machine_is_not_a_surprise() {
+    let mut ease = Ease::new(Vec3::ZERO);
+    let mut x = 0.0f32;
+    // The very first frames too: the 100 ms frame comes right after the first.
+    for (i, ms) in [16u32, 100, 16, 16, 100, 16, 33, 16, 16, 250, 16, 33, 16]
+        .into_iter()
+        .enumerate()
+    {
+        let dt = ms as f32 / 1000.0;
+        x += 15.0 * dt;
+        let offset = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+        assert!(offset.length() < 1.0e-4, "frame {i} ({ms} ms): {offset:?}");
+    }
+    // The same frame again (no time passed) changes nothing.
+    assert!(ease.next(Vec3::new(x, 0.0, 0.0), 0.0).length() < 1.0e-4);
+    // And a real jump after a hitch is still eased.
+    let right = x - 2.0;
+    let offset = ease.next(Vec3::new(right, 0.0, 0.0), 0.016);
+    assert!(offset.x > 1.5, "{offset:?}");
+}
+
+/// T08-123: the replica draws what it eases, both the place and the matrix of the model, and forgets a puppet that is gone.
+#[test]
+fn the_replica_eases_the_places_and_the_matrices_of_its_puppets_together() {
+    let mut world = RemoteWorld::default();
+    let frame = 16_667u64;
+    let mut drawn = Vec::new();
+    for f in 0..70u64 {
+        // A runner at 15 m/s that is truly 2 m back from frame 20 on, and a still one that goes at frame 30.
+        let x = if f < 20 {
+            f as f32 * 0.25
+        } else {
+            19.0 * 0.25 - 2.0
+        };
+        let mut bodies = vec![(
+            1u64,
+            BodyPose::of(
+                Vec3::new(x, 0.0, 0.0),
+                &Mat4::from_translation(Vec3::new(x, 0.0, 0.0)),
+            ),
+        )];
+        if f < 30 {
+            bodies.push((
+                2,
+                BodyPose::of(
+                    Vec3::new(5.0, 0.0, 0.0),
+                    &Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)),
+                ),
+            ));
+        }
+        world.ease_puppets(&mut bodies, 1_000_000 + f * frame);
+        let (_, runner) = bodies[0];
+        assert!(
+            (runner.position.x - runner.translation.x).abs() < 1.0e-5,
+            "the place and the matrix stay together"
+        );
+        drawn.push(runner.position.x);
+    }
+    let last = drawn.len() - 1;
+    let worst = drawn
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(worst < 0.6, "a step of {worst} m");
+    assert!(
+        (drawn[last] - (19.0 * 0.25 - 2.0)).abs() < 0.05,
+        "it ends where it truly is: {}",
+        drawn[last]
+    );
+    assert_eq!(world.ease.len(), 1, "the one that is gone has no ease left");
+}
+
+#[test]
+fn a_fast_but_even_mover_and_a_teleport_are_not_eased() {
+    let dt = 1.0 / 60.0;
+    let mut ease = Ease::new(Vec3::ZERO);
+    // 80 m/s is 1.3 m a frame: a surprise only if the step changes (the first step of a puppet has nothing to be compared with).
+    let mut x = 80.0 * dt;
+    let _ = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+    for frame in 0..200 {
+        x += 80.0 * dt;
+        let offset = ease.next(Vec3::new(x, 0.0, 0.0), dt);
+        if frame >= 150 {
+            // The slide of the first step is over, and the even run asks for none.
+            assert!(offset.length() < 1.0e-3, "{offset:?}");
+        }
+    }
+    // A teleport (over 5 m): the drawn place is the true one at once.
+    assert_eq!(ease.next(Vec3::new(x + 40.0, 0.0, 0.0), dt), Vec3::ZERO);
+    // And what follows a teleport is eased from nothing.
+    assert_eq!(ease.next(Vec3::new(x + 40.0, 0.0, 0.0), dt), Vec3::ZERO);
 }
 
 #[test]
@@ -286,9 +470,14 @@ fn a_rewound_shot_hits_where_the_target_was_not_where_it_will_be() {
     assert!(hits_at(20, 2.0));
     assert!(hits_at(500, 2.0));
     assert!(!hits_at(500, 1.4));
-    // Far back is limited to 15 ticks: tick 2 is asked for, tick 5 (x = 0.5) is answered.
+    // Far back is limited: tick 2 is asked for, the oldest allowed one is answered.
+    let now = 2 * MAX_REWIND_TICKS;
+    for tick in 21..=now {
+        lag.record(tick, vec![collider(tick as f32 * 0.1)]);
+    }
     let colliders = lag.at(now, 2).unwrap();
-    assert!((colliders[0].position.x - 0.5).abs() < 1.0e-4);
+    let oldest = (now - MAX_REWIND_TICKS) as f32 * 0.1;
+    assert!((colliders[0].position.x - oldest).abs() < 1.0e-4);
 }
 
 #[test]
@@ -470,4 +659,70 @@ fn a_launch_pad_throws_the_client_without_a_correction() {
     let stats = replica.prediction_stats();
     assert!(highest > 1.5, "thrown: {highest}");
     assert_eq!((stats.corrections, stats.snaps), (0, 0), "{stats:?}");
+}
+
+/// T08-111: the Use key of a client brings up the markers of the beacon and the objectives on its own screen, as it does on
+/// the host's. The use itself is the host's; the press is shown here at once, and the seconds since it run on.
+#[test]
+fn the_use_key_of_a_client_shows_the_way_markers_on_its_screen() {
+    let (_host, mut replica) = pair();
+    assert!(replica.since_use().is_infinite());
+    replica.predict(1, &NetInput::default(), DT);
+    assert!(replica.since_use().is_infinite(), "no key, no markers");
+    let press = NetInput {
+        pressed: crate::coop::pressed::USE,
+        ..NetInput::default()
+    };
+    replica.predict(2, &press, DT);
+    assert!(replica.since_use() < 0.1, "{}", replica.since_use());
+    for tick in 3..=62u32 {
+        replica.predict(tick, &NetInput::default(), DT);
+    }
+    let since = replica.since_use();
+    assert!((0.9..1.2).contains(&since), "a second later: {since}");
+    assert!(crate::way_markers::use_strength(since) > 0.99);
+}
+
+/// T08-111: a client that falls out of the level sees what the host's own player does, his view stays where he fell and
+/// the body is drawn falling; before, the view went down with the body, as that of a death on any ground.
+#[test]
+fn a_client_that_falls_into_an_abyss_watches_from_where_he_fell() {
+    use crate::play::coop_replication::take_events;
+    let (mut host, mut replica) = pair();
+    host.set_respawn_on_fire(true);
+    // High over the floor, so that the body falls for the whole test.
+    let high = host.player_info(PlayerSlot(1)).unwrap().feet + Vec3::new(0.0, 80.0, 0.0);
+    host.as_player(PlayerSlot(1), |s| s.teleport(high));
+    replica.teleport(high);
+    let mut snapshots = std::collections::VecDeque::new();
+    let mut fell_from = None;
+    // Under a second: after that a dead player of a team watches the others.
+    for tick in 1..=58u32 {
+        if tick == 20 {
+            host.as_player(PlayerSlot(1), |s| s.fall_out_of_the_level());
+        }
+        tick_both(&mut host, &mut replica, tick, NetInput::default());
+        for e in take_events(&mut host) {
+            replica.apply_event(&e);
+        }
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        if snapshots.len() > 3 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+        if fell_from.is_none() && replica.shows_dead_body() {
+            fell_from = Some(replica.rendered_camera(1.5).position);
+        }
+    }
+    assert_eq!(
+        replica.death_cause(PlayerSlot(1)),
+        crate::play::DeathCause::Abyss
+    );
+    let from = fell_from.expect("his body is drawn falling");
+    let now = replica.rendered_camera(1.5).position;
+    assert!(
+        (now - from).length() < 0.05,
+        "the view stayed: {from:?} {now:?}"
+    );
+    assert!(from.y - replica.feet().y > 0.5, "while the body fell on");
 }

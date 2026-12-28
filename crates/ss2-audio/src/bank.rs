@@ -31,6 +31,7 @@
 //! ```
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -203,6 +204,15 @@ impl SoundBank {
             .map(|e| e.path.clone())
     }
 
+    /// Every sound asked for and what became of it, by path (a tool's view of what a level has ready).
+    pub fn asked(&self) -> BTreeMap<String, SoundStatus> {
+        let state = lock(&self.shared);
+        let entries = state.entries.values();
+        entries
+            .map(|e| (e.path.clone(), e.status.clone()))
+            .collect()
+    }
+
     /// How many sounds are in each state.
     pub fn stats(&self) -> BankStats {
         let state = lock(&self.shared);
@@ -352,7 +362,15 @@ enum Loaded {
 impl Worker {
     fn run(&self, rx: &Receiver<Job>) {
         while let Ok(job) = rx.recv() {
-            let loaded = self.load(&job.path);
+            // T07-096: a file that makes the reader or a decoder panic is one failed sound. Without this the thread ended, every
+            // sound asked for after it stayed `Pending` for ever and `wait_idle` ran out its time.
+            let loaded =
+                catch_unwind(AssertUnwindSafe(|| self.load(&job.path))).unwrap_or_else(|panic| {
+                    Loaded::Failed(format!(
+                        "the decoder panicked: {}",
+                        ss2_core::crash::payload_message(&*panic)
+                    ))
+                });
             let mut state = lock(&self.shared);
             state.pending = state.pending.saturating_sub(1);
             // A `clear` since the request: nobody asked for this any more.

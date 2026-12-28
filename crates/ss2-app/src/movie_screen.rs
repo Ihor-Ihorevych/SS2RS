@@ -172,7 +172,7 @@ pub(crate) fn is_skip_input(input: &ss2_platform_api::InputEvent) -> bool {
     use ss2_platform_api::{GamepadAxis, GamepadButton, InputEvent, KeyCode, MouseButton};
     match *input {
         InputEvent::Key {
-            key: KeyCode::Escape | KeyCode::Enter | KeyCode::Space,
+            key: KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space,
             pressed: true,
             repeat: false,
         } => true,

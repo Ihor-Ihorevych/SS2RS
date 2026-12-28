@@ -40,6 +40,8 @@ const WAV_IMA_MONO: &[u8] = include_bytes!("../../../testdata/audio/ima_mono.wav
 const WAV_IMA_STEREO: &[u8] = include_bytes!("../../../testdata/audio/ima_stereo.wav");
 const OGG_MONO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_mono.ogg");
 const OGG_STEREO: &[u8] = include_bytes!("../../../testdata/audio/vorbis_stereo.ogg");
+const OGV_444: &[u8] = include_bytes!("../../../testdata/video/synthetic_24x28_444.ogg");
+const OGV_422: &[u8] = include_bytes!("../../../testdata/video/synthetic_32x30_422.ogg");
 
 // ---- the seeds of each target -----------------------------------------------------------------------------------------
 
@@ -364,30 +366,12 @@ pub fn audio_event() -> Vec<Seed> {
         .collect()
 }
 
-/// The seeds of `game_state_bytes`: the empty carry-over and unlocks, a difficulty, a campaign note.
+/// The seeds of `game_state_bytes`: a difficulty.
 pub fn game_state_bytes() -> Vec<Seed> {
-    use ss2_game::campaign::{
-        Campaign, CarryOver, LevelEntry, LevelList, Next, Progress, UnlockSet,
-    };
     use ss2_game::difficulty::CampaignDifficulty;
-    let mut out = vec![
-        seed("carry_empty", CarryOver::new().to_bytes()),
-        seed("unlocks_empty", UnlockSet::new().to_bytes()),
-    ];
+    let mut out = Vec::new();
     if let Ok(d) = CampaignDifficulty::from_bytes(&[1, 1, 0, 0]) {
         out.push(seed("difficulty", d.to_bytes().to_vec()));
-        if let Ok(list) = LevelList::new(vec![
-            LevelEntry::new("a", "e", "Level A"),
-            LevelEntry::new("b", "e", "Level B").with_next(Next::End),
-        ]) {
-            let mut campaign = Campaign::new(list, d);
-            // Load, then spawn: the campaign is playing the first level and can be saved.
-            let _ = campaign.progress(Progress::Loaded);
-            let _ = campaign.progress(Progress::Spawned);
-            if let Ok(note) = campaign.note() {
-                out.push(seed("note", note.to_bytes()));
-            }
-        }
     }
     out
 }
@@ -429,13 +413,13 @@ pub fn locate_text() -> Vec<Seed> {
     ]
 }
 
-/// The seeds of `lobby_text`: addresses of each kind and invite codes.
-pub fn lobby_text() -> Vec<Seed> {
+/// The seeds of `address_text`: addresses of each kind and a tunnel's.
+pub fn address_text() -> Vec<Seed> {
     vec![
         text("v4_port", "192.168.1.20:27015"),
         text("v6_port", "[::1]:27015"),
         text("name", "example.com"),
-        text("invite", "ss2-abcd-efgh-2345"),
+        text("tunnel", "tcp://0.tcp.ngrok.io:12345"),
         text("bad", "256.1.1.1:99999"),
     ]
 }
@@ -446,6 +430,15 @@ pub fn net_chunks() -> Vec<Seed> {
     vec![
         seed("short", crate::mutate::random_bytes(&mut rng, 96)),
         seed("long", crate::mutate::random_bytes(&mut rng, 700)),
+    ]
+}
+
+/// The seeds of `movie_decode`: the two smallest hand-made movies of `testdata/video` (the third is longer than the inputs of
+/// the nightly run).
+pub fn movie_decode() -> Vec<Seed> {
+    vec![
+        seed("colour_444", OGV_444.to_vec()),
+        seed("colour_422", OGV_422.to_vec()),
     ]
 }
 
@@ -492,13 +485,13 @@ pub fn server_config() -> Vec<Seed> {
         ),
         text(
             "full",
-            "name = \"a\"\nbind = \"[::1]:1\"\nmax_players = 64\ntick_hz = 1000\npassword = \"secret\"\nlevel = \"L\"\n\
-             data_dir = \"d\"\nlog_dir = \"l\"\nmetrics_bind = \"127.0.0.1:9100\"\nlog_level = \"OFF\"\nconsole = false\nmotd = \"hi\"\n",
+            "name = \"a\"\nport = 1\nmax_players = 7\npassword = \"--secret\"\nlevel = \"L\"\ndata_dir = \"d\"\nlog_level = \"OFF\"\n\
+             difficulty = \"hard\"\n[rules]\nfriendly_fire = true\nmax_lives = 9\nweapons_stay = \"off\"\n",
         ),
         text("typo", "max_player = 4\n"),
         text(
             "out_of_range",
-            "max_players = 200\ntick_hz = 0\nbind = \"host:1\"\n",
+            "max_players = 200\nport = 0\nlog_level = \"loud\"\n",
         ),
     ]
 }

@@ -9,6 +9,7 @@
 //! follows once a folder is chosen. The main menu's "Choose Game Folder..." shows the wizard again (T10-035): a folder chosen there
 //! replaces the levels the picker offers, and "Back to Menu" keeps the old ones.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -23,12 +24,12 @@ use ss2_game::chapter_start;
 use ss2_game::debug_viz::{self, ImpactMarks};
 use ss2_game::difficulty::Difficulty;
 use ss2_game::entities::level_id_from_next_level_path;
-use ss2_game::play::{Mode, PlaySession};
+use ss2_game::play::{Mode, PlaySession, ReadState, UsePrompt};
 use ss2_game::projectile::ProjectileWorld;
 use ss2_game::rules::GameMode;
 use ss2_game::save_game::SaveTotals;
 use ss2_game::settings::{GameSettings, SpeechSettings, applied_settings_over};
-use ss2_game::sniper_zoom::{self, SniperZoom};
+use ss2_game::sniper_zoom::SniperZoom;
 use ss2_game::weapon_data::{AmmoKind, WeaponDataCache, weapon_ammo};
 use ss2_game::weapon_state::{WeaponEvent, recoil_duration};
 use ss2_game::weapon_switch::{
@@ -43,9 +44,7 @@ use ss2_platform_api::{
     LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
-use ss2_render_api::quality::{
-    DynamicResolution, DynamicResolutionConfig, QualitySettings, ShadowQuality,
-};
+use ss2_render_api::quality::{DynamicResolution, QualitySettings, ShadowQuality};
 use ss2_render_api::scene_data::TextureData;
 use ss2_render_api::texture_sampling::WorldSampling;
 use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
@@ -62,7 +61,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 #[cfg(doc)]
 use ss2_world::scene::LevelScene;
 
-use crate::controls::{self, KeyMap};
+use crate::controls::{self, InHand, KeyMap};
 use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
@@ -73,10 +72,9 @@ use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
 use crate::input::{WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
+use crate::late_steps::{LateSteps, Numbers};
 use crate::level_end::LevelEnd;
-use crate::level_session::{
-    PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo, send_static_world,
-};
+use crate::level_session::{PoseMemo, SKY, WorldUpload, pose_attachments, pose_skinned_memo};
 use crate::loading_screen::LoadingScreen;
 use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
@@ -89,15 +87,23 @@ use crate::play_input::PlayControls;
 use crate::projectile_render::{Bodies, ProjectileModels};
 use crate::puppet_render::{self, PuppetDraws, PuppetModelCache};
 use crate::scenery_render;
-use crate::script_anim::ScriptDraw;
+use crate::script_anim::{self, STATIC_MODEL_FADE, ScriptDraw};
 use crate::state::{AppState, Effects, Scene};
 use crate::viewmodel::{self, Posed, ViewModelCache, WeaponViewModel};
+use crate::vis_things::VisThings;
 use crate::wizard_scene::{ImportOffer, Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
 use ss2_ui::hud::messages::Talker;
+use ss2_ui::side_actions::Side;
 use ss2_ui::statistics_screen::StatisticsSound;
 
+#[path = "app_again.rs"]
+pub(crate) mod again;
+#[path = "app_links.rs"]
+pub(crate) mod app_links;
+#[path = "app_updates.rs"]
+mod app_updates;
 #[path = "app_cheats.rs"]
 mod cheats;
 #[path = "app_console_audio.rs"]
@@ -108,6 +114,8 @@ mod coop_flow;
 mod dedicated;
 #[path = "app_demos.rs"]
 pub(crate) mod demos;
+#[path = "app_device.rs"]
+mod device;
 #[path = "app_entry.rs"]
 mod entry;
 #[path = "app_keyboard.rs"]
@@ -129,9 +137,13 @@ mod saves;
 #[path = "app_setup.rs"]
 mod setup_screen;
 #[path = "app_slots.rs"]
-mod slots_screen;
+pub(crate) mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
+#[path = "app_touch_edit.rs"]
+mod touch_edit;
+#[path = "app_trouble.rs"]
+mod trouble;
 use crate::touch_overlay::TouchPrefs;
 use ss2_platform::touch_controls::TouchControls;
 
@@ -171,6 +183,12 @@ fn level_sounds(
     // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
     // queued on the HUD (T10-003), which shows each for its stay.
     let me = playing.session.local_slot();
+    playing.said.step(dt);
+    if !playing.session.vitals().is_alive() {
+        playing.said.clear();
+        // T09-892: and who was talking to him or for him stops in the middle of the word.
+        sound.clear_speech(&mut playing.sounds);
+    }
     for line in playing.session.gameplay_mut().take_script_messages() {
         // T08-055: a line to another seat is not for this screen.
         if !line.clear && !line.is_for(me) {
@@ -178,6 +196,7 @@ fn level_sounds(
         }
         // T09-538: `ClearConversation`.
         if line.clear {
+            playing.said.clear();
             hud.clear_conversation();
             sound.clear_speech(&mut playing.sounds);
             continue;
@@ -199,11 +218,22 @@ fn level_sounds(
         if written {
             hud.say(hud_view::talker_of(line.speaker), &line.text, line.stay);
         }
+        // With the subtitles off the voice alone is a line too.
+        if written || (heard && line.sound.is_some()) {
+            playing.said.say(&line);
+        }
         // T06-030: and heard.
         if let Some(spoken) = &line.sound
             && heard
         {
-            sound.say(&mut playing.sounds, line.speaker, spoken);
+            // T06-069: a character's line comes from where he stands, in his own voice.
+            match line.puppet {
+                Some(who) => {
+                    let world = playing.session.gameplay();
+                    sound.say_as(&mut playing.sounds, vfs, world, who, spoken);
+                }
+                None => sound.say(&mut playing.sounds, line.speaker, spoken),
+            }
         }
         // T09-286: a found secret's jingle.
         if let Some(jingle) = &line.jingle {
@@ -250,7 +280,7 @@ fn client_events(
             NetEvent::Chat { slot, text } => {
                 let name = playing.session.player_name(slot).unwrap_or("");
                 chat.heard(name, &text);
-                sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                sound.menu_sound(crate::menu_view::CHAT_SOUND);
             }
             // T09-012: a place somebody marked.
             NetEvent::Ping { slot, at, enemy } => {
@@ -284,10 +314,8 @@ fn client_events(
             }
             // T08-048: a Serious Bomb's white-out: full for the own bomb, weaker for another's.
             NetEvent::BombExploded { slot } => {
-                if let Some(vfs) = vfs {
-                    let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
-                    playing.bomb_glare = Some((SeriousBombGlare::read_or_retail(vfs), 0.0, scale));
-                }
+                let scale = if slot == local { 1.0 } else { OTHER_BOMB_GLARE };
+                playing.bomb_glare = Some((playing.first_use.glare(), 0.0, scale));
             }
             // T08-043: the other players' shots are heard where they stand.
             NetEvent::WeaponFired { slot, weapon }
@@ -313,6 +341,17 @@ fn client_events(
             _ => {}
         }
     }
+    // T08-113: he has risen, so the team plays on: the word of it may have been said while his connection was down. Not
+    // merely alive: "out of lives" may be here before the snapshot he is dead in.
+    let dead = !playing.session.vitals().is_alive();
+    if std::mem::replace(&mut playing.seen_dead, dead) && !dead {
+        playing.team_out = false;
+    }
+    // T08-114: nor is a team out that somebody with lives has joined: he is watched now, like any teammate.
+    let over = playing.session.game_over();
+    if std::mem::replace(&mut playing.seen_over, over) && !over {
+        playing.team_out = false;
+    }
     end
 }
 
@@ -333,8 +372,7 @@ fn seats_fire(
         // T08-043: the host hears the shots of the other seats where they stand.
         // T08-048: another seat's Serious Bomb whites the host's view out too, but weaker.
         if !playing.seat_weapons.take_bombed().is_empty() {
-            playing.bomb_glare =
-                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, OTHER_BOMB_GLARE));
+            playing.bomb_glare = Some((playing.first_use.glare(), 0.0, OTHER_BOMB_GLARE));
         }
         for (slot, weapon, _) in playing.seat_weapons.take_fired() {
             if let Some(info) = playing.session.player_info(slot) {
@@ -372,8 +410,16 @@ struct Playing {
     /// The renderer's world generation right after this level was uploaded; another value means it must be
     /// uploaded again (a GPU device rebuild dropped it).
     uploaded: Option<u64>,
+    /// The player's anti-aliasing option as the level was uploaded with it.
+    anti_aliasing: Option<u8>,
+    /// The install and mods the level was loaded from.
+    levels: Arc<Levels>,
     /// The upload and the reading of models still going on (T03-095): the world stands until it is done.
     entry: Option<entry::Entry>,
+    /// The level is on the GPU as the game before left it, and is to be put back to how it begins (T02-049).
+    again: bool,
+    /// What the entry has read, for another game in the level.
+    read: entry::Read,
     /// What [`upload_with`] put on the GPU, kept to re-pose attachments every frame ([`pose_attachments`]) without
     /// recreating any mesh; `None` before the first upload.
     world: Option<WorldUpload>,
@@ -403,6 +449,9 @@ struct Playing {
     left_muzzle: Muzzle,
     /// The view models read for this upload of the level.
     viewmodels: ViewModelCache,
+    /// What is read in play, without a frame waiting for it, and the numbers it would ask for once (T03-109).
+    late_steps: LateSteps,
+    first_use: Numbers,
     /// `(weapon, renderer generation)` [`viewmodel`] was loaded for; a mismatch (a switch finished, or a device
     /// rebuild that dropped every GPU handle) means it must be loaded again.
     viewmodel_loaded_for: Option<(u16, u64)>,
@@ -413,6 +462,12 @@ struct Playing {
     bomb_glare: Option<(ss2_game::bomb_glare::SeriousBombGlare, f32, f32)>,
     /// T08-023b: the host said every player is out of lives; this client reads "Game over" until the host goes on.
     team_out: bool,
+    /// T08-113: whether this co-op client's player was dead when it last looked.
+    seen_dead: bool,
+    /// T08-114: whether the team was out of lives when it last looked.
+    seen_over: bool,
+    /// The lines of a conversation that are still to be said, for a save (T09-875).
+    said: crate::said_lines::SaidLines,
     /// T09-775: the team's deaths as this player is told them.
     team_notes: crate::team_notes::TeamNotes,
     /// T09-012: the places the team marked.
@@ -444,9 +499,9 @@ struct Playing {
     item_cache: ItemModelCache,
     /// The still-in-the-world items' own static batches (T09-061, `item_render::rebuild`), one
     /// per resolved model's own part, each instanced once per item placement that shares it;
-    /// resent every frame `crate::level_session::pose_attachments` resends the world (its own
-    /// `extra` batches), unchanged until the next rebuild.
-    item_batches: Vec<WorldBatch>,
+    /// drawn after the level's own batches (`crate::level_session::pose_attachments`), the same
+    /// list until the next rebuild.
+    item_batches: Arc<[WorldBatch]>,
     /// Which still-in-the-world item draws with a real model right now (T09-061);
     /// `crate::debug_viz::draw_items` falls back to the debug box for every other item.
     item_draws: ItemDraws,
@@ -461,8 +516,7 @@ struct Playing {
     /// same convention as `puppet_cache`/`item_cache`.
     door_cache: DoorModelCache,
     /// The still-drawn doors' own static batches (T07-055, `door_render::rebuild`'s non-skinned
-    /// doors), resent every frame `pose_attachments` resends the world's own `extra` batches,
-    /// alongside `item_batches`.
+    /// doors), given to `pose_attachments` every frame with what else moves.
     door_batches: Vec<WorldBatch>,
     /// Which doors draw with a real model right now, and every skinned one's own slot in the
     /// renderer's skinned pool (T07-055, `door_render::rebuild`); `door_render::pose` re-poses
@@ -472,6 +526,9 @@ struct Playing {
     /// it once (doors never spawn or despawn mid-level, `ss2_game::mechanisms` module docs, so
     /// unlike puppets/items there is no per-frame count to watch).
     door_built: bool,
+    /// Which of the level's items, props and doors are in a vis group, and where each stood at the start (T04-145,
+    /// `crate::vis_things`).
+    vis_things: VisThings,
     /// The clips level scripts started on static models and characters (T09-106, `script_anim`).
     script_draw: ScriptDraw,
     /// The palettes `pose_skinned_memo` has put into the renderer (T09-281): cleared whenever the skinned pool is.
@@ -496,8 +553,6 @@ struct Playing {
     projectile_models: ProjectileModels,
     /// The glow of the crystals of the Kleerofski arena (T09-264).
     diamond_glow: crate::diamond_glow::DiamondGlow,
-    /// Whether the last world sent had projectile bodies in it, so that it is sent again when they are gone.
-    bodies_sent: bool,
     /// What the weapon's shots show at its muzzle (T04-050).
     muzzle: Muzzle,
     /// The `animation_time` the particles were last stepped to.
@@ -545,7 +600,7 @@ fn start_at_chapter(session: &mut PlaySession, name: &str) {
 /// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
 /// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
 /// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is the player's
-/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead or riding, while the
+/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead, rides or carries a thing, while the
 /// sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own override) or when
 /// `hud_bShowCrosshair` is off.
 fn hud_state_of(
@@ -601,8 +656,8 @@ fn hud_state_of(
         Some(hud_view::weapon_list(&selection, vertical_weapons_list))
     })();
     // T09-230: in a ride the vehicle element shows the ride's health with its picture, in place
-    // of the player's health and armour (`CVehicleSimpleHudElement`).
-    let vehicle = playing.session.riding().and_then(|ride| {
+    // of the player's health and armour (`CVehicleSimpleHudElement`): once he sits, not while he climbs (T09-897).
+    let vehicle = playing.session.seated_ride().and_then(|ride| {
         let gameplay = playing.session.gameplay();
         let puppet = gameplay.puppet(ride)?;
         let icon = gameplay
@@ -616,7 +671,7 @@ fn hud_state_of(
     });
     // T09-246: and the shots it has left (`CVehicleAmmoSimpleHudElement`): its primary count, shown
     // while the count is not -1 (a script's `macSetPrimaryAmmo`), with the ride's ammunition picture.
-    let vehicle_ammo = playing.session.riding().and_then(|ride| {
+    let vehicle_ammo = playing.session.seated_ride().and_then(|ride| {
         let gameplay = playing.session.gameplay();
         let count = gameplay.ride_ammo(ride, 0)?;
         let icon = gameplay
@@ -662,13 +717,13 @@ fn hud_state_of(
         // T09-802: a player who went on without lives sees neither element, as in the original.
         lives: if frozen { None } else { mode.lives_left() },
         score: (!frozen).then(|| mode.score()),
-        crosshair: (crosshair.show && alive && !zoomed && !playing.session.weapons_put_down())
-            .then_some(CrosshairShown {
-                index: crosshair.index,
-                size: crosshair.size_share(),
-                // T09-191: an enemy under the crosshair gives it its health colour.
-                color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
-            }),
+        // T09-892: nor with a thing in his hands.
+        crosshair: (crosshair.show && alive && !zoomed && !riding).then_some(CrosshairShown {
+            index: crosshair.index,
+            size: crosshair.size_share(),
+            // T09-191: an enemy under the crosshair gives it its health colour.
+            color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
+        }),
         weapons: weapon_list,
         vehicle,
         vehicle_ammo,
@@ -758,8 +813,10 @@ fn drop_what_was_restored(playing: &mut Playing) -> bool {
         playing.script_draw = Default::default();
         playing.pose_memo.clear();
         playing.sniper_zoom = None;
-        playing.debris = Default::default();
-        playing.tracers = Default::default();
+        // T03-104: the pieces and trails in flight go, what was read for them stays: the first enemies that burst after
+        // each death of the player held the frame until their pieces were read again.
+        playing.debris = std::mem::take(&mut playing.debris).begun_anew();
+        playing.tracers.forget();
     }
     restored
 }
@@ -811,7 +868,8 @@ fn reboot_player(
 /// T08-045: seconds with no fire key down after which a co-op client takes the host's ammunition count.
 const AMMO_QUIET: f32 = 0.5;
 
-/// Whether `input` is the press that leaves the co-op waiting screen (Escape, or Start on a pad).
+/// Whether `input` is the press that leaves the co-op waiting screen (Escape, B or Start on a pad, or what is Back on a
+/// mouse).
 fn wait_leave_pressed(input: &InputEvent) -> bool {
     matches!(
         input,
@@ -820,9 +878,12 @@ fn wait_leave_pressed(input: &InputEvent) -> bool {
             pressed: true,
             ..
         } | InputEvent::GamepadButton {
-            button: GamepadButton::Start,
+            button: GamepadButton::Start | GamepadButton::East,
             pressed: true,
             ..
+        } | InputEvent::MouseButton {
+            button: MouseButton::Right | MouseButton::Back,
+            pressed: true,
         }
     )
 }
@@ -889,6 +950,13 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    /// Pixels to the inch of the display when the player says (`SS2_PPI`), for a look at a phone's menus on a PC (T03-106).
+    ppi: Option<f32>,
+    /// A notice over whatever is on the screen (a file that could not be written, `crate::write_trouble`; a link that could
+    /// not be opened, `app_links`) and until when it stays up.
+    notice: Option<(std::borrow::Cow<'static, str>, Instant)>,
+    /// The look for a new version of the game, and its download (T12-029).
+    updates: app_updates::Updates,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -896,6 +964,8 @@ struct App {
     /// `touch.toml`, where the touch settings are kept (beside the settings file).
     touch_path: Option<PathBuf>,
     touch_controls: Option<TouchControls>,
+    /// The screen on which the player drags the controls about, while it is open (T03-105, `app_touch_edit`).
+    touch_editor: Option<ss2_platform::touch_edit::TouchEditor>,
     /// The frame the controls are drawn into each frame.
     touch_frame: ss2_ui::hud::HudFrame,
     /// Their pictures (T03-094).
@@ -919,6 +989,8 @@ struct App {
     /// away, T03-008): `window_focused` is the one when the other is not.
     os_focused: bool,
     in_background: bool,
+    /// The window has no area (minimised, T03-101): nothing can be drawn and nobody looks, so a level in play is held.
+    minimised: bool,
     /// The in-game HUD (T10-003): its assets, lines, flashes and the frame it draws over the world.
     hud: HudView,
     settings_path: Option<PathBuf>,
@@ -980,6 +1052,12 @@ struct App {
     controls: PlayControls,
     /// Whether the last key or button pressed was a pad's: the on-screen button pictures follow it (T10-054).
     pad_in_use: bool,
+    /// The pad the player used last (T10-166): only its going pauses the game.
+    pad_id: Option<ss2_platform_api::GamepadId>,
+    /// Where the mouse rested when it was first heard of while a pad was in use, window pixels.
+    pointer_rest: std::cell::Cell<Option<Vec2>>,
+    /// The keyboard on the screen is typing: its keys are the app's own.
+    typing_on_screen: bool,
     /// What the Controls tab's **Defaults** return to: the standard keys with the player's profile over them.
     key_defaults: KeyMap,
     /// Where the player's rebound keys are saved (`bindings.toml`).
@@ -1031,7 +1109,7 @@ struct App {
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
     autosave_due: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
-    pending_load: Option<SaveGame>,
+    pending_load: Option<(SaveGame, ReadState)>,
     /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
     profiles: Option<crate::profiles::ProfileStore>,
     /// The profile list, while it is up over the main menu.
@@ -1058,6 +1136,9 @@ struct App {
     /// What the cursor was last asked to be (tests have no window to ask).
     #[cfg(test)]
     cursor_captured: std::cell::Cell<bool>,
+    /// Whether the free cursor was last asked to show.
+    #[cfg(test)]
+    pointer_shown: std::cell::Cell<bool>,
     /// The stage times of the frames of play: for the hitches in the log, and with `SS2_FRAME_STATS=1` the whole report
     /// ([`FrameStats`]).
     stats: Option<FrameStats>,
@@ -1094,10 +1175,43 @@ pub(crate) fn effective_settings(
     let mut settings = path
         .map(Settings::load_from)
         .unwrap_or_else(|| Settings::for_platform(ss2_core::settings::PlatformClass::current()));
-    settings
-        .apply_overrides(overrides)
-        .map_err(|e| e.to_string())?;
+    settings.apply_overrides(overrides).map_err(|e| {
+        let is_setting = |text: &String| {
+            let key = text.split_once('=').map_or(text.as_str(), |(key, _)| key);
+            ss2_core::settings::OVERRIDE_KEYS.contains(&key.trim())
+        };
+        if overrides.iter().all(is_setting) {
+            return e.to_string();
+        }
+        let rules = ss2_game::settings::RULE_ROWS.join(", ");
+        format!("{e}; rules of the game: {rules}")
+    })?;
     Ok(settings)
+}
+
+/// The rule and the value of a `--set RULE=VALUE` (T08-132, `ss2_game::settings::RULE_ROWS`).
+fn rule_of(text: &str) -> Option<(&str, &str)> {
+    let (id, value) = text.split_once('=')?;
+    let rule = (id.trim(), value.trim());
+    ss2_game::settings::RULE_ROWS
+        .contains(&rule.0)
+        .then_some(rule)
+}
+
+/// `game` with the rules of a game that `--set` names.
+///
+/// # Errors
+/// The message of the first one that does not take its value.
+pub(crate) fn with_rules(
+    mut game: ss2_game::settings::GameSettings,
+    overrides: &[String],
+) -> Result<ss2_game::settings::GameSettings, String> {
+    for (id, value) in overrides.iter().filter_map(|text| rule_of(text)) {
+        game = game
+            .with_rule(id, value)
+            .map_err(|e| format!("--set {id}={value}: {e}"))?;
+    }
+    Ok(game)
 }
 
 /// What a run of the window starts with besides the settings.
@@ -1164,7 +1278,13 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         .as_ref()
         .map(|p| p.settings.clone())
         .or_else(Settings::default_path);
-    let settings = effective_settings(settings_path.as_deref(), options.overrides)?;
+    // T08-132: the rules of a game have no place in the settings file, so `--set` puts them in below.
+    let (rules, overrides): (Vec<String>, Vec<String>) = options
+        .overrides
+        .iter()
+        .cloned()
+        .partition(|text| rule_of(text).is_some());
+    let settings = effective_settings(settings_path.as_deref(), &overrides)?;
     let mut config = WindowConfig {
         fullscreen: settings.fullscreen,
         icon: crate::app_icon::window_icon(),
@@ -1179,6 +1299,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    app.game = with_rules(std::mem::take(&mut app.game), &rules)?;
     // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
     config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);
@@ -1228,6 +1349,10 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             WizardScene::for_system(crate::wizard_scene::from_menu(), store.clone(), offer)
         })
     });
+    // T12-029: a run with a frame limit is no player's, and a server is updated by whoever runs it.
+    if options.smoke_frames.is_none() && !options.dedicated {
+        app.look_for_updates();
+    }
     // T08-072: whichever way the loop ends (the exiting hook, an error, a panic) a co-op peer is told before the process goes.
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if options.dedicated {
@@ -1328,6 +1453,11 @@ impl App {
             page_scroll: touch::PageScroll::default(),
             team_roll: Default::default(),
             keyboard: Default::default(),
+            notice: None,
+            updates: app_updates::Updates::default(),
+            ppi: std::env::var("SS2_PPI")
+                .ok()
+                .and_then(|v| v.trim().parse().ok()),
             touch_prefs: TouchPrefs::from(
                 settings_path
                     .as_deref()
@@ -1338,6 +1468,7 @@ impl App {
                 cfg!(target_os = "android"),
             ),
             touch_controls: None,
+            touch_editor: None,
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
@@ -1349,6 +1480,7 @@ impl App {
             window_focused: true,
             os_focused: true,
             in_background: false,
+            minimised: false,
             hud,
             settings_path,
             screenshot_dir,
@@ -1386,6 +1518,9 @@ impl App {
             phase: None,
             controls: PlayControls::with_keys(keys),
             pad_in_use: false,
+            pad_id: None,
+            pointer_rest: std::cell::Cell::new(None),
+            typing_on_screen: false,
             key_defaults,
             bindings_path,
             crosshair: profile_crosshair.chosen(&loaded.game.crosshair),
@@ -1402,7 +1537,7 @@ impl App {
             quality_chosen: loaded.quality_chosen,
             resolution_chosen: loaded.resolution_chosen,
             install_ramp,
-            dynres: DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
+            dynres: DynamicResolution::new(crate::gpu_scale::config(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
             pending_team: Vec::new(),
@@ -1422,6 +1557,8 @@ impl App {
             combo_weapons: false,
             #[cfg(test)]
             cursor_captured: std::cell::Cell::new(false),
+            #[cfg(test)]
+            pointer_shown: std::cell::Cell::new(true),
             stats: None,
         };
         app.apply_net_prefs();
@@ -1431,19 +1568,18 @@ impl App {
 
     /// A new dynamic-resolution controller for the ceiling `self.quality` sets (a fresh one starts at the ceiling).
     fn rebuild_dynamic_resolution(&mut self) {
-        self.dynres = DynamicResolution::new(
-            DynamicResolutionConfig::default(),
-            self.quality.render_scale,
-        )
-        .unwrap_or_else(|_| {
-            DynamicResolution::new(DynamicResolutionConfig::default(), 1.0)
-                .expect("the default config and a ceiling of 1.0 are always valid")
-        });
+        self.dynres = DynamicResolution::new(crate::gpu_scale::config(), self.quality.render_scale)
+            .unwrap_or_else(|_| {
+                DynamicResolution::new(crate::gpu_scale::config(), 1.0)
+                    .expect("the default config and a ceiling of 1.0 are always valid")
+            });
     }
 
     /// Keep this frame's stage times if it was one of play from start to end, and log the report when one is due.
     fn end_stats_frame(&mut self, was_playing: bool, redraw: Duration, frame: Duration) {
         let counted = was_playing && self.is_playing();
+        let reads = crate::frame_reads::take();
+        let made = ss2_render::made::take();
         let Some(stats) = self.stats.as_mut() else {
             return;
         };
@@ -1451,6 +1587,8 @@ impl App {
             stats.discard_frame();
             return;
         }
+        stats.record_reads(reads);
+        stats.record_made(made);
         stats.record_redraw(redraw);
         stats.record(Stage::Frame, frame);
         if let Some(line) = stats.slow_frame(Instant::now()) {
@@ -1584,6 +1722,7 @@ impl App {
         if captured && (self.touch_prefs.enabled || waits) {
             return;
         }
+        self.pointer_rest.set(None);
         #[cfg(test)]
         self.cursor_captured.set(captured);
         if let Some(w) = &self.window
@@ -1636,14 +1775,22 @@ impl App {
         }
     }
 
+    /// The app is in the co-op game `coop` from now on. T08-113: what was said in the one before, a line half typed there
+    /// and who played in it (all of them would have "left" this one) are not of it.
+    fn enter_coop(&mut self, mut coop: crate::coop_app::CoopApp) {
+        coop.set_look(self.coop_ux.prefs.character.as_deref());
+        self.chat = Default::default();
+        self.team_roll = Default::default();
+        self.coop = Some(coop);
+    }
+
     /// T08-049: a co-op client connects before it has a level; the screen says so until the host announces its level.
     pub(crate) fn begin_coop_wait(&mut self, args: &crate::coop_runtime::CoopArgs) {
         match crate::coop_app::CoopApp::start(args, "") {
-            Ok(mut coop) => {
-                coop.set_look(self.coop_ux.prefs.character.as_deref());
+            Ok(coop) => {
                 self.entry_movies = false;
                 self.stop_movies();
-                self.coop = Some(coop);
+                self.enter_coop(coop);
                 self.coop_wait = true;
                 self.phase = None;
                 self.state.scene = Scene::Playing;
@@ -1677,7 +1824,9 @@ impl App {
     fn start_loading(&mut self, id: &str) {
         self.entry_movies = false;
         self.stop_movies();
-        self.sound.end_level();
+        // T02-049: another game in the level he is in goes on from what is there of it.
+        let again = self.begins_again(id);
+        self.sound.end_level(again);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -1688,11 +1837,18 @@ impl App {
         self.stop_demo();
         self.state.scene = Scene::Playing;
         self.levels.set_crumbs_level(self.game.video.crumbs);
-        self.phase = Some(Phase::Loading(Loading::start(
-            self.levels.clone(),
-            id,
-            self.game.gameplay.difficulty,
-        )));
+        let played = if again { self.end_for_another() } else { None };
+        let (levels, difficulty) = (self.levels.clone(), self.game.gameplay.difficulty);
+        self.phase = Some(Phase::Loading(match played {
+            Some((played, kept)) => {
+                let mut loading = Loading::start_again(levels, id, difficulty, played, kept);
+                if self.renderer.is_some() {
+                    loading.show_for(again::SHOWN_AT_LEAST);
+                }
+                loading
+            }
+            None => Loading::start(levels, id, difficulty),
+        }));
     }
 
     /// A level that is not coming takes what was carried to it along (T09-855): another one must not start with it.
@@ -1707,14 +1863,20 @@ impl App {
             return;
         }
         self.game.last_level = id.to_string();
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
     }
 
-    fn enter_play(&mut self, level: LoadedLevel, level_id: String, name: String) {
+    /// The level is loaded: the game in it begins. `kept` is what is there of it from the game before, when that was in
+    /// the same level (T02-049).
+    fn enter_play(
+        &mut self,
+        level: LoadedLevel,
+        level_id: String,
+        name: String,
+        kept: Option<Box<again::Kept>>,
+    ) {
         let LoadedLevel {
             scene,
             textures,
@@ -1728,14 +1890,32 @@ impl App {
         let mut lap = |name: &'static str| laps.push((name, entered.elapsed().as_millis()));
         self.controls.release_all();
         self.hud.reset();
-        // Deathmatch sessions are not modeled yet, so this is always the single-player table
-        // (`docs/re/weapon-pickups.md` section 2) — the saw, the zap gun and the Colt.
-        let mut weapon_cache = WeaponDataCache::new(false);
+        let again::Kept {
+            textures: kept_textures,
+            uploaded,
+            anti_aliasing,
+            world,
+            read,
+            sounds: sounds_before,
+            mut weapon_cache,
+            viewmodels,
+            puppet_cache,
+            item_cache,
+            door_cache,
+            projectile_models,
+            mut debris,
+        } = kept.map_or_else(again::Kept::nothing, |kept| *kept);
+        let textures = if textures.is_empty() {
+            kept_textures
+        } else {
+            textures
+        };
         // T09-039: which overlays are on is `r_debug`'s (the gameplay one unless switched off).
         let mut debug_draw = DebugDraw::new(16_384, 128);
         debug_draw.overlays_mut().set(DebugCategory::Gameplay, true);
         // T07-091: the loading thread has usually made the session and its effects already.
-        let (mut session, mut ready_particles) = match prepared {
+        let mut state_changed = false;
+        let (mut session, ready_particles) = match prepared {
             Some(prepared) => (prepared.session, prepared.particles),
             None => (
                 crate::play::build_session(
@@ -1757,7 +1937,7 @@ impl App {
             // T09-020g: `--chapter NAME` starts the first level at that chapter.
             if let Some(chapter) = self.start_chapter.take() {
                 // The effects are those of the chapter's level state.
-                ready_particles = None;
+                state_changed = true;
                 start_at_chapter(&mut session, &chapter);
             }
             // T09-025b: `PlaySession::new` already called `respawn()` once, before any
@@ -1818,27 +1998,32 @@ impl App {
         let saved = self
             .pending_load
             .take()
-            .filter(|save| save.info.level_id == level_id);
+            .filter(|(save, _)| save.info.level_id == level_id);
         let resumed = saved.is_some();
         if resumed {
-            // As with a chapter: read them from the state the save leaves.
-            ready_particles = None;
+            // As with a chapter: they are those of the state the save leaves.
+            state_changed = true;
         }
-        let mut debris = crate::debris_view::DebrisView::default();
-        if let Some(mut save) = saved {
+        if let Some((mut save, state)) = saved {
             team = std::mem::take(&mut save.info.team);
             let pieces = std::mem::take(&mut save.info.debris);
-            match saves::apply_save(save, &mut session, &mut weapons, combo_weapons) {
+            let spoken = std::mem::take(&mut save.info.spoken);
+            match saves::apply_save(save, state, &mut session, &mut weapons, combo_weapons) {
                 Ok(()) => {
                     // T09-583: the levels after this one are loaded at the saved game's difficulty.
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
-                    self.hud.say(Talker::Netricsa, "Game loaded", 2.0);
+                    let said =
+                        ss2_ui::own_text::say(self.hud.strings(), "Game loaded").into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
+                    // T09-875: the rest of a conversation is said again.
+                    session.gameplay_mut().say_again(spoken);
                 }
                 Err(e) => {
                     tracing::warn!("cannot load the saved game: {e}");
                     let text = format!("Cannot load: {e}");
-                    self.hud.say(Talker::Netricsa, &text, 4.0);
+                    let said = ss2_ui::own_text::say(self.hud.strings(), &text).into_owned();
+                    self.hud.say(Talker::Netricsa, &said, 4.0);
                 }
             }
         }
@@ -1864,16 +2049,22 @@ impl App {
             &session,
             self.levels.vfs(),
             weapons.as_ref().and_then(PlayerWeapons::current),
+            sounds_before,
         );
         // T04-013: the level's effect entities and their `.pfx` files, read once here, with those of its fights
         // (T04-054).
         lap("sounds");
-        let particles = ready_particles.or_else(|| {
-            let vfs = self.levels.vfs()?;
-            let mut particles = LevelParticles::load(session.gameplay(), vfs);
-            particles.load_fight(session.scene(), session.gameplay(), vfs);
-            Some(particles)
-        });
+        let particles = match (ready_particles, self.levels.vfs()) {
+            (Some(ready), Some(vfs)) if state_changed => {
+                Some(ready.begun_anew(session.scene(), session.gameplay(), vfs))
+            }
+            (None, Some(vfs)) => {
+                let mut particles = LevelParticles::load(session.gameplay(), vfs);
+                particles.load_fight(session.scene(), session.gameplay(), vfs);
+                Some(particles)
+            }
+            (ready, _) => ready,
+        };
         lap("particles");
         // T04-091: the muzzle effects have their own particle systems, which take the install's particle amount too.
         let particle_bias = self
@@ -1893,10 +2084,7 @@ impl App {
             && let Some(args) = menu_args.as_ref().or(crate::coop_app::requested())
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
-                Ok(mut coop) => {
-                    coop.set_look(self.coop_ux.prefs.character.as_deref());
-                    self.coop = Some(coop);
-                }
+                Ok(coop) => self.enter_coop(coop),
                 Err(e) => self.failure = Some(e),
             }
         }
@@ -1908,10 +2096,21 @@ impl App {
         }
         if let Some(coop) = &mut self.coop {
             coop.level_started(&mut session, &level_id);
+        } else {
+            self.plain_title();
+            // T09-783: in single player too, the character chosen on the page of characters is worn (the body seen from
+            // behind, the voice).
+            if let Some(look) = self.coop_ux.prefs.character.as_deref() {
+                session.set_player_look(session.local_player(), look);
+            }
         }
         // T10-164: here, after the co-op game of a hosted level has been made.
         self.keep_last_level(&level_id);
         let static_casters = crate::blob_shadow::static_casters(session.scene());
+        let mut vis_things = VisThings::new(session.scene().vis_things.clone());
+        if let Some(level) = session.level_world() {
+            vis_things.set_level_places(level);
+        }
         self.forget_dropped_input();
         tracing::info!(?laps, level = %level_id, "level entered on the main thread (ms since the call began)");
         self.phase = Some(Phase::Playing(Box::new(Playing {
@@ -1920,9 +2119,14 @@ impl App {
             name,
             level_id,
             textures,
-            uploaded: None,
+            again: world.is_some(),
+            // Without the draws kept with it, the renderer's world is of no use.
+            uploaded: uploaded.filter(|_| world.is_some()),
+            anti_aliasing,
+            levels: self.levels.clone(),
             entry: None,
-            world: None,
+            read,
+            world,
             animation_time: 0.0,
             weapons,
             weapon_cache,
@@ -1932,25 +2136,34 @@ impl App {
             viewmodel_loaded_for: None,
             left_viewmodel: None,
             left_loaded_for: None,
-            viewmodels: ViewModelCache::default(),
+            viewmodels,
+            late_steps: LateSteps::default(),
+            first_use: self
+                .levels
+                .vfs()
+                .map_or_else(Numbers::default, Numbers::read),
             left_muzzle: muzzle(),
             sniper_zoom: None,
             bomb_glare: None,
             team_out: false,
+            seen_dead: false,
+            seen_over: false,
+            said: Default::default(),
             team_notes: Default::default(),
             ping_marks: Default::default(),
             debug_draw,
-            puppet_cache: PuppetModelCache::new(),
+            puppet_cache,
             puppet_draws: PuppetDraws::default(),
             puppet_alive_at_build: None,
-            item_cache: ItemModelCache::new(),
-            item_batches: Vec::new(),
+            item_cache,
+            item_batches: Arc::default(),
             item_draws: ItemDraws::default(),
             item_count_at_build: None,
-            door_cache: DoorModelCache::new(),
+            door_cache,
             door_batches: Vec::new(),
             door_draws: DoorDraws::default(),
             door_built: false,
+            vis_things,
             script_draw: ScriptDraw::default(),
             pose_memo: PoseMemo::default(),
             cutscene: CutsceneView::default(),
@@ -1960,9 +2173,8 @@ impl App {
             exit_taken: false,
             the_end: 0.0,
             particles,
-            projectile_models: ProjectileModels::default(),
+            projectile_models,
             diamond_glow: Default::default(),
-            bodies_sent: false,
             muzzle: muzzle(),
             particles_clock: 0.0,
             debris,
@@ -2017,9 +2229,11 @@ impl App {
                         + bonuses.time,
                 )),
             };
-            if let Err(e) = LevelRecords::finish(dir, &playing.level_id, finished) {
-                tracing::warn!("cannot keep the level's record: {e}");
-            }
+            crate::write_trouble::report(
+                crate::write_trouble::Kind::Records,
+                dir,
+                LevelRecords::finish(dir, &playing.level_id, finished),
+            );
         }
         let Some(id) = next else {
             return;
@@ -2070,6 +2284,18 @@ impl App {
             None if self.campaign_ending => self.play_pending_end_movie(),
             None => self.capture_cursor(true),
         }
+    }
+
+    /// Whether the loading screen of a level that is being read is up.
+    fn level_loads(&self) -> bool {
+        self.state.scene == Scene::Playing
+            && self.level_end.is_none()
+            && matches!(self.phase, Some(Phase::Loading(_)))
+    }
+
+    /// Whether the statistics are up and wait for the host of the co-op game to go on.
+    fn waits_for_host(&self) -> bool {
+        (self.level_end.as_ref()).is_some_and(|end| end.screen.waiting())
     }
 
     /// Whether this is a co-op game somebody else hosts.
@@ -2154,6 +2380,13 @@ impl App {
         }
     }
 
+    /// The window's own title again, not what the last co-op game said there (T08-114).
+    fn plain_title(&self) {
+        if let Some(window) = &self.window {
+            window.set_title("SS2RS");
+        }
+    }
+
     fn leave_game(&mut self) {
         // T08-073: a co-op game (from the screen or the flags) ends with the visit to the menu; dropping the `CoopApp`
         // says goodbye (a host: stopping; a client: leaving).
@@ -2161,11 +2394,15 @@ impl App {
             self.coop = None;
             self.coop_done = true;
             self.coop_wait = false;
+            self.coop_status.clear();
         }
+        // T08-114: a game to host whose first level was backed out of or could not be read: the next game is not it.
+        self.coop_menu_args = None;
+        self.plain_title();
         self.stop_demo();
         self.stop_movies();
         self.hud.close_netricsa();
-        self.sound.end_level();
+        self.sound.end_level(false);
         self.stop_statistics_loop();
         self.level_end = None;
         self.pending_load = None;
@@ -2228,10 +2465,8 @@ impl App {
         let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
         effects.save_settings = true;
         // The options file is read over the settings file at start: it must agree.
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
         self.run_effects(effects);
     }
@@ -2404,13 +2639,21 @@ impl App {
                 MenuCommand::OpenDemos => self.open_demos(),
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
+                MenuCommand::OpenGroup => self.open_group(),
+                MenuCommand::UpdateGame => self.update_game(),
+                MenuCommand::RestartProgram => self.restart_program(),
                 MenuCommand::OpenPlayers => self.open_players(),
+                MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();
                     continue;
                 }
                 MenuCommand::AutoDetectQuality => {
                     self.auto_detect_quality();
+                    continue;
+                }
+                MenuCommand::ArrangeTouch => {
+                    self.open_touch_editor();
                     continue;
                 }
                 // The built-in rows (no panel attached): T09-192's combo weapons row takes effect at once.
@@ -2436,7 +2679,15 @@ impl App {
             .unwrap_or_default();
         // The anti-aliasing row lists the multisampling this device has (T04-029b).
         if let Some(r) = &self.renderer {
-            ss2_game::settings::offer_anti_aliasing(&r.msaa_counts());
+            let counts = r.msaa_counts();
+            let unchosen = self
+                .levels
+                .vfs()
+                .map_or(ss2_game::settings::DEFAULT_AA_LEVEL, |vfs| {
+                    let tier = r.report().default_quality_tier();
+                    crate::level_session::unchosen_anti_aliasing(tier, &counts, vfs)
+                });
+            ss2_game::settings::offer_anti_aliasing(&counts, unchosen);
         }
         // The crosshair rows show the profile's values until the player picks something.
         let shown = self.shown_settings();
@@ -2544,10 +2795,12 @@ impl App {
         }
         self.net_options_applied();
         if keys != *self.controls.keys() {
-            if let Some(path) = &self.bindings_path
-                && let Err(e) = keys.save(path)
-            {
-                tracing::warn!("could not save the bindings: {e}");
+            if let Some(path) = &self.bindings_path {
+                crate::write_trouble::report(
+                    crate::write_trouble::Kind::Settings,
+                    path,
+                    keys.save(path),
+                );
             }
             self.controls.set_keys(keys);
         }
@@ -2630,10 +2883,8 @@ impl App {
         }
         self.settings_in_force();
         effects.save_settings = true;
-        if let Some(path) = &self.options_path
-            && let Err(e) = options::save(path, &self.game)
-        {
-            tracing::warn!("could not save the options: {e}");
+        if let Some(path) = &self.options_path {
+            options::save_telling(path, &self.game);
         }
         self.run_effects(effects);
     }
@@ -2644,12 +2895,23 @@ impl App {
         if let Some(controls) = &mut self.touch_controls {
             controls.set_settings(settings);
         }
+        self.save_touch_prefs();
+    }
+
+    /// Write what the player chose of the touch controls to `touch.toml`.
+    fn save_touch_prefs(&self) {
         let Some(path) = &self.touch_path else { return };
         let existing = std::fs::read_to_string(path).ok();
-        let text = crate::touch_options::file_text(existing.as_deref(), settings);
-        if let Err(e) = std::fs::write(path, text) {
-            tracing::warn!("could not save {}: {e}", path.display());
-        }
+        let text = crate::touch_options::file_text(
+            existing.as_deref(),
+            self.touch_prefs.settings,
+            &self.touch_prefs.layout,
+        );
+        crate::write_trouble::report(
+            crate::write_trouble::Kind::Settings,
+            path,
+            crate::write_trouble::write_replacing(path, text.as_bytes()),
+        );
     }
 
     /// Whatever the running level takes from the settings file's values: today the combo weapons option (T09-192).
@@ -2731,9 +2993,8 @@ impl App {
     /// "Restart Level" from the game-over screen (T09-054, boot type 5,
     /// `docs/re/chapter-restore-players.md` §2.2): the level is loaded again, behind the loading screen, as a fresh
     /// pick of it is, and so goes through [`App::enter_play`] exactly as a fresh pick would: every reset (health,
-    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. It used to keep the
-    /// outgoing session's scene and `.wld` bytes; since T02-021 a level keeps no CPU copy of its textures once they
-    /// are on the GPU, and loading it again on the worker thread also takes the collision build off the frame.
+    /// armour, ammunition, weapons, lives, kills) is the same one a new session already gets. What play does not change
+    /// of the level is not read and uploaded again (T02-049, [`again`]).
     fn restart_level(&mut self) {
         // T08-022c: the level is the host's to start again.
         if self.is_coop_client() {
@@ -2759,9 +3020,12 @@ impl App {
         }
         if fx.save_settings
             && let Some(path) = &self.settings_path
-            && let Err(e) = self.state.settings.save_to(path)
         {
-            tracing::warn!("could not save settings: {e}");
+            crate::write_trouble::report(
+                crate::write_trouble::Kind::Settings,
+                path,
+                self.state.settings.save_to(path),
+            );
         }
     }
 
@@ -2784,7 +3048,7 @@ impl App {
                     ..
                 } => TextEdit::Backspace,
                 InputEvent::Key {
-                    key: KeyCode::Enter,
+                    key: KeyCode::Enter | KeyCode::NumpadEnter,
                     pressed: true,
                     repeat: false,
                 } => TextEdit::Finish(true),
@@ -2798,6 +3062,11 @@ impl App {
             let commands = self.menu.options_edit(edit);
             self.run_menu_commands(commands);
             return true;
+        }
+        // T03-112: a finger is not the left mouse button here. Bound to one, a button on the screen would fire as well, for it
+        // sends the first binding of its action. The tap goes to the menu, which stops waiting and leaves the old binding.
+        if self.finger_click {
+            return false;
         }
         let pad = self
             .menu
@@ -2827,6 +3096,8 @@ impl App {
         } else if self
             .controls
             .is_bound(controls::QUICK_LOAD, Binding::Key(key))
+            // T10-166: a key the menus go by stays theirs, or the menu over a game could not be walked through.
+            && nav_for_key(key).is_none()
             && matches!(self.phase, Some(Phase::Playing(_)))
         {
             // T10-045: the quick load also works from the pause and game-over screens.
@@ -2900,6 +3171,17 @@ impl App {
                 pressed: true,
                 ..
             } => self.pause(),
+            // T10-166: the mouse alone has to get out of a level too: its Back button, where the player did not bind it.
+            InputEvent::MouseButton {
+                button: MouseButton::Back,
+                pressed: true,
+            } if !self
+                .controls
+                .keys()
+                .in_use(Binding::Mouse(MouseButton::Back)) =>
+            {
+                self.pause()
+            }
             InputEvent::Key {
                 key: KeyCode::F12,
                 pressed: true,
@@ -3008,6 +3290,18 @@ impl App {
         }
     }
 
+    /// The places the team marked and the other players' names (T08-044), over the picture that fills `area`. They
+    /// are where the player's own view has them, so a scene, which is seen from elsewhere, has none (T09-869).
+    fn draw_team_marks(&mut self, area: ss2_ui::Rect) {
+        if self.cutscene_is_view() {
+            return;
+        }
+        if let Some(Phase::Playing(playing)) = &self.phase {
+            playing.ping_marks.draw(&mut self.draw_list, area);
+        }
+        crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
+    }
+
     /// Whether a cutscene camera is the view of the level being played.
     fn cutscene_is_view(&self) -> bool {
         matches!(&self.phase, Some(Phase::Playing(playing))
@@ -3063,11 +3357,7 @@ impl App {
             return;
         }
         if playing.sniper_zoom.is_none() {
-            playing.sniper_zoom = self
-                .levels
-                .vfs()
-                .and_then(|vfs| sniper_zoom::load_zoom_params(vfs, false).ok())
-                .map(SniperZoom::new);
+            playing.sniper_zoom = playing.first_use.zoom();
         }
         if let Some(zoom) = playing.sniper_zoom.as_mut() {
             let zoomed = zoom.toggle();
@@ -3150,7 +3440,7 @@ impl App {
         }
         // Not in unit tests: the hash is the process's own, and the co-op tests run beside this.
         #[cfg(not(test))]
-        crate::coop_net::set_mods(&levels.mods().map(|m| m.ids()).unwrap_or_default());
+        crate::coop_net::set_mods(levels.mods().map_or(&[], |m| m.active.as_slice()));
         self.levels = Arc::new(levels);
         if let Some(r) = self.renderer.as_mut() {
             r.set_lod_bias(model_lod_bias(&self.quality, self.levels.vfs()));
@@ -3190,8 +3480,22 @@ impl App {
         self.menu.open_main();
     }
 
+    /// Whether something runs that is watched with the hands off everything: a film, a demo, a scene of a level, the wait
+    /// for the others.
+    fn is_watched(&self) -> bool {
+        self.window_focused
+            && !self.minimised
+            && (self.movie.is_some()
+                || self.demo.is_some()
+                || self.coop_wait
+                || self.is_playing() && self.cutscene_is_view())
+    }
+
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
+        if self.is_watched() {
+            ss2_platform::awake::somebody_is_here();
+        }
         // T08-043: a co-op client whose host is gone (or changed level) goes back to the menu, with the reason in the title.
         if let Some(reason) = self.coop_leave.take() {
             // T09-269: the host left after the campaign's end: this screen plays its own end sequence to the menu.
@@ -3264,11 +3568,32 @@ impl App {
             }
             return;
         }
+        // T03-101: a level is played at steps of at most a tenth of a second, as the original's world is and as the player's
+        // own walking already was (`ss2_physics::controller::MAX_FRAME`). A frame that took longer (the machine slept, a
+        // debugger stopped it, a disk spun up, the window was dragged) is not played to its end: the whole stall went into
+        // the level's time (the statistics and the par time), every enemy's and door's clock, and every shot's flight.
+        let dt = if matches!(self.phase, Some(Phase::Playing(_))) {
+            dt.min(MAX_WORLD_STEP)
+        } else {
+            dt
+        };
         // T09-577: at the next frame, when the chapter's first one is whole.
         if self.state.scene == Scene::Playing && std::mem::take(&mut self.autosave_due) {
+            let mut since = Instant::now();
             self.autosave();
+            frame_stats::step(&mut self.stats, "the save", &mut since);
         }
         self.tell_save_problems();
+        self.tell_memory_notes();
+        // T08-114: somebody with lives joined a host whose team had run out of them: the game goes on, and what the
+        // game-over screen offers would throw it back to its chapter.
+        if self.coop.is_some()
+            && self.state.scene == Scene::Menu
+            && self.menu.screen() == ss2_ui::ScreenId::GameOver
+            && matches!(&self.phase, Some(Phase::Playing(p)) if !p.session.game_over())
+        {
+            self.menu.open_pause();
+        }
         // T10-158: a single-player game also stands behind the console, as in the original.
         let console = self.console_holds_the_world();
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
@@ -3282,15 +3607,29 @@ impl App {
                 if let Some(result) = loading.poll(dt) {
                     let name = loading.name.clone();
                     let id = loading.id.clone();
+                    let kept = loading.kept.take();
                     match result {
-                        Ok(level) => self.enter_play(level, id, name),
+                        Ok(level) => self.enter_play(level, id, name, kept),
+                        // T02-049: what the game before left could not be used: the level is loaded whole.
+                        Err(e) if kept.is_some() => {
+                            tracing::warn!("{name} does not begin again, it is loaded: {e}");
+                            self.sound.end_level(false);
+                            self.phase = Some(Phase::Loading(Loading::start(
+                                self.levels.clone(),
+                                &id,
+                                self.game.gameplay.difficulty,
+                            )));
+                        }
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
                             self.drop_pending_carry();
-                            self.phase = Some(Phase::Picking(self.new_picker()));
+                            // T03-102: with the reason over the list; it was only in the log.
+                            let mut picker = self.new_picker();
+                            picker.set_note(&trouble::level_failure(&name, &id, &e));
+                            self.phase = Some(Phase::Picking(picker));
                         }
                     }
                 }
@@ -3360,6 +3699,7 @@ impl App {
             Some(Phase::Playing(playing)) if self.state.scene == Scene::Playing => {
                 // T09-817: the world's clock runs by the time commands' factor, the screen's own by the real
                 // one; a step stays at most 0.1 s, as in the original.
+                let mut step = Instant::now();
                 let real_dt = dt;
                 let dt = if time_factor == 1.0 {
                     dt
@@ -3373,6 +3713,30 @@ impl App {
                 playing
                     .session
                     .set_shake_strength(self.game.accessibility.motion_strength());
+                // T09-891: the player's own options, as the original's profile gives them to his body.
+                let own = &self.game.gameplay;
+                playing.session.set_view_bobbing(own.view_bobbing);
+                playing.session.set_auto_jump(own.auto_jump);
+                if let Some(weapons) = playing.weapons.as_mut() {
+                    weapons.set_auto_change(own.auto_weapon_change);
+                }
+                let each_hand = playing
+                    .weapons
+                    .as_ref()
+                    .is_some_and(|w| w.fires_separately() && w.left_weapon().is_some())
+                    && playing.session.vitals().is_alive()
+                    && !playing.session.weapons_put_down()
+                    && !playing.session.hands_busy();
+                self.controls.set_flip_fire(crate::play_input::flips_fire(
+                    own.flip_fire_buttons,
+                    InHand::of(self.touch_prefs.enabled, self.pad_in_use),
+                    each_hand,
+                ));
+                // T09-892: the switch that keeps Sam sprinting says where it stands.
+                let may_sprint = playing.session.game_mode().rules().toggles().sprint_enabled;
+                if let Some(on) = self.controls.take_sprint_switched(may_sprint) {
+                    self.hud.sprint_always(on);
+                }
                 // T10-104: the accessibility options' hold-or-toggle modes.
                 self.controls.set_hold_modes(
                     self.game.accessibility.crouch,
@@ -3404,6 +3768,19 @@ impl App {
                 {
                     self.chat.not_sent();
                 }
+                // T09-892: the reload key; a client's host does it to his copy of these weapons as well.
+                if self.controls.take_reload()
+                    && playing.session.vitals().is_alive()
+                    && !playing.session.hands_busy()
+                    && playing.session.gameplay().current_camera().is_none()
+                {
+                    if let Some(weapons) = playing.weapons.as_mut() {
+                        weapons.ask_reload();
+                    }
+                    if let Some(coop) = self.coop.as_mut().filter(|coop| coop.is_client()) {
+                        coop.note_reload();
+                    }
+                }
                 if let Some(coop) = &mut self.coop {
                     // T09-012: the mark key; the host works out what the player looks at.
                     if mark {
@@ -3423,6 +3800,11 @@ impl App {
                         } else {
                             None
                         };
+                        if seq.is_some()
+                            && let Some(weapons) = playing.weapons.as_mut()
+                        {
+                            weapons.mark_busy();
+                        }
                         coop.note_grenade(seq.unwrap_or(0));
                     }
                     // T08-045: the host seat's inventory is the truth. The host tells its clients what its own
@@ -3499,6 +3881,7 @@ impl App {
                 } else {
                     playing.session.update(&input, dt);
                 }
+                frame_stats::step(&mut self.stats, "simulation", &mut step);
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -3507,6 +3890,7 @@ impl App {
                     playing,
                     dt,
                 );
+                frame_stats::step(&mut self.stats, "the level's sounds", &mut step);
                 // T10-003: the hits the player took, as the edge of the screen they came from.
                 if drop_what_was_restored(playing) {
                     // T09-492: the player was booted again, and the view comes out of black.
@@ -3673,6 +4057,10 @@ impl App {
                         playing.sniper_zoom.as_ref(),
                     ));
                     weapons.hold_choose_left(self.controls.choose_left_held());
+                    // T03-105: refused (a busy hand, one weapon only): the switch does not stay on for nothing.
+                    if !weapons.choosing_left() {
+                        self.controls.set_touch_choose_left(false);
+                    }
                     self.hud.set_choosing_left(weapons.choosing_left());
                     weapons.set_alt_trigger(
                         self.controls.alt_fire_held()
@@ -3700,8 +4088,7 @@ impl App {
                             let killed = playing.session.explode_serious_bomb();
                             tracing::info!(killed, "the Serious Bomb went off");
                             // T09-015k: the view whites out (`ggp_fSeriousBombGlarePeriod`).
-                            playing.bomb_glare =
-                                Some((SeriousBombGlare::read_or_retail(vfs), 0.0, 1.0));
+                            playing.bomb_glare = Some((playing.first_use.glare(), 0.0, 1.0));
                             // T08-048: the other players see the white-out of this bomb too, at half strength.
                             if playing.session.seat_count() > 1 {
                                 let local = playing.session.local_player();
@@ -3759,13 +4146,14 @@ impl App {
                         };
                         if let Some((hand, weapon, count, fire_power)) = shot {
                             tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
-                            self.sound
-                                .weapon_fired(&mut playing.sounds, vfs, hand, weapon, count);
                             // T09-480: the shot's clip is stretched to its recoil duration.
                             let recoil = playing
                                 .weapon_cache
                                 .get(vfs, weapon)
                                 .map_or(0.0, |d| recoil_duration(&d.timing, fire_power));
+                            let sounds = &mut playing.sounds;
+                            self.sound
+                                .weapon_fired(sounds, vfs, hand, weapon, count, recoil);
                             let (vm, muzzle) = match hand {
                                 Hand::Right => (playing.viewmodel.as_mut(), &mut playing.muzzle),
                                 Hand::Left => {
@@ -3843,9 +4231,13 @@ impl App {
                     && playing.session.gameplay().current_camera().is_none()
                     && let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
-                    && let Err(e) = playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs)
                 {
-                    tracing::warn!(error = %e, "no hand grenade to throw");
+                    match playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs) {
+                        // Whoever throws is not bored.
+                        Ok(Some(_)) => weapons.mark_busy(),
+                        Ok(None) => {}
+                        Err(e) => tracing::warn!(error = %e, "no hand grenade to throw"),
+                    }
                 }
 
                 // T09-016: items touched this frame — health/armour/treasure/life/power-up/key
@@ -3866,7 +4258,9 @@ impl App {
                 if mode.take_lives_added() > 0 && mode.lives_left().is_some() {
                     let by_score = mode.last_life_by_score();
                     self.hud.extra_life(by_score);
+                    self.sound.extra_life(&mut playing.sounds, by_score);
                 }
+                frame_stats::step(&mut self.stats, "weapons and pickups", &mut step);
                 // T10-003: what the HUD shows this frame, read once here (the shake of a changed number
                 // starts from it) and drawn by `App::redraw`.
                 let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
@@ -3907,17 +4301,19 @@ impl App {
                 for (slot, text) in playing.session.take_chat() {
                     let name = playing.session.player_name(slot).unwrap_or("");
                     self.chat.heard(name, &text);
-                    self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                    self.sound.menu_sound(crate::menu_view::CHAT_SOUND);
                 }
                 // T10-041: who joined and who left, on every machine.
                 if self.coop.is_some() {
                     let team = playing.session.team();
                     for line in self.team_roll.update(self.hud.strings(), team) {
                         self.chat.note(&line);
-                        self.sound.menu_sound(crate::menu_view::MOVE_SOUND);
+                        self.sound.menu_sound(crate::menu_view::CHAT_SOUND);
                     }
                 }
-                self.chat.set_touch(self.touch_prefs.enabled);
+                // The keyboard on the screen, a finger's or a pad's, needs the lower part of the picture.
+                let keyboard = self.touch_prefs.enabled || (self.pad_in_use && self.chat.is_open());
+                self.chat.set_touch(keyboard);
                 self.chat.update(real_dt);
                 // T09-012: the places the team marked, on a host.
                 for ping in playing.session.take_pings() {
@@ -3954,9 +4350,16 @@ impl App {
                     let lives = session.game_mode().lives_left();
                     if playing.team_notes.extra_life(lives) && coop.is_client() {
                         self.hud.extra_life(false);
+                        self.sound.extra_life(&mut playing.sounds, false);
                     }
                 }
+                // T09-883: a server has no screen, and the rest of this frame only works out what one shows.
+                if self.dedicated.is_some() {
+                    frame_stats::step(&mut self.stats, "the team's news", &mut step);
+                    return;
+                }
                 // T08-061 begin: whom a dead co-op player watches, and the keys that switch.
+                let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
                 self.spectating = playing
                     .session
                     .spectated_slot()
@@ -3966,8 +4369,8 @@ impl App {
                         crate::spectate_hud::lines(
                             playing.session.out_of_lives_in_team(),
                             playing.session.player_name(slot),
-                            &keys.first_name(controls::ALT_FIRE, "Mouse Button 2"),
-                            &keys.first_name(controls::JUMP, "Space"),
+                            &keys.prompt_name(controls::ALT_FIRE, hand, "Mouse Button 2"),
+                            &keys.prompt_name(controls::JUMP, hand, "Space"),
                         )
                     });
                 // T08-061 end.
@@ -4068,34 +4471,17 @@ impl App {
                 self.hud.set_boss_invulnerable(gameplay.boss_invulnerable());
                 // T09-169: "press to use" over a ride the player can get into.
                 // T09-177: and "The door is locked" over a locked door.
-                let use_key = self.controls.keys().first_name(controls::USE, "E");
-                let ride = playing.session.ride_to_enter().map(|_| {
-                    if playing.session.ride_to_fix() {
-                        hud_view::fix_prompt(self.hud.strings(), &use_key)
-                    } else {
-                        hud_view::ride_prompt(self.hud.strings(), &use_key)
-                    }
-                });
-                let locked = || {
-                    playing
-                        .session
-                        .locked_door_in_view()
-                        .then(|| hud_view::door_locked_prompt(self.hud.strings()))
-                };
-                // T09-176: "press to take" over a prop.
-                let take = || {
-                    playing
-                        .session
-                        .prop_to_take_in_view()
-                        .then(|| hud_view::take_prompt(self.hud.strings(), &use_key))
-                };
-                // T09-167: "press to use" over anything else usable, before the locked door's message (a door
-                // that can be used says so, `GetObjectManipulationMessage`).
-                let usable = || {
-                    playing
-                        .session
-                        .usable_in_view()
-                        .then(|| hud_view::use_prompt(self.hud.strings(), &use_key))
+                let use_key = self.controls.keys().prompt_name(controls::USE, hand, "E");
+                // T09-176: "press to take" over a prop, T09-167: "press to use" over anything else usable.
+                let use_prompt = || {
+                    let strings = self.hud.strings();
+                    Some(match playing.session.use_prompt()? {
+                        UsePrompt::Ride { tilted: true } => hud_view::fix_prompt(strings, &use_key),
+                        UsePrompt::Ride { .. } => hud_view::ride_prompt(strings, &use_key),
+                        UsePrompt::Take => hud_view::take_prompt(strings, &use_key),
+                        UsePrompt::Use => hud_view::use_prompt(strings, &use_key),
+                        UsePrompt::Locked => hud_view::door_locked_prompt(strings),
+                    })
                 };
                 // T10-021: over a cutscene's shot only the key that skips it.
                 let camera = playing.session.gameplay().current_camera();
@@ -4103,26 +4489,20 @@ impl App {
                     .skip_hint
                     .step(dt, camera.is_some_and(|c| c.user_break));
                 let prompt = if camera.is_some() {
-                    hint.map(|pad| {
-                        let key = if pad {
-                            self.controls
-                                .keys()
-                                .pad_names(controls::FIRE)
-                                .into_iter()
-                                .next()
-                                .unwrap_or_else(|| "RT".to_owned())
-                        } else {
-                            self.controls
-                                .keys()
-                                .first_name(controls::FIRE, "Mouse Button 1")
-                        };
+                    hint.map(|by| {
+                        if by == InHand::Finger {
+                            return hud_view::tap_to_skip_prompt(self.hud.strings());
+                        }
+                        let keys = self.controls.keys();
+                        let key = keys.prompt_name(controls::FIRE, by, "Mouse Button 1");
                         hud_view::skip_prompt(self.hud.strings(), &key)
                     })
                 } else {
-                    ride.or_else(take).or_else(usable).or_else(locked)
+                    use_prompt()
                 };
                 self.hud.set_prompt(prompt);
                 playing.hud_state = state;
+                frame_stats::step(&mut self.stats, "aim and HUD state", &mut step);
             }
             _ => {}
         }
@@ -4158,6 +4538,15 @@ impl App {
         self.dev.set_labels(DrawList::default());
         // T10-047: the original's menus, once their pictures and fonts are read.
         if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs()) {
+            if self.menu_view.is_fresh()
+                && std::env::var_os(crate::hud_assets::KEEP_IMAGE_PIXELS_ENV).is_none()
+                && let Some(shared) = self.levels.shared_vfs()
+            {
+                // T03-110: the interface's pictures are read from the install again for a new device, not kept in memory.
+                renderer.set_image_reloader(Some(Arc::new(move |name: &str| {
+                    crate::hud_assets::reread_image(shared.as_ref(), name)
+                })));
+            }
             self.menu_view.load(renderer, vfs);
             self.menu.set_original(self.menu_view.ready());
         }
@@ -4178,6 +4567,8 @@ impl App {
             renderer.set_ui_insets(covered);
         }
         self.menu_view.set_window(window_now);
+        self.sync_finger();
+        self.show_device();
         self.menu_view.set_accessibility(&self.game.accessibility);
         // T10-057b: the display's scale factor sets the smallest text, wherever it is drawn.
         // Not on a phone: it reports 2.5 to 3.5, and nobody has looked at lines that tall on its small canvas.
@@ -4196,9 +4587,14 @@ impl App {
                 crate::window_metrics(window_now.0, window_now.1).map(|m| m.visible_area());
             match self.enter_step(visible) {
                 Ok(more) => more,
+                // T04-157: a card without room for the level is not a card that stopped.
+                Err(e) if trouble::is_no_room(&e) => {
+                    self.leave_for_lack_of_room(&e);
+                    return;
+                }
                 Err(e) => {
-                    self.failure = Some(e);
-                    self.exit = true;
+                    // T03-101: the upload after a rebuilt device is where a graphics card that is out of memory shows.
+                    self.stop_for_graphics(&e);
                     return;
                 }
             }
@@ -4239,6 +4635,7 @@ impl App {
                 self.draw_list.clear();
                 if let Some(setup) = &self.setup {
                     setup.screen.draw(&mut self.draw_list);
+                    ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                     skinned = self.menu_view.build_list(&self.draw_list);
                 }
                 theme::BACKGROUND
@@ -4276,6 +4673,7 @@ impl App {
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 self.draw_list.clear();
                 picker.draw(&mut self.draw_list);
+                ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
                 skinned = self.menu_view.build_list(&self.draw_list);
                 theme::BACKGROUND
             }
@@ -4306,6 +4704,30 @@ impl App {
             }
             (Scene::Playing, Some(Phase::Playing(playing))) => {
                 let mut step = Instant::now();
+                // What the ticks of this frame left to show and to be heard of (below). T09-906: a tree shakes from the
+                // frame it breaks in.
+                let mut events = playing.session.take_combat_fx();
+                if let Some(world) = playing.world.as_mut() {
+                    let time = playing.animation_time as f32;
+                    let sway = &mut world.scenery.sway;
+                    sway.hear(playing.session.scene(), &events, time);
+                }
+                // T09-163: the scenery that has broken shows its next phase. Before the pool of animated meshes, which holds
+                // what of it moves (T09-906).
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) = scenery_render::show(
+                        renderer,
+                        playing.session.scene(),
+                        world,
+                        playing.session.gameplay(),
+                        playing.session.camera().position,
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "broken scenery not drawn");
+                }
+                frame_stats::step(&mut self.stats, "broken scenery", &mut step);
                 // T09-040/T09-061: resolve and draw every living puppet's and still-in-the-world
                 // item's own model, falling back to `debug_viz::draw_puppets`/`draw_items`'s box
                 // for any left unresolved. Items never spawn mid-level (only ever lose members,
@@ -4317,7 +4739,7 @@ impl App {
                 // since the renderer's one skinned pool would otherwise be resent for nothing
                 // every frame.
                 if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
+                    && let Some(world) = &mut playing.world
                 {
                     // T09-004: the rebuild trigger is now `(alive, corpses)`, not `alive` alone —
                     // a death moves a puppet from the first count to the second in the very same
@@ -4335,8 +4757,20 @@ impl App {
                     // (`door_render` module docs) instead of a second, separate `set_skinned`
                     // call that would just overwrite the puppets' own.
                     let others = other_seats(&playing.session);
+                    // T04-164: somebody has another power-up now, or lost one, and looks it.
+                    let changed = self.levels.vfs().is_some_and(|vfs| {
+                        let looks = playing.puppet_cache.load_power_ups(renderer, vfs);
+                        crate::power_up_look::tell_bodies(
+                            looks,
+                            &mut playing.session,
+                            &mut playing.player_body,
+                            &mut playing.seat_bodies,
+                        )
+                    });
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
+                        || world.scenery.sway.is_stale()
+                        || changed
                         || !playing.seat_bodies.keys().eq(others.iter())
                         // T09-009: somebody looks like somebody else now.
                         || playing.player_body.look_id()
@@ -4345,17 +4779,22 @@ impl App {
                             .seat_bodies
                             .iter()
                             .any(|(s, b)| b.look_id() != playing.session.player_look(*s))
+                        // T03-098: a body that a thread was reading is there now.
+                        || playing.player_body.arrived(&playing.puppet_cache)
+                        || playing
+                            .seat_bodies
+                            .values()
+                            .any(|b| b.arrived(&playing.puppet_cache))
                     {
                         if let Some(vfs) = self.levels.vfs() {
-                            let (mut after_puppets, puppet_draws, puppet_report) =
-                                puppet_render::rebuild(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay(),
-                                    &mut playing.puppet_cache,
-                                    &world.base_skinned,
-                                    playing.animation_time as f32,
-                                );
+                            let (mut draws, puppet_draws, puppet_report) = puppet_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay(),
+                                &mut playing.puppet_cache,
+                                world.base_skinned.len(),
+                                playing.animation_time as f32,
+                            );
                             // T09-222: Sam's body, shown while the view is behind him.
                             let me = playing.session.local_player();
                             playing
@@ -4365,33 +4804,33 @@ impl App {
                                 renderer,
                                 vfs,
                                 &mut playing.puppet_cache,
-                                &mut after_puppets,
+                                &mut draws,
                             );
                             // T08-041: and the bodies of the other players.
                             crate::puppet_render::keep_seats(&mut playing.seat_bodies, &others);
                             for (seat, body) in &mut playing.seat_bodies {
                                 body.wear(vfs, playing.session.player_look(*seat));
-                                body.add(
-                                    renderer,
-                                    vfs,
-                                    &mut playing.puppet_cache,
-                                    &mut after_puppets,
-                                );
+                                body.add(renderer, vfs, &mut playing.puppet_cache, &mut draws);
                             }
-                            let (draws, door_batches, door_draws, door_report) =
-                                door_render::rebuild(
-                                    renderer,
-                                    vfs,
-                                    playing.session.gameplay_mut(),
-                                    &mut playing.door_cache,
-                                    &after_puppets,
-                                );
-                            match renderer.set_skinned(draws) {
+                            let (door_batches, door_draws, door_report) = door_render::rebuild(
+                                renderer,
+                                vfs,
+                                playing.session.gameplay_mut(),
+                                &mut playing.door_cache,
+                                &mut draws,
+                                &mut playing.vis_things,
+                            );
+                            // T09-906: and the broken scenery that moves.
+                            let sway = &mut world.scenery.sway;
+                            sway.add(playing.session.scene(), &mut draws);
+                            match draws.send(renderer) {
                                 Ok(()) => {
-                                    // Every palette is new again (the level's own at their first frame).
-                                    playing.pose_memo.clear();
-                                    if let Some(world) = playing.world.as_mut() {
-                                        world.movers.resent();
+                                    // T03-104: the level's own stay as they are, but the first time they are as sent.
+                                    if playing.puppet_alive_at_build.is_none() {
+                                        playing.pose_memo.clear();
+                                        if let Some(world) = playing.world.as_mut() {
+                                            world.movers.resent();
+                                        }
                                     }
                                     tracing::info!(
                                         total = puppet_report.total,
@@ -4429,20 +4868,10 @@ impl App {
                     }
                 }
                 frame_stats::step(&mut self.stats, "puppets and doors", &mut step);
-                // T09-163: the scenery that has broken shows its next phase.
-                if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = playing.world.as_mut()
-                    && let Err(e) =
-                        scenery_render::show(renderer, world, playing.session.gameplay())
-                {
-                    tracing::warn!(error = %e, "broken scenery not drawn");
-                }
-                frame_stats::step(&mut self.stats, "broken scenery", &mut step);
                 // T09-061: resolve every still-in-the-world item's own static model, falling back
                 // to `debug_viz::draw_items`'s box for any left unresolved. Rebuilt into
                 // `item_batches` when one is made, picked up or moves (T09-115), which
-                // `pose_attachments` below resends as its own `extra` batches every frame it
-                // resends the world at all.
+                // `pose_attachments` below draws after the level's own.
                 if let Some(renderer) = self.renderer.as_mut() {
                     // T09-084: a prop that broke changes the draw as an item picked up does.
                     let items_left = (
@@ -4457,6 +4886,7 @@ impl App {
                                 vfs,
                                 playing.session.gameplay(),
                                 &mut playing.item_cache,
+                                &mut playing.vis_things,
                             );
                             // Items on the move and props that swing rebuild every frame:
                             // say it only when an item comes or goes.
@@ -4467,11 +4897,18 @@ impl App {
                                     "item models bound"
                                 );
                             }
-                            playing.item_batches = batches;
+                            playing.item_batches = batches.into();
                             playing.item_draws = item_draws;
                         }
                         playing.item_count_at_build = Some(items_left);
                     }
+                }
+                // T04-145: what is in the level at its start has been seen; what is made later is in no vis group.
+                if playing.item_count_at_build.is_some()
+                    && playing.door_built
+                    && !playing.vis_things.is_sealed()
+                {
+                    playing.vis_things.seal();
                 }
                 frame_stats::step(&mut self.stats, "items", &mut step);
                 if let Some(renderer) = self.renderer.as_mut()
@@ -4484,7 +4921,22 @@ impl App {
                 {
                     tracing::warn!(error = %e, "animated placements not posed");
                 }
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Some(world) = playing.world.as_mut()
+                    && let Err(e) = world.scenery.sway.pose(
+                        renderer,
+                        playing.session.scene(),
+                        playing.animation_time as f32,
+                    )
+                {
+                    tracing::warn!(error = %e, "broken scenery not posed");
+                }
                 // T07-059: the placements a mover carries follow it (`mover_render` module docs).
+                // T09-882: on a co-op host they are drawn on from the tick, as the player's view is.
+                let host_ahead = self.coop.as_ref().and_then(|c| c.host_ahead());
+                if let Some(world) = playing.world.as_mut() {
+                    world.movers.ahead_of_tick(host_ahead);
+                }
                 if let Some(renderer) = self.renderer.as_mut()
                     && let Some(world) = playing.world.as_mut()
                     && let Err(e) = mover_render::pose(
@@ -4535,6 +4987,10 @@ impl App {
                 frame_stats::step(&mut self.stats, "scenery poses", &mut step);
                 // The bodies are posed before what they hold and carry is put on their bones (T09-128).
                 let posing = Instant::now();
+                // T09-881: a co-op host's world steps in ticks, its bodies are drawn gliding from one to the next.
+                playing
+                    .puppet_draws
+                    .glide_between_ticks(self.coop.as_ref().is_some_and(|c| c.is_host()));
                 {
                     profiling::profile_scope!("pose");
                     if let Some(renderer) = self.renderer.as_mut()
@@ -4564,6 +5020,10 @@ impl App {
                         .weapons
                         .as_ref()
                         .map_or((None, None), |w| (w.current(), w.left_weapon()));
+                    // T03-109: one that is still being read is not in his hand yet.
+                    let late = &playing.late_steps;
+                    let here = |weapon: &u16| !late.coming_in_hand(*weapon);
+                    let hands = (hands.0.filter(here), hands.1.filter(here));
                     // T09-169: in a ride he sits on its seat, whatever the view.
                     let posed = match playing.session.rider_pose() {
                         Some(pose) => playing.player_body.update_riding(
@@ -4674,15 +5134,32 @@ impl App {
                     }
                 }
                 frame_stats::step(&mut self.stats, "debris", &mut step);
-                let bodies_gone = playing.bodies_sent && bodies.batches.is_empty();
-                playing.bodies_sent = !bodies.batches.is_empty();
-                // T07-055: a door with no animated build draws as a static batch too (same
-                // `extra` list the items and held weapons already ride on).
+                // T07-055: a door with no animated build draws as a static batch too (in the
+                // list of what moves, with the held weapons).
                 // T09-273: the items that turn, posed at this frame's time.
-                let turning = playing.item_cache.turning(
+                // T04-145: those in a vis group the eye is too far from are left out (not over a cutscene's shot, which
+                // has a camera of its own: they all draw then).
+                let mut vis_drawn = Vec::new();
+                if !playing.item_draws.groups.is_empty()
+                    && playing.session.gameplay().current_camera().is_none()
+                    && let Some(renderer) = self.renderer.as_ref()
+                {
+                    let aspect = self.window.as_ref().map_or(4.0 / 3.0, |w| {
+                        let (w, h) = w.size();
+                        w as f32 / (h.max(1) as f32)
+                    });
+                    let eye = options::with_fov(
+                        playing.session.rendered_camera(aspect),
+                        aspect,
+                        self.game.video.fov,
+                    );
+                    renderer.vis_groups_drawn(&eye, &mut vis_drawn);
+                }
+                let mut moves = playing.item_cache.turning(
                     &playing.item_draws,
                     playing.animation_time,
                     &mut bodies.glass,
+                    &vis_drawn,
                 );
                 // T04-087: the glass of all these goes to the refraction pass.
                 bodies
@@ -4693,36 +5170,17 @@ impl App {
                 {
                     tracing::warn!(error = %e, "flying glass not sent");
                 }
-                let extra = if held.is_empty()
-                    && turning.is_empty()
-                    && playing.door_batches.is_empty()
-                    && bodies.batches.is_empty()
-                {
-                    std::borrow::Cow::Borrowed(playing.item_batches.as_slice())
-                } else {
-                    let mut all = playing.item_batches.clone();
-                    all.extend(turning);
-                    all.extend(playing.door_batches.iter().cloned());
-                    all.extend(held);
-                    all.extend(bodies.batches);
-                    std::borrow::Cow::Owned(all)
-                };
-                // With nothing left to add, `pose_attachments` sends nothing: take the last bodies away.
-                if bodies_gone
-                    && extra.is_empty()
-                    && let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
-                    && let Err(e) = send_static_world(renderer, world)
-                {
-                    tracing::warn!(error = %e, "world not sent again");
-                }
+                moves.extend(playing.door_batches.iter().cloned());
+                moves.extend(held);
+                moves.extend(bodies.batches);
                 if let Some(renderer) = self.renderer.as_mut()
-                    && let Some(world) = &playing.world
+                    && let Some(world) = &mut playing.world
                     && let Err(e) = pose_attachments(
                         renderer,
                         playing.session.scene(),
                         world,
-                        &extra,
+                        &playing.item_batches,
+                        moves,
                         playing.animation_time as f32,
                     )
                 {
@@ -4768,6 +5226,10 @@ impl App {
                         &playing.door_draws,
                         &playing.door_cache,
                         playing.session.gameplay(),
+                        self.coop
+                            .as_ref()
+                            .and_then(|c| c.host_ahead())
+                            .map_or(0.0, |(_, ahead)| ahead),
                     )
                 {
                     tracing::warn!(error = %e, "door models not posed");
@@ -4775,7 +5237,21 @@ impl App {
                 frame_stats::step(&mut self.stats, "door poses", &mut step);
                 if let Some(renderer) = self.renderer.as_mut() {
                     let generation = renderer.world_generation();
+                    // T03-109: a weapon the level does not have is read by threads as he is given it, and is not in his
+                    // hands until it is.
+                    if let (Some(vfs), Some(weapons)) = (self.levels.vfs(), &playing.weapons) {
+                        playing.late_steps.step(
+                            renderer,
+                            vfs,
+                            &mut playing.puppet_cache,
+                            &mut playing.weapon_cache,
+                            &mut playing.viewmodels,
+                        );
+                        playing.late_steps.ask(weapons.owned(), &playing.viewmodels);
+                    }
+                    let late = &playing.late_steps;
                     let current = playing.weapons.as_ref().and_then(PlayerWeapons::current);
+                    let current = current.filter(|weapon| !late.coming(*weapon));
                     let loaded_for = current.map(|w| (w, generation));
                     if current.is_some() && playing.viewmodel_loaded_for != loaded_for {
                         playing.viewmodel = current.and_then(|weapon| {
@@ -4793,7 +5269,8 @@ impl App {
                     let left = playing
                         .weapons
                         .as_ref()
-                        .and_then(PlayerWeapons::left_weapon);
+                        .and_then(PlayerWeapons::left_weapon)
+                        .filter(|weapon| !playing.late_steps.coming(*weapon));
                     let left_for = left.map(|w| (w, generation));
                     if playing.left_loaded_for != left_for {
                         playing.left_viewmodel = left.and_then(|weapon| {
@@ -4869,12 +5346,17 @@ impl App {
                         || !playing.session.vitals().is_alive()
                         // T09-222: behind the player his body holds the weapons.
                         || playing.session.renders_in_third_person();
-                    let vm = viewmodel::pose_hands(
+                    let mut vm = viewmodel::pose_hands(
                         playing.viewmodel.as_ref().filter(|_| !zoomed),
                         playing.left_viewmodel.as_ref().filter(|_| !zoomed),
                         playing.animation_time as f32,
                         &view,
                     );
+                    // T04-164: the player's power-ups show on them.
+                    if let (Some(vm), Some(looks)) = (&mut vm, playing.puppet_cache.power_ups()) {
+                        let active = crate::power_up_look::active(&playing.session);
+                        looks.dress_draws(&looks.worn(&active), &mut vm.draws);
+                    }
                     if let Err(e) = renderer.set_viewmodel(vm) {
                         tracing::warn!(error = %e, "viewmodel weapon not drawn");
                     }
@@ -4945,12 +5427,11 @@ impl App {
                     playing.session.mode() == Mode::Fly,
                 );
                 // T10-048: the game's own text over the world is the HUD's, in the game's fonts.
-                let fire_key = self
-                    .controls
-                    .keys()
-                    .first_name(controls::FIRE, "Mouse Button 1");
-                self.hud
-                    .set_game_over(playing.session.game_over() || playing.team_out);
+                let hand = InHand::of(self.touch_prefs.enabled, self.pad_in_use);
+                let keys = self.controls.keys();
+                let fire_key = keys.prompt_name(controls::FIRE, hand, "Mouse Button 1");
+                let over = playing.session.game_over() || playing.team_out;
+                self.hud.set_game_over(over, hand);
                 self.hud.set_announcements(
                     playing.session.waiting_to_respawn(),
                     playing.the_end > 0.0,
@@ -5002,19 +5483,6 @@ impl App {
                         Some((position, playing.door_draws.has_model(id)))
                     }),
                     DebugColor::BLUE,
-                );
-                // T07-057: a debug box at every spawned mover's own live, envelope-sampled
-                // position — the model-less mover has no mesh of its own to draw, so this is the
-                // one visible sign a lift or moving platform actually moves (reachable from the
-                // running app, `GameplayWorld::think_mechanisms` already runs every frame below).
-                debug_viz::draw_movers(
-                    &mut playing.debug_draw,
-                    playing
-                        .session
-                        .gameplay()
-                        .movers()
-                        .filter_map(|(id, _)| playing.session.gameplay().mover_position(id)),
-                    DebugColor::MAGENTA,
                 );
                 if developer {
                     crate::dev_layers::draw(&mut playing.debug_draw, &playing.session);
@@ -5108,7 +5576,6 @@ impl App {
                 // frame (a paused game holds them still) and seen from the final camera.
                 // T06-030: what the fight sounds like, from the same events the particles show.
                 frame_stats::step(&mut self.stats, "HUD and debug lines", &mut step);
-                let mut events = playing.session.take_combat_fx();
                 if let Some(vfs) = self.levels.vfs() {
                     let broke = playing.particles.as_ref().map_or_else(Vec::new, |p| {
                         let flying = playing.session.projectiles();
@@ -5175,18 +5642,46 @@ impl App {
                         }
                         particles.debris_trails(playing.debris.pieces(), vfs);
                         // T09-014: the flash and smoke at a shooting enemy's barrel.
-                        let playing_now =
-                            puppet_render::playing(draws, cache, playing.session.gameplay(), time);
+                        let gameplay = playing.session.gameplay();
+                        let playing_now = puppet_render::playing(draws, cache, gameplay, time);
+                        // T09-905: and what the static models' clips start.
+                        let statics = particles.static_clips(gameplay);
+                        let static_ids: BTreeSet<_> = statics.iter().map(|p| p.id).collect();
+                        let script_draw = &playing.script_draw;
+                        let models = &playing.session.scene().skinned_models;
                         let place = |id, at: &crate::puppet_effects::SlotAt| {
+                            if static_ids.contains(&id) {
+                                return script_draw.slot_matrix(models, gameplay, id, at, time);
+                            }
                             let slot = at.attachment.as_deref();
                             puppet_render::slot_matrix(draws, cache, id, slot, time)
                                 .map(|on| on * at.local)
                         };
-                        let shakes =
-                            particles.follow_puppets(playing_now, &place, camera.position, vfs);
+                        let clips = |id| {
+                            if static_ids.contains(&id) {
+                                script_anim::running(gameplay, id, STATIC_MODEL_FADE).collect()
+                            } else {
+                                puppet_render::running(draws, cache, gameplay, id, time)
+                            }
+                        };
+                        let shakes = particles.follow_puppets(
+                            playing_now.chain(statics),
+                            &place,
+                            &clips,
+                            camera.position,
+                            vfs,
+                        );
                         // T09-500: the shakes the animations start (a heavy enemy's steps).
                         for (place, params) in shakes {
                             playing.session.gameplay_mut().shake_from(place, params);
+                        }
+                        // T04-164: the sparks of the players' power-ups.
+                        if let Some(looks) = cache.power_ups() {
+                            let me = playing.session.local_player();
+                            let bodies = std::iter::once((me, &playing.player_body))
+                                .chain(playing.seat_bodies.iter().map(|(s, b)| (*s, b)));
+                            let sparks = crate::power_up_look::sparks(looks, bodies);
+                            particles.follow_power_ups(&sparks, vfs);
                         }
                     }
                     particles.set_density(self.quality.particle_density);
@@ -5219,7 +5714,7 @@ impl App {
                     // T09-730: the beams of the beam guns in the players' hands.
                     if let (Some(renderer), Some(vfs)) = (self.renderer.as_mut(), self.levels.vfs())
                     {
-                        let (session, cache) = (&playing.session, &playing.puppet_cache);
+                        let (session, cache) = (&playing.session, &mut playing.puppet_cache);
                         let time = playing.animation_time as f32;
                         let me = session.local_player();
                         let bodies = std::iter::once((me, &mut playing.player_body))
@@ -5287,7 +5782,7 @@ impl App {
                             playing.blob_shadows.runs(
                                 renderer,
                                 &casters,
-                                &ground,
+                                (&ground, playing.session.gameplay().scenery_revision()),
                                 &camera,
                                 aspect,
                                 outlines.as_ref(),
@@ -5297,7 +5792,12 @@ impl App {
                     };
                     particles.set_shadows(shadows);
                     if let Some(renderer) = self.renderer.as_mut() {
-                        particles.draw(renderer, self.levels.vfs(), &camera);
+                        particles.draw(
+                            renderer,
+                            self.levels.vfs(),
+                            &camera,
+                            &playing.item_draws.groups,
+                        );
                     }
                     frame_stats::lap(&mut self.stats, Stage::Particles, stepping);
                 }
@@ -5345,6 +5845,7 @@ impl App {
             right: insets.right,
             bottom: insets.bottom,
         });
+        let mut step = Instant::now();
         if let (Scene::Playing, Some(Phase::Playing(playing))) = (self.state.scene, &self.phase)
             && world.is_some()
         {
@@ -5354,8 +5855,23 @@ impl App {
         } else {
             self.hud.build(None, None, window_px, &HudState::default());
         }
+        frame_stats::step(&mut self.stats, "HUD", &mut step);
         // T03-009: the touch controls over the picture, in a level in play.
         self.draw_touch_controls(window_px, insets);
+        // T03-105: or, over the options, the screen on which they are arranged.
+        let arranging = self.draw_touch_editor(window_px, insets);
+        // T07-096: a file of the player's that could not be written, said once, over whatever is on the screen.
+        if let Some(text) = crate::write_trouble::take_notice() {
+            self.tell(text);
+        }
+        if let Some((text, until)) = &self.notice {
+            if Instant::now() < *until {
+                crate::write_trouble::draw_notice(&mut self.draw_list, text);
+            } else {
+                self.notice = None;
+            }
+        }
+        self.draw_update_line();
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
         if let Some((text, cover)) = self
             .coop
@@ -5363,6 +5879,7 @@ impl App {
             .and_then(crate::coop_app::CoopApp::banner)
             && self.state.scene == Scene::Playing
         {
+            let text = ss2_ui::own_text::say(self.hud.strings(), &text);
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
         // T09-775: the team's deaths.
@@ -5370,28 +5887,25 @@ impl App {
             && let Some(Phase::Playing(playing)) = &self.phase
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
-            playing
-                .team_notes
-                .draw(&mut self.draw_list, metrics.visible_area());
-            playing
-                .ping_marks
-                .draw(&mut self.draw_list, metrics.visible_area());
+            // T08-120: not under the score table, which says who is dead and is drawn over them.
+            if self.scoreboard.is_empty() {
+                playing
+                    .team_notes
+                    .draw(&mut self.draw_list, metrics.visible_area());
+            }
+            self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);
-        }
-        // T08-044: the other players' names, over the picture.
-        if self.state.scene == Scene::Playing
-            && !self.name_tags.is_empty()
-            && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
-        {
-            let area = metrics.visible_area();
-            crate::name_tags::draw(&self.name_tags, &mut self.draw_list, area);
         }
         // T08-061 begin: the watched teammate's name and the switch keys.
         if self.state.scene == Scene::Playing
             && let Some(lines) = &self.spectating
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
-            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), lines);
+            let strings = self.hud.strings();
+            let lines = lines
+                .clone()
+                .map(|l| ss2_ui::own_text::say(strings, &l).into_owned());
+            crate::spectate_hud::draw(&mut self.draw_list, metrics.visible_area(), &lines);
         }
         // T08-061 end.
         // T08-048: the co-op scoreboard.
@@ -5412,7 +5926,9 @@ impl App {
             let on = self.dev.gpu_times_on();
             // `SS2_FRAME_STATS=1` logs the pass times with each report.
             let logged = self.stats.as_ref().is_some_and(FrameStats::reports);
-            let supported = renderer.set_gpu_timing(on || logged);
+            // T04-151: the render scale follows the GPU's time, so a game that has it on times its passes.
+            let supported =
+                renderer.set_gpu_timing(on || logged || self.quality.dynamic_resolution);
             let times = renderer.gpu_pass_times();
             self.dev.set_gpu_lines(match (on, supported, times) {
                 (false, ..) => Vec::new(),
@@ -5464,6 +5980,7 @@ impl App {
             let screen = match () {
                 () if movie_shown => self.movie.as_ref().map(|movie| movie.frame()),
                 () if loading_shown => Some(self.loading_screen.frame()),
+                () if arranging => Some(self.hud.frame()),
                 () if skinned => Some(self.menu_view.frame()),
                 () => None,
             };
@@ -5505,8 +6022,8 @@ impl App {
             stats.record_wait(renderer.picture_wait());
         }
         if let Some(Err(e)) = rendered {
-            self.failure = Some(format!("rendering failed: {e}"));
-            self.exit = true;
+            // T03-101: what the graphics card cannot do any more ends the program, with the game saved and a plain word.
+            self.stop_for_graphics(&format!("rendering failed: {e}"));
             return;
         }
         if self.capture_pending && self.canvas().is_some() {
@@ -5522,11 +6039,11 @@ impl App {
                     (None, Picture::Frame(frame)) => renderer.render_frame_to_image(frame, clear),
                     (None, _) => renderer.capture_frame(Some(&self.draw_list), clear),
                 };
-                let capture = image
-                    .map_err(|error| error.to_string())
-                    .and_then(|image| screenshot::save_interactive(dir, &image));
-                match capture {
-                    Ok(path) => tracing::info!(path = %path.display(), "saved screenshot"),
+                // T03-098: the picture is encoded and written by a thread; the frame only reads it back.
+                match image {
+                    Ok(image) => {
+                        screenshot::save_interactive_later(dir.clone(), image);
+                    }
                     Err(error) => tracing::warn!(%error, "cannot save screenshot"),
                 }
             }
@@ -5548,13 +6065,25 @@ fn pauses_the_game(event: &LifecycleEvent, phone: bool) -> bool {
 /// How far the stick must be pushed to count as held (the navigator's own dead zone).
 const STICK_NEUTRAL: f32 = 0.5;
 
+/// The longest step, in seconds, by which a level in play advances in one frame (T03-101).
+const MAX_WORLD_STEP: f32 = 0.1;
+
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
-        if let PlatformEvent::Input(input) = &event
-            && let Some(pad) = crate::play_input::device_of(input)
-        {
-            self.pad_in_use = pad;
-            self.show_netricsa_buttons();
+        // T03-106: the menus are laid out for the finger the display needs, before anything is pressed on them.
+        self.sync_finger();
+        // T10-037: a file or folder dropped on the window is the game's folder for the wizard; nothing else takes it.
+        if let PlatformEvent::Input(InputEvent::FileDropped(path)) = &event {
+            if let Some(wizard) = &mut self.wizard {
+                wizard.handle(WizardInput::Dropped(path.clone()));
+            }
+            return self.control();
+        }
+        if let PlatformEvent::Input(input) = &event {
+            self.follow_directions(input);
+            if self.follow_device(input) {
+                return self.control();
+            }
         }
         // T10-007b: the developer console opens on the back quote and then takes the keyboard.
         if let PlatformEvent::Input(input) = &event {
@@ -5575,6 +6104,10 @@ impl AppHandler for App {
         if self.start_event(&event) {
             return self.control();
         }
+        // T03-105: the screen on which the touch controls are arranged takes everything.
+        if self.touch_editor.is_some() && self.touch_editor_event(&event) {
+            return self.control();
+        }
         // T03-004: a finger is a mouse in the menus (and, with T03-009, the touch controls in a level).
         if let PlatformEvent::Input(InputEvent::Touch { id, phase, x, y }) = event {
             return self.touch_event(id, phase, x, y);
@@ -5584,29 +6117,6 @@ impl AppHandler for App {
         }
         if self.mouse_as_finger(&event) {
             return self.control();
-        }
-        // T10-005b: the D-pad is followed in play too (and under a movie or a demo, T09-855), so that a direction let go
-        // there does not stay held for the next menu.
-        if let PlatformEvent::Input(InputEvent::GamepadButton {
-            button, pressed, ..
-        }) = &event
-        {
-            let held = if *pressed { 1.0 } else { 0.0 };
-            match button {
-                GamepadButton::DPadUp => self.dpad_xy.1 = held,
-                GamepadButton::DPadDown => self.dpad_xy.1 = -held,
-                GamepadButton::DPadLeft => self.dpad_xy.0 = -held,
-                GamepadButton::DPadRight => self.dpad_xy.0 = held,
-                _ => {}
-            }
-        }
-        // The stick is followed in play too: a menu that opens over a pushed stick has to know it is pushed.
-        if let PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) = &event {
-            match axis {
-                GamepadAxis::LeftStickX => self.stick_xy.0 = *value,
-                GamepadAxis::LeftStickY => self.stick_xy.1 = *value,
-                _ => {}
-            }
         }
         // T10-165: a demo takes the keys and the mouse.
         if self.demo.is_some() && self.demo_event(&event) {
@@ -5704,6 +6214,11 @@ impl AppHandler for App {
                 self.apply_focus();
                 if pauses_the_game(&event, cfg!(target_os = "android")) {
                     self.pause_if_playing();
+                } else if focused && self.is_playing() {
+                    // T03-101: the platform let go of the mouse when the focus went (the system drops the grab with it): it is
+                    // taken again as the focus comes back, and not only by the click that used to be the way (a click
+                    // that fired a shot, and until it the cursor roamed over the desktop with the camera turning).
+                    self.capture_cursor(true);
                 }
             }
             // T03-008: the app went to the background (Android) or came back: the sound is off and the game held
@@ -5725,6 +6240,8 @@ impl AppHandler for App {
                     width, height, ..
                 }),
             ) => {
+                // T03-101: a window of no area is a minimised one; the next size is its restoring.
+                self.minimised = width == 0 || height == 0;
                 if let Some(r) = self.renderer.as_mut() {
                     r.resize(width, height);
                 }
@@ -5769,34 +6286,38 @@ impl AppHandler for App {
                 button: MouseButton::Left,
                 pressed,
             }) => self.left_button(pressed),
-            // The original's menus take the right button as Back.
+            // T10-166: these come up by themselves out of play, where the right mouse button is the secondary fire and the
+            // pad's B the crouch, and going back from them costs the player the level or the co-op game: Escape, Start and
+            // the mouse's Back button leave them. The statistics' button bar has a place to click, and names B.
             PlatformEvent::Input(InputEvent::MouseButton {
                 button: MouseButton::Right,
                 pressed: true,
-            }) if self.menu_place().is_some() && self.movie.is_none() => {
-                self.dispatch(UiInput::Nav(NavInput::Back));
-            }
+            }) if self.level_loads() || self.waits_for_host() => {}
             PlatformEvent::Input(InputEvent::GamepadButton {
-                button,
+                button: GamepadButton::East,
                 pressed: true,
                 ..
-            }) => {
-                // The D-pad's directions come from `frame`, which repeats them while held.
-                if !matches!(
-                    button,
-                    GamepadButton::DPadUp
-                        | GamepadButton::DPadDown
-                        | GamepadButton::DPadLeft
-                        | GamepadButton::DPadRight
-                ) && let Some(nav) = nav_for_button(button)
-                {
-                    self.dispatch(UiInput::Nav(nav));
+            }) if self.level_loads() => {}
+            // The original's menus take the right button as Back; so do the statistics and the first start, or the mouse
+            // alone would not get out of them (T10-166).
+            PlatformEvent::Input(InputEvent::MouseButton {
+                button: MouseButton::Right | MouseButton::Back,
+                pressed: true,
+            }) => self.dispatch(UiInput::Nav(NavInput::Back)),
+            PlatformEvent::Input(InputEvent::GamepadButton {
+                button, pressed, ..
+            }) => match button {
+                GamepadButton::DPadUp
+                | GamepadButton::DPadDown
+                | GamepadButton::DPadLeft
+                | GamepadButton::DPadRight => self.step_dpad(),
+                GamepadButton::West if pressed => self.side_button(Side::First),
+                GamepadButton::North if pressed => self.side_button(Side::Second),
+                _ => {
+                    if pressed && let Some(nav) = nav_for_button(button) {
+                        self.dispatch(UiInput::Nav(nav));
+                    }
                 }
-            }
-            PlatformEvent::Input(InputEvent::GamepadAxis { axis, value, .. }) => match axis {
-                GamepadAxis::LeftStickX => self.stick_xy.0 = value,
-                GamepadAxis::LeftStickY => self.stick_xy.1 = value,
-                _ => {}
             },
             _ => {}
         }
@@ -5804,10 +6325,25 @@ impl AppHandler for App {
     }
 
     fn frame(&mut self, frame: &FrameInfo) -> AppControl {
+        // T03-118: the desktop does not take the last picture (yet). A game others wait for goes on without; one's own stands
+        // still, as the picture does, until the window is known to be hidden and is treated as a minimised one.
+        if !self.minimised
+            && self.coop.is_none()
+            && self.dedicated.is_none()
+            && self
+                .renderer
+                .as_ref()
+                .is_some_and(Renderer::holds_a_picture)
+        {
+            return self.control();
+        }
         profiling::frame();
         let started = Instant::now();
         // The frame that enters a level (spawning, the first upload) is not one of play.
         let was_playing = self.is_playing() && !self.entering() && self.covered == 0;
+        // T03-098: what this thread reads from the archives from here on is a read in play.
+        crate::frame_reads::arm(was_playing);
+        ss2_render::made::take();
         // T10-123: the options' controller dead zone reaches the pad reader at once, in menus and in play.
         ss2_platform::gamepad::shared_stick_dead_zone().set(
             ss2_platform::gamepad::stick_dead_zone_of_slider(
@@ -5833,6 +6369,13 @@ impl AppHandler for App {
             self.begin_coop_wait(args);
         }
         self.start_boot_movies();
+        // T03-101: a minimised window cannot be looked at: the level stands behind the pause menu until the player comes back
+        // and goes on (in a co-op game the menu does not stop the others' world, as ever). Not while the level is still being
+        // put on the GPU, which stands by itself. Asked every frame, not only as the window goes: a level that finishes
+        // loading behind the task bar starts under the menu too.
+        if self.minimised && !self.entering() {
+            self.pause_if_playing();
+        }
         let dt = frame.delta.as_secs_f32();
         self.clock += frame.delta;
         self.dev.record_frame(frame.delta);
@@ -5840,6 +6383,9 @@ impl AppHandler for App {
         self.cheats_tick();
         self.console_audio_tick();
         if let Some(loose) = self.levels.loose() {
+            if let Some(Phase::Playing(playing)) = &mut self.phase {
+                playing.session.forget_shot_files();
+            }
             // Weapon numbers are not read again in a co-op game, where each side would get its own.
             let weapons = match (&mut self.phase, self.levels.vfs()) {
                 (Some(Phase::Playing(playing)), Some(vfs)) if self.coop.is_none() => {
@@ -5864,12 +6410,25 @@ impl AppHandler for App {
             self.run_menu_commands(commands);
         }
         self.profile_trip_return();
-        // T04-020b: feed this frame's real wall-clock time (not a fixed-step or simulation time) into the
-        // dynamic-resolution controller and apply whatever render scale it (or the quality setting, when
-        // dynamic resolution is off) decides on, before `self.redraw()` below draws this frame.
+        // T04-020b: feed the dynamic-resolution controller and apply whatever render scale it (or the quality
+        // setting, when dynamic resolution is off) decides on, before `self.redraw()` below draws this frame. T04-151: it is
+        // fed the time the GPU took for the last pictures when the device gives it (`gpu_scale`), else this frame's real
+        // wall-clock time (not a fixed-step or simulation time).
         if let Some(renderer) = &mut self.renderer {
             let scale = if self.quality.dynamic_resolution {
-                self.dynres.frame(dt * 1000.0)
+                let playing = self.state.scene == Scene::Playing;
+                // Asked for here as well, so that the first frame to ask has times to wait for.
+                let timed = renderer.set_gpu_timing(true);
+                match crate::gpu_scale::controller_input(
+                    timed.then(|| renderer.gpu_pass_times()),
+                    renderer.gpu_frame_ms(),
+                    dt * 1000.0,
+                    playing,
+                    crate::gpu_scale::config().target_ms,
+                ) {
+                    Some(ms) => self.dynres.frame(ms),
+                    None => self.dynres.scale(),
+                }
             } else {
                 self.quality.render_scale
             };
@@ -5894,29 +6453,7 @@ impl AppHandler for App {
                 &self.game.display,
             ));
         }
-        let now_ms = u64::try_from(self.clock.as_millis()).unwrap_or(u64::MAX);
-        // Play uses the stick to move: a menu that opens over it waits for the stick to come back to the middle once.
-        let neutral = self.stick_xy.0.abs().max(self.stick_xy.1.abs()) < STICK_NEUTRAL;
-        if self.is_playing() {
-            self.stick_armed = false;
-        } else if neutral {
-            self.stick_armed = true;
-        }
-        if !self.is_playing()
-            && let Some(nav) = self.stick.update(self.stick_xy.0, self.stick_xy.1, now_ms)
-            && self.stick_armed
-        {
-            self.dispatch(UiInput::Nav(nav));
-        }
-        // T10-005b: a held D-pad direction steps the menu, then repeats as the stick does.
-        let dpad = if self.is_playing() {
-            (0.0, 0.0)
-        } else {
-            self.dpad_xy
-        };
-        if let Some(nav) = self.dpad.update(dpad.0, dpad.1, now_ms) {
-            self.dispatch(UiInput::Nav(nav));
-        }
+        self.step_held_directions();
         let menu = (self.menu_view.ready() && self.phase.is_none()
             || matches!(self.phase, Some(Phase::Picking(_))))
             && self.movie.is_none()
@@ -5925,6 +6462,7 @@ impl AppHandler for App {
         if self.menu_view.ready() {
             self.sound.load_menu_sounds(&[
                 menu_view::MOVE_SOUND,
+                menu_view::CHAT_SOUND,
                 menu_view::SELECT_SOUND,
                 menu_view::BACK_SOUND,
             ]);
@@ -5951,6 +6489,7 @@ impl AppHandler for App {
             profiling::profile_scope!("logic");
             self.dedicated_tick(dt);
             self.advance(dt);
+            self.step_updates();
         }
         frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
         let drawing = Instant::now();
@@ -5967,6 +6506,7 @@ impl AppHandler for App {
             self.game.video.max_fps,
             self.window_focused,
             keeps_rate,
+            self.minimised,
         ));
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
@@ -5979,6 +6519,15 @@ impl AppHandler for App {
 }
 
 impl PlatformApp for App {
+    fn show_picture(&mut self) {
+        if let (Some(renderer), Some(window)) = (self.renderer.as_mut(), &self.window)
+            && renderer.holds_a_picture()
+        {
+            window.picture_follows();
+            renderer.show_held_picture();
+        }
+    }
+
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
         // T03-008: back from the background (Android makes a new window) the renderer is still here, with its device,
         // images and world: it only needs a surface on the new window.
@@ -5996,8 +6545,15 @@ impl PlatformApp for App {
                 window.size(),
                 self.state.settings.vsync,
             )
-            .map_err(|e| format!("cannot start the renderer: {e}"))?;
+            .map_err(|e| crate::failure::renderer_failure(&e))?;
             let mut renderer = renderer;
+            renderer.hold_pictures(window.is_told_when_to_show());
+            let report = renderer.report();
+            if let Some(note) =
+                crate::failure::software_adapter_note(report.is_software(), &report.adapter)
+            {
+                tracing::warn!("{note}");
+            }
             renderer.set_sky_fog(self.state.settings.sky_fog);
             // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software
             // or a weak device gets Low, an integrated GPU Medium, a discrete one High); a saved choice (T04-052) is kept.
@@ -6025,8 +6581,12 @@ impl PlatformApp for App {
         if video.window_mode == WindowMode::Windowed {
             if !self.resolution_chosen {
                 video.resolution = window.size();
-            } else if window.size() != video.resolution {
-                window.set_display(&video.display_request());
+            } else {
+                // A size from a bigger screen would open a window whose edges are off this one.
+                video.resolution = options::fit_saved_size(video.resolution, &window.monitors());
+                if window.size() != video.resolution {
+                    window.set_display(&video.display_request());
+                }
             }
         }
         if self.is_playing() {
@@ -6069,12 +6629,28 @@ pub(super) mod tests;
 mod options_tests;
 
 #[cfg(test)]
+#[path = "options_census_tests.rs"]
+mod options_census_tests;
+
+#[cfg(test)]
 #[path = "app_sound_tests.rs"]
 mod sound_tests;
 
 #[cfg(test)]
 #[path = "preload_measure_tests.rs"]
 mod preload_measure_tests;
+
+#[cfg(test)]
+#[path = "busy_moment_tests.rs"]
+mod busy_moment_tests;
+
+#[cfg(test)]
+#[path = "evening_tests.rs"]
+mod evening_tests;
+
+#[cfg(test)]
+#[path = "vram_tests.rs"]
+mod vram_tests;
 
 #[cfg(test)]
 #[path = "app_music_tests.rs"]
@@ -6088,6 +6664,10 @@ mod save_round_trip_tests;
 #[path = "campaign_tests.rs"]
 mod campaign_tests;
 
+#[cfg(test)]
+#[path = "input_walk_tests.rs"]
+mod input_walk_tests;
+
 /// The render scale a phone starts at when the player has chosen no quality (T03-091): its GPU draws 2712 by 1220 pixels, and the
 /// scale is the cheapest thing to give up (the UI is drawn at the screen's own resolution either way). Dynamic resolution may still
 /// go lower. Any other platform keeps the tier's own scale.
@@ -6095,7 +6675,7 @@ pub(crate) const PHONE_RENDER_SCALE: f32 = 0.75;
 
 /// The bias the models' levels are chosen by: the quality's own on top of the install's `ren_fLODBias`
 /// ([`crate::level_session::install_lod_bias`]), as the particle amount of the install is kept under the quality's.
-fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
+pub(crate) fn model_lod_bias(quality: &QualitySettings, vfs: Option<&dyn ss2_vfs::Vfs>) -> f32 {
     with_install_bias(
         quality.lod_bias,
         vfs.map_or(0.0, crate::level_session::install_lod_bias),

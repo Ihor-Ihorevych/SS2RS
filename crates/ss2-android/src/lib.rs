@@ -12,6 +12,7 @@
 use android_activity::AndroidApp;
 
 mod import;
+mod report;
 mod system_ui;
 
 /// The folder (inside the app's folder on the shared storage, `Android/data/<package>/files`) that holds the game install.
@@ -48,6 +49,11 @@ fn android_main(app: AndroidApp) {
     if let Some(files) = app.internal_data_path() {
         ss2_platform_api::set_android_dirs(ss2_platform_api::UserDirs::under_app_files(files));
     }
+    // T03-122: before the run begins a new log, look whether the last one ended in a fault.
+    let reporter = report::Reporter::new(&app).map(std::sync::Arc::new);
+    if let Some(reporter) = &reporter {
+        reporter.offer_last();
+    }
     // The import (T03-007) copies the player's install into the game data folder; the picker is Android's.
     let folder = game_data_folder(&app);
     let args = client_args(folder.as_deref());
@@ -57,8 +63,18 @@ fn android_main(app: AndroidApp) {
     ss2_import::backend::set_backend(std::sync::Arc::new(import::AndroidBackend::new(
         app.clone(),
     )));
-    ss2_platform::system_ui::set_system_ui(Box::new(system_ui::AndroidSystemUi::new(app.clone())));
+    ss2_platform::system_ui::set_system_ui(Box::new(system_ui::AndroidSystemUi::new(
+        app.clone(),
+        reporter.clone(),
+    )));
     ss2_platform::android::set_app(app.clone());
-    let _ = ss2_app::run(args.into_iter());
+    // A panic has written its crash report; it must not leave this process behind either, in which the game could not be
+    // opened again (see `end_process`).
+    let ran = std::panic::catch_unwind(|| ss2_app::run(args.into_iter()));
+    if !matches!(ran, Ok(code) if code == std::process::ExitCode::SUCCESS)
+        && let Some(reporter) = &reporter
+    {
+        reporter.tell_and_wait();
+    }
     system_ui::end_process(&app);
 }

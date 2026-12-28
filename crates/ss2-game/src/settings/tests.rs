@@ -58,6 +58,10 @@ fn everything_different() -> GameSettings {
         combo_weapons: true,
         sprinting: true,
         auto_aiming: false,
+        auto_weapon_change: AutoChangeWeapon::Off,
+        view_bobbing: false,
+        auto_jump: false,
+        flip_fire_buttons: false,
         prefers_third_person: true,
         vertical_weapons_list: true,
         puppet_radar: crate::radar::RadarPlace::RightBottom,
@@ -1850,21 +1854,21 @@ fn every_row_with_a_key_has_the_originals_key_shape_and_pages_translate_by_title
     // rows of ours that the original has no box for keep their words
     assert_eq!(row_key("fov"), None);
     assert_eq!(row_key("ui_volume"), None);
-    // every page the hub names has a key except the two that open from the game page
+    // every page the hub names has a key (ours for the pages that open from the game page)
     let mut screen = default_screen();
     let mut hub = options_hub(&screen).unwrap();
     let titled: Vec<String> = hub.pages.iter().map(|p| p.title.clone()).collect();
     assert_eq!(
         titled.iter().filter(|t| page_key(t).is_some()).count(),
-        5,
+        7,
         "{titled:?}"
     );
-    // a lookup that upper-cases the English text shows up on the rows with a key only, and on the pages with one
+    // a lookup that upper-cases the English text shows up on every row and every page (rows of ours have a key of ours)
     localize(&mut screen, Some(&mut hub), &|t| {
         t.split_once('=').map_or(t, |(_, e)| e).to_uppercase()
     });
     assert_eq!(screen.row("quality_preset").unwrap().label, "QUALITY");
-    assert_eq!(screen.row("fov").unwrap().label, "Field of view");
+    assert_eq!(screen.row("fov").unwrap().label, "FIELD OF VIEW");
     assert!(hub.pages.iter().any(|p| p.title == "VIDEO OPTIONS"));
 }
 
@@ -1972,6 +1976,44 @@ fn the_rules_round_trip_through_the_options_text() {
     let bad =
         GameSettings::default().with_options_text("max_lives = \"0\"\nuse_lives = \"maybe\"\n");
     assert_eq!(bad.rules, RulesSettings::default());
+}
+
+/// T09-891: four more boxes of the original's advanced options, each at the value a new profile of it has.
+#[test]
+fn the_player_s_own_options_start_as_in_the_original_and_an_older_file_has_none() {
+    let mut screen = default_screen();
+    let want = GameplaySettings {
+        auto_weapon_change: AutoChangeWeapon::On,
+        view_bobbing: true,
+        auto_jump: true,
+        flip_fire_buttons: true,
+        ..GameplaySettings::default()
+    };
+    assert_eq!(pending_settings(&screen).unwrap().gameplay, want);
+    for (word, rule) in [
+        ("off", AutoChangeWeapon::Off),
+        ("only if stronger", AutoChangeWeapon::OnlyIfStronger),
+        ("on", AutoChangeWeapon::On),
+    ] {
+        screen.set_text("auto_weapon_change", word).unwrap();
+        let g = pending_settings(&screen).unwrap().gameplay;
+        assert_eq!(g.auto_weapon_change, rule);
+    }
+    assert!(screen.set_text("auto_weapon_change", "perhaps").is_err());
+    let text = everything_different().options_text();
+    let back = GameSettings::default().with_options_text(&text).gameplay;
+    assert_eq!(back.auto_weapon_change, AutoChangeWeapon::Off);
+    assert!(!back.view_bobbing && !back.auto_jump && !back.flip_fire_buttons);
+    // A file of 0.1.1 has no such rows.
+    let old = GameSettings::default().with_options_text("auto_aim = \"off\"\n");
+    assert!(!old.gameplay.auto_aiming);
+    assert_eq!(
+        GameplaySettings {
+            auto_aiming: true,
+            ..old.gameplay
+        },
+        want
+    );
 }
 
 #[test]
@@ -2360,4 +2402,54 @@ fn the_last_level_is_kept() {
     // A change on the options screen does not lose it.
     let read = applied_settings_over(&screen_for(&s), &s).expect("the screen reads");
     assert_eq!(read.last_level, "1_2_village");
+}
+
+/// T10-168: a row nothing reads is left off the screen without costing the quality row, and its value is neither lost nor changed by a preset.
+#[test]
+fn the_rows_nothing_reads_are_left_off_and_the_quality_row_stays() {
+    let mut base = GameSettings::default();
+    base.quality.max_decals = 123;
+    base.network = NetworkSettings {
+        connection: 0,
+        max_up_bps: 3_000,
+        max_down_bps: 12_000,
+    };
+    // as the app builds it: the Network page keeps the co-op rows of the host
+    let host_row = RowSpec::new("player_name", "Player name", RowKind::Toggle, "off");
+    let mut screen = build_screen_with_all_rows(
+        &base,
+        &SIZES,
+        15.0,
+        &UNUSED_ROWS,
+        Vec::new(),
+        Vec::new(),
+        vec![host_row],
+    )
+    .unwrap();
+    for id in UNUSED_ROWS {
+        assert!(screen.row(id).is_none(), "{id}");
+    }
+    assert!(
+        screen.row(QUALITY_PRESET_ROW).is_some(),
+        "the quality row stays"
+    );
+    // a preset sets what is there and leaves what is not
+    for tier in QualityTier::ALL {
+        screen.set_text(QUALITY_PRESET_ROW, tier.name()).unwrap();
+        let mut want = QualitySettings::preset(tier);
+        want.max_decals = 123;
+        let got = pending_settings_over(&screen, &base).unwrap();
+        assert_eq!(got.quality, want, "{tier:?}");
+        assert_eq!(got.network, base.network);
+    }
+    // and one row off the preset still reads custom, then the preset again
+    screen.set_text("shadows", "off").unwrap();
+    assert_eq!(screen.pending(QUALITY_PRESET_ROW), Some("custom"));
+    // the file keeps the values of the rows that are off the screen
+    let text = base.options_text();
+    assert!(text.contains("max_decals = \"123\""), "{text}");
+    assert_eq!(GameSettings::default().with_options_text(&text), base);
+    // a row that something reads is still not left out by this: the old rule holds for it
+    let without_bloom = build_screen_without(&base, &SIZES, 15.0, &["bloom"]).unwrap();
+    assert!(without_bloom.row(QUALITY_PRESET_ROW).is_none());
 }

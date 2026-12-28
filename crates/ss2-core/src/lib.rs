@@ -3,6 +3,7 @@
 pub mod cli;
 pub mod console;
 pub mod crash;
+pub mod crew;
 pub mod error;
 pub mod hotreload;
 pub mod input;
@@ -11,6 +12,7 @@ pub mod logfile;
 pub mod logging;
 pub mod math;
 pub mod settings;
+pub mod text;
 pub mod time;
 
 pub use error::{Error, Result};

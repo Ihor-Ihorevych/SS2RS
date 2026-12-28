@@ -245,6 +245,14 @@ fn alive_animation(vfs: &dyn Vfs, path: &str, skinned: &SkinnedModelData) -> u32
         .map_or(skinned.default_animation, |i| i as u32)
 }
 
+/// Whether a part of `material` is drawn as blended triangles, and not as a solid one by its look and passes. A part laid
+/// over another (T04-154) is nothing but passes, which blend by themselves.
+fn glows(material: &MaterialData) -> bool {
+    let laid_over =
+        material.base_color[3] == 0.0 && material.passes.first().is_some_and(|p| p.replaces_base);
+    material.alpha == AlphaMode::Blend && !laid_over
+}
+
 /// The poses of an animated model through one loop of `animation`: each part's vertices moved by its bones.
 fn baked(
     built: &StandaloneModel,
@@ -308,7 +316,7 @@ fn baked(
                     continue;
                 };
                 let texture = material.base_texture.map(|t| t as usize);
-                if material.alpha == AlphaMode::Blend {
+                if glows(material) {
                     // T04-062: by its own material when that says how it blends; the model's blended surfaces in
                     // order only for a material that does not (the cursor moves on for every blended part).
                     let by_order = blend
@@ -398,7 +406,7 @@ pub(crate) fn look_of(vfs: &dyn Vfs, path: &str) -> Result<Look, String> {
                 mask_uvs: part.mask_uvs.clone(),
                 material: material.clone(),
             });
-        } else if material.alpha != AlphaMode::Blend {
+        } else if !glows(material) {
             pose.solid.push(Solid {
                 mesh: part.mesh.clone(),
                 texture: material.base_texture.map(|t| t as usize),
@@ -566,15 +574,21 @@ impl ProjectileModels {
         self.files(vfs).keys().copied().collect()
     }
 
-    /// Read and upload the body of the file of `source` now.
+    /// The parameter file of `source`, for reading ahead (T02-047).
+    pub(crate) fn file_of(&mut self, vfs: &dyn Vfs, source: ProjectileSource) -> Option<String> {
+        self.files(vfs).get(&source).cloned()
+    }
+
+    /// Read and upload the body of the file of `source` now. Returns its model, which may break as it bursts.
     pub(crate) fn load(
         &mut self,
         renderer: &mut Renderer,
         vfs: &dyn Vfs,
         source: ProjectileSource,
-    ) {
+    ) -> Option<String> {
         self.keep_up(renderer);
-        self.body(renderer, vfs, source);
+        self.body(renderer, vfs, source)
+            .map(|body| body.visual.model.clone())
     }
 
     /// Forget the uploads of a renderer world that is gone.
@@ -605,10 +619,12 @@ impl ProjectileModels {
     ) -> Option<&Body> {
         if !self.bodies.contains_key(&source) {
             let body = self.files(vfs).get(&source).and_then(|path| {
-                look_of(vfs, path)
-                    .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
-                    .ok()
-                    .map(|look| upload(renderer, look))
+                crate::load_ahead::memo("look", &crate::load_ahead::key_of(path), || {
+                    look_of(vfs, path)
+                })
+                .inspect_err(|e| tracing::warn!(error = %e, "projectile not drawn"))
+                .ok()
+                .map(|look| upload(renderer, look))
             });
             self.bodies.insert(source, body);
         }

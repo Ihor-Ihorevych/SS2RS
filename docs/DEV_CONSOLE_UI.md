@@ -58,7 +58,7 @@ quote is typed, not taken. The text the opening key makes is dropped.
 - **Cheats (T10-134, `docs/CHEATS.md`):** `sv_cheats 1` first, then `god`, `noclip`, `notarget`, `give <item> [amount]`, `killall`, `skip`, `slowmotion`, `timeslower`, `timefaster`, applied by
   `app_cheats.rs` to the level. Single player only: in a co-op game (hosted or joined) and on a dedicated server every command is refused. Each marks the level as
   cheated (no medal or bonus). `spawn <character> [count]` makes characters the level already uses.
-- **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on. With `sv_cheats 1` in
+- **`r_debug [<category>|all|none]`:** the debug overlays of `docs/DEBUG_DRAW.md`. `gameplay` (projectile crosses, boxes for what has no model) starts on; the movers' boxes are on `misc` (T09-869). With `sv_cheats 1` in
   single player, `physics` (collision triangles and moving colliders within 25 m) and `navigation` (the navigation mesh's
   rectangles) draw too (`dev_layers.rs`).
 - **Looking round a level (T11-005):** there is no separate viewer program. `map <level id>` (or `--level`, `--chapter`) enters a level and `noclip`

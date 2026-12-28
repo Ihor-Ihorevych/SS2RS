@@ -89,6 +89,13 @@ impl GameplayWorld {
         };
     }
 
+    /// The lowest and the highest height the level lets a character be at, metres: under the first or
+    /// over the second a player is put back and an enemy dies.
+    #[must_use]
+    pub fn enemy_height_range(&self) -> (f32, f32) {
+        (self.enemy_heights.min, self.enemy_heights.max)
+    }
+
     /// Whether the height `y` is below or above the level's enemy heights.
     #[must_use]
     pub(crate) fn is_out_of_enemy_heights(&self, y: f32) -> bool {

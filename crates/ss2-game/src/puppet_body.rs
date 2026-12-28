@@ -57,10 +57,11 @@ use crate::moving_anim::pose;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamObject, ParamValue};
 use ss2_physics::query::Shape;
-use ss2_vfs::{Vfs, VfsPath};
+use ss2_vfs::Vfs;
 
 use crate::entities::PuppetRuntime;
 use crate::hull::Primitive;
+use crate::level_files;
 use crate::model_clips::MovedPart;
 use crate::weapon_data::nth_member;
 
@@ -127,6 +128,9 @@ pub struct PuppetBody {
     /// shot meets them where the clip now shown puts them (T09-440, [`drawn_parts`]).
     #[serde(default)]
     pub bones_move_hulls: bool,
+    /// How a walking character looks about ([`crate::spine_look`], T09-868).
+    #[serde(default)]
+    pub look: Option<crate::spine_look::LookLimits>,
 }
 
 /// `pbp_fViewHeightCrouch`/`Swim`/`Dive` of a legged body record, model units: the eye's height
@@ -322,6 +326,7 @@ impl PuppetBody {
             view_sitting: vector(body, "11"),
             pose_heights,
             bones_move_hulls,
+            look: crate::spine_look::LookLimits::of(params),
             forces_piercing_to_explode,
             piercing_resilience,
             healing,
@@ -340,8 +345,7 @@ impl PuppetBody {
     /// Read the body record of the parameter file at `path`.
     #[must_use]
     pub fn read(vfs: &dyn Vfs, path: &str) -> Option<Self> {
-        let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-        Self::from_params(&EntityParams::from_bytes(&bytes).ok()?)
+        Self::from_params(&*level_files::params(vfs, path).ok()?)
     }
 }
 
@@ -363,8 +367,7 @@ pub fn keep_breath_period(params: &EntityParams) -> Option<f32> {
 /// [`keep_breath_period`] of the parameter file at `path`.
 #[must_use]
 pub fn read_keep_breath_period(vfs: &dyn Vfs, path: &str) -> Option<f32> {
-    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
-    keep_breath_period(&EntityParams::from_bytes(&bytes).ok()?)
+    keep_breath_period(&*level_files::params(vfs, path).ok()?)
 }
 
 /// A `Vector3f` member of the body record.
@@ -523,7 +526,8 @@ impl PuppetRuntime {
         self.nearest_part(centre).map(|(_, part)| part)
     }
 
-    fn nearest_part(&self, point: Vec3) -> Option<(f32, u64)> {
+    /// How far `point` is outside the nearest part of the body, metres, and the part.
+    pub(crate) fn nearest_part(&self, point: Vec3) -> Option<(f32, u64)> {
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
         let mut best: Option<(f32, u64)> = None;

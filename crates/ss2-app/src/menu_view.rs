@@ -10,7 +10,7 @@ use ss2_render::{ImageHandle, Renderer, UiFrame, push_hud_frame};
 use ss2_ui::Rect;
 use ss2_ui::accessibility::AccessibilitySettings;
 use ss2_ui::high_contrast;
-use ss2_ui::hud::{HAlign, HudFrame, HudImage};
+use ss2_ui::hud::{HAlign, HudFrame, HudImage, PadPicture};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
@@ -19,7 +19,7 @@ use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
 
-use crate::hud_assets::{load_font, read_texture};
+use crate::hud_assets::{load_font, read_texture, texture_name};
 
 const TEXTURES: &str = "content/serioussam2/textures/menu";
 const ZURICH: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
@@ -45,6 +45,10 @@ fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
         (MenuImage::BarMarker, "bar_marker"),
         (MenuImage::Enter, "pc_enter"),
         (MenuImage::Esc, "pc_esc"),
+        (MenuImage::Pad(PadPicture::A), "a_button"),
+        (MenuImage::Pad(PadPicture::B), "b_button"),
+        (MenuImage::Pad(PadPicture::X), "x_button"),
+        (MenuImage::Pad(PadPicture::Y), "y_button"),
     ]
     .into_iter()
     .map(|(image, name)| (image, name.to_string()))
@@ -75,8 +79,11 @@ impl Assets {
         let verdana = font(renderer, VERDANA, MenuImage::VerdanaFont)?;
         for (role, name) in pictures() {
             let path = format!("{TEXTURES}/{name}.tex");
-            let uploaded = read_texture(vfs, &path)
-                .and_then(|image| renderer.create_image(&image).map_err(|e| e.to_string()));
+            let uploaded = read_texture(vfs, &path).and_then(|image| {
+                renderer
+                    .create_image_named(&image, &texture_name(&path))
+                    .map_err(|e| e.to_string())
+            });
             match uploaded {
                 Ok(handle) => {
                     images.insert(HudImage::Menu(role), handle);
@@ -106,6 +113,11 @@ pub(crate) struct MenuView {
 }
 
 impl MenuView {
+    /// Whether the pictures and fonts are still to be loaded (the first frame, and after another game folder).
+    pub(crate) fn is_fresh(&self) -> bool {
+        !self.tried
+    }
+
     /// Load the pictures and fonts, the first time only.
     pub(crate) fn load(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
         if self.tried {
@@ -138,6 +150,17 @@ impl MenuView {
         }
         self.assets = None;
         self.tried = false;
+    }
+
+    /// Whether the button bar shows a pad's buttons (T10-166), where the install has their pictures.
+    pub(crate) fn set_pad(&self, pad: bool) {
+        if let Some(assets) = &self.assets {
+            let pictured = [PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y]
+                .map(|button| HudImage::Menu(MenuImage::Pad(button)))
+                .iter()
+                .all(|image| assets.images.contains_key(image));
+            assets.skin.set_pad(pad && pictured);
+        }
     }
 
     /// The accessibility options the menus follow: the text size and the contrast.
@@ -382,6 +405,8 @@ pub(crate) enum Place {
 
 /// The original's menu sounds.
 pub(crate) const MOVE_SOUND: &str = "content/serioussam2/sounds/menu/move1.wav";
+/// A line comes into the chat: what somebody says, and who joined or left (T10-180). The original's own sound for it.
+pub(crate) const CHAT_SOUND: &str = "content/serioussam2/sounds/menu/score_instant.wav";
 pub(crate) const SELECT_SOUND: &str = "content/serioussam2/sounds/menu/select2.wav";
 pub(crate) const BACK_SOUND: &str = "content/serioussam2/sounds/menu/back2.wav";
 /// The main menu's music (`Databases/MenuLayout.rsc`).

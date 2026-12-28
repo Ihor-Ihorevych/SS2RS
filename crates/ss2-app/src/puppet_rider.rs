@@ -45,19 +45,12 @@ pub(super) fn seat_transform(
             .attachments
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(&data.attachment))?;
-        let own;
-        let palette: &[Mat4] = match &slot.blended {
-            Some(p) => p,
-            None => {
-                own = model.skinned.palette_of(&slot.player, time);
-                &own
-            }
-        };
+        let palette = slot.palette(&model.skinned, time);
         let offset = Mat4::from_rotation_translation(
             attachment.offset.rotation,
             attachment.offset.translation,
         );
-        attachment_transform(slot.transform, palette, attachment.bone, offset)
+        attachment_transform(slot.transform, &palette, attachment.bone, offset)
     });
     let placed = posed.or_else(|| {
         let puppet = world.puppet(ride)?;

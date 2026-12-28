@@ -63,10 +63,12 @@ pub struct FlyingModels {
     pub breaking: BTreeSet<String>,
     /// The tools that fly off the characters as pieces.
     pub pieces: BTreeSet<String>,
-    /// The items that tools drop.
+    /// The items that tools drop, and those that lie in the level or that its spawners make.
     pub items: BTreeSet<String>,
     /// The models a broken prop shows in place of itself (its next phase), so that a break does not read one.
     pub substitutes: BTreeSet<String>,
+    /// The models of the props the level has or its spawners make (T03-109).
+    pub props: BTreeSet<String>,
 }
 
 impl GameplayWorld {
@@ -74,7 +76,10 @@ impl GameplayWorld {
     /// read so far (all of them once the session has resolved the level's data).
     #[must_use]
     pub fn flying_models(&self) -> FlyingModels {
-        let mut out = FlyingModels::default();
+        let mut out = FlyingModels {
+            items: self.item_model_paths(),
+            ..FlyingModels::default()
+        };
         out.breaking.extend(
             self.prop_models
                 .iter()
@@ -83,6 +88,9 @@ impl GameplayWorld {
                 .filter(|(_, d)| d.as_ref().is_some_and(|d| d.breakable))
                 .map(|(path, _)| path.clone()),
         );
+        // A model stored in the world has no file.
+        let filed = self.prop_models.keys().filter(|p| !p.starts_with('\n'));
+        out.props.extend(filed.cloned());
         out.substitutes
             .extend(
                 self.prop_models
@@ -236,6 +244,17 @@ impl GameplayWorld {
             return placement.model_path.as_deref();
         }
         self.mover_part_model(collider)
+    }
+
+    /// Every model [`Self::model_of_collider`] can name as the level stands, once: a loading screen reads what a hit on
+    /// each sounds and looks like (T03-109).
+    #[must_use]
+    pub fn surface_models(&self) -> BTreeSet<String> {
+        let props = self.props.values().filter_map(|p| p.model_path.as_deref());
+        let doors = self.door_placements.values();
+        let doors = doors.filter_map(|d| d.model_path.as_deref());
+        let all = props.chain(doors).chain(self.mover_part_models());
+        all.map(str::to_owned).collect()
     }
 
     /// What a hit on `collider` (`None`: the static level, whose triangle has the physical material

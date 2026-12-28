@@ -6,7 +6,9 @@
 //! altitude graph (`cb_pgrAltitudeMin`, averaged with `cb_pgrAltitudeMax` when there is one) and
 //! the way to the point is not straight up or down (the horizontal part of the unit vector to it
 //! is longer than 0.1), the point becomes one move-period step of travel along that way, at the
-//! graph's height (over the 3-D distance to the foe) above the foe. Straight over or under the
+//! graph's height (over the 3-D distance to the foe) above the foe. The period is the brain's own
+//! (T09-870; 0.1 s beside the foe, 0.25 s at 20 m, 2 s from 100 m on): a flier far from its foe goes
+//! up or down on its way to him, and one that starts over a deck or a roof gets off it. Straight over or under the
 //! point it is left as it is: a flier over its foe comes down at him. Without a graph the point
 //! is the mover's own: `CMCTowardsFoe` flies at the foe in three dimensions. The body then flies
 //! towards that point at its nominal speed, and the physics keeps it out of the player's body and
@@ -56,9 +58,9 @@ use ss2_core::math::Vec3;
 
 use crate::ride_flight::{Axis, Flight as RideFlight, front_of, right_of};
 
-/// The move period `T` of a flier's mover, seconds: its goal point is this much travel away.
-/// **Stand-in:** the air-attack movers' period (`behavior-mover-steering.md` 8) for every flier,
-/// not the band's own period graph.
+/// The move period of the air-attack movers, seconds (`behavior-mover-steering.md` 8), and of a
+/// flier without a behaviour of its own: its goal point is this much travel away. Every other one
+/// has the brain's ([`crate::navigation::move_period_of`]).
 pub const MOVE_PERIOD: f32 = 0.1;
 
 /// The horizontal part of the unit vector to the goal under which the point is straight over or
@@ -122,6 +124,8 @@ pub struct Flight {
     pub altitude: Option<f32>,
     /// The nominal speed, metres per second.
     pub speed: f32,
+    /// The mover's period, seconds: the goal point is this much travel away.
+    pub period: f32,
     /// The tick, seconds.
     pub dt: f32,
 }
@@ -137,6 +141,7 @@ fn target(flight: &Flight) -> Option<Vec3> {
         towards_foe,
         altitude,
         speed,
+        period,
         ..
     } = *flight;
     let way = Vec3::new(step.x, 0.0, step.z).try_normalize();
@@ -159,7 +164,7 @@ fn target(flight: &Flight) -> Option<Vec3> {
                     } else {
                         1.0
                     };
-                    let reach = speed * MOVE_PERIOD * along;
+                    let reach = speed * period * along;
                     Some(Vec3::new(
                         from.x + way.x * reach,
                         altitude,

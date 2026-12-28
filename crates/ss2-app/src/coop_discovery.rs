@@ -29,9 +29,11 @@ fn clip(text: &str, max: usize) -> String {
     out
 }
 
-/// The mark of a found game (T08-080).
-fn build_of(compat: &Compat) -> Build {
+/// The mark of a found game (T08-080): its build, then (T13-006) whether it plays with the same mods as this game (`mods_hash` is
+/// what its answer says, [`coop_net::mod_hash`] is ours).
+fn build_of(compat: &Compat, mods_hash: u64) -> Build {
     match compat {
+        Compat::Compatible(_) if coop_net::mods_differ(mods_hash) => Build::OtherMods,
         Compat::Compatible(_) => Build::Same,
         Compat::VersionMismatch { local, remote } if remote < local => Build::Older,
         Compat::VersionMismatch { .. } => Build::Newer,
@@ -82,19 +84,19 @@ pub(crate) struct HostBeacon {
 }
 
 impl HostBeacon {
-    /// Listens for searches for the game on UDP `port`. `None` (and a log line) when the discovery port is taken: the
+    /// Listens for searches for the game on UDP `port`, which takes `max_players`. `None` (and a log line) when the discovery port is taken: the
     /// game goes on, friends type the address.
-    pub(crate) fn open(port: u16, locked: bool) -> Option<Self> {
+    pub(crate) fn open(port: u16, locked: bool, max_players: u8) -> Option<Self> {
         Self::open_at(
             SocketAddr::from((coop_net::LISTEN, DISCOVERY_PORT)),
             port,
             locked,
+            max_players,
         )
     }
 
     /// As [`open`](Self::open) on another discovery address (a test listens on loopback, on a port the system picks).
-    fn open_at(at: SocketAddr, port: u16, locked: bool) -> Option<Self> {
-        let max_players = coop_net::max_players();
+    fn open_at(at: SocketAddr, port: u16, locked: bool, max_players: u8) -> Option<Self> {
         match LanResponder::bind(at, host_info(port, "", "", 1, max_players, locked)) {
             Ok(responder) => Some(Self {
                 responder,
@@ -179,7 +181,7 @@ impl LanSearch {
                 players: e.info.players,
                 max_players: e.info.max_players,
                 locked: e.info.password,
-                build: build_of(&e.compat),
+                build: build_of(&e.compat, e.info.mods_hash),
             })
             .collect();
         // Joinable first, then by name: the order does not jump from scan to scan.
@@ -203,7 +205,7 @@ mod tests {
     /// A search over loopback, as the Join form makes it, of a beacon that says `players` of its game.
     fn found_by_a_search(name: &str, level: &str, players: usize, locked: bool) -> Vec<FoundGame> {
         let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-        let mut beacon = HostBeacon::open_at(any, 25600, locked).expect("a free loopback port");
+        let mut beacon = HostBeacon::open_at(any, 25600, locked, 7).expect("a free loopback port");
         let target = beacon.responder.local_addr().unwrap();
         let mut browser = LanBrowser::open(coop_net::handshake(), &[Ipv4Addr::LOCALHOST]).unwrap();
         browser.scan(0, 7, 10_000_000, &[target]);
@@ -223,7 +225,7 @@ mod tests {
                 players: e.info.players,
                 max_players: e.info.max_players,
                 locked: e.info.password,
-                build: build_of(&e.compat),
+                build: build_of(&e.compat, e.info.mods_hash),
             })
             .collect()
     }
@@ -245,10 +247,10 @@ mod tests {
             (
                 game.name.as_str(),
                 game.level.as_str(),
-                game.players,
+                (game.players, game.max_players),
                 game.locked
             ),
-            ("Our server", "1_1_jungle", 2, false)
+            ("Our server", "1_1_jungle", (2, 7), false)
         );
         assert_eq!(game.build, Build::Same);
         let locked = found_by_a_search("Private", "2_1_swamp", players_listed(0, true), true);
@@ -275,12 +277,29 @@ mod tests {
                 schema_hash: hash,
             };
             theirs.version.minor = minor;
-            build_of(&check_handshake(&ours, &theirs))
+            build_of(&check_handshake(&ours, &theirs), coop_net::mod_hash())
         };
         let (minor, hash) = (reply.protocol.minor, reply.schema_hash);
         assert_eq!(mark(minor, hash), Build::Same);
         assert_eq!(mark(1, hash), Build::Older);
         assert_eq!(mark(minor + 1, hash), Build::Newer);
         assert_eq!(mark(minor, hash ^ 1), Build::Other);
+    }
+
+    /// T13-006: a host of this build that plays with other mods is marked before the guest tries (this test runs with no mod on).
+    #[test]
+    fn a_host_with_other_mods_is_marked_before_the_join() {
+        let ours = coop_net::handshake();
+        let compat = check_handshake(&ours, &ours);
+        assert_eq!(coop_net::mod_hash(), 0, "the tests run with no mod on");
+        assert_eq!(build_of(&compat, 0), Build::Same);
+        assert_eq!(build_of(&compat, 0x1234), Build::OtherMods);
+        // A host of another build is told by its build first: that is what the guest has to fix.
+        let mut older = ours;
+        older.version.minor = 1;
+        assert_eq!(
+            build_of(&check_handshake(&ours, &older), 0x1234),
+            Build::Older
+        );
     }
 }

@@ -335,3 +335,46 @@ fn a_tap_just_off_a_profile_counts_for_it() {
     assert_eq!(screen.row_at(near), None);
     assert_eq!(screen.row_at(screen.snap_tap(near, 100.0)), Some(1));
 }
+
+/// T10-166: a profile could be made with every device but deleted with the Delete key alone. The pad's Y deletes the
+/// focused one, and "delete" in the bar takes the profile clicked next: on its way there the pointer moves the focus.
+#[test]
+fn a_profile_is_made_and_deleted_with_the_pad_alone_and_with_the_mouse_alone() {
+    let mut pad = ProfileScreen::new(names(&["Sam", "Mia", "Pete"]), 0);
+    nav(&mut pad, NavInput::Down);
+    pad.side(Side::Second);
+    assert!(pad.view().question.is_some());
+    assert_eq!(nav(&mut pad, NavInput::Left), None); // from "no" to "yes"
+    if !pad.view().question.unwrap().yes_focused {
+        nav(&mut pad, NavInput::Right);
+    }
+    assert_eq!(
+        nav(&mut pad, NavInput::Activate),
+        Some(ProfileCommand::Delete(1))
+    );
+    pad.side(Side::First);
+    assert!(pad.naming());
+
+    let click = |screen: &mut ProfileScreen, at: Vec2| {
+        screen.handle(UiInput::PointerMoved(at));
+        screen.handle(UiInput::PointerPressed(at));
+        screen.handle(UiInput::PointerReleased(at))
+    };
+    let mut mouse = ProfileScreen::new(names(&["Sam", "Mia", "Pete"]), 0);
+    mouse.handle(UiInput::PointerMoved(centre(row_rect(2))));
+    click(&mut mouse, centre(Side::Second.rect()));
+    assert!(mouse.view().deleting && mouse.view().question.is_none());
+    assert_eq!(click(&mut mouse, centre(row_rect(1))), None);
+    let yes = centre(mouse.view().question.expect("asked").yes);
+    assert_eq!(click(&mut mouse, yes), Some(ProfileCommand::Delete(1)));
+    assert!(!mouse.view().deleting);
+    // Back leaves the choice, not the screen.
+    click(&mut mouse, centre(Side::Second.rect()));
+    assert_eq!(nav(&mut mouse, NavInput::Back), None);
+    assert_eq!(
+        click(&mut mouse, centre(row_rect(1))),
+        Some(ProfileCommand::Choose(1))
+    );
+    click(&mut mouse, centre(Side::First.rect()));
+    assert!(mouse.naming());
+}

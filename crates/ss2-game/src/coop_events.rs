@@ -45,7 +45,7 @@ use ss2_physics::query::PhysMaterialId;
 /// Revision of the bytes of the events. **Raise it (never lower it) with every new tag and every changed layout**: it is
 /// part of the number the connect handshake carries (T08-080). The test `the_event_layout_is_pinned` fails when the
 /// bytes change without it.
-pub const LAYOUT: u16 = 12;
+pub const LAYOUT: u16 = 13;
 
 /// The most bytes of one event (the transport carries at most 900).
 pub const MAX_EVENT_BYTES: usize = 900;
@@ -1079,6 +1079,10 @@ impl NetEvent {
                 w.string(clip(m.jingle.as_deref().unwrap_or("")));
                 w.u8(u8::from(m.jingle.is_some()));
                 w.u8(u8::from(m.clear));
+                w.u8(u8::from(m.puppet.is_some()));
+                if let Some(puppet) = m.puppet {
+                    w.u64(puppet.to_u64());
+                }
             }
         }
         debug_assert!(w.0.len() <= MAX_EVENT_BYTES, "an event is too long");
@@ -1446,6 +1450,10 @@ impl NetEvent {
                     stay,
                     jingle: has_jingle.then_some(jingle),
                     clear: r.u8()? != 0,
+                    puppet: match r.u8()? {
+                        0 => None,
+                        _ => Some(EntityId::from_u64(r.u64()?)),
+                    },
                 })
             }
             _ => return None,

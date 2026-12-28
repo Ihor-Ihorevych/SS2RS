@@ -979,6 +979,9 @@ fn world_file(v: Variant) -> Vec<u8> {
         let at = (IDENTITY, [0.0, 0.0, 0.0]);
         let effect = aspect(Some(12), at, at, Some(3)).object_ref(Some(201));
         b.object(210, 123, effect.finish());
+        // A model renderable of the spawn marker's entity (a stand-in for an item, prop or door), in the same group.
+        let thing = aspect(None, at, at, Some(5)).object_ref(Some(201));
+        b.object(211, 19, thing.object_ref(None).finish());
     }
     b.object(11, 23, Vec::new());
     b.object(
@@ -1419,10 +1422,13 @@ fn a_static_model_names_the_vis_box_it_is_a_member_of() {
     assert_eq!(world.static_models[1].vis_box, None);
     // The entity of an effect renderable in a group, by its serial.
     assert_eq!(world.vis_effects, vec![(1, 1)]);
+    // The model of an entity that is no static model: its serial and box; the static models are not here.
+    assert_eq!(world.vis_things, vec![(3, 1)]);
     let plain = World::from_bytes(&world_file(NORMAL)).unwrap();
     assert!(plain.vis_boxes.is_empty());
     assert_eq!(plain.static_models[0].vis_box, None);
     assert!(plain.vis_effects.is_empty());
+    assert!(plain.vis_things.is_empty());
 }
 
 #[test]

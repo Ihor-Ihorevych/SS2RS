@@ -11,6 +11,7 @@ use ss2_render_api::Camera;
 use ss2_vfs::Vfs;
 
 use super::{Mode, PlaySession, VIEW_RAY_DISTANCE};
+use crate::ride_cameras::RideCamera;
 use crate::third_person::{
     self, AIM_START, BodyMotion, PLAYER_PARAMS, PROBE_RADIUS, PlayerCameras, WALL_GAP,
 };
@@ -30,10 +31,11 @@ impl PlaySession {
     /// his getting on and off a ride.
     pub fn resolve_player_cameras(&mut self, vfs: &dyn Vfs) {
         self.player_cameras = PlayerCameras::read(vfs, PLAYER_PARAMS);
-        self.rider_clips = crate::model_clips::ModelClips::load(vfs, third_person::PLAYER_MODEL)
-            .map_err(|e| tracing::warn!(error = %e, "the player's clips not read"))
-            .ok()
-            .map(std::sync::Arc::new);
+        self.rider_clips = crate::model_clips::ModelClips::shared(
+            vfs,
+            third_person::PLAYER_MODEL,
+            &mut Default::default(),
+        );
     }
 
     /// The view key ("3rd person view"): the view behind the player on or off.
@@ -73,6 +75,29 @@ impl PlaySession {
             && self.drive.is_none()
             && self.riding().is_none()
             && self.zoom_fov_multiplier == 1.0
+    }
+
+    /// Whether the player's own body is in the picture his machine draws now: the view is behind him, on his dead
+    /// body, or a script's camera is the view (T09-869). A picture leaves out only the body whose eyes it is seen
+    /// with, and during a scene those are the camera's.
+    #[must_use]
+    pub fn shows_own_body(&self) -> bool {
+        let scene = self.gameplay.current_camera();
+        self.renders_in_third_person()
+            || self.shows_dead_body()
+            || scene.is_some_and(|camera| camera.clip_known)
+    }
+
+    /// Keep the look within what the camera behind the player allows, while the view is there (T13-003d).
+    pub(super) fn limit_the_look(&mut self) {
+        if self.renders_in_third_person() {
+            let RideCamera {
+                min_pitch,
+                max_pitch,
+                ..
+            } = self.player_cameras.camera;
+            self.camera.clamp_pitch(min_pitch, max_pitch);
+        }
     }
 
     /// The point the third-person camera looks from and where it would be with nothing in the way.
@@ -120,6 +145,7 @@ impl PlaySession {
             self.third_person.ratio = 1.0;
             return;
         }
+        self.limit_the_look();
         let (target, wanted) = self.third_person_rig();
         let hit = self.camera_hit(target, wanted);
         self.third_person.ratio = third_person::pulled_in(self.third_person.ratio, hit, dt);
@@ -210,10 +236,11 @@ impl PlaySession {
         corpse.step(&env, body.limp_way(), stretch, dt)
     }
 
-    /// Where the player's body model stands: his feet, turned to the look's heading.
+    /// Where the player's body model is drawn: his feet, turned to the look's heading, as far on as the view is
+    /// (`drawn_ahead`).
     #[must_use]
     pub fn body_placement(&self) -> (Vec3, f32) {
-        (self.walker.position, self.camera.yaw())
+        (self.walker.position + self.drawn_ahead(), self.camera.yaw())
     }
 }
 

@@ -3,7 +3,7 @@
 //! The original's option screens write every caption as a key of its translation tables, `<Screen>.<gadget>.Name` (for example `VideoOptions.opslQuality.Name`,
 //! `GameOptions.opslSamVoice.Name`; read from the menu layouts of the install). The retail install has no table (`docs/re/localization.md`), so there every
 //! caption reads as its English text; a language pack or a mod that brings tables is picked up. This module says which key each row of our screen has,
-//! where the original has the matching box, and translates the captions of a built screen through a lookup the host gives it.
+//! where the original has the matching box (a row without one takes `SS2RSOptions.Row.<id>`, T10-053), and translates the captions of a built screen through a lookup the host gives it.
 //!
 //! The words the rows offer and the buttons under them go the same way (T10-143): a word of one of the original's boxes has that box's key
 //! (`<Screen>.<gadget>.Option<NN>`), any other word of ours a key `SS2RSOptions.Word.<Word>`, which `ss2_ui::l10n::own_table` carries in German.
@@ -46,6 +46,10 @@ pub fn row_key(id: &str) -> Option<&'static str> {
         "npc_subtitles" => "GameOptions.opslNpcSubtitles.Name",
         "combo_weapons" => "GameOptions.opslUseComboWeapons.Name",
         "sprinting" => "GameOptions.opslEnableSprinting.Name",
+        "auto_weapon_change" => "AdvancedOptions.opslAutoWeaponChange.Name",
+        "view_bobbing" => "AdvancedOptions.opslViewBobbing.Name",
+        "auto_jump" => "AdvancedOptions.opslUseAutoJump.Name",
+        "flip_fire_buttons" => "AdvancedOptions.opslFlipFireButtons.Name",
         "puppet_radar" => "GameOptions.opslShowPuppetRadar.Name",
         "puppet_radar_offset" => "AdvancedOptions.isRadarOffsetY.Name",
         // Ours: the original has no language row.
@@ -57,6 +61,21 @@ pub fn row_key(id: &str) -> Option<&'static str> {
     })
 }
 
+/// The key of the caption of a row that the original's screens have no box for: ours, `SS2RSOptions.Row.<id>`, which `ss2_ui::l10n::own_table` carries in
+/// German (T10-053).
+pub fn own_row_key(id: &str) -> String {
+    // The pad's row of an action says what the key's row says.
+    match id.strip_prefix(ss2_ui::options_panel::PAD_ROW_PREFIX) {
+        Some(action) => format!("SS2RSOptions.Row.key_{action}"),
+        None => format!("SS2RSOptions.Row.{id}"),
+    }
+}
+
+/// The key of the caption of row `id`: the original's, else ours.
+pub fn caption_key(id: &str) -> String {
+    row_key(id).map_or_else(|| own_row_key(id), str::to_owned)
+}
+
 /// The key of word `word` of row `id`: the option of the original's box that says the same, or one of our own. `None` for a word that is a number
 /// or a name (a resolution, a language), which is not translated.
 pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
@@ -64,9 +83,13 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
     let at = |words: &[&str]| words.iter().position(|w| *w == word);
     let original = match id {
         "netricsa_voice" | "netricsa_subtitles" | "sam_voice" | "sam_subtitles" | "npc_voice"
-        | "npc_subtitles" | "combo_weapons" | "sprinting" | "menu_music" | "vsync" => {
-            row_key(id).zip(yes_no())
-        }
+        | "npc_subtitles" | "combo_weapons" | "sprinting" | "view_bobbing" | "auto_jump"
+        | "flip_fire_buttons" | "menu_music" | "vsync" => row_key(id).zip(yes_no()),
+        "auto_weapon_change" => row_key(id).zip(
+            crate::weapon_switch::AutoChangeWeapon::WORDS
+                .iter()
+                .position(|w| w.0 == word),
+        ),
         "window_mode" => row_key(id).zip(at(&["exclusive", "windowed", "borderless"])),
         "max_fps" => row_key(id).zip(at(&["no limit"])),
         "msaa" => row_key(id).zip(at(&["off"])),
@@ -99,7 +122,8 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
     a_word.then(|| format!("SS2RSOptions.Word.{}", shown.replace(' ', "")))
 }
 
-/// The key of the caption of the page titled `title` (the titles [`super::options_hub`] gives), or `None` for a page the original has no screen for.
+/// The key of the caption of the page titled `title` (the titles [`super::options_hub`] gives): the original's, or ours for the pages it has no screen for;
+/// `None` for a title this module does not know.
 pub fn page_key(title: &str) -> Option<&'static str> {
     Some(match title {
         "VIDEO OPTIONS" => "VideoOptions.lblCaption.Name",
@@ -107,12 +131,16 @@ pub fn page_key(title: &str) -> Option<&'static str> {
         "AUDIO OPTIONS" => "AudioOptions.lblCaption.Name",
         "GAME OPTIONS" => "GameOptions.lblCaption.Name",
         "NETWORK OPTIONS" => "NetworkOptions.lblCaption.Name",
+        // Ours: the original has no such screens.
+        "CONTROLS" => "SS2RSOptions.Page.Controls",
+        "ACCESSIBILITY" => "SS2RSOptions.Page.Accessibility",
+        "CONTROLLER" => "SS2RSOptions.Page.Controller",
         _ => return None,
     })
 }
 
 /// Put the captions of `screen`'s rows and of `hub`'s pages through `translate`, which is given a tagged text (`"<key>=<English caption>"`) and returns the
-/// text to show (`ss2_ui::l10n::StringTable::translate` is such a lookup). A row or page without a key keeps its caption.
+/// text to show (`ss2_ui::l10n::StringTable::translate` is such a lookup). A row or page the original has no box for takes a key of ours (`SS2RSOptions.Row.<id>`, `SS2RSOptions.Page.<Name>`), so it reads in German; with no line in any table it keeps its English caption.
 pub fn localize(
     screen: &mut SettingsScreen,
     hub: Option<&mut OptionsHub>,
@@ -120,7 +148,7 @@ pub fn localize(
 ) {
     let ids: Vec<(String, String)> = (0..screen.tab_names().len())
         .flat_map(|tab| screen.rows_in(tab).iter())
-        .filter_map(|r| row_key(&r.id).map(|k| (r.id.clone(), format!("{k}={}", r.label))))
+        .map(|r| (r.id.clone(), format!("{}={}", caption_key(&r.id), r.label)))
         .collect();
     for (id, tagged) in ids {
         let text = translate(&tagged);

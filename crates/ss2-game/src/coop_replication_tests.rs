@@ -441,6 +441,7 @@ pub(super) fn every_kind() -> Vec<NetEvent> {
             stay: 2.0,
             jingle: None,
             clear: false,
+            puppet: None,
         }),
     ]
 }
@@ -1013,6 +1014,162 @@ fn a_horde_that_all_moves_keeps_the_cap_and_the_near_ones() {
     assert!(r.dropped > 0);
 }
 
+/// T08-118: a wave of attackers all over a level, far from the players, and one that fights near them.
+/// Returns (how many snapshots the near one waited at most, how many entities went over the cap at most).
+fn run_far_attackers(far: usize, ticks: u32) -> (u32, usize) {
+    let mut host = session();
+    let mut replica = session();
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let mut records = vec![puppet(900, [feet.x + 60.0, feet.y, feet.z])];
+    for i in 0..far {
+        let a = i as f32 * 0.7;
+        records.push(puppet(
+            1000 + i as u32,
+            [feet.x + 300.0 * a.cos(), feet.y, feet.z + 300.0 * a.sin()],
+        ));
+    }
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let near = host
+        .gameplay()
+        .alive_puppets()
+        .find(|p| p.position.distance(feet) < 100.0)
+        .map(|p| p.entity)
+        .expect("the near one");
+    let at: Vec<f32> = ids
+        .iter()
+        .map(|id| host.gameplay().puppet(*id).unwrap().position.x)
+        .collect();
+    for id in &ids {
+        if *id != near {
+            host.gameplay_mut().puppet_mut(*id).unwrap().ai.phase = crate::ai::AiPhase::Attack;
+        }
+    }
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    let (mut worst_wait, mut most_forced) = (0, 0);
+    for t in 1..=ticks {
+        for (k, id) in ids.iter().enumerate() {
+            host.gameplay_mut().puppet_mut(*id).unwrap().position.x = at[k] + HORDE_STEP * t as f32;
+        }
+        let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
+        most_forced = most_forced.max(host.coop_budget_stats(PlayerSlot(1)).unwrap().forced);
+        apply_snapshot(&mut replica, 1 + t, 0, &bytes);
+        let k = ids.iter().position(|id| *id == near).unwrap();
+        let seen = replica
+            .gameplay()
+            .puppet(near)
+            .expect("never lost")
+            .position
+            .x;
+        let sent_t = ((seen - at[k]) / HORDE_STEP).round() as i64;
+        worst_wait = worst_wait.max((i64::from(t) - sent_t).max(0) as u32);
+    }
+    (worst_wait, most_forced)
+}
+
+#[test]
+fn attackers_far_away_do_not_take_the_room_of_one_that_fights_near_a_player() {
+    // 300 attackers 300 m away, all moving at every snapshot, used to be told at every one of them whatever the cap
+    // (they count as urgent), and the one that fought 60 m from the player waited for the rest: half a minute in a wave.
+    let (wait, forced) = run_far_attackers(300, 60);
+    println!(
+        "far attackers: the near one waited {wait} snapshots at most; {forced} went over the cap"
+    );
+    assert!(forced < 20, "{forced} over the cap");
+    assert!(wait <= 3, "the near one waited {wait} snapshots");
+}
+
+/// T08-118: `crowd` puppets within 30 m of the player, all moving at every snapshot (they must all go), and one far puppet
+/// that moves once, at the fifth snapshot. How many snapshots after that the replica had the move (`None`: never within
+/// 60), with `may_floor` bytes left for what may wait.
+fn run_crowd(may_floor: usize, crowd: u32) -> Option<u32> {
+    let mut host = session();
+    let mut replica = session();
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let mut records = vec![puppet(900, [feet.x + 200.0, feet.y, feet.z])];
+    for i in 0..crowd {
+        let a = i as f32 * 0.7;
+        let r = 10.0 + (i % 20) as f32;
+        records.push(puppet(
+            1000 + i,
+            [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+        ));
+    }
+    host.gameplay_mut().spawn_records(&records);
+    replica.gameplay_mut().spawn_records(&records);
+    replica.become_replica(PlayerSlot(1));
+    host.set_coop_budget(relevancy::Budget {
+        may_floor,
+        ..relevancy::Budget::default()
+    });
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let far = host
+        .gameplay()
+        .alive_puppets()
+        .find(|p| p.position.distance(feet) > 100.0)
+        .map(|p| p.entity)
+        .expect("the far one");
+    let at: Vec<f32> = ids
+        .iter()
+        .map(|id| host.gameplay().puppet(*id).unwrap().position.x)
+        .collect();
+    let first = encode_snapshot_budgeted(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &first);
+    let mut told_at = None;
+    for t in 1..=60u32 {
+        for (k, id) in ids.iter().enumerate() {
+            let moves = *id != far || t == 5;
+            if moves {
+                host.gameplay_mut().puppet_mut(*id).unwrap().position.x =
+                    at[k] + HORDE_STEP * t as f32;
+            }
+        }
+        let bytes = encode_snapshot_budgeted(&host, PlayerSlot(1));
+        apply_snapshot(&mut replica, 1 + t, 0, &bytes);
+        let seen = replica
+            .gameplay()
+            .puppet(far)
+            .expect("never lost")
+            .position
+            .x;
+        let k = ids.iter().position(|id| *id == far).unwrap();
+        if told_at.is_none() && (seen - at[k]).abs() > 0.01 {
+            told_at = Some(t);
+        }
+    }
+    told_at.map(|t| t - 5)
+}
+
+#[test]
+fn a_crowd_round_the_players_cannot_keep_a_far_puppet_from_arriving() {
+    // With the cap spent on the crowd the far puppet was never told (35 s in a wave of 150); now it has a floor of its own.
+    let without = run_crowd(0, 300);
+    let with = run_crowd(relevancy::Budget::default().may_floor, 300);
+    println!("the far puppet's move came {with:?} snapshots after it (with no floor: {without:?})");
+    assert_eq!(without, None, "the cap alone starves it");
+    assert!(
+        with.is_some_and(|n| n <= 12),
+        "told {with:?} snapshots late"
+    );
+}
+
+#[test]
+fn the_floor_for_what_may_wait_has_no_edge_just_under_the_pool() {
+    // The room for the far puppet is the larger of what the pool has left and the floor, so a crowd that leaves a few
+    // bytes (just under the pool) starves it no more than one that fills the pool: at no size of the crowd.
+    let floor = relevancy::Budget::default().may_floor;
+    let starved: Vec<u32> = (60..=300)
+        .filter(|n| !run_crowd(floor, *n).is_some_and(|late| late <= 12))
+        .collect();
+    assert!(
+        starved.is_empty(),
+        "the far puppet was not told within 12 snapshots with a crowd of {starved:?}"
+    );
+}
+
 #[test]
 fn a_partial_snapshot_never_removes_a_far_puppet_but_a_death_does() {
     let (mut host, mut replica) = pair();
@@ -1067,20 +1224,14 @@ fn confirmed_entities_are_not_sent_again_but_unconfirmed_ones_are() {
         }
     }
     assert_eq!(later, 0, "nothing is sent again while confirmed");
-    // The same world without confirmations: after the lag everything is sent again.
+    // The same world for one who has confirmed nothing yet: everything goes each time (T08-125).
     let (mut host, _) = pair();
     run(&mut host, 90);
-    let mut resent = 0;
-    for n in 1..=30u32 {
-        let _ = snap_with_acks(&host, n, &[]);
-        if (2..=7).contains(&n) {
-            assert_eq!(sent_of(&host), 0, "no resend before the lag, snapshot {n}");
-        }
-        if n >= 8 {
-            resent += sent_of(&host);
-        }
+    for n in 1..=10u32 {
+        let bytes = snap_with_acks(&host, n, &[]);
+        assert_eq!(bytes[3], 0, "whole, snapshot {n}");
+        assert!(sent_of(&host) >= 5, "{}", sent_of(&host));
     }
-    assert!(resent >= 5, "unconfirmed records go again ({resent})");
 }
 
 #[test]
@@ -1415,6 +1566,34 @@ fn a_replica_hears_of_who_joins_and_who_leaves() {
     assert_eq!(names(&replica), ["Host", "Ann"]);
 }
 
+/// T08-127: a guest on a server nobody plays on is alone there: the seat every game begins with, "Player", is not a second one.
+#[test]
+fn a_guest_alone_on_a_dedicated_server_is_the_only_player() {
+    let (mut host, mut replica) = pair();
+    let bodies = |s: &PlaySession| -> Vec<_> { s.gameplay().players().map(|(id, _)| id).collect() };
+    let me = crate::entities::player_entity_id(1);
+    host.host_only();
+    assert!(host.seat_player(PlayerSlot(1), "Ann"));
+    host.step_seats(&[], DT);
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 1, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1)]);
+    assert_eq!(bodies(&replica), [me]);
+    // Nor after the world was made again.
+    replica.replica_rebuild();
+    assert!(bodies(&replica).iter().all(|id| *id == me));
+    // The next one who comes is seen, and gone as he leaves.
+    assert!(host.seat_player(PlayerSlot(2), "Bob"));
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1), PlayerSlot(2)]);
+    host.unseat_player(PlayerSlot(2));
+    let snap = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 3, 0, &snap);
+    assert_eq!(replica.seated(), [PlayerSlot(1)]);
+    assert_eq!(bodies(&replica), [me]);
+}
+
 /// T08-069: the host's name, the clients' names and the own name reach every machine, a late joiner too.
 #[test]
 fn the_roster_of_names_reaches_a_replica_before_and_after_its_first_snapshot() {
@@ -1588,6 +1767,23 @@ fn the_hosts_camera_is_shown_to_the_client_and_ended_once() {
     assert!(replica.gameplay().current_camera().is_none());
     host.step_seats(&[], DT);
     assert_eq!(deliver(&mut host, &mut replica), 0);
+}
+
+/// T08-114: the first guest of a host who watches a camera sees it too, though he missed the word of its beginning.
+#[test]
+fn who_joins_during_a_camera_is_shown_it_soon() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    run(&mut host, 2);
+    assert!(host.gameplay_mut().play_camera(cam, "Default"));
+    host.step_seats(&[], DT);
+    joined(&mut host, &mut replica);
+    assert!(replica.gameplay().current_camera().is_none());
+    for _ in 0..=ROSTER_EVERY {
+        host.step_seats(&[], DT);
+        deliver(&mut host, &mut replica);
+    }
+    let shown = replica.gameplay().current_camera().expect("shown");
+    assert_eq!(shown.entity, cam);
 }
 
 /// A client's skip reaches the host and breaks the camera for the script, once per press.
@@ -1815,6 +2011,31 @@ fn a_joiner_stands_on_the_chapters_table_spot() {
     let b = host.player_info(PlayerSlot(1)).unwrap().feet;
     let d = Vec3::new(b.x - a.x, 0.0, b.z - a.z).length();
     assert!((d - 2.0_f32.sqrt()).abs() < 0.05, "distance {d}");
+}
+
+/// T07-097: a joiner is not put over a drop: a start at the corner of a pillar has a table spot in the air beside it, and
+/// he stands where the chapter puts the body then (before, he appeared in the air and fell off the pillar).
+#[test]
+fn a_joiner_is_not_put_over_a_drop() {
+    let mut room = LevelScene::test_room();
+    // A pillar 4 m high and 2 m across, with the start near its corner: slot 1's spot is 1 m aside and 1 m back.
+    let mut pillar = room.instances[5];
+    pillar.transform.translation = Vec3::new(6.0, 2.0, -6.0);
+    pillar.transform.scale = Vec3::new(2.0, 4.0, 2.0);
+    room.instances.push(pillar);
+    let start = Vec3::new(5.3, 4.0, -5.3);
+    room.spawns = vec![ss2_world::scene::SpawnPoint {
+        position: start,
+        yaw: 0.0,
+    }];
+    let physics = build_static(&room).unwrap();
+    let mut host = PlaySession::new(Arc::new(room), physics);
+    assert!(host.seat_player(PlayerSlot(1), "Two"));
+    let guest = host.player_info(PlayerSlot(1)).unwrap().feet;
+    assert!(
+        guest.x >= 5.0 && guest.z <= -5.0,
+        "the joiner stands on the pillar, not beside it: {guest:?}"
+    );
 }
 
 /// T08-077: many entities' clips are split so that each event fits.
@@ -2447,4 +2668,391 @@ fn a_late_joiner_looks_as_the_current_chapter_does() {
     let bytes = encode_snapshot(&host, PlayerSlot(1));
     apply_snapshot(&mut replica, 2, 0, &bytes);
     assert_eq!((replica.camera.yaw(), replica.camera.pitch()), (0.5, 0.1));
+}
+
+/// T12-027: a player whose connection came back after a few seconds stands where he stood, in the same game, and looks
+/// where he looked; only one who lost his seat and is put at the chapter's place again is turned as the chapter is.
+#[test]
+fn a_connection_that_comes_back_does_not_turn_the_players_view() {
+    let (mut host, mut replica) = pair();
+    let turned = ss2_core::math::Quat::from_rotation_y(2.0);
+    let mut at = Transform::from_translation([1.0, 0.0, 0.0]);
+    at.rotation = turned.to_array();
+    let chapter = Record {
+        placement: Some(at),
+        ..Record::new(90, "CChapterInfoEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(90));
+    let mut id = None;
+    for s in [&mut host, &mut replica] {
+        id = s
+            .gameplay_mut()
+            .spawn_records(std::slice::from_ref(&chapter))
+            .entities[0]
+            .1;
+    }
+    assert!(host.gameplay_mut().activate_chapter(id.unwrap()));
+    host.seat_player(PlayerSlot(1), "Two");
+    let mut tick = 0;
+    let mut show = |host: &PlaySession, replica: &mut PlaySession| {
+        tick += 1;
+        apply_snapshot(replica, tick, 0, &encode_snapshot(host, PlayerSlot(1)));
+        (replica.camera.yaw(), replica.camera.pitch())
+    };
+    assert!((show(&host, &mut replica).0 - 2.0).abs() < 1.0e-3);
+
+    // He walked on and looks elsewhere; the connection breaks and comes back.
+    host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(1.0, 0.0, 12.0)));
+    let _ = show(&host, &mut replica);
+    replica.camera.set_view(0.5, 0.1);
+    replica.become_replica(PlayerSlot(1));
+    assert_eq!(show(&host, &mut replica), (0.5, 0.1));
+    // Twice in a row, before a snapshot came through.
+    replica.become_replica(PlayerSlot(1));
+    replica.become_replica(PlayerSlot(1));
+    assert_eq!(show(&host, &mut replica), (0.5, 0.1));
+
+    // His seat was given up, and he came in anew.
+    host.as_player(PlayerSlot(1), |s| s.teleport(Vec3::new(1.0, 0.0, 1.0)));
+    replica.become_replica(PlayerSlot(1));
+    let seen = show(&host, &mut replica);
+    assert!((seen.0 - 2.0).abs() < 1.0e-3 && seen.1 == 0.0, "{seen:?}");
+}
+
+/// T08-111: the others hear and see a seat fire his gun when he does, not when the fire key throws a prop he holds or
+/// shoots a ride's guns (his own weapons are put down or his hands are full then).
+#[test]
+fn others_are_not_told_of_a_gun_that_is_not_fired() {
+    use crate::coop::held;
+    let (mut host, _) = pair();
+    let slot = PlayerSlot(1);
+    host.seat_player(slot, "Two");
+    host.set_held_weapon(slot, Some(2));
+    host.step_seats(&[], DT);
+    let fired = |host: &mut PlaySession| {
+        take_events(host)
+            .iter()
+            .filter_map(|b| NetEvent::decode(b))
+            .any(|e| matches!(e, NetEvent::WeaponFired { .. }))
+    };
+    let _ = fired(&mut host);
+    let fire = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    // The prop in his hands is thrown by the key.
+    host.as_player(slot, |s| s.fire_taken = true);
+    host.step_seats(&[(slot, fire)], DT);
+    assert!(!fired(&mut host), "a throw is no shot");
+    // Hands free again: the key fires the gun.
+    host.step_seats(&[(slot, NetInput::default())], DT);
+    host.as_player(slot, |s| s.fire_taken = false);
+    host.step_seats(&[(slot, fire)], DT);
+    assert!(fired(&mut host), "a shot is told");
+}
+
+/// T08-113: what the host tells once is kept for a player whose connection came back, also before his first snapshot
+/// (after the end of the campaign no other comes); a sound of ten seconds ago is not played late.
+#[test]
+fn who_comes_back_is_told_what_was_told_once() {
+    let (host, mut replica) = pair();
+    let slot = PlayerSlot(1);
+    let once = [
+        NetEvent::Chat {
+            slot: PlayerSlot(0),
+            text: "wait for me".into(),
+        },
+        NetEvent::LevelExit("next".into()),
+        NetEvent::CampaignEnd("END.ogv".into()),
+    ];
+    let tell = |replica: &mut PlaySession| {
+        for event in &once {
+            apply_event(replica, &event.encode());
+        }
+        let turned = NetEvent::View {
+            slot,
+            yaw: 1.25,
+            pitch: 0.0,
+        };
+        apply_event(replica, &turned.encode());
+        apply_event(replica, &NetEvent::PlayerRespawned { slot }.encode());
+        replica.take_replica_events()
+    };
+    // One who never saw this world: the ends only, he was not there for the rest.
+    replica.camera.set_view(0.5, 0.0);
+    assert_eq!(tell(&mut replica), once[1..]);
+    assert_eq!(replica.camera.yaw(), 0.5);
+
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, slot));
+    replica.become_replica(slot);
+    assert_eq!(tell(&mut replica), once);
+    assert_eq!(replica.camera.yaw(), 1.25);
+    // Nothing is told twice.
+    apply_snapshot(&mut replica, 2, 0, &encode_snapshot(&host, slot));
+    assert!(replica.take_replica_events().is_empty());
+}
+
+/// T08-113: the seat of a player who left dead is taken by another: he did not rise from the dead, and the health he
+/// comes with, less than that of one who left unhurt, is no wound.
+#[test]
+fn the_next_player_in_a_seat_is_not_the_one_before() {
+    let (mut host, _) = pair();
+    let (ann, bo) = (PlayerSlot(1), PlayerSlot(2));
+    host.seat_player(ann, "Ann");
+    host.seat_player(bo, "Bo");
+    host.set_respawn_on_fire(true);
+    let told = |host: &mut PlaySession| -> Vec<NetEvent> {
+        host.step_seats(&[], DT);
+        take_events(host)
+            .iter()
+            .filter_map(|b| NetEvent::decode(b))
+            .filter(|e| {
+                matches!(
+                    e,
+                    NetEvent::PlayerRespawned { .. }
+                        | NetEvent::PlayerHurt { .. }
+                        | NetEvent::PlayerDied { .. }
+                )
+            })
+            .collect()
+    };
+    told(&mut host);
+    host.as_player(ann, |s| {
+        s.spawn_protection = 0.0;
+        s.hurt_by_world(1.0e6);
+    });
+    host.as_player(bo, |s| s.set_vitals(200.0, 0.0));
+    assert!(matches!(told(&mut host)[..], [NetEvent::PlayerDied { .. }]));
+    for (slot, next) in [(ann, "Cy"), (bo, "Di")] {
+        host.unseat_player(slot);
+        host.seat_player(slot, next);
+    }
+    assert_eq!(told(&mut host), []);
+}
+
+/// T08-113: a loop that ended and a mission that is over are taken back again and again: a guest who was cut off as it
+/// happened heard the loop, and had the mission, to the end of the level.
+#[test]
+fn what_is_over_is_taken_back_again_for_who_was_cut_off() {
+    use crate::entities::MissionSync;
+    let (mut host, _) = pair();
+    let sound = EntityId::from_u64(501);
+    let beacon = host
+        .gameplay_mut()
+        .spawn_records(&[Record::new(22, "SNavigationalBeaconEntity")])
+        .entities[0]
+        .1
+        .unwrap();
+    host.seat_player(PlayerSlot(1), "Ann");
+    host.step_seats(&[], DT);
+    // How often a second of the host's play tells of loops and of a mission, and what it told last.
+    let told = |host: &mut PlaySession| {
+        let events: Vec<_> = (0..=ROSTER_EVERY)
+            .flat_map(|_| take_events(host))
+            .filter_map(|b| NetEvent::decode(&b))
+            .collect();
+        let loops = events.iter().rev().find_map(|e| match e {
+            NetEvent::StaticLoops(ids) => Some(ids.clone()),
+            _ => None,
+        });
+        let mission = events.iter().rev().find_map(|e| match e {
+            NetEvent::Mission(m) => Some(m.clone()),
+            _ => None,
+        });
+        (loops, mission)
+    };
+    assert_eq!(told(&mut host), (None, None), "there never was one");
+    let world = host.gameplay_mut();
+    world.inject_static_sound(StaticSoundCommand::PlayLooping(sound));
+    world.apply_mission_sync(&MissionSync {
+        beacons: vec![beacon.to_u64()],
+        ..MissionSync::default()
+    });
+    let (loops, mission) = told(&mut host);
+    assert_eq!(loops, Some(vec![sound.to_u64()]));
+    assert_eq!(mission.unwrap().beacons, [beacon.to_u64()]);
+    let world = host.gameplay_mut();
+    world.inject_static_sound(StaticSoundCommand::Stop(sound));
+    world.apply_mission_sync(&MissionSync::default());
+    for _ in 0..15 {
+        assert_eq!(
+            told(&mut host),
+            (Some(Vec::new()), Some(MissionSync::default()))
+        );
+    }
+}
+
+/// T08-113: a single player who went on without lives hosts that game (or was hosting it before anybody came): the
+/// team's one score counts.
+#[test]
+fn frozen_statistics_count_again_for_a_team() {
+    let mut lone = pair().0;
+    lone.game_mode_mut().set_lives_state(0, true);
+    lone.continue_after_game_over();
+    assert!(lone.game_mode().frozen_at().is_some());
+    lone.game_mode_mut().add_score(50);
+    assert_eq!(lone.game_mode().score(), 0, "alone it stands still");
+    let state = lone.save_state().unwrap();
+    let mut host = pair().0;
+    host.load_state(&state).unwrap();
+    assert!(host.game_mode().frozen_at().is_some());
+    for s in [&mut lone, &mut host] {
+        s.seat_player(PlayerSlot(1), "Ann");
+        s.game_mode_mut().add_score(50);
+        assert_eq!(s.game_mode().score(), 50);
+    }
+}
+
+// ---- T08-119: the snapshots of one tick for several viewers ------------------------------------
+
+/// A host with three guests and sixty enemies round them, always the same.
+fn host_of_four() -> (PlaySession, Vec<ss2_sim::EntityId>) {
+    let mut host = session();
+    for slot in 1..=3 {
+        assert!(host.seat_player(PlayerSlot(slot), &format!("Guest{slot}")));
+    }
+    let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+    let records: Vec<Record> = (0..60u32)
+        .map(|i| {
+            let (r, a) = (6.0 + i as f32 * 3.0, i as f32 * 0.7);
+            puppet(
+                2000 + i,
+                [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+            )
+        })
+        .collect();
+    host.gameplay_mut().spawn_records(&records);
+    let ids = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    (host, ids)
+}
+
+/// What the snapshots of one tick for three viewers have in common is made once, and every viewer is still sent what he
+/// was sent when each was made alone: byte for byte, over ticks in which enemies walk, one dies and the clients
+/// confirm what they had.
+#[test]
+fn snapshots_made_together_are_those_made_one_by_one() {
+    let (mut together, _) = host_of_four();
+    let (mut alone, _) = host_of_four();
+    let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+    for tick in 1..=12u32 {
+        for host in [&mut together, &mut alone] {
+            let mut ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+            ids.sort_by_key(|id| id.to_u64());
+            for (k, id) in ids
+                .iter()
+                .enumerate()
+                .filter(|(k, _)| k % 3 == (tick as usize) % 3)
+            {
+                let p = host.gameplay_mut().puppet_mut(*id).unwrap();
+                p.position.x += 0.1 * (k as f32 + 1.0);
+            }
+            if tick == 7 {
+                let p = host.gameplay_mut().puppet_mut(ids[5]).unwrap();
+                p.health = 0.0;
+                p.alive = false;
+                host.gameplay_mut().sync_deaths();
+            }
+            for v in viewers {
+                host.coop_set_client_ack(v.0, tick, &[tick.saturating_sub(1)]);
+            }
+        }
+        let batch = encode_snapshots_budgeted(&together, &viewers);
+        let single: Vec<Vec<u8>> = viewers
+            .iter()
+            .map(|v| encode_snapshot_budgeted(&alone, *v))
+            .collect();
+        assert_eq!(batch.len(), 3);
+        for (i, (a, b)) in batch.iter().zip(&single).enumerate() {
+            assert_eq!(a, b, "viewer {} at tick {tick}", i + 1);
+        }
+        for v in viewers {
+            assert_eq!(
+                together.coop_budget_stats(v).unwrap().bytes,
+                alone.coop_budget_stats(v).unwrap().bytes
+            );
+        }
+    }
+}
+
+/// The work every viewer shares (the capture, the bytes of each thing, the doors, movers, switches and tools) is done once for
+/// a tick however many viewers there are, not once for each (T08-119).
+#[test]
+fn the_shared_work_of_a_tick_is_done_once_for_three_viewers() {
+    let (host, _) = host_of_four();
+    let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+    let made = || MADE_SHARED.with(std::cell::Cell::get);
+    let before = made();
+    let all = encode_snapshots_budgeted(&host, &viewers);
+    assert_eq!(all.len(), 3);
+    assert_eq!(
+        made() - before,
+        1,
+        "three viewers, one piece of shared work"
+    );
+    // Made one at a time, as the host did before, the same work is done once for each.
+    let before = made();
+    for v in viewers {
+        let _ = encode_snapshot_budgeted(&host, v);
+    }
+    assert_eq!(made() - before, 3);
+}
+
+/// What the snapshots of a tick cost the host for three guests, made together and made one by one (T08-119), with a crowd of
+/// `n` enemies that walk: wall time of the encoding alone, not of the transport. Run by hand:
+/// `cargo test --release -p ss2-game --lib snapshot_cost_for_three_guests -- --ignored --nocapture`.
+#[test]
+#[ignore = "T08-119: a measurement, prints times"]
+fn snapshot_cost_for_three_guests() {
+    use std::time::Instant;
+    for n in [20usize, 60, 140] {
+        let build = || {
+            let (mut host, _) = host_of_four();
+            let feet = host.player_info(PlayerSlot::HOST).unwrap().feet;
+            let records: Vec<Record> = (0..n as u32)
+                .map(|i| {
+                    let (r, a) = (4.0 + i as f32 * 1.5, i as f32 * 0.9);
+                    puppet(
+                        3000 + i,
+                        [feet.x + r * a.cos(), feet.y, feet.z + r * a.sin()],
+                    )
+                })
+                .collect();
+            host.gameplay_mut().spawn_records(&records);
+            host
+        };
+        let (mut together, mut alone) = (build(), build());
+        let viewers = [PlayerSlot(1), PlayerSlot(2), PlayerSlot(3)];
+        let (mut t_together, mut t_alone) = (0u128, 0u128);
+        let mut bytes = 0usize;
+        for tick in 1..=300u32 {
+            for host in [&mut together, &mut alone] {
+                let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+                for (k, id) in ids.iter().enumerate() {
+                    if (k + tick as usize).is_multiple_of(2) {
+                        host.gameplay_mut().puppet_mut(*id).unwrap().position.x += 0.05;
+                    }
+                }
+                for v in viewers {
+                    host.coop_set_client_ack(v.0, tick, &[tick.saturating_sub(1)]);
+                }
+            }
+            let began = Instant::now();
+            let batch = encode_snapshots_budgeted(&together, &viewers);
+            t_together += began.elapsed().as_nanos();
+            let began = Instant::now();
+            let single: Vec<Vec<u8>> = viewers
+                .iter()
+                .map(|v| encode_snapshot_budgeted(&alone, *v))
+                .collect();
+            t_alone += began.elapsed().as_nanos();
+            assert_eq!(batch, single);
+            bytes = batch.iter().map(Vec::len).sum();
+        }
+        eprintln!(
+            "SNAPSHOT COST {n} enemies, three guests: together {} us, one by one {} us a tick; {} B for the three",
+            t_together / 300 / 1000,
+            t_alone / 300 / 1000,
+            bytes
+        );
+    }
 }

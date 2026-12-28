@@ -399,3 +399,46 @@ fn a_reload_keeps_the_id_and_a_bad_file_keeps_the_old_sound() {
     assert_eq!(added.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [a, a]);
     assert!(sink.removed.lock().unwrap().is_empty());
 }
+
+/// A file system whose reading of one file panics (a damaged archive entry that a decoder or the reader cannot take).
+struct Panicky(MemoryVfs);
+
+impl Vfs for Panicky {
+    fn stat(&self, path: &VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+        self.0.stat(path)
+    }
+    fn open(&self, path: &VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+        self.0.open(path)
+    }
+    fn list(&self, dir: &VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+        self.0.list(dir)
+    }
+    fn read(&self, path: &VfsPath) -> ss2_core::Result<Vec<u8>> {
+        assert!(!path.as_str().contains("damaged"), "the reader fell over");
+        self.0.read(path)
+    }
+}
+
+/// T07-096: one sound whose loading panics is one failed sound; the loader goes on with the next ones.
+#[test]
+fn a_sound_whose_loading_panics_fails_alone_and_the_loader_goes_on() {
+    let files = [
+        ("sounds/damaged.wav", tone(22_050, 1, 100)),
+        ("sounds/fine.wav", tone(22_050, 1, 100)),
+    ];
+    let vfs = MemoryVfs::from_files(files.iter().map(|(p, d)| (*p, d.as_slice()))).unwrap();
+    let sink = Arc::new(Recorder::default());
+    let mut bank = SoundBank::new(Arc::new(Panicky(vfs)), sink.clone(), BankConfig::default());
+    let damaged = bank.sound("sounds/damaged.wav");
+    let fine = bank.sound("sounds/fine.wav");
+    assert!(bank.wait_idle(WAIT), "the loader must still answer");
+    match bank.status(damaged) {
+        Some(SoundStatus::Failed(why)) => assert!(why.contains("panicked"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(matches!(bank.status(fine), Some(SoundStatus::Ready { .. })));
+    // A sound asked for after the panic is loaded too.
+    let later = bank.sound("sounds/fine.wav");
+    assert_eq!(later, fine);
+    assert_eq!(sink.added.lock().unwrap().len(), 1);
+}

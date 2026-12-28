@@ -5,8 +5,9 @@
 //! ([`crate::hanging`], a stand-in).
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
+use ss2_core::crew::{KEPT, has_helpers, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryFilter, SpatialQuery};
@@ -367,6 +368,12 @@ impl PropRuntime {
         (h.swing.angle() > 0.0).then(|| (h.bone.as_str(), h.swing.motion() * self.model_transform))
     }
 
+    /// The bone [`Self::swung_part`] will name once the slab of this platform swings; `None` for any other prop.
+    #[must_use]
+    pub fn hinged_bone(&self) -> Option<&str> {
+        Some(self.hanging.as_ref()?.bone.as_str())
+    }
+
     /// Whether `hit` meets the hanging slab rather than the fixed bracket: a blast does, any
     /// other hit by the part its point is nearer to.
     fn meets_slab(&self, hit: &DamageHit) -> bool {
@@ -450,6 +457,58 @@ fn in_world_name(object: u32) -> String {
 /// The object a model's name of [`in_world_name`] stands for.
 fn in_world_of(name: &str) -> Option<u32> {
     name.strip_prefix("\nworld#")?.parse().ok()
+}
+
+/// The files of the props a level has, read by the threads of its load (T02-048); empty when it has only the one.
+#[derive(Default)]
+struct PropsAhead {
+    /// By path.
+    models: BTreeMap<String, Option<props::ModelDestruction>>,
+    hulls: BTreeMap<(String, String), Result<PropMechanism, NoHull>>,
+}
+
+impl PropsAhead {
+    /// Read `wanted` (model, mechanism, pose) and what each turns into.
+    fn read(vfs: &dyn Vfs, wanted: BTreeSet<(String, String, String)>) -> Self {
+        let mut ahead = Self::default();
+        if !has_helpers() {
+            return ahead;
+        }
+        let mut now = wanted;
+        while !now.is_empty() {
+            let mut later = BTreeSet::new();
+            let list: Vec<_> = now.into_iter().collect();
+            let read = |(path, mechanism, pose): &(String, String, String)| {
+                let hulls = posed_mechanism(vfs, path, mechanism, pose);
+                (props::read_path(vfs, path), hulls)
+            };
+            in_order(
+                &list,
+                KEPT,
+                read,
+                |(path, mechanism, pose), (data, hulls)| {
+                    if let Some(d) = &data
+                        && let Substitute::Model(next) = &d.substitute
+                        && !ahead
+                            .hulls
+                            .contains_key(&mechanism_key(next, mechanism, pose))
+                    {
+                        later.insert((next.clone(), mechanism.clone(), pose.clone()));
+                    }
+                    ahead.models.insert(path.clone(), data);
+                    ahead
+                        .hulls
+                        .insert(mechanism_key(path, mechanism, pose), hulls);
+                },
+            );
+            later.retain(|(path, mechanism, pose)| {
+                let key = mechanism_key(path, mechanism, pose);
+                !ahead.hulls.contains_key(&key)
+            });
+            now = later;
+        }
+        ahead
+    }
 }
 
 /// The hulls of the model at `path` as a prop in the pose `pose` makes them
@@ -668,13 +727,10 @@ impl GameplayWorld {
         };
         prop.mass = mass;
         if prop.slider.is_none() {
-            prop.slider = slider.map(|s| {
-                Slider::new(
-                    prop.rotation * s.axis,
-                    s.min * prop.stretch,
-                    s.max * prop.stretch,
-                )
-            });
+            // T09-867: how far it goes is not stretched with the prop: the joints stored in the
+            // worlds have the template's limits whatever the size (the half-size piano keys of
+            // `2_5` go down as far as whole ones, or they never reach their detectors).
+            prop.slider = slider.map(|s| Slider::new(prop.rotation * s.axis, s.min, s.max));
         }
         prop.rest_hulls = match self.mechanism_of(prop) {
             Some(Ok(m)) => m
@@ -1178,6 +1234,11 @@ impl GameplayWorld {
             }
         }));
         let mut read = 0;
+        let unread = wanted.iter().filter(|(path, mechanism, pose)| {
+            let key = mechanism_key(path, mechanism, pose);
+            !self.prop_mechanisms.contains_key(&key)
+        });
+        let mut ahead = PropsAhead::read(vfs, unread.cloned().collect());
         while let Some((path, mechanism, pose)) = wanted.pop() {
             let key = mechanism_key(&path, &mechanism, &pose);
             if self.prop_mechanisms.contains_key(&key) {
@@ -1185,7 +1246,10 @@ impl GameplayWorld {
             }
             let path = &path;
             if !self.prop_models.contains_key(path) {
-                let data = props::read_path(vfs, path);
+                let data = ahead
+                    .models
+                    .remove(path)
+                    .unwrap_or_else(|| props::read_path(vfs, path));
                 read += usize::from(data.is_some());
                 self.prop_models.insert(path.clone(), data);
             }
@@ -1194,7 +1258,10 @@ impl GameplayWorld {
             {
                 wanted.push((next.clone(), mechanism.clone(), pose.clone()));
             }
-            let hulls = posed_mechanism(vfs, path, &mechanism, &pose);
+            let hulls = ahead
+                .hulls
+                .remove(&key)
+                .unwrap_or_else(|| posed_mechanism(vfs, path, &mechanism, &pose));
             self.prop_mechanisms.insert(key, hulls);
         }
         let ids: Vec<EntityId> = self.props.keys().copied().collect();
@@ -1482,6 +1549,13 @@ impl GameplayWorld {
                     blasts = false;
                 }
                 match self.substitute_of(&prop) {
+                    // Models that name each other as their substitute (a mod; the retail ones that name themselves
+                    // are cut when read) are a chain with no end: after the longest chain, the prop is gone.
+                    Substitute::Model(_) if usize::from(prop.substituted) >= props::CHAIN_LIMIT => {
+                        prop.destroyed = true;
+                        gone.push(id);
+                        break;
+                    }
                     Substitute::Model(path) => {
                         prop.model_path = Some(path);
                         prop.substituted = prop.substituted.saturating_add(1);

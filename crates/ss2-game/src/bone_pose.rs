@@ -13,7 +13,10 @@
 //!   timed by the macro clock.
 //!
 //! They are laid over each other in that order, each moving only the bones it has keys for, as
-//! the draw does ([`BoneRig::parts`]). Only the bones that carry hulls are looked at afterwards.
+//! the draw does ([`BoneRig::parts`]). The upper body of a character that looks about is turned on top of
+//! them as the draw turns it (T09-871: [`crate::spine_look`], the puppet's own look), and the model with it
+//! when it lags behind its body, so a shot meets the arm where it is seen. Only the bones that carry hulls are
+//! looked at afterwards.
 //!
 //! **Stand-ins:** the cross-fade between two clips (the draw blends over the puppet's lerp time;
 //! here a clip changes at once), the turret gun's tilt, the fall and the knock-out clip, and the
@@ -83,6 +86,40 @@ impl BoneRig {
         })
     }
 
+    /// How many parts carry hulls.
+    #[must_use]
+    pub fn hulled_count(&self) -> usize {
+        self.hulled.len()
+    }
+
+    /// How many of the parts that carry hulls hang on a bone `params` bends: those the upper body takes with it
+    /// (T09-871).
+    #[must_use]
+    pub fn parts_on_spine(&self, params: &crate::spine_look::LookParams) -> usize {
+        let spine: Vec<usize> = params
+            .bones
+            .iter()
+            .filter_map(|b| self.skeleton.index_of_name(&b.name))
+            .collect();
+        self.hulled
+            .iter()
+            .filter(|(bone, _)| {
+                let mut at = Some(*bone);
+                // A skeleton is a forest: the walk ends at a root.
+                for _ in 0..self.skeleton.bones().len() {
+                    let Some(i) = at else { return false };
+                    if spine.contains(&i) {
+                        return true;
+                    }
+                    at = self.skeleton.bones()[i]
+                        .parent
+                        .and_then(|p| self.skeleton.index_of(p));
+                }
+                false
+            })
+            .count()
+    }
+
     /// The animation called `name`: exact, else ignoring ASCII case, else one whose name
     /// contains it (as a behaviour's id is matched in the draw).
     fn animation(&self, name: &str) -> Option<&Animation> {
@@ -134,25 +171,45 @@ impl BoneRig {
 
     /// The parts with hulls that `layers`, laid over each other in order, have moved from where
     /// they rest, and how: what a shot meets ([`PuppetRuntime::drawn_parts`]). Parts that sit
-    /// where they rest are left out.
+    /// where they rest are left out. `turned` is how the character's upper body is turned on top of
+    /// its clips, with the spine file that says which bones take it (T09-871).
     #[must_use]
-    pub fn parts(&self, layers: &[Layer<'_>]) -> Vec<MovedPart> {
-        if layers.is_empty() {
+    pub fn parts(
+        &self,
+        layers: &[Layer<'_>],
+        turned: Option<(&crate::spine_look::LookParams, crate::spine_look::Aiming)>,
+    ) -> Vec<MovedPart> {
+        let turned = turned.filter(|(_, aiming)| *aiming != crate::spine_look::Aiming::default());
+        if layers.is_empty() && turned.is_none() {
             return Vec::new();
         }
         let mut local = self.skeleton.rest_pose();
         for layer in layers {
             self.lay(&mut local, layer);
         }
+        if let Some((params, aiming)) = turned {
+            for bone in &params.bones {
+                if let Some(i) = self.skeleton.index_of_name(&bone.name)
+                    && let Some(local) = local.get_mut(i)
+                {
+                    local.rotation =
+                        (local.rotation * params.turn_of(bone, aiming.bend)).normalize();
+                }
+            }
+        }
         let Ok(posed) = self.skeleton.model_transforms(&local) else {
             return Vec::new();
         };
+        // The model behind its body turns all of it about the placement.
+        let behind = turned.map_or(Mat4::IDENTITY, |(_, aiming)| {
+            Mat4::from_rotation_y(aiming.model)
+        });
         let mut out: Vec<MovedPart> = Vec::new();
         for &(bone, part) in &self.hulled {
             let (Some(now), Some(was)) = (posed.get(bone), self.rest.get(bone)) else {
                 continue;
             };
-            let moved = *now * was.inverse();
+            let moved = behind * *now * was.inverse();
             if moved.is_finite()
                 && !moved.abs_diff_eq(Mat4::IDENTITY, MOVED_EPSILON)
                 && !out.iter().any(|m| m.part == part)
@@ -211,6 +268,7 @@ impl PuppetRuntime {
     pub(crate) fn follow_bones(
         &mut self,
         rig: &BoneRig,
+        spine: Option<&crate::spine_look::LookParams>,
         dt: f32,
         scripts: &[crate::entities::MacroAnimation],
         macro_now: f32,
@@ -264,7 +322,9 @@ impl PuppetRuntime {
                 });
             }
         }
-        let parts = rig.parts(&layers);
+        // T09-871: where the upper body is turned now, as the picture and the barrels have it.
+        let turned = spine.map(|params| (params, self.aiming()));
+        let parts = rig.parts(&layers, turned);
         if parts != self.drawn_parts {
             self.drawn_parts = parts;
         }

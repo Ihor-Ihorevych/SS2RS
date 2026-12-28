@@ -79,6 +79,10 @@ impl GameplayWorld {
             }
         }
         let mut killed = 0;
+        // Nothing on the level's floors slows or hurts a character: its floor is not looked at.
+        if !self.surfaces.acts_on_puppets() {
+            return (hurt, killed);
+        }
         for puppet in self.puppets.values_mut().filter(|p| p.present()) {
             let material = ground(puppet.position);
             let speed = material.map_or(1.0, |m| self.surfaces.speed(m, false));

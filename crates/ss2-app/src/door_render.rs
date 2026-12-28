@@ -65,11 +65,13 @@
 //! **The diamond hands** of the Kleerofski arena (T09-264) too: each crystal stands between two of
 //! them, and `GameplayWorld::diamond_opened` says how far their `Opening` animation is.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use ss2_core::math::{Mat4, Vec3};
+use ss2_core::math::Mat4;
 use ss2_game::entities::GameplayWorld;
-use ss2_render::{MeshHandle, Renderer, SkinnedDraw, SkinnedMeshHandle, TextureHandle, WorldBatch};
+use ss2_render::{MeshHandle, Renderer, SkinnedDraw, TextureHandle, WorldBatch};
 use ss2_render_api::Aabb;
 use ss2_render_api::scene_data::{MaterialData, TextureData};
 use ss2_sim::EntityId;
@@ -79,8 +81,10 @@ use ss2_world::scene::{AnimationPlayer, ModelData, SkinnedModelData};
 
 use crate::level_session::{
     alpha_cutoff, create_part_mesh, create_skinned_part_mesh, model_part_uvs, pass_looks,
-    shade_look, skinned_part_uvs, skinned_refraction,
+    shade_look,
 };
+use crate::puppet_render::{PoolDraws, model_draws};
+use crate::vis_things::VisThings;
 
 /// How far into the open animation a door at `openness` (`[0, 1]`) shows, given the clip's own
 /// `duration` (module docs): the one formula that makes opening play the clip forwards and
@@ -123,7 +127,8 @@ enum DoorBody {
     Skinned {
         skinned: SkinnedModelData,
         open_clip: u32,
-        meshes: Vec<SkinnedMeshHandle>,
+        /// What draws one of it, still to be placed and posed.
+        draws: Vec<SkinnedDraw>,
     },
     /// No animated build: drawn as a fixed static batch instead.
     Static {
@@ -206,11 +211,12 @@ fn load_and_upload(
                 }
             }
             let bounds = skinned.bounds();
+            let draws = model_draws(&skinned, (&meshes, &[]), &built.materials, &textures);
             (
                 DoorBody::Skinned {
                     skinned,
                     open_clip,
-                    meshes,
+                    draws,
                 },
                 bounds,
             )
@@ -293,6 +299,9 @@ struct SkinnedSlot {
     parts: usize,
     model_path: String,
     open_clip: u32,
+    /// The time into its clip (as bits) the renderer has its pose of: most doors stand still, and are not posed and
+    /// sent again while they do (T03-104).
+    posed: Cell<Option<u32>>,
 }
 
 /// What [`rebuild`] drew for this build (module docs): which doors got a real model (skinned or
@@ -382,8 +391,7 @@ pub(crate) fn make_solid(vfs: &dyn Vfs, world: &mut GameplayWorld) {
 
 /// Resolve and draw every spawned door's own model, posed closed (module docs, [`pose_elapsed`]
 /// at `openness` 0): one skinned draw per part for a door whose model animates, appended to
-/// `base_skinned` (the level's own animated placements, same pool `crate::puppet_render::rebuild`
-/// appends to), or one static [`WorldBatch`] per part otherwise. Also feeds every drawn door's
+/// `draws` (the same pool `crate::puppet_render::rebuild` begins), or one static [`WorldBatch`] per part otherwise. Also feeds every drawn door's
 /// own real animation length and bind-pose collider bounds back into `world`
 /// (`GameplayWorld::set_door_anim_len`/`set_door_model_bounds`, module docs) and marks
 /// every door `GameplayWorld::set_door_model_resolved` (`true` drawn, `false` not), so the caller
@@ -399,13 +407,9 @@ pub(crate) fn rebuild(
     vfs: &dyn Vfs,
     world: &mut GameplayWorld,
     cache: &mut DoorModelCache,
-    base_skinned: &[SkinnedDraw],
-) -> (
-    Vec<SkinnedDraw>,
-    Vec<WorldBatch>,
-    DoorDraws,
-    DoorModelReport,
-) {
+    draws: &mut PoolDraws,
+    vis: &mut VisThings,
+) -> (Vec<WorldBatch>, DoorDraws, DoorModelReport) {
     // A snapshot first (module docs): `world` is borrowed immutably by `doors()`/
     // `door_placement()`, so every resolved/mutating call below (`set_door_model_resolved` and
     // friends) happens in a second pass, once the borrow is over.
@@ -414,6 +418,8 @@ pub(crate) fn rebuild(
         model_transform: Mat4,
         model_path: Option<String>,
         open_anim: Option<String>,
+        /// The vis box whose group it is in (T04-145).
+        group: Option<usize>,
     }
     let snaps: Vec<Snap> = world
         .doors()
@@ -424,6 +430,7 @@ pub(crate) fn rebuild(
                 model_transform: placement.model_transform,
                 model_path: placement.model_path.clone(),
                 open_anim: placement.open_anim.clone(),
+                group: None,
             })
         })
         .chain(
@@ -435,6 +442,7 @@ pub(crate) fn rebuild(
                     model_transform,
                     model_path: Some(model.to_string()),
                     open_anim: Some("Activate".to_string()),
+                    group: None,
                 }),
         )
         .chain(
@@ -446,11 +454,15 @@ pub(crate) fn rebuild(
                     model_transform,
                     model_path: Some(model.to_string()),
                     open_anim: Some("Opening".to_string()),
+                    group: None,
                 }),
         )
+        .map(|snap| Snap {
+            group: vis.group_of(world, snap.id, &snap.model_transform),
+            ..snap
+        })
         .collect();
 
-    let mut draws = base_skinned.to_vec();
     let mut batches = Vec::new();
     let mut resolved = BTreeSet::new();
     let mut skinned_slots = Vec::new();
@@ -474,41 +486,23 @@ pub(crate) fn rebuild(
             DoorBody::Skinned {
                 skinned,
                 open_clip,
-                meshes,
+                draws: looks,
             } => {
                 let duration = skinned
                     .animations
                     .get(*open_clip as usize)
                     .map_or(0.0, |a| a.duration);
                 let player = AnimationPlayer::once(*open_clip, 0.0);
-                let open = opened(world, snap.id).unwrap_or(0.0);
-                let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
-                let bounds = skinned
-                    .culling_bounds()
-                    .unwrap_or_else(|| Aabb::new(Vec3::ZERO, Vec3::ZERO));
-                let first = draws.len();
-                for (part, mesh) in skinned.parts.iter().zip(meshes) {
-                    let material = &model.materials[part.material as usize];
+                let open = opened(world, snap.id, 0.0).unwrap_or(0.0);
+                let palette: Arc<[Mat4]> = skinned
+                    .palette_of(&player, pose_elapsed(open, duration))
+                    .into();
+                let first = draws.next();
+                for look in looks {
                     draws.push(SkinnedDraw {
-                        mesh: *mesh,
-                        texture: material.base_texture.map(|t| model.textures[t as usize]),
-                        tint: material.base_color,
-                        alpha_cutoff: alpha_cutoff(material),
                         transform: snap.model_transform,
-                        palette: palette.clone(),
-                        bounds,
-                        lightmap: None,
-                        shade: shade_look(material, skinned_part_uvs(part), |t| {
-                            model.textures.get(t as usize).copied()
-                        }),
-                        passes: pass_looks(material, skinned_part_uvs(part), |t| {
-                            model.textures.get(t as usize).copied()
-                        }),
-                        refraction: skinned_refraction(
-                            material,
-                            part.mask_uvs.is_some(),
-                            &model.textures,
-                        ),
+                        palette: Arc::clone(&palette),
+                        ..look.clone()
                     });
                 }
                 skinned_slots.push((
@@ -518,6 +512,7 @@ pub(crate) fn rebuild(
                         parts: skinned.parts.len(),
                         model_path: model_path.clone(),
                         open_clip: *open_clip,
+                        posed: Cell::new(None),
                     },
                 ));
                 if duration > 0.0 {
@@ -558,8 +553,14 @@ pub(crate) fn rebuild(
         resolved.insert(snap.id);
         report.resolved += 1;
     }
+    // T04-145: a door in a vis group is not drawn past its box's distance; it collides all the same.
+    let placed: Vec<(Mat4, Option<usize>)> = snaps
+        .iter()
+        .filter(|s| s.group.is_some() && resolved.contains(&s.id))
+        .map(|s| (s.model_transform, s.group))
+        .collect();
+    renderer.add_vis_placements(&placed);
     (
-        draws,
         batches,
         DoorDraws {
             resolved,
@@ -569,9 +570,10 @@ pub(crate) fn rebuild(
     )
 }
 
-/// How far open the door, portal or diamond hand `id` is, 0 to 1.
-fn opened(world: &GameplayWorld, id: EntityId) -> Option<f32> {
-    let door = world.door(id).map(|d| d.openness());
+/// How far open the door, portal or diamond hand `id` is, 0 to 1; a door `ahead` seconds on in its move (T09-882: a co-op host's
+/// frame is part way into the next tick).
+fn opened(world: &GameplayWorld, id: EntityId, ahead: f32) -> Option<f32> {
+    let door = world.door(id).map(|d| d.openness_after(ahead));
     door.or_else(|| world.portal_open(id))
         .or_else(|| world.diamond_opened(id))
 }
@@ -589,8 +591,9 @@ pub(crate) fn pose(
     draws: &DoorDraws,
     cache: &DoorModelCache,
     world: &GameplayWorld,
+    ahead: f32,
 ) -> Result<(), String> {
-    pose_with(renderer, draws, cache, |id, _| opened(world, id))
+    pose_with(renderer, draws, cache, |id, _| opened(world, id, ahead))
 }
 
 /// [`pose`] with the openness of each door given by `openness(door, its clip's seconds)`; a door it
@@ -618,13 +621,18 @@ pub(crate) fn pose_with(
         let Some(open) = openness(*id, duration) else {
             continue;
         };
+        let at = pose_elapsed(open, duration);
+        if slot.posed.get() == Some(at.to_bits()) {
+            continue;
+        }
         let player = AnimationPlayer::once(slot.open_clip, 0.0);
-        let palette = skinned.palette_of(&player, pose_elapsed(open, duration));
+        let palette: Arc<[Mat4]> = skinned.palette_of(&player, at).into();
         for i in 0..slot.parts {
             renderer
-                .set_bone_palette(slot.first + i, &palette)
+                .set_bone_palette_shared(slot.first + i, &palette)
                 .map_err(|e| e.to_string())?;
         }
+        slot.posed.set(Some(at.to_bits()));
     }
     Ok(())
 }
@@ -807,12 +815,19 @@ mod tests {
                 continue;
             }
             total_doors += world.door_count();
-            let (draws, batches, door_draws, report) =
-                rebuild(&mut renderer, &vfs, &mut world, &mut cache, &[]);
+            let mut draws = PoolDraws::after(0);
+            let (batches, door_draws, report) = rebuild(
+                &mut renderer,
+                &vfs,
+                &mut world,
+                &mut cache,
+                &mut draws,
+                &mut VisThings::default(),
+            );
             total_resolved += report.resolved;
             if report.resolved > 0 {
                 assert!(
-                    !draws.is_empty() || !batches.is_empty(),
+                    !draws.added().is_empty() || !batches.is_empty(),
                     "a resolved door should add at least one draw or batch"
                 );
                 let any_has_model = world.doors().any(|(id, _)| door_draws.has_model(id));
@@ -834,10 +849,10 @@ mod tests {
                 }
                 // The skinned slots `rebuild` built must actually be in the renderer's own pool
                 // before `pose` can re-palette them (`set_bone_palette` indexes into it).
-                renderer
-                    .set_skinned(draws)
+                draws
+                    .send(&mut renderer)
                     .expect("the skinned pool accepts these draws");
-                assert!(pose(&mut renderer, &door_draws, &cache, &world).is_ok());
+                assert!(pose(&mut renderer, &door_draws, &cache, &world, 0.0).is_ok());
             }
         }
         eprintln!(

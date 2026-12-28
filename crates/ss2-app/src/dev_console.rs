@@ -281,6 +281,20 @@ impl DevConsole {
     /// being whether this event opened the console (the app lets go of the keys the game holds); `None` leaves the
     /// event to the app.
     pub(crate) fn event(&mut self, event: &InputEvent, text_field: bool) -> Option<bool> {
+        // T10-169: on a layout where the key is a dead key (German `^`, French `^` and `\u{a8}`) it makes no text, so the text that is to be left out
+        // never comes: any key after it ends the wait, or the first letter typed in the console would be lost.
+        if matches!(event, InputEvent::Key { .. })
+            && !matches!(
+                event,
+                InputEvent::Key {
+                    key: KeyCode::Backquote,
+                    pressed: true,
+                    ..
+                }
+            )
+        {
+            self.swallow_text = false;
+        }
         match event {
             InputEvent::Key {
                 key: KeyCode::Backquote,
@@ -447,7 +461,7 @@ fn console_key(key: KeyCode) -> Option<ConsoleKey> {
         KeyCode::Home => ConsoleKey::Home,
         KeyCode::End => ConsoleKey::End,
         KeyCode::Tab => ConsoleKey::Tab,
-        KeyCode::Enter => ConsoleKey::Enter,
+        KeyCode::Enter | KeyCode::NumpadEnter => ConsoleKey::Enter,
         KeyCode::PageUp => ConsoleKey::PageUp,
         KeyCode::PageDown => ConsoleKey::PageDown,
         KeyCode::Escape => ConsoleKey::Escape,

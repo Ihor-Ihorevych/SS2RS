@@ -11,6 +11,7 @@
 //! scrolling. Losing focus releases every held key and button, as the contract promises. Gamepads
 //! (T03-003, see [`crate::gamepad`]) are polled once per loop iteration and arrive as the same
 //! [`InputEvent`]s; the standard `SDL_GAMECONTROLLERCONFIG` environment variable adds pad mappings.
+//! On Android they are read before `winit` looks at the input, which has no use for them (T03-111).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,19 +23,30 @@ use ss2_platform_api::{
 };
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, WindowEvent};
+use winit::error::ExternalError;
+use winit::event::{DeviceEvent, DeviceId, ElementState, Ime, KeyEvent, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, OwnedDisplayHandle};
 use winit::keyboard::PhysicalKey;
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::{CursorGrabMode, Fullscreen, Icon, Window, WindowId};
 
 use crate::display;
-use crate::gamepad::{GamepadConfig, GamepadSource};
+use crate::gamepad::GamepadConfig;
+#[cfg(not(all(target_os = "android", feature = "gamepad")))]
+use crate::gamepad::GamepadSource;
+#[cfg(all(target_os = "android", feature = "gamepad"))]
+use crate::gamepad::{AndroidInput as GamepadSource, android_pads};
 use crate::input::{self, HeldInputs};
+use crate::raw_mouse::RawMouse;
+use crate::shown::{Idle, Shown};
 use crate::system_ui::{self, SafeInsets};
 use crate::translate::{self, Observed, ResizeFilter};
 
 /// Largest logical window size we accept (a typo guard, not a real limit).
 const MAX_DIMENSION: u32 = 16_384;
+
+/// A cursor the system would not give is asked for again this often.
+const CURSOR_RETRY: Duration = Duration::from_millis(50);
 
 /// Why [`run`] stopped abnormally.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +57,9 @@ pub enum PlatformError {
     /// The OS event loop could not be created or failed.
     #[error("event loop error: {0}")]
     EventLoop(String),
+    /// The machine lacks something the window needs: what, and what to do about it, for the player.
+    #[error("{0}")]
+    Missing(String),
     /// The window could not be created.
     #[error("cannot create the window: {0}")]
     Window(String),
@@ -128,6 +143,10 @@ pub struct PlatformWindow {
     /// Shared with the loop, which must know whether the cursor is captured (to stop reporting
     /// absolute positions) and releases the capture when the window loses focus.
     captured: Arc<AtomicBool>,
+    /// The app asked for the cursor and has not let it go: it is taken as soon as the system gives it (T03-116).
+    wanted: Arc<AtomicBool>,
+    /// Whether the free cursor shows ([`Self::set_cursor_shown`]).
+    shown: Arc<AtomicBool>,
 }
 
 impl PlatformWindow {
@@ -212,22 +231,83 @@ impl PlatformWindow {
     /// **Losing focus releases the capture** (the OS drops the grab anyway); capture again from
     /// the `FocusChanged(true)` event if the game wants it back.
     ///
+    /// **A window without the focus does not take it** (T03-116): an X server gives the pointer to whoever asks, and a
+    /// level that was ready while the player read something else locked it into the game's window. It is taken when the
+    /// focus comes. Refused for the moment (a window manager may hold the pointer itself for the click that brought the
+    /// window to the front), it is asked for again until it is had or let go of.
+    ///
     /// # Errors
     /// The OS refused both grab modes; the cursor is left as it was.
     pub fn set_cursor_captured(&self, captured: bool) -> Result<(), String> {
+        self.wanted.store(captured, Ordering::Relaxed);
         if captured {
-            self.window
-                .set_cursor_grab(CursorGrabMode::Locked)
-                .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
-                .map_err(|e| format!("cannot capture the cursor: {e}"))?;
-            self.window.set_cursor_visible(false);
-        } else {
-            // Releasing cannot meaningfully fail; the cursor must come back regardless.
-            let _ = self.window.set_cursor_grab(CursorGrabMode::None);
-            self.window.set_cursor_visible(true);
+            return if self.window.has_focus() {
+                self.take_cursor()
+            } else {
+                Ok(())
+            };
         }
-        self.captured.store(captured, Ordering::Relaxed);
+        // Releasing cannot meaningfully fail; the cursor must come back regardless.
+        let _ = self.window.set_cursor_grab(CursorGrabMode::None);
+        self.window
+            .set_cursor_visible(self.shown.load(Ordering::Relaxed));
+        self.captured.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    fn take_cursor(&self) -> Result<(), String> {
+        self.window
+            .set_cursor_grab(CursorGrabMode::Locked)
+            .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))
+            .map_err(|e| {
+                if matches!(e, ExternalError::NotSupported(_)) {
+                    // Asking again would not help.
+                    self.wanted.store(false, Ordering::Relaxed);
+                }
+                format!("cannot capture the cursor: {e}")
+            })?;
+        self.window.set_cursor_visible(false);
+        self.captured.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether the cursor was asked for and is still to be taken.
+    fn cursor_is_due(&self) -> bool {
+        self.wanted.load(Ordering::Relaxed) && !self.is_cursor_captured() && self.window.has_focus()
+    }
+
+    /// Whether the desktop says after each picture that the next may come, and says nothing to a window nobody sees
+    /// (Wayland, T03-118). There a picture is to be kept back until [`PlatformApp::show_picture`]: handed over at once it
+    /// would hold the whole program up while the window is hidden.
+    pub fn is_told_when_to_show(&self) -> bool {
+        self.display
+            .display_handle()
+            .is_ok_and(|display| matches!(display.as_raw(), RawDisplayHandle::Wayland(_)))
+    }
+
+    /// Ask for the word that the picture about to be handed over was shown. Call it right before, and only then: the word
+    /// comes for a picture, and without one there would be none.
+    pub fn picture_follows(&self) {
+        self.window.pre_present_notify();
+    }
+
+    /// Whether the window is one of an X server.
+    fn is_on_x11(&self) -> bool {
+        self.display.display_handle().is_ok_and(|display| {
+            matches!(
+                display.as_raw(),
+                RawDisplayHandle::Xlib(_) | RawDisplayHandle::Xcb(_)
+            )
+        })
+    }
+
+    /// Show or hide the cursor while it is free (T10-166: it goes away while a pad is used). A captured one is hidden
+    /// whatever this says, and what was said last holds when it is let go.
+    pub fn set_cursor_shown(&self, shown: bool) {
+        self.shown.store(shown, Ordering::Relaxed);
+        if !self.is_cursor_captured() {
+            self.window.set_cursor_visible(shown);
+        }
     }
 
     /// Whether the cursor is currently captured.
@@ -263,6 +343,14 @@ pub trait PlatformApp: AppHandler {
     /// The window is going away; release anything tied to it. Default: nothing.
     fn window_lost(&mut self) {}
 
+    /// The picture drawn by the last frame may be shown now (T03-118): hand it over if it was kept back, with
+    /// [`PlatformWindow::picture_follows`] right before. Only a window that
+    /// [`is_told_when_to_show`](PlatformWindow::is_told_when_to_show) needs it. Default: nothing.
+    ///
+    /// While such a window is hidden the frames go on, about 60 a second, with no call of this between them, and after a
+    /// second it is told as a minimised one is: resized to nothing, and to its size again when it is seen.
+    fn show_picture(&mut self) {}
+
     /// The event loop is ending for good (T08-072): the last chance to say goodbye on a network. Default: nothing.
     fn exiting(&mut self) {}
 }
@@ -292,6 +380,11 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         held: HeldInputs::default(),
         focused: false,
         unfocused: false,
+        on_x11: false,
+        raw_mouse: RawMouse::default(),
+        told_when_to_show: false,
+        shown: Shown::default(),
+        asked_for_cursor: Instant::now(),
         frame_index: 0,
         last_frame: None,
         failure: None,
@@ -309,7 +402,50 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
 /// ([`crate::android::set_app`]); everywhere else it is the plain one.
 #[cfg(not(target_os = "android"))]
 fn new_event_loop() -> Result<EventLoop<()>, PlatformError> {
-    EventLoop::new().map_err(|e| PlatformError::EventLoop(format!("cannot create it: {e}")))
+    // T03-114: `winit` loads the libraries of a Linux desktop as it starts, and panics over some that are not there.
+    let made = std::panic::catch_unwind(EventLoop::new).map_err(|panic| {
+        let text = panic
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| panic.downcast_ref::<&str>().copied())
+            .unwrap_or_default();
+        match what_is_missing(text) {
+            Some(missing) => missing,
+            None => std::panic::resume_unwind(panic),
+        }
+    })?;
+    made.map_err(|e| {
+        let text = e.to_string();
+        what_is_missing(&text)
+            .unwrap_or_else(|| PlatformError::EventLoop(format!("cannot create it: {text}")))
+    })
+}
+
+/// What a Linux machine lacks when the event loop fails with `text`, if that is known (T03-114).
+#[cfg(not(target_os = "android"))]
+fn what_is_missing(text: &str) -> Option<PlatformError> {
+    // (The Wayland and the X11 side both use libxkbcommon; the second library is for X11 alone, and the lighter desktops
+    // do not bring it.)
+    let library = ["libxkbcommon-x11", "libxkbcommon"]
+        .into_iter()
+        .find(|library| text.contains(library));
+    if let Some(library) = library {
+        return Some(PlatformError::Missing(format!(
+            "SS2RS needs the system library {library}, which is not installed. Install it and start SS2RS again:\n  \
+             Debian, Ubuntu, Mint: sudo apt install {library}{0}\n  \
+             Fedora: sudo dnf install {library}\n  \
+             Arch: sudo pacman -S {library}\n  \
+             openSUSE: sudo zypper install {library}{0}",
+            if library == "libxkbcommon" { "0" } else { "-0" }
+        )));
+    }
+    text.contains("nor DISPLAY is set").then(|| {
+        PlatformError::Missing(
+            "There is no desktop here to open the window on. Start SS2RS from a desktop session. To host a co-op game on a \
+             machine without one, start ss2-server."
+                .into(),
+        )
+    })
 }
 
 #[cfg(target_os = "android")]
@@ -349,6 +485,14 @@ struct Driver<'a> {
     /// The system said the window lost the focus and has not given it back. Not the same as `!focused`: a pad is read
     /// on a platform that never reports the focus.
     unfocused: bool,
+    /// The window is one of an X server, which tells the movements of a held mouse twice.
+    on_x11: bool,
+    raw_mouse: RawMouse,
+    /// The desktop says when the next picture may come (Wayland), and what it has said.
+    told_when_to_show: bool,
+    shown: Shown,
+    /// When a cursor that was refused was last asked for again.
+    asked_for_cursor: Instant,
     frame_index: u64,
     last_frame: Option<Instant>,
     failure: Option<PlatformError>,
@@ -403,7 +547,7 @@ impl Driver<'_> {
         }
         if !focused
             && let Some(window) = &self.window
-            && window.is_cursor_captured()
+            && (window.is_cursor_captured() || window.wanted.load(Ordering::Relaxed))
         {
             let _ = window.set_cursor_captured(false);
         }
@@ -429,6 +573,15 @@ impl Driver<'_> {
             self.deliver_input(event_loop, vec![back]);
             return;
         }
+        #[cfg(all(target_os = "android", feature = "gamepad"))]
+        if let PhysicalKey::Unidentified(winit::keyboard::NativeKeyCode::Android(code)) =
+            event.physical_key
+            && android_pads::pad_button(code).is_some()
+            && let Some(source) = &mut self.gamepads
+        {
+            source.missed_button();
+            return;
+        }
         if let PhysicalKey::Code(code) = event.physical_key
             && let Some(key) = input::key_event(code, event.state, event.repeat)
         {
@@ -440,6 +593,25 @@ impl Driver<'_> {
             out.push(InputEvent::Text(text));
         }
         self.deliver_input(event_loop, out);
+    }
+
+    /// What the pads have done since the last time.
+    fn poll_pads(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(source) = &mut self.gamepads else {
+            return;
+        };
+        let mut events = Vec::new();
+        if self.unfocused {
+            source.poll_unfocused(&mut events);
+        } else {
+            source.poll(&mut events);
+        }
+        if !events.is_empty() {
+            if !self.unfocused {
+                crate::awake::somebody_is_here();
+            }
+            self.deliver_input(event_loop, events);
+        }
     }
 
     fn fail(&mut self, event_loop: &ActiveEventLoop, failure: PlatformError) {
@@ -467,6 +639,23 @@ impl Driver<'_> {
         for note in &plan.notes {
             tracing::warn!("{note}");
         }
+        // A window asked for in logical pixels can be bigger than a small or scaled screen (T12-023).
+        let (w, h) = match (
+            &fullscreen,
+            event_loop
+                .primary_monitor()
+                .or_else(|| event_loop.available_monitors().next()),
+        ) {
+            (None, Some(monitor)) if !cfg!(target_os = "android") => {
+                let screen = monitor.size();
+                display::fit_to_monitor(
+                    (w, h),
+                    translate::sanitize_scale(monitor.scale_factor()),
+                    (screen.width, screen.height),
+                )
+            }
+            _ => (w, h),
+        };
         let attributes = Window::default_attributes()
             .with_title(self.config.title.clone())
             .with_window_icon(self.config.icon.as_ref().and_then(|icon| {
@@ -480,12 +669,53 @@ impl Driver<'_> {
             .create_window(attributes)
             .map_err(|e| PlatformError::Window(e.to_string()))?;
         self.main_window = Some(window.id());
-        self.window = Some(PlatformWindow {
+        let window = PlatformWindow {
             window: Arc::new(window),
             display: event_loop.owned_display_handle(),
             captured: Arc::new(AtomicBool::new(false)),
-        });
+            wanted: Arc::new(AtomicBool::new(false)),
+            shown: Arc::new(AtomicBool::new(true)),
+        };
+        self.on_x11 = window.is_on_x11();
+        self.told_when_to_show = window.is_told_when_to_show();
+        self.shown = Shown::default();
+        self.window = Some(window);
         Ok(())
+    }
+
+    /// T03-118: the next picture was asked for. Sleep until the desktop wants it, and go on without one when it does not.
+    fn wait_for_the_word(&mut self, event_loop: &ActiveEventLoop) {
+        let now = Instant::now();
+        let mut flow = ControlFlow::Poll;
+        match self.shown.idle(now, self.last_frame.unwrap_or(now)) {
+            Idle::Wait(nap) => flow = ControlFlow::WaitUntil(now + nap),
+            Idle::Frame => self.frame(event_loop),
+            Idle::Hide => {
+                self.seen(event_loop, false);
+                self.frame(event_loop);
+            }
+        }
+        event_loop.set_control_flow(flow);
+    }
+
+    /// Somebody can see the window, or nobody can: the app is told a hidden window as a minimised one, which has no size.
+    fn seen(&mut self, event_loop: &ActiveEventLoop, seen: bool) {
+        if !seen {
+            self.shown.hide();
+            self.told_size(event_loop, 0, 0);
+        } else if self.shown.word(Instant::now())
+            && let Some((width, height)) = self.window.as_ref().map(PlatformWindow::size)
+        {
+            self.told_size(event_loop, width, height);
+        }
+    }
+
+    /// The window has this size now, as far as the app is concerned.
+    fn told_size(&mut self, event_loop: &ActiveEventLoop, width: u32, height: u32) {
+        if self.resizes.accept(width, height) {
+            let events = translate::lifecycle_events(Observed::Resized { width, height });
+            self.deliver(event_loop, events);
+        }
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
@@ -506,6 +736,13 @@ impl Driver<'_> {
 }
 
 impl ApplicationHandler for Driver<'_> {
+    fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
+        // Android has one queue for all input, and `winit` empties it right after this.
+        if cfg!(target_os = "android") && self.window.is_some() {
+            self.poll_pads(event_loop);
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         // Android calls this again after every background trip; desktop calls it once.
         if self.window.is_none()
@@ -549,6 +786,14 @@ impl ApplicationHandler for Driver<'_> {
             return;
         }
         let observed = match event {
+            // macOS says it in so many words. Nothing waits for the screen there while the window is hidden, and the frames ran
+            // as fast as a core can (2,300 a second). An X server says it too, but of a window that is only covered.
+            WindowEvent::Occluded(hidden) if cfg!(target_os = "macos") => {
+                self.seen(event_loop, !hidden);
+                return;
+            }
+            // A hidden window is told its size when it is seen again.
+            WindowEvent::Resized(_) if self.shown.is_hidden() => return,
             WindowEvent::Resized(size) => {
                 if !self.resizes.accept(size.width, size.height) {
                     return;
@@ -607,6 +852,11 @@ impl ApplicationHandler for Driver<'_> {
                 self.deliver_input(event_loop, vec![event]);
                 return;
             }
+            WindowEvent::DroppedFile(path) => {
+                // T10-037: a file or folder dropped on the window (the first-run wizard takes the game's folder this way).
+                self.deliver_input(event_loop, vec![InputEvent::FileDropped(path)]);
+                return;
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.deliver_input(event_loop, vec![input::scroll_event(delta)]);
                 return;
@@ -614,6 +864,10 @@ impl ApplicationHandler for Driver<'_> {
             WindowEvent::CloseRequested => Observed::CloseRequested,
             WindowEvent::Destroyed => Observed::Destroyed,
             WindowEvent::RedrawRequested => {
+                if self.told_when_to_show {
+                    self.app.show_picture();
+                    self.seen(event_loop, true);
+                }
                 self.frame(event_loop);
                 return;
             }
@@ -628,6 +882,10 @@ impl ApplicationHandler for Driver<'_> {
         if let DeviceEvent::MouseMotion { delta: (dx, dy) } = event
             && self.focused
         {
+            let twice = self.on_x11 && self.cursor_is_captured();
+            if !self.raw_mouse.counts((dx, dy), twice) {
+                return;
+            }
             let motion = InputEvent::MouseMotion {
                 dx: dx as f32,
                 dy: dy as f32,
@@ -637,19 +895,22 @@ impl ApplicationHandler for Driver<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(source) = &mut self.gamepads {
-            let mut events = Vec::new();
-            if self.unfocused {
-                source.poll_unfocused(&mut events);
-            } else {
-                source.poll(&mut events);
-            }
-            if !events.is_empty() {
-                self.deliver_input(event_loop, events);
-            }
+        if cfg!(not(target_os = "android")) {
+            self.poll_pads(event_loop);
         }
         if let Some(window) = &self.window {
-            window.window().request_redraw();
+            if window.cursor_is_due() && self.asked_for_cursor.elapsed() > CURSOR_RETRY {
+                self.asked_for_cursor = Instant::now();
+                if let Err(e) = window.take_cursor() {
+                    tracing::debug!("{e}");
+                }
+            }
+            if !self.shown.is_asked() {
+                window.window().request_redraw();
+            }
+            if self.told_when_to_show {
+                self.wait_for_the_word(event_loop);
+            }
         } else if system_ui::system_ui().is_some_and(|ui| ui.is_gone()) {
             // T03-097: `winit` does not pass on that Android destroys the activity, and the system waits for this loop to
             // end: with it running on, the process stays with its main thread stuck, and the app opened again hangs in it.
@@ -669,6 +930,23 @@ impl ApplicationHandler for Driver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T03-114: the words are those of `winit` 0.30 and `xkbcommon-dl` 0.4 on a machine that lacks these things.
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn a_linux_machine_that_lacks_something_says_what() {
+        let said = |text| what_is_missing(text).map(|e| e.to_string());
+        let x11 = said("Library libxkbcommon-x11.so could not be loaded.").unwrap();
+        assert!(x11.contains("apt install libxkbcommon-x11-0\n"), "{x11}");
+        assert!(x11.contains("dnf install libxkbcommon-x11\n"), "{x11}");
+        let both = said("Library libxkbcommon.so could not be loaded.").unwrap();
+        assert!(both.contains("apt install libxkbcommon0\n"), "{both}");
+        let server = said(
+            "os error at mod.rs:765: neither WAYLAND_DISPLAY nor WAYLAND_SOCKET nor DISPLAY is set.",
+        );
+        assert!(server.unwrap().contains("ss2-server"));
+        assert_eq!(said("anything else"), None);
+    }
 
     #[test]
     fn a_lost_focus_is_told_before_the_releases_of_what_was_held() {

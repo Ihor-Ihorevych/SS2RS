@@ -305,6 +305,10 @@ pub struct ScriptMessage {
     /// breath is heard speaking.
     #[serde(default)]
     pub clear: bool,
+    /// The character who says it (`SayPuppet`, T06-069): the sound comes from his own voice, where he
+    /// stands. `None` for the player's and Netricsa's lines, heard in the player's head.
+    #[serde(default)]
+    pub puppet: Option<EntityId>,
 }
 
 impl ScriptMessage {
@@ -921,6 +925,7 @@ impl GameplayWorld {
                     stay: SCRIPT_TEXT_SECONDS,
                     jingle: None,
                     clear: false,
+                    puppet: None,
                 });
             }
             return Some(ActionOutcome::Done);
@@ -1087,6 +1092,7 @@ impl GameplayWorld {
             stay: line.stay,
             jingle: line.jingle.clone(),
             clear: false,
+            puppet: None,
         };
         if wait <= 0.0 {
             self.flow_push_message(message);
@@ -1176,6 +1182,7 @@ impl GameplayWorld {
                 stay: notice.stay,
                 jingle: notice.jingle,
                 clear: false,
+                puppet: None,
             });
         }
         Some(ActionOutcome::Done)
@@ -1359,11 +1366,18 @@ impl GameplayWorld {
                         stay: 0.0,
                         jingle: None,
                         clear: true,
+                        puppet: None,
                     });
                 }
                 return Some(ActionOutcome::Done);
             }
             _ => return None,
+        };
+        // T06-069: `SayPuppet` names the character first; one that is not there says nothing.
+        let (puppet, args) = match (name, args) {
+            ("SayPuppet", [MacroValue::Entity(who), said @ ..]) => (Some(*who), said),
+            ("SayPuppet", _) => return Some(ActionOutcome::Done),
+            _ => (None, args),
         };
         for &t in targets {
             if let Some(speaker) = speaker {
@@ -1389,6 +1403,7 @@ impl GameplayWorld {
                     stay,
                     jingle: None,
                     clear: false,
+                    puppet,
                 });
             } else if name == "ShowNetricsaIcon" {
                 self.flow.icon_shown.insert(t);
@@ -1529,6 +1544,11 @@ impl GameplayWorld {
     pub fn replica_set_secrets_found(&mut self, found: u32) {
         let total = u32::try_from(self.flow.secrets.len()).unwrap_or(u32::MAX);
         self.flow.secrets_found = found.min(total);
+    }
+
+    /// Every secret of the level and whether it is found.
+    pub fn secrets(&self) -> impl Iterator<Item = (EntityId, bool)> + '_ {
+        self.flow.secrets.iter().map(|(&id, &found)| (id, found))
     }
 
     /// How many secrets this level has (the total the found counter is shown against).
@@ -1828,6 +1848,12 @@ impl GameplayWorld {
     #[must_use]
     pub fn script_messages(&self) -> &[ScriptMessage] {
         &self.flow.messages
+    }
+
+    /// Lines a loaded game says again (T09-875): those of the conversation that a save found being said, put after
+    /// whatever the loaded state had waiting.
+    pub fn say_again(&mut self, lines: Vec<ScriptMessage>) {
+        self.flow.messages.extend(lines);
     }
 
     /// Take the pending lines (the HUD layer shows them).

@@ -68,6 +68,9 @@ fn join_inputs_snapshots_and_events() {
     let blob: Vec<u8> = (0..3500u32).map(|i| (i % 251) as u8).collect();
     r.host.send_event(b"door");
     r.host.send_event(b"boom");
+    // A newcomer gets no snapshot before it has confirmed the first event (T08-130).
+    r.step();
+    r.step();
     for tick in 10..20u32 {
         // the client runs ahead of the host, as it does in play
         r.client.send_input(tick + 2, &[(tick + 2) as u8, 1]);
@@ -462,4 +465,67 @@ fn what_is_said_arrives_once_and_in_order_over_a_bad_link() {
         })
         .collect();
     assert_eq!(heard, words);
+}
+
+/// T03-108: a host that plays for an evening sees guests come and go a hundred times, some of them saying goodbye and some of them
+/// going silent: nothing it keeps about them may outlive them (clients, held seats, strangers, the snapshots sent); its log of events
+/// and its list of refused addresses stay within their own bounds.
+#[test]
+fn a_hundred_guests_come_and_go_and_the_host_keeps_nothing_of_them() {
+    let net = LoopbackNet::with_impairment(Impairment::default());
+    let ht = net.node();
+    let server = ht.peer_id();
+    let mut host = HostEndpoint::new(ht, HostConfig::new(hs()));
+    let blob: Vec<u8> = (0..2000u32).map(|i| (i % 251) as u8).collect();
+    let mut now = 0u64;
+    let mut worst = 0usize;
+    for round in 0..100u32 {
+        let mut client = ClientEndpoint::connect(
+            net.node(),
+            server,
+            ClientConfig::new(hs(), &format!("Guest{round}")),
+            now,
+        );
+        for tick in 0..12u32 {
+            now += STEP;
+            host.poll(now);
+            client.poll(now);
+            host.set_tick(tick + 1);
+            if tick > 4 {
+                host.send_event(b"door");
+                host.send_snapshot(1, tick, 0, &blob);
+            }
+            host.flush(now);
+            client.flush(now);
+        }
+        assert_eq!(host.client_count(), 1, "round {round}: the guest is in");
+        if round % 2 == 0 {
+            client.disconnect();
+            client.flush(now);
+        }
+        // An odd round's guest just stops: the host gives it up when it has been silent long enough.
+        for _ in 0..4500 {
+            now += STEP;
+            host.poll(now);
+            host.flush(now);
+        }
+        assert_eq!(host.client_count(), 0, "round {round}: the guest is gone");
+        let held = host.sizes();
+        worst = worst.max(
+            held.iter()
+                .filter(|(k, _)| *k != "refused")
+                .map(|(_, n)| *n)
+                .sum(),
+        );
+        for (name, n) in &held {
+            match *name {
+                // The log keeps its last events whoever is there.
+                "event log" => assert!(*n <= 2_048, "round {round}: {held:?}"),
+                // The addresses of those it did not keep, to a number (`MAX_REFUSED_TRACKED`).
+                "refused" => assert!(*n <= 256, "round {round}: {held:?}"),
+                _ => assert_eq!(*n, 0, "round {round}: {name} is not empty: {held:?}"),
+            }
+        }
+    }
+    assert!(worst <= 2_048, "the host's tables only grow: {worst}");
 }

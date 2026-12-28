@@ -9,7 +9,7 @@ use ss2_render_api::scene_data::{MeshData, MeshVertex};
 use ss2_ui::Color;
 
 use crate::gpu::{BackendChoice, GpuConfig, gpu_test_guard};
-use crate::pipeline_cache::{CacheIdentity, decode};
+use crate::pipeline_cache::decode;
 use crate::{ImageRgba8, RenderError, Renderer, WorldBatch};
 
 fn renderer_in(dir: &std::path::Path) -> Option<Renderer> {
@@ -19,7 +19,7 @@ fn renderer_in(dir: &std::path::Path) -> Option<Renderer> {
         ..GpuConfig::from_env()
     }
     .with_pipeline_cache_dir(dir);
-    match Renderer::new_offscreen_with_config((96, 96), config) {
+    match Renderer::new_offscreen_with((96, 96), &config) {
         Ok(r) => Some(r),
         Err(RenderError::NoAdapter(reason)) => {
             eprintln!("SKIPPED (no GPU adapter): {reason}");
@@ -60,6 +60,10 @@ fn run(r: &mut Renderer) -> ImageRgba8 {
         .unwrap()
 }
 
+fn loaded(r: &Renderer) -> bool {
+    r.pipeline_store().expect("the cache").was_loaded()
+}
+
 fn wait_for_file(path: &std::path::Path) -> Vec<u8> {
     for _ in 0..200 {
         if let Ok(bytes) = std::fs::read(path) {
@@ -78,7 +82,7 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     let Some(mut cold) = renderer_in(&dir) else {
         return;
     };
-    let Some(store) = cold.pipeline_store_for_tests() else {
+    let Some(store) = cold.pipeline_store().cloned() else {
         eprintln!("SKIPPED (this adapter has no pipeline cache: not Vulkan)");
         return;
     };
@@ -87,7 +91,8 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     let path = store.path().to_path_buf();
     let written = wait_for_file(&path);
     eprintln!("pipeline cache file: {} bytes", written.len());
-    let identity = CacheIdentity::of(cold.adapter_info_for_tests()).expect("vulkan");
+    let identity = store.identity().clone();
+    drop(store);
     assert!(
         decode(&identity, &written).is_ok(),
         "what was written passes our own check"
@@ -96,11 +101,28 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
 
     // A second renderer starts from the file and draws the same picture.
     let mut warm = renderer_in(&dir).expect("the adapter is there");
-    let store = warm.pipeline_store_for_tests().expect("the cache");
-    assert!(store.was_loaded(), "the file was used");
+    assert!(loaded(&warm), "the file was used");
+    assert!(path.exists(), "in the menu the file has its name");
     let second = run(&mut warm);
     assert_eq!(first.pixels, second.pixels, "the picture is the same");
     drop(warm);
+    wait_for_file(&path);
+
+    // The game ends behind the loading screen, as in a crash of the driver: the next start does without the file, and the one
+    // after that has a new one.
+    let crashed = renderer_in(&dir).expect("the adapter is there");
+    assert!(loaded(&crashed));
+    crashed.prepare_pipelines();
+    drop(crashed);
+    assert!(!path.exists(), "it was on trial");
+    let mut careful = renderer_in(&dir).expect("the adapter is there");
+    assert!(
+        !loaded(&careful),
+        "what may have crashed the game is not tried again"
+    );
+    run(&mut careful);
+    wait_for_file(&path);
+    drop(careful);
 
     // A damaged file and a foreign one are ignored, and written anew.
     for damaged in [
@@ -116,8 +138,7 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     ] {
         std::fs::write(&path, &damaged).unwrap();
         let mut r = renderer_in(&dir).expect("the adapter is there");
-        let store = r.pipeline_store_for_tests().expect("the cache");
-        assert!(!store.was_loaded(), "a damaged file is not used");
+        assert!(!loaded(&r), "a damaged file is not used");
         let again = run(&mut r);
         assert_eq!(first.pixels, again.pixels, "the picture is the same");
         drop(r);
@@ -138,7 +159,7 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
 fn without_a_folder_there_is_no_cache_and_the_picture_is_drawn() {
     let _gpu = gpu_test_guard();
     let config = GpuConfig::default();
-    let mut r = match Renderer::new_offscreen_with_config((64, 64), config) {
+    let mut r = match Renderer::new_offscreen_with((64, 64), &config) {
         Ok(r) => r,
         Err(RenderError::NoAdapter(reason)) => {
             eprintln!("SKIPPED (no GPU adapter): {reason}");
@@ -146,7 +167,7 @@ fn without_a_folder_there_is_no_cache_and_the_picture_is_drawn() {
         }
         Err(e) => panic!("renderer creation failed: {e}"),
     };
-    assert!(r.pipeline_store_for_tests().is_none());
+    assert!(r.pipeline_store().is_none());
     while r.prepare_pipelines() {}
     r.capture_frame(None, Color([0.0, 0.0, 0.0, 1.0])).unwrap();
 }
@@ -174,7 +195,7 @@ fn measure() {
             backend: BackendChoice::Vulkan,
             ..GpuConfig::from_env()
         };
-        Renderer::new_offscreen_with_config((96, 96), config).ok()
+        Renderer::new_offscreen_with((96, 96), &config).ok()
     } else {
         renderer_in(&dir)
     };
@@ -182,8 +203,8 @@ fn measure() {
         return;
     };
     let created = started.elapsed();
-    let with_cache = r.pipeline_store_for_tests().is_some();
-    let loaded = r.pipeline_store_for_tests().is_some_and(|s| s.was_loaded());
+    let with_cache = r.pipeline_store().is_some();
+    let loaded = with_cache && loaded(&r);
     let started = std::time::Instant::now();
     let mut steps = 0;
     while r.prepare_pipelines() {

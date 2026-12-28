@@ -48,12 +48,13 @@ ss2-app --connect 192.168.1.20 --name Ann      # joins port 25600
 ss2-app --connect 192.168.1.20:27000 --name Bo
 ```
 
-`ss2-app --dedicated --level 1_1_jungle` hosts without playing and without a window (docs/DEDICATED_SERVER.md).
+`ss2-server --level 1_1_jungle` (the same as `ss2-app --dedicated --level 1_1_jungle`) hosts without playing and without a window
+(docs/DEDICATED_SERVER.md); `--set friendly_fire=on` and the like choose the rules there and with `--host`. `--max-players N` sets how many can play in a hosted game, the host included unless it is such a server.
 
 `--password WORD` sets the password of a hosted game, or gives it when joining. In the menu it is PASSWORD on SESSION SETTINGS;
 who joins a game that has one is asked for it. It travels unencrypted (section 7): do not use one that matters elsewhere.
 
-`--name` defaults to `Sam`. `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
+`--name` defaults to `Sam` and three digits (T08-139). `--host` and `--connect` cannot be combined. The host needs `--level`; whether a client may omit
 `--level` on the command line is covered by T08-058 (a test task); not verified here, use the menu if it does not work.
 
 ## 3. Network setup
@@ -95,14 +96,22 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   virtual network, and the clients use the host's virtual address. Often the easiest way.
 - **Not available yet:** NAT traversal (hole punching), a relay, invite codes, an internet server list. Over the internet
   the host's address must be given to the others by hand (the banner shows it when the router forwards the port).
-- **Traffic:** a few kB per second per player. A snapshot is capped at about 6 kB per client; far enemies are sent less often.
+- **Traffic:** every guest is sent his own snapshots, so what the host uploads is the figure of one guest times the number of
+  guests. Measured in the campaign over a clean link (T08-119): a guest is sent 10 to 20 kB per second on average and up to 75 to
+  130 kB per second (about 1 Mbit/s) in the thick of a fight; a wave of 140 enemies makes 135 kB per second on average and 420 kB
+  per second (3.4 Mbit/s) at most for each guest. For the host of a game of four (three guests) the upload is 0.3 to 0.5 Mbit/s on
+  average in the campaign with peaks of 2 to 3 Mbit/s, and about 3 Mbit/s on average and 10 Mbit/s at most in the biggest waves;
+  a home line of 5 Mbit/s upload carries the campaign, 10 Mbit/s the waves. A guest far away (180 ms there and back) is
+  sent up to twice as much, for he is always several snapshots behind (T08-141); the other guests are not.
+  When a guest's line or the host's upload carries less than the fight takes, he gets fewer snapshots a second and not late ones
+  (T08-142): on 40 kB per second about 17 a second instead of 30, a quarter of a second old. A snapshot is capped at about 6 kB per client apart from what every attacker needs; far enemies are sent less often.
   Read `net_graph 1` (section 5) for the real figures.
 - **Player limit:** 4 players with the host unless the host sets another number on SESSION SETTINGS (2 to 8). Who comes after
   that is refused with "The host is full".
 
 ## 4. In the game
 
-- **F2** (held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
+- **F2** (the right stick's click on a gamepad; held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
   does not know shows "-". The host sees ping and packet loss of every client; a client sees only its own. The host's loss
   figure is an estimate over the last few hundred snapshots (T08-069): the client confirms its newest snapshot together
   with a bitmap of the 64 before it, and a snapshot counts as lost only when its bit stays clear, so a client that
@@ -113,7 +122,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   of sight sits at the edge of the screen with an arrow. A mark on an enemy is red and stays where the enemy stood. A player
   has one mark at a time, and three a second at most. The host finds the place from the view your input carries.
 - The chat also tells who joined and who left the game (T10-041), in the original's words.
-- **T** opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
+- **T** (right on a gamepad's cross, which types on the keyboard of the screen) opens the chat (T10-014b, it can be rebound): type, Enter says it to everybody, Esc drops it. A line shows for ten
   seconds. While you type the keyboard does not move you; the mouse still looks. At most 200 characters; the host passes on
   five lines at once and one a second after that from each player, and drops the rest.
 - **`players`** in the console (host and client) lists the seats: slot, name, ping, kills, alive.
@@ -125,8 +134,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Characters** (T09-009): *CHARACTER* on the multiplayer screen is who the others see you as (and you, in the third-person view). The
   list is the `.nfo` files of `Models/Player`; the choice is kept in `coop.toml`. A machine that does not have the character shows Sam.
   A stand-in: everybody still has Sam's voice.
-- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one, `Sam` if
-  none), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
+- **Names** (T08-069): the host's own seat uses the host's name (`--name`, the menu field or the saved one; `Sam` and
+  three digits, each machine its own, for who never chose one: a host lets nobody in under a name that is taken, T08-139), a client's seat the name in its join. The host sends the names of all seats as a roster event when seats change
   and every couple of seconds, so a late joiner and a client that loaded another level learn them too (24 characters at
   most). Your own row says "<name> (you)". The names of the other players float above their heads with a bar of their health (T10-014b), through walls too.
 - **Screens over the game** (Netricsa, the pause menu, the console, the scoreboard): in a co-op game the world and the
@@ -139,19 +148,49 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Enemies** pick the nearest living player; their toughness scales with the number of players.
 - **Dying.** Lives are per seat and a team rule applies: a seat should not stay dead for good while a teammate lives
   (T08-055). A player who is booted (joins, comes back, is put to the chapter with the team) is protected for 3 s from his next action, as in the original, and not while he rides. A dead player watches a living teammate from behind (T08-061): **secondary fire** (right mouse button) shows the next living teammate and **jump** the previous one (both can be rebound in the controls menu); the watched player's name and the two keys show low on the screen. The camera is pulled in where a wall is in the way, the view moves on by itself when the watched player dies, and it returns to your own body at the respawn (fire, after the first second). With nobody alive the usual death view stays. Each player respawns alone, while the team has lives left (T08-023b); a team with no lives left sees "Game over", and the host's Continue refills the lives and restarts the chapter for everyone.
-- **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence sees none; one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
+- **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence is shown it within a second or two (T08-114); one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
 - **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
   host and shown to you; your weapon keys are requests.
 - **Host changes level:** the clients load the new level and keep their seats. While the host reads its statistics screen the
   snapshots stop and clients show "Waiting for the host...".
 - **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
-  by itself with its seat token and gets the same seat back. If it comes back later than that, the seat is free and it joins as a new
-  player.
+  by itself with its seat token and gets the same seat back; it tries for as long as the seat is held and shows the seconds that are left.
+  After those 10 s the player lets go of what he carries or drives (an aircraft in the air he keeps), so that nobody waits for it (T08-114).
+  Somebody whose game crashed and who starts it again under the same name gets the held seat too, also in a full game, once
+  nothing has been heard of him for 4 s (T08-115; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
+  player, with the weapons he had and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
+  original remembers nobody).
+- **Everybody out of lives, and somebody joins:** he has a full set, so the team plays on; "Game over" goes from every screen, and the
+  others watch him until the next chapter restart or extra life (T08-114).
 - **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says
   it is ready, and then gets the whole world in one go (about half a second on a good link; a big world is sent at a pace
   that leaves the other players' stream alone). He appears at the current chapter's start place, a step to the side of
   the others there, with the chapter's weapons and protection for 3 s from his first action; while his game is still loading his body is
-  protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far and scripted music are not carried over.
+  protected and he gets no snapshots (T08-013b, `docs/JOIN.md`). Secrets found so far, the scripted music, the mission, the camera that plays and what scripts
+  have moved are told to him too. Where a door has shut behind the others, the level's own co-op portal takes him to them (T08-084).
+- **What a level gave once, to the players who were there (T08-126).** Read in the scripts of the 42 campaign levels, what happens
+  once, for the players of that moment, and so is not there for who comes later:
+  - *Vehicles made for the number of players* (a script asks for the players of a chapter, counts them and starts the group for that
+    number): `6_5` (helicopters at the start of the boss chapter: 1, 2, 3 or 4 of them), `7_1` (aircraft, and a turret for the third and
+    fourth player) and `7_4` (the balls of the arena) **count again when a player comes in** while that chapter is played, so that he
+    has a vehicle too (a stand-in: the original counts once, a player who comes in later is on foot there); a player who comes back
+    into a seat that was held, or who dies and is born again, is not counted again. `1_4`, `3_4`, `5_1` and `5_2` count in the first seconds
+    of the level, not in a chapter: who comes later finds the craft that were made for the count then (a free one he can take) and no
+    more; no script waits for him to ride. `7_7` makes a fighter for each player born during the boss chapter (T08-121).
+  - *Teleports and the like* work for the player who steps into the area or the one nearest (`1_1`, `1_6`, `1_7`, `2_4`, `4_1`, `5_3`, `5_6`) or for all
+    (`2_4`: `TeleportPlayersToCurentChapter`); a timer that kills the players (`7_3`, `7_4`, `7_5`) kills who is there when it ends, a late
+    player too. Nothing more.
+  - *Messages of Netricsa* (41 levels): the lines said before he came are not in his log; his mission, its icon and beacons are told to him
+    (below). *Doors that shut behind the team*: the level's portal (T08-084).
+  - `7_7` asks `macIsSinglePlayer` once, at the start: a game that the host starts alone has the rule "when the boss reaches the
+    detector, everybody dies and the chapter starts again" switched off for good, also when friends come in later (the other way round it
+    stays); not changed, it only spares players.
+  - *How soon his mission line, objectives and music come.* They are part of the block that the host repeats once a second for ever and
+    sends again at once on a change, so nothing is missing for good. Measured over the in-memory link with the real host and guest
+    (`1_1`, a guest 13 s in): a clean link, joined after 0.07 s and the mission and music in the first half second; a bad one (100 ms,
+    20 ms jitter, 2 % lost), joined after 1.05 s, mission and music within half a second of that; no lasting difference in either.
+    The first whole snapshot (300 kB) over a phone's link took 1.0 to 1.6 s in a throwaway transport test (8 seeds, not kept). Lines that Netricsa said before he
+    came are not repeated.
 
 ## 5. Diagnostics
 
@@ -206,7 +245,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 | Host full | "Refused: the server is full" | "The host is full. Try again when someone leaves" |
 | Different protocol version | "Different version: the server is newer (protocol ..): update this game" | "Different version: the host is newer (protocol ..). Update this game" / "... the host is older (...). The host needs to update" |
 | Host stops while you play (goodbye) | "Connection lost: the host stopped" | at once: "The host stopped the game" |
-| Host vanishes without goodbye | 10 s silence, then up to 90 s of "Connection interrupted..." | "Reconnecting to the host..." after 1.5 s of silence; given up after about 35 s: "Lost the host: no answer for 10 seconds. Check your network, then join again" |
+| Host vanishes without goodbye | 10 s silence, then up to 90 s of "Connection interrupted..." | "Reconnecting to the host..." after 1.5 s of silence, with the seconds that are left once the seat is being won back; given up after about 70 s, when the host no longer keeps the seat either (T08-114; it was 35 s): "Lost the host: no answer for a minute. Check your network, then join again" |
 | Your own network drops for 5 s | the connection survives (the 10 s idle limit is not reached) | same, with "Reconnecting to the host..." on the strip after 1.5 s; no action needed |
 | Your network drops for 14 s | the client reconnects with its token | same; the seat is held 60 s by the host |
 | Name already taken | "Refused: someone is already using that name" | "That name is taken on this host. Pick another name and join again" |
@@ -243,14 +282,15 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 - The list's version marks compare the same number as the join. The search has not been tried between two real machines.
 - No encryption or authentication (T08-027 is not done): everything is plain UDP, a person who can see the traffic can read it and
   a forged packet is only checked for sanity. Do not host for strangers on a network you do not trust.
-- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. The older `ss2-server` program still serves no game.
+- The dedicated server is `ss2-app --dedicated` (T08-004); it answers the LAN search with its name, level, players and password flag (T08-019b), and `docs/DEDICATED_SERVER.md` has its small Linux build. `ss2-server` starts it (T08-131).
 - A few co-op rules are stand-ins (the roadmap lines T08-052 and T08-055 are done; what
   they and `T08-068` left is listed there). The dead body of another player is a stand-in too.
 - Prediction near enemies, foliage and props still corrects more often than it should on a slow link (T08-071, partly done:
   on the village at 117 ms the corrections fell from 565 to 89 in 27 s, the largest 0.24 m, no snap; the cause left is the
   host's walker being held by the hull of an enemy that hit it).
-- The host's hit judgement rewinds the targets by the shooter's view tick, capped by a fixed window; clients that keep exceeding
-  it are not counted or warned yet (T08-010b).
+- The host judges every shot of a remote player (bullets, saw, beam, missiles at their start, a ride's gun, the auto-aim) with
+  the moving things where he saw them, up to 500 ms back: about 400 ms of ping (T08-010b). Whoever is slower has to lead his target
+  by the rest; he is not warned.
 - A host that leaves, a level change and a level reset after a team wipe are covered by tests (T08-057, T08-058, T08-072) and one
   two-process smoke run (T08-078, no level change in it); they have had little play on real links. Hardening against hostile
   packets is done as far as tests go (T08-059), not reviewed from outside.

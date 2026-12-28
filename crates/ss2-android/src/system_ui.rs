@@ -7,15 +7,18 @@
 //! reports a failure in the log (`adb logcat -s SS2RS`) and is otherwise ignored, so the worst case is a game with
 //! the system bars showing and no safe margin.
 
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use android_activity::input::{InputEvent, Keycode};
 use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
-use jni::objects::{JObject, JString};
+use jni::objects::{JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
+use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
 use ss2_platform::system_ui::{SafeInsets, SystemUi};
+
+use crate::report::Reporter;
 
 /// `View.SYSTEM_UI_FLAG_*`: stable layout, laid out behind the navigation bar and the status bar, both hidden, and
 /// "sticky immersive" (a swipe from the edge shows the bars for a moment, then they hide again). The flags are
@@ -30,20 +33,33 @@ const CUTOUT_SHORT_EDGES: i32 = 1;
 /// The first Android version with display cut-outs.
 const CUTOUT_API: i32 = 28;
 
+/// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`: a film, a talk or a wait for the others is no reason to go dark,
+/// and nobody touches the screen who plays with a gamepad.
+const KEEP_SCREEN_ON: i32 = 0x80;
+
+/// `MotionEvent.AXIS_*`: the triggers under both of their names.
+const TRIGGER_AXES: [i32; 4] = [17, 18, 22, 23];
+
 /// How long an answer about the insets is kept before the system is asked again.
 const INSETS_TTL: Duration = Duration::from_millis(500);
 
 /// The registered [`SystemUi`] of the activity.
 pub struct AndroidSystemUi {
     app: AndroidApp,
+    /// The dialog with a report (T03-123); `None` when its Java class could not be loaded.
+    reporter: Option<Arc<Reporter>>,
     insets: Mutex<Option<(Instant, SafeInsets)>>,
+    /// The numbers of all input devices at the last look, and the gamepads among them.
+    pads: Mutex<(Vec<i32>, Vec<PadDevice>)>,
 }
 
 impl AndroidSystemUi {
-    pub fn new(app: AndroidApp) -> Self {
+    pub fn new(app: AndroidApp, reporter: Option<Arc<Reporter>>) -> Self {
         Self {
             app,
+            reporter,
             insets: Mutex::new(None),
+            pads: Mutex::default(),
         }
     }
 }
@@ -115,6 +131,12 @@ fn go_immersive(env: &mut Env, activity: &JObject) -> JniResult<()> {
             &[JValue::Object(&params)],
         )?;
     }
+    env.call_method(
+        &window,
+        jni_str!("addFlags"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(KEEP_SCREEN_ON)],
+    )?;
     let decor = decor_view(env, activity)?;
     env.call_method(
         &decor,
@@ -165,6 +187,94 @@ fn read_insets(env: &mut Env, activity: &JObject) -> JniResult<SafeInsets> {
         right: cutout_side(env, &cutout, jni_str!("getSafeInsetRight"))?,
         bottom: cutout_side(env, &cutout, jni_str!("getSafeInsetBottom"))?,
     })
+}
+
+/// Show `url` in the app the player has for it (T10-171): `Intent.ACTION_VIEW`, which the system answers with the browser or, for a
+/// Telegram address, with Telegram. An error when no app takes it (`ActivityNotFoundException`).
+fn view_link(env: &mut Env, activity: &JObject, url: &str) -> JniResult<()> {
+    let text = env.new_string(url)?;
+    let uri = env
+        .call_static_method(
+            jni_str!("android/net/Uri"),
+            jni_str!("parse"),
+            jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+            &[JValue::Object(&text)],
+        )?
+        .l()?;
+    let action = env.new_string("android.intent.action.VIEW")?;
+    let intent = env.new_object(
+        jni_str!("android/content/Intent"),
+        jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+        &[JValue::Object(&action), JValue::Object(&uri)],
+    )?;
+    env.call_method(
+        activity,
+        jni_str!("startActivity"),
+        jni_sig!("(Landroid/content/Intent;)V"),
+        &[JValue::Object(&intent)],
+    )?;
+    Ok(())
+}
+
+/// Where `url` leads (T12-029): one HEAD request with Java's own `HttpURLConnection`, which does not follow the redirect. Empty when the
+/// page leads nowhere.
+fn read_redirect(env: &mut Env, url: &str) -> JniResult<String> {
+    /// The longest wait for a connection and for the answer, each, in milliseconds.
+    const PATIENCE: i32 = 15_000;
+    let text = env.new_string(url)?;
+    let address = env.new_object(
+        jni_str!("java/net/URL"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&text)],
+    )?;
+    let connection = env
+        .call_method(
+            &address,
+            jni_str!("openConnection"),
+            jni_sig!("()Ljava/net/URLConnection;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &connection,
+        jni_str!("setInstanceFollowRedirects"),
+        jni_sig!("(Z)V"),
+        &[JValue::Bool(false)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setConnectTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    env.call_method(
+        &connection,
+        jni_str!("setReadTimeout"),
+        jni_sig!("(I)V"),
+        &[JValue::Int(PATIENCE)],
+    )?;
+    let head = env.new_string("HEAD")?;
+    env.call_method(
+        &connection,
+        jni_str!("setRequestMethod"),
+        jni_sig!("(Ljava/lang/String;)V"),
+        &[JValue::Object(&head)],
+    )?;
+    let name = env.new_string("Location")?;
+    let place = env
+        .call_method(
+            &connection,
+            jni_str!("getHeaderField"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/String;"),
+            &[JValue::Object(&name)],
+        )?
+        .l()?;
+    env.call_method(&connection, jni_str!("disconnect"), jni_sig!("()V"), &[])?;
+    if place.is_null() {
+        return Ok(String::new());
+    }
+    let place = env.cast_local::<JString>(place)?;
+    place.try_to_string(env)
 }
 
 /// The text of the clipboard's first item (T08-086). Android lets only the app in front read it.
@@ -221,6 +331,112 @@ fn read_clipboard(env: &mut Env, activity: &JObject) -> JniResult<Option<String>
     Ok(Some(text.try_to_string(env)?))
 }
 
+/// The tag of the language the player has set, `ru-RU` (T10-175): Java's default locale, which the system sets when it starts the app.
+/// (`AndroidApp::config` has the language too, but ends the program over one with three letters.)
+fn read_language(env: &mut Env) -> JniResult<String> {
+    let locale = env
+        .call_static_method(
+            jni_str!("java/util/Locale"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/Locale;"),
+            &[],
+        )?
+        .l()?;
+    let tag = env
+        .call_method(
+            &locale,
+            jni_str!("toLanguageTag"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    env.cast_local::<JString>(tag)?.try_to_string(env)
+}
+
+/// The milliseconds to add to UTC in the player's time zone at `millis` after 1970 (T10-175).
+fn read_utc_offset(env: &mut Env, millis: i64) -> JniResult<i32> {
+    let zone = env
+        .call_static_method(
+            jni_str!("java/util/TimeZone"),
+            jni_str!("getDefault"),
+            jni_sig!("()Ljava/util/TimeZone;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &zone,
+        jni_str!("getOffset"),
+        jni_sig!("(J)I"),
+        &[JValue::Long(millis)],
+    )?
+    .i()
+}
+
+/// The gamepads among the input devices (T03-111). `known` is the answer of the last time and stays while the devices do.
+fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult<()> {
+    let class = env.find_class(jni_str!("android/view/InputDevice"))?;
+    let ids = env
+        .call_static_method(&class, jni_str!("getDeviceIds"), jni_sig!("()[I"), &[])?
+        .l()?;
+    let ids = env.cast_local::<JIntArray>(ids)?;
+    let mut now = vec![0; ids.len(env)?];
+    ids.get_region(env, 0, &mut now)?;
+    if now == known.0 {
+        return Ok(());
+    }
+    let mut pads = Vec::new();
+    for &id in &now {
+        let device = env
+            .call_static_method(
+                &class,
+                jni_str!("getDevice"),
+                jni_sig!("(I)Landroid/view/InputDevice;"),
+                &[JValue::Int(id)],
+            )?
+            .l()?;
+        // One that went since the list was made.
+        if device.is_null() {
+            continue;
+        }
+        let sources = env
+            .call_method(&device, jni_str!("getSources"), jni_sig!("()I"), &[])?
+            .i()?;
+        if !is_pad_source(sources as u32) {
+            continue;
+        }
+        let mut analog_triggers = false;
+        for axis in TRIGGER_AXES {
+            let range = env
+                .call_method(
+                    &device,
+                    jni_str!("getMotionRange"),
+                    jni_sig!("(I)Landroid/view/InputDevice$MotionRange;"),
+                    &[JValue::Int(axis)],
+                )?
+                .l()?;
+            analog_triggers |= !range.is_null();
+        }
+        let name = env
+            .call_method(
+                &device,
+                jni_str!("getName"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let name = env.cast_local::<JString>(name)?.try_to_string(env)?;
+        tracing::info!(
+            "gamepad {id}: {name} (sources {sources:#x}, analog triggers: {analog_triggers})"
+        );
+        pads.push(PadDevice {
+            id,
+            analog_triggers,
+        });
+    }
+    *known = (now, pads);
+    Ok(())
+}
+
 /// Whether the activity is being destroyed or has been.
 fn destroyed(env: &mut Env, activity: &JObject) -> JniResult<bool> {
     env.call_method(activity, jni_str!("isDestroyed"), jni_sig!("()Z"), &[])?
@@ -253,9 +469,14 @@ pub fn end_process(app: &AndroidApp) {
     }
 }
 
+/// Whether the system has destroyed the activity.
+pub(crate) fn is_destroyed(app: &AndroidApp) -> bool {
+    with_activity(app, destroyed).unwrap_or(false)
+}
+
 impl SystemUi for AndroidSystemUi {
     fn is_gone(&self) -> bool {
-        with_activity(&self.app, destroyed).unwrap_or(false)
+        is_destroyed(&self.app)
     }
 
     fn enter_immersive(&self) {
@@ -292,6 +513,15 @@ impl SystemUi for AndroidSystemUi {
         insets
     }
 
+    fn pads(&self) -> Option<Vec<PadDevice>> {
+        let mut known = self.pads.lock().ok()?;
+        if let Err(error) = with_activity(&self.app, |env, _| read_pads(env, &mut known)) {
+            tracing::warn!("the gamepads were not read: {error}");
+            return None;
+        }
+        Some(known.1.clone())
+    }
+
     fn answer_input(&self) -> usize {
         // The event loop holds no iterator while it calls the app, so the queue is free here; it is an error, and
         // nothing is done, if that ever changes.
@@ -314,6 +544,39 @@ impl SystemUi for AndroidSystemUi {
             answered += 1;
         }
         answered
+    }
+
+    fn open_link(&self, url: &str) -> bool {
+        with_activity(&self.app, |env, activity| view_link(env, activity, url))
+            .inspect_err(|error| tracing::warn!("the link was not opened: {error}"))
+            .is_ok()
+    }
+
+    fn ask_about_group(&self, url: &str) -> bool {
+        self.reporter
+            .as_ref()
+            .is_some_and(|reporter| reporter.ask_about_group(url))
+    }
+
+    fn redirect_of(&self, url: &str) -> Option<String> {
+        with_activity(&self.app, |env, _| read_redirect(env, url))
+            .inspect_err(|error| tracing::info!("no answer from {url}: {error}"))
+            .ok()
+    }
+
+    fn language(&self) -> Option<String> {
+        with_activity(&self.app, |env, _| read_language(env))
+            .inspect_err(|error| tracing::warn!("the phone's language was not read: {error}"))
+            .ok()
+    }
+
+    fn utc_offset_seconds(&self, at: SystemTime) -> Option<i32> {
+        let millis = at.duration_since(UNIX_EPOCH).ok()?.as_millis();
+        let millis = i64::try_from(millis).ok()?;
+        with_activity(&self.app, |env, _| read_utc_offset(env, millis))
+            .inspect_err(|error| tracing::warn!("the phone's time zone was not read: {error}"))
+            .ok()
+            .map(|offset| offset / 1000)
     }
 
     fn clipboard_text(&self) -> Option<String> {

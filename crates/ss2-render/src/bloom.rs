@@ -2,7 +2,9 @@
 //!
 //! With any active bloom the world is drawn into an intermediate texture ([`BloomGpu::scene`]); each [`Bloom`] then
 //! runs the original's chain on it in turn, adding onto it, so a later bloom sees an earlier one's result; finally the
-//! intermediate is copied to the frame, under the 2D overlay. All of it works in the values the frame stores (on an
+//! intermediate is copied to the frame, under the 2D overlay. When the frame is itself a texture the chain can read (the
+//! picture FXAA reads, the render-scale target), the world is drawn into it and the chain adds onto it
+//! ([`BloomGpu::encode_onto`]): no intermediate and no copy (T04-156). All of it works in the values the frame stores (on an
 //! sRGB target through a view without the sRGB decoding), as the original's 8-bit back buffer does. Per bloom:
 //!
 //! 1. `intensity = clamp(fade * strength * bias, 0, 2)`, where `bias` is the video option `efx_fBloomBias`
@@ -18,8 +20,10 @@
 //! 5. Added onto the frame times `2 * min(colour.rgb * sqrt(bias), 1) * colour.a` (the original's grey mask, 0.5,
 //!    times its factor 4); the frame's alpha is not touched.
 
+use crate::guarded::GuardedDevice;
+use crate::made::NotedDevice;
+
 use ss2_render_api::scene_data::Bloom;
-use wgpu::util::DeviceExt;
 
 /// The engine's default of the video option scaling every bloom (`efx_fBloomBias`; the menu sets 0, 0.8, 1, 1.1 or
 /// 1.2).
@@ -96,8 +100,7 @@ struct Target {
 
 /// The bloom pipelines and their textures on one device.
 pub(crate) struct BloomGpu {
-    layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    groups: Groups,
     down: wgpu::RenderPipeline,
     high: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -110,6 +113,9 @@ pub(crate) struct BloomGpu {
     steps: Vec<Target>,
     spare: Option<(Target, Target)>,
     format: wgpu::TextureFormat,
+    /// All five pipelines were made and no texture was refused (T04-153): otherwise [`BloomGpu::ready`] says no and the
+    /// picture goes on without bloom.
+    ok: bool,
 }
 
 struct Scene {
@@ -118,13 +124,26 @@ struct Scene {
     size: (u32, u32),
 }
 
+/// What each pass of a frame binds, in the order they are drawn: kept from frame to frame (T03-104), as the textures stay
+/// and the numbers change seldom.
+struct Groups {
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    kept: Vec<Group>,
+    /// How many of them this frame has taken.
+    taken: usize,
+}
+
+struct Group {
+    view: wgpu::TextureView,
+    params: [f32; 16],
+    buffer: wgpu::Buffer,
+    group: wgpu::BindGroup,
+}
+
 impl BloomGpu {
-    pub(crate) fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        cache: Option<&wgpu::PipelineCache>,
-    ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+        let shader = device.noted_shader(wgpu::ShaderModuleDescriptor {
             label: Some("bloom"),
             source: wgpu::ShaderSource::Wgsl(crate::shader_source::get(
                 "bloom.wgsl",
@@ -167,33 +186,37 @@ impl BloomGpu {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let make = |label: &str, entry: &str, format, blend: Option<wgpu::BlendState>, writes| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend,
-                        write_mask: writes,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache,
-            })
-        };
+        let mut all_made = true;
+        let mut make =
+            |label: &str, entry: &str, format, blend: Option<wgpu::BlendState>, writes| {
+                let (pipeline, made) = device.pipeline_or_null(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format,
+                            blend,
+                            write_mask: writes,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState::default(),
+                    depth_stencil: None,
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                });
+                all_made &= made;
+                pipeline
+            };
         let additive = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -202,49 +225,61 @@ impl BloomGpu {
             },
             alpha: wgpu::BlendComponent::OVER,
         };
-        BloomGpu {
-            down: make(
+        let (down, high, blur, add, copy) = (
+            make(
                 "bloom down",
                 "fs_down",
                 STEP_FORMAT,
                 None,
                 wgpu::ColorWrites::ALL,
             ),
-            high: make(
+            make(
                 "bloom contrast",
                 "fs_high",
                 STEP_FORMAT,
                 None,
                 wgpu::ColorWrites::ALL,
             ),
-            blur: make(
+            make(
                 "bloom blur",
                 "fs_blur",
                 STEP_FORMAT,
                 None,
                 wgpu::ColorWrites::ALL,
             ),
-            add: make(
+            make(
                 "bloom add",
                 "fs_add",
                 format.remove_srgb_suffix(),
                 Some(additive),
                 wgpu::ColorWrites::COLOR,
             ),
-            copy: make(
+            make(
                 "bloom copy",
                 "fs_copy",
                 format,
                 None,
                 wgpu::ColorWrites::ALL,
             ),
-            sampler: device.create_sampler(&wgpu::SamplerDescriptor {
-                label: Some("bloom sampler"),
-                mag_filter: wgpu::FilterMode::Linear,
-                min_filter: wgpu::FilterMode::Linear,
-                ..Default::default()
-            }),
-            layout,
+        );
+        BloomGpu {
+            down,
+            high,
+            blur,
+            add,
+            copy,
+            ok: all_made,
+            groups: Groups {
+                sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+                    label: Some("bloom sampler"),
+                    mag_filter: wgpu::FilterMode::Linear,
+                    min_filter: wgpu::FilterMode::Linear,
+                    ..Default::default()
+                }),
+                layout,
+                kept: Vec::new(),
+                taken: 0,
+            },
             scene: None,
             steps: Vec::new(),
             spare: None,
@@ -252,23 +287,54 @@ impl BloomGpu {
         }
     }
 
-    /// The texture the world is drawn into this frame, made or remade for `size`.
-    pub(crate) fn scene(&mut self, device: &wgpu::Device, size: (u32, u32)) -> &wgpu::TextureView {
-        if self.scene.as_ref().is_none_or(|t| t.size != size) {
+    /// Give the textures back (T04-157): the next frame with a bloom makes them again.
+    pub(crate) fn release(&mut self) {
+        self.scene = None;
+        self.steps.clear();
+        self.spare = None;
+    }
+
+    /// Make (or remake, for a new `size`) the texture the world is drawn into and the chain's steps; `false` when
+    /// the bloom cannot be had (the driver refused a pipeline or a texture: it is logged once, and the picture goes on
+    /// without bloom). Call it before [`BloomGpu::scene`] and [`BloomGpu::encode`]. With `onto` (the world is drawn into a
+    /// texture of the frame's own, [`BloomGpu::encode_onto`]) there is no intermediate texture, and one that was made is let go.
+    pub(crate) fn ready(&mut self, device: &wgpu::Device, size: (u32, u32), onto: bool) -> bool {
+        if !self.ok {
+            return false;
+        }
+        if onto {
+            self.scene = None;
+        }
+        self.ok = self.make_textures(device, size, !onto);
+        if !self.ok {
+            self.scene = None;
+            self.steps.clear();
+            self.spare = None;
+        }
+        self.ok
+    }
+
+    fn make_textures(&mut self, device: &wgpu::Device, size: (u32, u32), with_scene: bool) -> bool {
+        if with_scene && self.scene.as_ref().is_none_or(|t| t.size != size) {
             let stored = self.format.remove_srgb_suffix();
-            let texture = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("bloom scene"),
-                size: extent(size),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: stored,
-                // COPY_SRC: the refraction reads a copy of the picture (T04-078).
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_SRC,
-                view_formats: &[self.format],
-            });
+            let Some(texture) = crate::guarded::texture(
+                device,
+                &wgpu::TextureDescriptor {
+                    label: Some("bloom scene"),
+                    size: extent(size),
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: stored,
+                    // COPY_SRC: the refraction reads a copy of the picture (T04-078).
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::COPY_SRC,
+                    view_formats: &[self.format],
+                },
+            ) else {
+                return false;
+            };
             let view = |format| {
                 texture.create_view(&wgpu::TextureViewDescriptor {
                     format: Some(format),
@@ -281,50 +347,98 @@ impl BloomGpu {
                 size,
             });
         }
-        &self.scene.as_ref().expect("made above").framed
+        let sizes = step_sizes(size);
+        if self.steps.iter().map(|t| t.size).ne(sizes.iter().copied()) {
+            let last = *sizes.last().expect("at least one");
+            let made: Option<Vec<Target>> = sizes.iter().map(|s| step_target(device, *s)).collect();
+            let spare = step_target(device, last).zip(step_target(device, last));
+            let (Some(steps), Some(spare)) = (made, spare) else {
+                return false;
+            };
+            self.steps = steps;
+            self.spare = Some(spare);
+        }
+        true
+    }
+
+    /// The texture the world is drawn into this frame, made by [`BloomGpu::ready`].
+    pub(crate) fn scene(&self) -> &wgpu::TextureView {
+        &self.scene.as_ref().expect("made by ready").framed
     }
 
     pub(crate) fn encode(
         &mut self,
-        device: &wgpu::Device,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::TextureView,
         size: (u32, u32),
         blooms: &[Bloom],
         bias: f32,
     ) {
-        self.scene(device, size);
-        let sizes = step_sizes(size);
-        if self.steps.iter().map(|t| t.size).ne(sizes.iter().copied()) {
-            self.steps = sizes.iter().map(|s| step_target(device, *s)).collect();
-            let last = *sizes.last().expect("at least one");
-            self.spare = Some((step_target(device, last), step_target(device, last)));
-        }
+        let scene = self.scene.as_ref().expect("made by ready").stored.clone();
+        self.encode_chain((device, queue), encoder, &scene, size, blooms, bias);
+        let scene = &self.scene.as_ref().expect("made by ready").framed;
+        let group = self.groups.next(device, queue, scene, Params::new(size));
+        draw(encoder, frame, &self.copy, &group, Some(wgpu::Color::BLACK));
+    }
+
+    /// The blooms on a picture the world was drawn into (made by [`BloomGpu::ready`] with `onto`): `picture`, a texture
+    /// of the frame's size in the format the frame stores, which the chain reads and adds onto. What
+    /// [`BloomGpu::encode`] does without its copy, so the picture is the same.
+    pub(crate) fn encode_onto(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        picture: &wgpu::TextureView,
+        size: (u32, u32),
+        blooms: &[Bloom],
+        bias: f32,
+    ) {
+        self.encode_chain((device, queue), encoder, picture, size, blooms, bias);
+    }
+
+    fn encode_chain(
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
+        size: (u32, u32),
+        blooms: &[Bloom],
+        bias: f32,
+    ) {
+        self.groups.taken = 0;
         let big_enough = size.0 >= 32 && size.1 >= 32;
         for bloom in blooms.iter().filter(|_| big_enough) {
             let Some(intensity) = intensity(bloom, bias) else {
                 continue;
             };
-            self.encode_one(device, encoder, bloom, intensity, bias, size);
+            self.encode_one(
+                (device, queue),
+                encoder,
+                scene,
+                bloom,
+                intensity,
+                bias,
+                size,
+            );
         }
-        let scene = &self.scene.as_ref().expect("made above").framed;
-        let group = self.group(device, scene, Params::new(size));
-        draw(encoder, frame, &self.copy, &group, Some(wgpu::Color::BLACK));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn encode_one(
-        &self,
-        device: &wgpu::Device,
+        &mut self,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         encoder: &mut wgpu::CommandEncoder,
+        scene: &wgpu::TextureView,
         bloom: &Bloom,
         intensity: f32,
         bias: f32,
         size: (u32, u32),
     ) {
-        let scene = &self.scene.as_ref().expect("made by encode").stored;
         let mut source = (scene, size);
         for step in &self.steps {
-            let group = self.group(device, source.0, Params::new(source.1));
+            let params = Params::new(source.1);
+            let group = self.groups.next(device, queue, source.0, params);
             draw(
                 encoder,
                 &step.view,
@@ -337,7 +451,7 @@ impl BloomGpu {
         let (a, b) = self.spare.as_ref().expect("made by encode");
         let mut params = Params::new(source.1);
         params.k = high_pass(bloom, bias);
-        let group = self.group(device, source.0, params);
+        let group = self.groups.next(device, queue, source.0, params);
         draw(
             encoder,
             &a.view,
@@ -356,7 +470,7 @@ impl BloomGpu {
             let mut params = Params::new(from.size);
             params.spacing = spacing;
             params.weights = weights;
-            let group = self.group(device, &from.view, params);
+            let group = self.groups.next(device, queue, &from.view, params);
             draw(
                 encoder,
                 &to.view,
@@ -367,22 +481,38 @@ impl BloomGpu {
         }
         let mut params = Params::new(a.size);
         params.tint = add_tint(bloom, bias);
-        let group = self.group(device, &a.view, params);
+        let group = self.groups.next(device, queue, &a.view, params);
         draw(encoder, scene, &self.add, &group, None);
     }
+}
 
-    fn group(
-        &self,
+impl Groups {
+    /// What the frame's next pass binds: `view` and `params`.
+    fn next(
+        &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         view: &wgpu::TextureView,
         params: Params,
     ) -> wgpu::BindGroup {
-        let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let params = params.floats();
+        let place = self.taken;
+        self.taken += 1;
+        if let Some(kept) = self.kept.get_mut(place)
+            && kept.view == *view
+        {
+            if kept.params != params {
+                queue.write_buffer(&kept.buffer, 0, bytemuck::cast_slice(&params));
+                kept.params = params;
+            }
+            return kept.group.clone();
+        }
+        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("bloom params"),
-            contents: bytemuck::cast_slice(&params.floats()),
-            usage: wgpu::BufferUsages::UNIFORM,
+            contents: bytemuck::cast_slice(&params),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("bloom pass"),
             layout: &self.layout,
             entries: &[
@@ -399,7 +529,16 @@ impl BloomGpu {
                     resource: buffer.as_entire_binding(),
                 },
             ],
-        })
+        });
+        // The passes of a frame that has other blooms are others from here on.
+        self.kept.truncate(place);
+        self.kept.push(Group {
+            view: view.clone(),
+            params,
+            buffer,
+            group: group.clone(),
+        });
+        group
     }
 }
 
@@ -443,21 +582,24 @@ fn extent((w, h): (u32, u32)) -> wgpu::Extent3d {
     }
 }
 
-fn step_target(device: &wgpu::Device, size: (u32, u32)) -> Target {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("bloom step"),
-        size: extent(size),
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: STEP_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    Target {
+fn step_target(device: &wgpu::Device, size: (u32, u32)) -> Option<Target> {
+    let texture = crate::guarded::texture(
+        device,
+        &wgpu::TextureDescriptor {
+            label: Some("bloom step"),
+            size: extent(size),
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: STEP_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        },
+    )?;
+    Some(Target {
         view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
         size,
-    }
+    })
 }
 
 /// One full-screen pass into `view`; `clear` clears it first, `None` keeps what it holds.

@@ -20,7 +20,7 @@ use ss2_render_api::Camera;
 
 use crate::third_person::{PROBE_RADIUS, WALL_GAP};
 
-use super::{Mode, PlayInput, PlaySession};
+use super::{DeathCause, Mode, PlayInput, PlaySession};
 use crate::chapter_start::PlayerBoot;
 use crate::damage::{Damage, Dealer};
 use crate::entities::KILL_SENTINEL;
@@ -209,6 +209,31 @@ impl PlaySession {
         PlayInput {
             fire: input.fire,
             ..PlayInput::default()
+        }
+    }
+
+    /// A client's own death, shown as the host's player sees his (T08-111): the view sinks over the body in
+    /// [`DEATH_VIEW_SECONDS`], and after a fall out of the level it stays where he fell and watches the body go. The
+    /// death itself is the host's word (the snapshot and `PlayerDied`); this only runs the clock of the view.
+    pub(super) fn step_replica_death(&mut self, dt: f32) {
+        let Some(replica) = self.replica.as_mut() else {
+            return;
+        };
+        if self.vitals.is_alive() {
+            replica.died_at = None;
+            self.dying = None;
+            self.abyss_fall = None;
+            return;
+        }
+        let at = *replica.died_at.get_or_insert(self.walker.position);
+        self.dying = Some(self.dying.map_or(0.0, |seconds| seconds + dt));
+        let cause = self.death_cause(self.local);
+        if cause == DeathCause::Abyss
+            && self.abyss_fall.is_none()
+            && self.drive.is_none()
+            && self.mode == Mode::Walk
+        {
+            self.abyss_fall = Some(at);
         }
     }
 

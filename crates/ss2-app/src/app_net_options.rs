@@ -19,7 +19,8 @@ impl App {
         let Some(screen) = self.menu.options_screen() else {
             return;
         };
-        let new = crate::net_options::prefs_over(screen, &self.coop_ux.prefs);
+        // T08-139: a name that was reset is one of his own again.
+        let new = crate::net_options::prefs_over(screen, &self.coop_ux.prefs).named();
         // The console may have switched the net graph since the screen opened: the row decides only when it was moved.
         let graph_row = screen.applied(crate::net_options::NET_GRAPH) == Some("on");
         let graph_now = self.dev.net_graph_on();

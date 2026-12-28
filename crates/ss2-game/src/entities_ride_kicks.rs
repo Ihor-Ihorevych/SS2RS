@@ -90,6 +90,53 @@ fn gap_to_parts(
         .min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
+/// The gap between the parts of a kicker and the parts of a victim that is not a walker (T09-877), and the centre
+/// of the kicker's part nearest to it. A part of the victim is measured on the points along its axis, less its
+/// radius; a box by the sphere inside it (**stand-in**).
+fn gap_between_parts(kicker: &[(Vec3, Shape)], victim: &[(Vec3, Shape)]) -> Option<(f32, Vec3)> {
+    kicker
+        .iter()
+        .flat_map(|(centre, shape)| {
+            victim.iter().flat_map(move |(at, body)| {
+                let (probes, radius) = probes_of(*at, body);
+                probes
+                    .into_iter()
+                    .map(move |p| (distance_outside(*centre, shape, p) - radius, *centre))
+            })
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// The points along the axis of `shape` at `at`, and the radius round them.
+fn probes_of(at: Vec3, shape: &Shape) -> (Vec<Vec3>, f32) {
+    match *shape {
+        Shape::Sphere { radius } => (vec![at], radius),
+        Shape::Capsule {
+            half_height,
+            radius,
+        } => (
+            vec![at - Vec3::Y * half_height, at, at + Vec3::Y * half_height],
+            radius,
+        ),
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        }
+        | Shape::Cylinder {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let axis = rotation * Vec3::Y * half_height;
+            (vec![at - axis, at, at + axis], radius)
+        }
+        Shape::Box { half_extents } | Shape::TurnedBox { half_extents, .. } => {
+            (vec![at], half_extents.min_element())
+        }
+    }
+}
+
 /// The point of a target nearest to the hulls `parts` within [`REACH`] of one of them, and the
 /// centre of that hull; `None` when the target is further off.
 fn touch_of_parts(
@@ -105,6 +152,14 @@ fn touch_of_parts(
         .filter(|(gap, ..)| *gap <= REACH)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, near, centre)| (near, centre))
+}
+
+/// What a pass of kicks over every kicker of a tick works out once (T03-100): the target ids of the characters and of
+/// the dead. It holds until something is kicked, which may change who is there.
+#[derive(Default)]
+pub(super) struct KickScan {
+    characters: Option<BTreeSet<TargetId>>,
+    corpses: Option<BTreeSet<TargetId>>,
 }
 
 /// What one driven ride's kicks did this tick.
@@ -145,6 +200,43 @@ impl GameplayWorld {
     /// who the damage is credited to; `side` is the kicker's.
     pub(super) fn kick_around(
         &mut self,
+        ride: EntityId,
+        velocities: [Vec3; 2],
+        nominal: f32,
+        dealer: TargetId,
+        side: Kicker,
+    ) -> RideKicks {
+        self.kick_around_in(
+            &mut KickScan::default(),
+            ride,
+            velocities,
+            nominal,
+            dealer,
+            side,
+        )
+    }
+
+    /// [`Self::kick_around`] for one kicker of a pass: what `scan` holds from the kickers before it is not worked
+    /// out again, and it is dropped when this one kicks something.
+    pub(super) fn kick_around_in(
+        &mut self,
+        scan: &mut KickScan,
+        ride: EntityId,
+        velocities: [Vec3; 2],
+        nominal: f32,
+        dealer: TargetId,
+        side: Kicker,
+    ) -> RideKicks {
+        let out = self.kick_around_scanned(scan, ride, velocities, nominal, dealer, side);
+        if out.kicked > 0 {
+            *scan = KickScan::default();
+        }
+        out
+    }
+
+    fn kick_around_scanned(
+        &mut self,
+        scan: &mut KickScan,
         ride: EntityId,
         velocities: [Vec3; 2],
         nominal: f32,
@@ -207,10 +299,19 @@ impl GameplayWorld {
             || side == Kicker::Puppet && kicker.walks_free())
         .then(|| kicker.upright_volumes());
         let riders: BTreeSet<EntityId> = self.riders_of(ride).into_iter().collect();
+        // Who the characters are is the same for every kicker of a pass: the roster is walked for it by the first one,
+        // and by the others only to look for a victim, when they may kick one.
+        let known = scan.characters.is_some();
         let mut characters = BTreeSet::new();
         let mut victim = None;
-        for puppet in self.puppets.values().filter(|p| p.present()) {
-            characters.insert(puppet.target_id());
+        for puppet in self
+            .puppets
+            .values()
+            .filter(|p| (ready || !known) && p.present())
+        {
+            if !known {
+                characters.insert(puppet.target_id());
+            }
             if !ready
                 || victim.is_some()
                 || puppet.entity == ride
@@ -226,7 +327,15 @@ impl GameplayWorld {
             };
             let mut origin = centre;
             if let Some(parts) = &parts {
-                match gap_to_parts(parts, body.feet, body.height, body.radius) {
+                // T09-877: an aircraft is touched where its own parts are, not by the capsule of
+                // its model hull (the player's helicopter: 8.5 m in radius round a boom and a
+                // rotor mast of a metre or two), which the Transformer's flyover kicked from 8 m off.
+                let gap = if puppet.flies() {
+                    gap_between_parts(parts, &puppet.upright_volumes())
+                } else {
+                    gap_to_parts(parts, body.feet, body.height, body.radius)
+                };
+                match gap {
                     Some((gap, part)) if gap <= REACH => origin = part,
                     _ => continue,
                 }
@@ -258,6 +367,7 @@ impl GameplayWorld {
                 victim = Some((puppet.entity, out, kick.damage_at(ratio) * share));
             }
         }
+        let characters = scan.characters.get_or_insert(characters);
         if let Some((id, way, amount)) = victim
             && amount > 0.0
             && let Some(puppet) = self.puppets.get_mut(&id)
@@ -293,12 +403,15 @@ impl GameplayWorld {
         // T09-124: what a prop is kicked by, when it is one.
         let mut kicked_at = None;
         // The bodies of the dead are passed through by the living, but a ride rolls over them.
-        let corpses: BTreeSet<TargetId> = if side == Kicker::PlayersRide {
-            BTreeSet::new()
+        let nobody = BTreeSet::new();
+        let corpses: &BTreeSet<TargetId> = if side == Kicker::PlayersRide {
+            &nobody
         } else {
-            self.corpses.iter().map(|c| c.target_id()).collect()
+            scan.corpses
+                .get_or_insert_with(|| self.corpses.iter().map(|c| c.target_id()).collect())
         };
-        for target in self.damage_targets_mut() {
+        // The characters are all skipped below, so they are not listed.
+        for target in self.damage_targets_but_puppets_mut() {
             let id = target.target_id();
             if struck || id == ride_target || characters.contains(&id) || corpses.contains(&id) {
                 continue;

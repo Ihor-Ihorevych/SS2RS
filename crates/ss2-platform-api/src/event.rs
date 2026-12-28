@@ -102,6 +102,9 @@ pub enum InputEvent {
         /// Y in window pixels.
         y: f32,
     },
+    /// A file or folder was dropped on the window (T10-037, RFC 0003 amendment 2). One event per dropped item, in the order the
+    /// system reports them; the path is as the system gave it.
+    FileDropped(std::path::PathBuf),
 }
 
 /// App lifecycle and window state changes. The ordering the platform guarantees is documented

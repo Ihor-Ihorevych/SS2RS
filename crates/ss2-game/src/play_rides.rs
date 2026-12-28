@@ -46,8 +46,9 @@ const AFTER_RIDE_PROTECTION: f32 = 1.0;
 use crate::aim;
 use crate::damage::{Damage, Dealer};
 use crate::enemy_bullets::{self, DrawnPairs, RayContext, RayEnd};
-use crate::entities::BarrierMover;
+use crate::entities::{BarrierMover, ball_in_the_air, ball_moving_ratio, moving_ratio};
 use crate::hitscan::ScatterRng;
+use crate::player_hull::{PLAYER_SHOOT_TARGET, PLAYER_VIEW_TARGET};
 use crate::projectile::{DamageHit, DamageType, ProjectileSpawn, TargetId};
 use crate::ride_flight::{self, Flight, FlightState};
 use crate::rides::{
@@ -89,7 +90,7 @@ fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
 }
 
 /// What the session keeps of the ride the player sits in.
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct RideDrive {
     ride: EntityId,
     body: Walker,
@@ -126,6 +127,9 @@ pub(super) struct RideDrive {
     sequence: Option<Sequence>,
     /// Seconds since he sat down.
     seated_for: f32,
+    /// Seconds a rolling ball has been in the air (T06-090).
+    #[serde(default)]
+    aloft: f32,
 }
 
 /// The saved state of a ride from before `thrust` existed: free to walk.
@@ -179,9 +183,14 @@ impl Sequence {
     /// How far onto the seat the rider is: from the enter point to the seat as the sequence
     /// plays (entering), or back (exiting).
     fn on(&self) -> f32 {
+        self.on_after(0.0)
+    }
+
+    /// [`Self::on`] `ahead` seconds from now.
+    fn on_after(&self, ahead: f32) -> f32 {
         let total = self.seconds();
         let t = if total > 0.0 {
-            (self.elapsed / total).clamp(0.0, 1.0)
+            ((self.elapsed + ahead) / total).clamp(0.0, 1.0)
         } else {
             1.0
         };
@@ -213,6 +222,27 @@ impl PlaySession {
     #[must_use]
     pub fn riding(&self) -> Option<EntityId> {
         self.gameplay.ride_of(self.me()).map(|(ride, _)| ride)
+    }
+
+    /// The ride the player sits in, once he has climbed on and until he starts to climb off (T09-897): only then do the
+    /// vehicle's health and shots stand in place of his own.
+    #[must_use]
+    pub fn seated_ride(&self) -> Option<EntityId> {
+        self.riding()
+            .filter(|_| self.drive.as_ref().is_some_and(|d| d.sequence.is_none()))
+    }
+
+    /// Whether the player is getting on or off his ride: the climb turns him then, not his mouse (T09-897).
+    pub(super) fn climbing(&self) -> bool {
+        self.drive.as_ref().is_some_and(|d| d.sequence.is_some())
+    }
+
+    /// Whether the ride the player sits in has a second gun, for the secondary fire key.
+    #[must_use]
+    pub fn ride_has_second_gun(&self) -> bool {
+        self.riding()
+            .and_then(|ride| self.gameplay.ride_profile(ride))
+            .is_some_and(|profile| profile.secondary.is_some())
     }
 
     /// Whether the player in `slot` sits in a ride (T08-091).
@@ -274,11 +304,31 @@ impl PlaySession {
             self.gameplay.fix_ride(ride, camera.position);
             return Some(ride);
         }
+        self.turn_ball_to_boarder(ride);
         if !self.enter_climbing(ride, seat) {
             return None;
         }
         self.start_sequence(false);
         Some(ride)
+    }
+
+    /// T09-897: the seat of a rolling ball turns to lie ahead of the player who is about to climb on, so that he climbs
+    /// from the side he stands on.
+    fn turn_ball_to_boarder(&mut self, ride: EntityId) {
+        let ball = self.gameplay.ride_profile(ride).is_some_and(
+            |p| matches!(p.kind, RideKind::Ground(mobility) if mobility.seat_follows_keys),
+        );
+        let Some(at) = self
+            .gameplay
+            .puppet(ride)
+            .filter(|_| ball)
+            .map(|p| p.position)
+        else {
+            return;
+        };
+        if let Some(yaw) = crate::turret::yaw_towards(self.feet(), at) {
+            self.gameplay.place_upright(ride, at, Some(yaw));
+        }
     }
 
     /// Start the entering (or exiting) sequence of the player's seat; one that takes no time
@@ -335,18 +385,15 @@ impl PlaySession {
         if self.riding().is_some() || !self.vitals.is_alive() || self.used_in_view().is_some() {
             return None;
         }
+        self.ride_in_view()
+    }
+
+    /// The ride with the free seat the view points nearest to, whatever else it rests on.
+    pub(super) fn ride_in_view(&self) -> Option<EntityId> {
         let camera = self.camera();
         self.gameplay
             .ride_to_board(camera.position, camera.forward())
             .map(|(ride, _)| ride)
-    }
-
-    /// Whether the ride [`Self::ride_to_enter`] names is tilted too far to get into (T09-245): the
-    /// prompt over it says "to fix" and the use key rights it.
-    #[must_use]
-    pub fn ride_to_fix(&self) -> bool {
-        self.ride_to_enter()
-            .is_some_and(|ride| !self.gameplay.ride_is_fixed(ride))
     }
 
     /// Sit the player in seat `seat` of `ride` at once (the use key picks both; a tool or a test
@@ -371,9 +418,72 @@ impl PlaySession {
         self.gameplay.board_climbing(self.me(), ride, seat) && self.take_the_wheel(ride)
     }
 
+    /// T08-121: the craft a script has just put a player into is not left standing in another craft the level put at
+    /// the same spot (the Pyramid's fighter of a player who comes in late). Only that: the use key never moves a craft,
+    /// and a craft that does not overlap another stays. It goes along its own width, to the left first, in 5 m steps
+    /// (up to 20 m), to the first place that no other craft stands near, with no wall or other body on the way or in
+    /// the craft's place, and with ground under it as under the old place. When there is none it stays where it is.
+    fn make_room_for_a_fresh_craft(&mut self, ride: EntityId) {
+        const ROOM: f32 = 4.5;
+        const STEP: f32 = 5.0;
+        if !self.gameplay.take_fresh_mount(ride) {
+            return;
+        }
+        let Some(crowd) = self.gameplay.crowded_by_other_craft(ride) else {
+            return;
+        };
+        for n in 1..=8_i32 {
+            let side = if n % 2 == 1 { -1.0 } else { 1.0 };
+            let to = crowd.here + crowd.right * (side * STEP * ((n + 1) / 2) as f32);
+            let clear_of_craft = crowd.others.iter().all(|o| {
+                Vec3::new(o.x - to.x, 0.0, o.z - to.z).length() >= ROOM
+                    || (o.y - to.y).abs() >= 20.0
+            });
+            if clear_of_craft && self.craft_fits_at(crowd.here, to, crowd.ground) {
+                self.gameplay.place_upright(ride, to, None);
+                return;
+            }
+        }
+    }
+
+    /// Whether a craft that stands at `from` can stand at `to`: a ball the size of its body goes there without
+    /// meeting anything (so no wall between, none in its place), and the ground is under it at about the height it is
+    /// under the old place.
+    fn craft_fits_at(&self, from: Vec3, to: Vec3, needs_ground: bool) -> bool {
+        const BODY: f32 = 0.8;
+        const LIFT: f32 = 1.2;
+        let lifted = Vec3::Y * LIFT;
+        let ball = ss2_physics::query::Shape::Sphere { radius: BODY };
+        let filter = QueryFilter::default();
+        let mut inside = Vec::new();
+        if self
+            .physics
+            .overlap(&ball, to + lifted, &filter, &mut inside)
+            .is_err()
+            || !inside.is_empty()
+            || self
+                .physics
+                .shapecast(&ball, from + lifted, to - from, &filter)
+                .map_or(true, |hit| hit.is_some())
+        {
+            return false;
+        }
+        let floor = |at: Vec3| {
+            Ray::new(at + lifted, Vec3::NEG_Y)
+                .and_then(|ray| self.physics.raycast(&ray, LIFT + 3.0, &filter))
+                .map(|hit| hit.point.y)
+        };
+        !needs_ground
+            || floor(to).is_some_and(|y| floor(from).is_none_or(|old| (y - old).abs() < 1.0))
+    }
+
     /// Start driving `ride`, which the world already seats the player in (the use key just did, or
     /// a script's `EnterRide`).
     pub(super) fn take_the_wheel(&mut self, ride: EntityId) -> bool {
+        // A client's replica takes the host's word for where the craft is.
+        if self.replica.is_none() {
+            self.make_room_for_a_fresh_craft(ride);
+        }
         let Some(puppet) = self.gameplay.puppet(ride) else {
             return false;
         };
@@ -430,15 +540,21 @@ impl PlaySession {
             },
             sequence: None,
             seated_for: 0.0,
+            aloft: 0.0,
         });
         // Look the way the ride faces.
-        let (sin, cos) = yaw.sin_cos();
         let eye = self.seat_eye().unwrap_or(position);
         self.camera.set_position(eye);
-        self.look_at(eye + Vec3::new(-sin, 0.0, -cos));
+        self.look_along(yaw);
         self.walker = Walker::new(position);
         self.physics.set_dynamic(self.gameplay.colliders());
         true
+    }
+
+    /// Turn the player's view to the heading `yaw`, level.
+    pub(super) fn look_along(&mut self, yaw: f32) {
+        let (sin, cos) = yaw.sin_cos();
+        self.look_at(self.camera.position() + Vec3::new(-sin, 0.0, -cos));
     }
 
     /// The hover joint of `ride`'s model, for a hovercraft whose joint could be read.
@@ -579,8 +695,14 @@ impl PlaySession {
                 let exiting = sequence.exiting;
                 drive.sequence = None;
                 if exiting {
+                    // T09-897: he stands at the enter point, facing as it does.
+                    let facing =
+                        seated.and_then(|(ride, seat)| self.gameplay.exit_heading(ride, seat));
                     self.drive = Some(drive);
                     self.dismount();
+                    if let Some(yaw) = facing {
+                        self.look_along(yaw);
+                    }
                     return;
                 }
             }
@@ -592,7 +714,8 @@ impl PlaySession {
         self.camera.update(
             0.0,
             &crate::freefly::FreeFlyInput {
-                look: input.look,
+                // T09-897: the climb turns him, not his mouse.
+                look: if busy { Vec2::ZERO } else { input.look },
                 ..crate::freefly::FreeFlyInput::default()
             },
         );
@@ -726,7 +849,11 @@ impl PlaySession {
                     let step = if busy {
                         0.0
                     } else {
-                        input.movement.x.clamp(-1.0, 1.0)
+                        // T09-895: the share of the keys that is to the craft's own side.
+                        match hover {
+                            Some(_) => crate::hover::asked(wanted - drive.yaw, input.movement).1,
+                            None => input.movement.x.clamp(-1.0, 1.0),
+                        }
                     };
                     let side = if side > 0.0 { step } else { 0.0 };
                     if let Some(lean) = lean {
@@ -775,6 +902,27 @@ impl PlaySession {
             // A walking ride steps as fast as it goes.
             self.gameplay
                 .set_ride_motion(drive.ride, drive.body.velocity);
+            // T06-090: its engine goes by the keys, a rolling ball's noise by its rolling.
+            if let RideKind::Ground(mobility) = profile.kind {
+                let asked = if busy {
+                    0.0
+                } else {
+                    input.movement.x.hypot(input.movement.z)
+                };
+                drive.aloft = if drive.body.grounded {
+                    0.0
+                } else {
+                    drive.aloft + dt
+                };
+                let share = if mobility.ball_jump.is_none() {
+                    asked
+                } else if drive.aloft > 0.0 {
+                    ball_in_the_air(drive.aloft)
+                } else {
+                    ball_moving_ratio(drive.body.velocity.length(), mobility.forward)
+                };
+                self.gameplay.set_ride_sound(drive.ride, share);
+            }
             // T09-238: what it runs into takes its kick.
             if let RideKind::Ground(mobility) = profile.kind {
                 self.ride_kicks(drive.ride, [before, drive.body.velocity], mobility.forward);
@@ -856,9 +1004,13 @@ impl PlaySession {
             }
             if !due.is_empty() {
                 self.drive = Some(drive);
-                for shot in due {
-                    self.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
-                }
+                // T08-010b: a remote rider's shots meet the targets where he saw them (the host's own are of now).
+                let seen = self.last_input(self.active).map_or(0, |i| i.view_tick);
+                self.with_rewound_world(seen, |s| {
+                    for shot in due {
+                        s.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
+                    }
+                });
                 let Some(back) = self.drive.take() else {
                     return;
                 };
@@ -922,6 +1074,10 @@ impl PlaySession {
         };
         let before = drive.flight.velocity;
         flight.step(&mut drive.flight, keys, look, self.scene.gravity, dt);
+        // T06-090: its engine goes by the velocity his keys ask for.
+        let asked = keys * Vec3::new(flight.right.top, flight.up.top, flight.front.top);
+        self.gameplay
+            .set_ride_sound(drive.ride, moving_ratio(asked.length(), flight.front.top));
         // The ride is no collider while he sits in it.
         let to = ride_flight::fly_through(
             &self.physics,
@@ -954,7 +1110,7 @@ impl PlaySession {
         let puppet = self.gameplay.puppet(drive.ride);
         let radius = puppet.map_or(1.0, |p| p.hull.radius).clamp(0.5, 2.0);
         let legged = puppet.is_some_and(|p| p.legged);
-        let config = ground_config(&self.walk, mobility, radius, legged);
+        let config = ground_config(&self.walk_now(), mobility, radius, legged);
         let top = mobility.forward.max(1e-3);
         let along = input.movement.z;
         // A walker that turns to its way goes where the key points at its full speed.
@@ -992,13 +1148,14 @@ impl PlaySession {
                 .map(|hit| hit.normal);
             drive.hover.ground = ground.unwrap_or(Vec3::ZERO);
             if drive.body.grounded {
+                // T09-895: the front jets brake a ridden craft as hard as they speed it up.
                 drive.body.velocity = crate::hover::jets(
                     &hover,
                     drive.body.velocity,
                     drive.yaw,
-                    (along, input.movement.x.clamp(-1.0, 1.0)),
+                    crate::hover::asked(self.camera.yaw() - drive.yaw, input.movement),
                     (mobility.forward, mobility.backward, mobility.side),
-                    (mobility.accel, mobility.decel),
+                    (mobility.accel, mobility.accel),
                     dt,
                 );
             }
@@ -1226,10 +1383,10 @@ impl PlaySession {
         let mut bodies = ss2_physics::query::QueryWorld::new();
         // T09-785: what the enemies fired can be shot out of the air.
         let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        self.lag_history.missiles_as_seen(&mut missiles);
         let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         bodies.set_dynamic(
-            self.gameplay
-                .colliders()
+            self.shot_colliders()
                 .into_iter()
                 .filter(|c| c.layers == crate::hull::PUPPET_LAYER)
                 .chain(crate::shot_down::colliders(&missiles))
@@ -1308,6 +1465,36 @@ impl PlaySession {
         }
     }
 
+    /// The point a puppet's shot is aimed at and a guided one steers at (T09-885,
+    /// `GetViewTarget(LRP_SHOOT)`): [`PLAYER_SHOOT_TARGET`] over the feet, crouched or not; that of
+    /// the ride while he sits in one, within the hull a shot meets him by ([`Self::hit_hull`]).
+    pub(super) fn shoot_target(&self) -> Vec3 {
+        let hull = self.hit_hull();
+        let Some(ride) = self.riding().and_then(|ride| self.gameplay.puppet(ride)) else {
+            return hull.feet + Vec3::Y * PLAYER_SHOOT_TARGET;
+        };
+        let up = ride.shoot_target().y - ride.position.y - ride.hit_extent().0;
+        hull.feet + Vec3::Y * up.clamp(0.0, hull.height)
+    }
+
+    /// How fast what a guided shot hunts moves (T09-887): the ride while he sits in one, for it is the ride the shot
+    /// is after.
+    pub(super) fn hunted_velocity(&self) -> Vec3 {
+        self.riding().map_or_else(
+            || self.player_velocity(),
+            |ride| self.gameplay.ride_motion(ride),
+        )
+    }
+
+    /// The point the puppets look at to see him (T09-885, `GetViewTarget(LRP_LOOK)`):
+    /// [`PLAYER_VIEW_TARGET`] over the feet, crouched or not; his eyes in the seat of a ride.
+    pub(super) fn view_target(&self) -> Vec3 {
+        if self.riding().is_some() {
+            return self.camera.position();
+        }
+        self.player_hull().feet + Vec3::Y * PLAYER_VIEW_TARGET
+    }
+
     /// What reaches a player in a seat it cannot be hurt in reaches the ride. `true` when `damage`
     /// was dealt with here.
     pub(super) fn ride_takes(&mut self, damage: &Damage) -> bool {
@@ -1381,7 +1568,7 @@ impl PlaySession {
             self.gameplay
                 .exit_point(ride, seat)
                 .unwrap_or(drive.body.position),
-            drive.yaw,
+            self.gameplay.exit_heading(ride, seat).unwrap_or(drive.yaw),
         );
         if let Some(sequence) = &drive.sequence {
             let clip = sequence.clip();
@@ -1439,16 +1626,54 @@ impl PlaySession {
             third_person::pulled_in(self.third_person.ratio, self.camera_hit(target, wanted), dt);
     }
 
+    /// How fast the ride's view target moved in a step of `dt` that began with it at `from`, metres a second (T09-882): what the
+    /// view is drawn on by, as far as a co-op host's frame is past the step. Zero where there is no rig.
+    pub(super) fn ride_way(&self, from: Option<Vec3>, dt: f32) -> Vec3 {
+        self.ride_rig()
+            .zip(from)
+            .map_or(Vec3::ZERO, |((to, _), from)| Self::way_of(from, to, dt))
+    }
+
+    /// The speed of a way from `from` to `to` in `dt` seconds; zero for one so fast that it was put there (more than 2.5 m in
+    /// a tick, as the parts of a mover are drawn).
+    pub(super) fn way_of(from: Vec3, to: Vec3, dt: f32) -> Vec3 {
+        let way = (to - from) / dt.max(1.0e-4);
+        if way.is_finite() && way.length() < 150.0 {
+            way
+        } else {
+            Vec3::ZERO
+        }
+    }
+
     /// The camera behind and above the ride the player sits in, short of any wall between, at
-    /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]).
+    /// the fraction of the way out the last step left it ([`Self::step_ride_camera`]). While he gets on it glides there
+    /// from his eyes at the seat's enter point, and back while he gets off (T09-897).
     pub(super) fn ride_view(&self) -> Camera {
         let mut camera = self.camera();
-        let Some((target, wanted)) = self.ride_rig() else {
+        if let Some((target, wanted)) = self.ride_rig() {
+            let stopped = self.camera_hit(target, wanted).unwrap_or(1.0);
+            camera.position = target + (wanted - target) * self.third_person.ratio.min(stopped);
+        }
+        let Some((on, at, yaw)) = self.climbing_from() else {
             return camera;
         };
-        let stopped = self.camera_hit(target, wanted).unwrap_or(1.0);
-        camera.position = target + (wanted - target) * self.third_person.ratio.min(stopped);
+        camera.position = Walker::new(at).eye(&self.walk).lerp(camera.position, on);
+        camera.rotation = ss2_core::math::Quat::from_rotation_y(yaw)
+            .slerp(camera.rotation, on)
+            .normalize();
         camera
+    }
+
+    /// While the player gets on or off his ride: how far onto the seat he is (0 to 1) as the picture is drawn, and the
+    /// place and the heading he climbs from or to.
+    fn climbing_from(&self) -> Option<(f32, Vec3, f32)> {
+        let sequence = self.drive.as_ref()?.sequence.as_ref()?;
+        let (ride, seat) = self.gameplay.ride_of(self.me())?;
+        Some((
+            sequence.on_after(self.view_ahead),
+            self.gameplay.exit_point(ride, seat)?,
+            self.gameplay.exit_heading(ride, seat)?,
+        ))
     }
 }
 

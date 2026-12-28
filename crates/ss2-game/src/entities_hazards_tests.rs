@@ -71,6 +71,25 @@ fn a_puppet_that_fell_out_of_the_level_dies_of_the_abyss() {
     assert!(world.puppet(id(1)).is_some(), "the one on the floor lives");
 }
 
+/// T09-876: the lowest thing of a level can lie so far down that nobody who falls out of it gets below it.
+#[test]
+fn a_puppet_that_falls_deeper_than_any_level_dies_wherever_the_level_ends() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[
+        puppet(1, [0.0, 0.0, 0.0], 100_000),
+        puppet(2, [5.0, 0.0, 0.0], 100),
+    ]);
+    let id = |i: usize| report.entities[i].1.expect("spawned");
+    for (i, depth) in [(0, 510.0), (1, 200.0)] {
+        let puppet = world.puppet_mut(id(i)).unwrap();
+        puppet.ground.leap(puppet.position, 1.0);
+        puppet.position.y -= depth;
+    }
+    assert_eq!(world.kill_fallen_puppets(-5_000.0), 1);
+    assert!(!world.puppet(id(0)).is_some_and(|p| p.alive));
+    assert!(world.puppet(id(1)).unwrap().alive);
+}
+
 #[test]
 fn a_periodic_killer_takes_its_amount_once_a_period() {
     let mut world = GameplayWorld::new();

@@ -24,7 +24,7 @@ const MAX_PIXELS: u32 = 2048;
 const PRESSED_STYLE: &str = ".idle{display:none}.pressed{display:inline}";
 
 /// The drawings, at the number [`drawing_of`] gives.
-const DRAWINGS: [&str; 15] = [
+const DRAWINGS: [&str; 18] = [
     include_str!("../assets/touch/fire.svg"),
     include_str!("../assets/touch/alt_fire.svg"),
     include_str!("../assets/touch/jump.svg"),
@@ -40,6 +40,9 @@ const DRAWINGS: [&str; 15] = [
     include_str!("../assets/touch/stick_base.svg"),
     include_str!("../assets/touch/stick_thumb.svg"),
     include_str!("../assets/touch/chat.svg"),
+    include_str!("../assets/touch/combo.svg"),
+    include_str!("../assets/touch/left_hand.svg"),
+    include_str!("../assets/touch/scope.svg"),
 ];
 
 /// The drawing of a control in [`DRAWINGS`], and whether it is held.
@@ -60,9 +63,12 @@ fn drawing_of(kind: ShapeKind) -> (u8, bool) {
                 TouchButton::Pause => 10,
                 TouchButton::Mark => 11,
                 TouchButton::Chat => 14,
+                TouchButton::Combo => 15,
+                TouchButton::LeftHand => 16,
             };
             (drawing, held)
         }
+        ShapeKind::Scope { held } => (17, held),
         ShapeKind::StickBase { held } => (12, held),
         ShapeKind::StickThumb { held } => (13, held),
     }
@@ -259,12 +265,18 @@ impl TouchArt {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ss2_platform::touch_controls::{TouchControls, TouchSettings};
+    use ss2_platform::touch_controls::{SecondFire, TouchControls, TouchSettings};
 
     fn shapes(settings: TouchSettings, width: u32, height: u32) -> Vec<Shape> {
         let mut controls = TouchControls::new(settings, width, height);
         controls.set_team(true);
-        controls.overlay()
+        controls.set_combo(Some(true));
+        let mut shapes = controls.overlay();
+        controls.set_second_fire(Some(SecondFire::Scope));
+        shapes.extend(
+            (controls.overlay().into_iter()).filter(|s| matches!(s.kind, ShapeKind::Scope { .. })),
+        );
+        shapes
     }
 
     fn cache() -> ArtCache<u32> {

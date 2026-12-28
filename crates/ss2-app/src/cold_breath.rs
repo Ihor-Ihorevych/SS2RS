@@ -33,6 +33,11 @@ impl Default for ColdBreath {
     }
 }
 
+/// Read the breath's effect, for a level in which players freeze.
+pub(crate) fn prepare(files: &mut EffectFiles, vfs: &dyn Vfs) {
+    load_file(files, vfs, PUFF);
+}
+
 impl ColdBreath {
     /// Whether a player frozen to `ratio` breathes out in these `dt` seconds.
     fn due(&mut self, ratio: f32, dt: f32) -> bool {

@@ -74,6 +74,12 @@ pub struct SweepHit {
     pub overlapping_at_start: bool,
 }
 
+/// Whether a shape that moves by `delta` only leaves (or goes along) the thing a sweep says it touches: it was in it
+/// at the start and `normal`, the way out, is not against the movement (T09-876).
+pub(crate) fn is_left(overlapping_at_start: bool, normal: Vec3, delta: Vec3) -> bool {
+    overlapping_at_start && normal.dot(delta) >= -1e-6
+}
+
 enum Slab {
     Miss,
     Inside,

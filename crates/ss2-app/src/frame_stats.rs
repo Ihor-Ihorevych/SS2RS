@@ -11,6 +11,9 @@
 
 use std::time::{Duration, Instant};
 
+use crate::frame_reads::FrameReads;
+use ss2_render::made::Made;
+
 /// How much frame time one report covers.
 const REPORT_EVERY: Duration = Duration::from_secs(5);
 
@@ -84,10 +87,25 @@ pub(crate) struct FrameStats {
     window: Vec<Duration>,
     /// The longest named step of the frame in progress ([`step`]).
     longest_step: (Duration, &'static str),
+    /// The time of each named step over the kept frames.
+    steps: std::collections::BTreeMap<&'static str, Duration>,
+    /// What the frame in progress read from the archives (T03-098).
+    reads: FrameReads,
+    /// What it made on the graphics card (T03-109).
+    made: Made,
     /// When the last hitch was logged.
     slow_logged: Option<Instant>,
     /// Hitches since then that the rate limit kept out of the log.
     slow_unlogged: u32,
+    /// Every named step and stage of the frame in progress, for the measurement of the busiest moments (T03-104).
+    #[cfg(test)]
+    pub(crate) laps: Vec<(&'static str, Duration)>,
+    /// What the last frame of play read, for the same.
+    #[cfg(test)]
+    pub(crate) last_reads: FrameReads,
+    /// And what it made.
+    #[cfg(test)]
+    pub(crate) last_made: Made,
 }
 
 impl FrameStats {
@@ -148,21 +166,61 @@ impl FrameStats {
         if time >= NAMED_STEP {
             line += &format!("; {name} alone {} ms", time.as_millis());
         }
+        // T03-098: a read in play is the likeliest cause of a hitch that nothing else explains.
+        let reads = &self.reads;
+        if reads.count > 0 {
+            line += &format!(
+                "; {} reads from the archives in this frame, {} ms in all, the longest {} ms ({})",
+                reads.count,
+                reads.total.as_millis(),
+                reads.longest.0.as_millis(),
+                reads.longest.1
+            );
+        }
+        // T03-109: and what has to be made for the graphics card is the next.
+        if self.made.count() > 0 {
+            line += &format!("; made on the graphics card: {}", self.made);
+        }
         if unlogged > 0 {
             line += &format!("; {unlogged} more since the last line");
         }
         Some(line)
     }
 
+    /// What the frame in progress read from the archives.
+    pub(crate) fn record_reads(&mut self, reads: FrameReads) {
+        #[cfg(test)]
+        {
+            self.last_reads = reads.clone();
+        }
+        self.reads = reads;
+    }
+
+    /// What the frame in progress made on the graphics card.
+    pub(crate) fn record_made(&mut self, made: Made) {
+        #[cfg(test)]
+        {
+            self.last_made = made;
+        }
+        self.made = made;
+    }
+
     /// A named step of the frame in progress took `time`.
     fn note_step(&mut self, name: &'static str, time: Duration) {
+        #[cfg(test)]
+        self.laps.push((name, time));
         if time > self.longest_step.0 {
             self.longest_step = (time, name);
+        }
+        if !self.hitches_only {
+            *self.steps.entry(name).or_default() += time;
         }
     }
 
     /// Add `time` to `stage` of the frame in progress.
     pub(crate) fn record(&mut self, stage: Stage, time: Duration) {
+        #[cfg(test)]
+        self.laps.push((stage.name(), time));
         self.current[stage as usize] += time;
     }
 
@@ -194,12 +252,18 @@ impl FrameStats {
             samples.push(std::mem::take(time));
         }
         self.longest_step = Default::default();
+        self.reads = FrameReads::default();
+        self.made = Made::default();
     }
 
     /// Forget the frame in progress: it was not one of play.
     pub(crate) fn discard_frame(&mut self) {
+        #[cfg(test)]
+        self.laps.clear();
         self.current = Default::default();
         self.longest_step = Default::default();
+        self.reads = FrameReads::default();
+        self.made = Made::default();
     }
 
     /// Mean, 99th percentile (nearest rank) and worst of every stage over the kept frames; zeros without one.
@@ -265,6 +329,15 @@ impl FrameStats {
             time.as_secs_f64(),
             stages.join(", ")
         );
+        let mut steps: Vec<_> = std::mem::take(&mut self.steps).into_iter().collect();
+        steps.sort_by_key(|&(_, time)| std::cmp::Reverse(time));
+        let steps: Vec<String> = steps
+            .iter()
+            .map(|(name, all)| (name, ms(*all) / frames.len() as f64))
+            .take_while(|(_, mean)| *mean >= 0.005)
+            .map(|(name, mean)| format!("{name} {mean:.2}"))
+            .collect();
+        let report = format!("{report}; steps, ms mean: {}", steps.join(", "));
         self.samples.iter_mut().for_each(Vec::clear);
         Some(report)
     }
@@ -400,6 +473,30 @@ mod tests {
         stats.record(Stage::Frame, ms(60));
         let line = stats.slow_frame(start + ms(3000)).expect("a hitch");
         assert!(!line.contains("alone"), "{line}");
+    }
+
+    #[test]
+    fn a_hitch_says_what_its_frame_read_and_the_next_frame_starts_clean() {
+        let mut stats = FrameStats::from_value(None);
+        let start = Instant::now();
+        stats.record(Stage::Frame, ms(60));
+        stats.record_reads(FrameReads {
+            count: 3,
+            total: ms(48),
+            longest: (ms(40), "models/gun.mdl".to_owned()),
+            files: Vec::new(),
+        });
+        let line = stats.slow_frame(start).expect("a hitch");
+        assert!(
+            line.ends_with(
+                "; 3 reads from the archives in this frame, 48 ms in all, the longest 40 ms (models/gun.mdl)"
+            ),
+            "{line}"
+        );
+        stats.end_frame();
+        stats.record(Stage::Frame, ms(60));
+        let line = stats.slow_frame(start + ms(3000)).expect("a hitch");
+        assert!(!line.contains("reads"), "{line}");
     }
 
     #[test]
