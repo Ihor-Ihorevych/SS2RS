@@ -547,7 +547,7 @@ impl PlaySession {
         self.camera.set_position(eye);
         self.look_along(yaw);
         self.walker = Walker::new(position);
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
         true
     }
 
@@ -643,7 +643,7 @@ impl PlaySession {
             self.walker = Walker::new(at);
             self.camera.set_position(self.walker.eye(&self.walk));
         }
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
     }
 
     /// Where the player's eyes are in its seat.
@@ -1041,7 +1041,7 @@ impl PlaySession {
             self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
     }
 
@@ -1386,9 +1386,8 @@ impl PlaySession {
         self.lag_history.missiles_as_seen(&mut missiles);
         let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         bodies.set_dynamic(
-            self.shot_colliders()
+            self.shot_characters()
                 .into_iter()
-                .filter(|c| c.layers == crate::hull::PUPPET_LAYER)
                 .chain(crate::shot_down::colliders(&missiles))
                 .collect(),
         );
@@ -1440,7 +1439,7 @@ impl PlaySession {
         // Their trails, and the same sparks, dust and blood as the player's own bullets make.
         crate::combat_fx::bullet_effects(bullets.kind, &rays, &self.gameplay, &mut self.fx);
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
     }
 
@@ -1531,7 +1530,7 @@ impl PlaySession {
             // Out first: the wreck leaves the world with its seat.
             self.dismount();
             let _ = self.gameplay.sync_deaths();
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
             // T09-168: the rider of a seat that dies with its ride (`SF_RIDER_DIES_WITH_RIDE`, the
             // player's helicopter) dies with it.
             if flags.is_some_and(|f| f & SEAT_RIDER_DIES != 0) {

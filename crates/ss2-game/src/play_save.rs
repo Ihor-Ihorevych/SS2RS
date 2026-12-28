@@ -442,7 +442,7 @@ impl PlaySession {
         // The collision world is the level's with what the gameplay world says on it.
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
         Ok(())
     }
 }

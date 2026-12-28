@@ -766,7 +766,7 @@ impl PlaySession {
         // T07-059: the placements the scene detached for the movers carry their own collision, at their
         // live placement, as moving colliders from here on (instead of the static world).
         self.gameplay.register_mover_parts(&self.scene);
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
         // T09-072: every recognised spawner is idle until a level script's own `SpawnSimple`/
         // `SpawnGroup`/`SpawnMaintainGroup`/`RespawnByGroup`/`SpawnOne` names it
         // (`docs/re/spawner-state-machine.md` section 4, routed by `crate::entities::macro_glue`'s
@@ -1095,7 +1095,7 @@ impl PlaySession {
             }
             // T09-163: what has broken leaves the static world, and its next phase comes.
             self.settle_scenery();
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
             // T09-115: the items fall to the floor and a spawner's throw carries them.
             self.gameplay.step_items(&self.physics, dt);
             // T09-158: and so do the props that have been put down or thrown.
@@ -1254,7 +1254,7 @@ impl PlaySession {
                     self.credit_seat(shooter, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
-                    self.physics.set_dynamic(self.gameplay.colliders());
+                    self.gameplay.place_colliders(&mut self.physics);
                 }
                 self.for_each_player(Self::hurt_player_with_explosions);
                 // T09-015: a flamer projectile that touched a puppet leaves it burning (only the
@@ -1316,7 +1316,7 @@ impl PlaySession {
                     self.credit_seat(seat, score);
                 }
                 if self.gameplay.sync_deaths() > 0 {
-                    self.physics.set_dynamic(self.gameplay.colliders());
+                    self.gameplay.place_colliders(&mut self.physics);
                 }
             }
             // T09-048: a puppet-owned projectile (an AI's own ranged shot, spawned into
@@ -1355,7 +1355,7 @@ impl PlaySession {
                 }
             }
             if delivered {
-                self.physics.set_dynamic(self.gameplay.colliders());
+                self.gameplay.place_colliders(&mut self.physics);
             }
             // T09-041/T09-048: a minimal AI tick — perceive the player, chase, and attack at range
             // (T09-041), each puppet's own melee/shoot record (T09-048, `crate::enemy_attacks`
@@ -1408,7 +1408,7 @@ impl PlaySession {
                 let _ = self.gameplay.sync_deaths();
                 // T09-115: a thrown puppet follows its arc, whatever its legs just did.
                 self.gameplay.step_flights(&self.physics, dt);
-                self.physics.set_dynamic(self.gameplay.colliders());
+                self.gameplay.place_colliders(&mut self.physics);
             }
             // T09-162: who sits where, the riders carried along and the vehicles on patrol.
             self.gameplay.think_rides(&self.physics, dt);
@@ -1954,7 +1954,7 @@ impl PlaySession {
             drop(targets);
         }
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
     }
 
@@ -2173,7 +2173,7 @@ impl PlaySession {
         let mut bodies = QueryWorld::new();
         bodies.set_dynamic(
             self.gameplay
-                .colliders()
+                .loose_colliders()
                 .into_iter()
                 .filter(|c| c.layers == crate::hull::PUPPET_LAYER && !skip.contains(&c.id))
                 .collect(),
@@ -2540,7 +2540,7 @@ impl PlaySession {
             self.land_script_blow(&blow);
         }
         if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         let Some(hull) = player else {
             return;
@@ -2783,7 +2783,7 @@ impl PlaySession {
             self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         kills.len()
     }
@@ -4318,7 +4318,16 @@ impl PlaySession {
         // T08-042: inside `with_rewound_world` the targets stand where the shooter saw them.
         // T08-067: on a co-op client what the shot launches is its own predicted missile.
         let predicting = self.begin_predicted_shot().is_some();
-        let colliders = self.shot_colliders();
+        // T09-785: the enemies' rockets and the like can be shot out of the air.
+        let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
+        // T09-786: a remote player's shot meets them where he saw them.
+        self.lag_history.missiles_as_seen(&mut missiles);
+        let ids: std::collections::BTreeSet<_> = (self.gameplay.damage_targets_mut().iter())
+            .map(|t| t.collider_id())
+            .chain(targets.iter().map(|t| t.collider_id()))
+            .chain(missiles.iter().map(DamageTarget::collider_id))
+            .collect();
+        let bodies = self.shot_world(&ids, crate::shot_down::colliders(&missiles));
         // T09-001: the session's own puppets are always in the fight, on top of whatever
         // `targets` the caller tracks itself (disjoint fields of `self`, borrowed separately so
         // this does not conflict with `&self.physics`/`&mut self.projectiles` below).
@@ -4326,23 +4335,8 @@ impl PlaySession {
         for t in targets.iter_mut() {
             all_targets.push(&mut **t);
         }
-        // T09-785: the enemies' rockets and the like can be shot out of the air.
-        let mut missiles = self.projectiles.shootable(PLAYER_TARGET);
-        // T09-786: a remote player's shot meets them where he saw them.
-        self.lag_history.missiles_as_seen(&mut missiles);
-        let in_flight: Vec<_> = crate::shot_down::colliders(&missiles).collect();
         let sight = crate::shot_down::WithMissiles::new(&self.physics, &missiles);
         all_targets.extend(missiles.iter_mut().map(|m| m as &mut dyn DamageTarget));
-        let ids: std::collections::BTreeSet<_> =
-            all_targets.iter().map(|t| t.collider_id()).collect();
-        let mut bodies = QueryWorld::new();
-        bodies.set_dynamic(
-            colliders
-                .into_iter()
-                .filter(|c| ids.contains(&c.id))
-                .chain(in_flight)
-                .collect(),
-        );
         let fired = weapon_fire::fire_weapon_aimed(
             weapon_index,
             fire_power,
@@ -4411,7 +4405,7 @@ impl PlaySession {
             self.credit_seat(self.active.0, score);
         }
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         // T08-023b: friendly fire on, a pellet that met another player's body hurts him.
         self.hurt_seats_with_pellets(&outcome);

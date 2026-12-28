@@ -183,6 +183,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
         "level data, taken again from the fresh level (`adopt_level_data`)",
     ),
     (
+        "ss2-game/src/entities_mover_parts.rs",
+        "roster",
+        "what the collision world of this run knows the parts by; a loaded world gets one of its own",
+    ),
+    (
         "ss2-game/src/entities_props.rs",
         "held_elsewhere",
         "co-op replica only",

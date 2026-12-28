@@ -107,6 +107,20 @@ overlapped with it meets a triangle of the static world only while that point, t
 plane; a triangle that is double-sided stops it from both sides. It is the rule the original has for every body against a model hull, and
 what `front_only` is for a ray. `None`, the default, is the old behaviour: both sides. The other probes do not look at it.
 
+## Amendment 6 (T07-101): moving colliders that move as one
+
+Some moving things are made of hundreds of boxes and stand still nearly all the time: a lift with all that is on it, scenery that can break.
+`7_7_mental` has 11,705 moving colliders in 142 such things, and in a tick of a fight 0 to 22 colliders are somewhere else than in the last.
+
+- **`ss2_physics::moving::Moving`** holds the moving colliders of a `QueryWorld` (`moving()`, `moving_mut()`): loose ones, given anew every
+  tick (`set_loose`), and **assemblies** (`set_assemblies`), each given by an `AssemblyKey` (which one, the id its colliders share if any,
+  where it is). The world asks for the colliders of an assembly only when its key, or the `Roster` it is given under, is not the one it holds.
+- `QueryWorld::set_dynamic` is as before: all of them, as loose ones.
+- **No answer depends on which kind a collider is given as**, nor on the shape of a tree. To keep that true, a ray that meets two boxes at
+  exactly the same distance now meets the one with the lower id (it was the one the tree offered first; every other shape did this already), and
+  a cast that meets two colliders of one id at the same distance answers for the one given first.
+- `Moving::assemblies()` starts another world from the assemblies of this one without placing them again.
+
 ## Alternatives considered
 
 - **Return a list of all hits** instead of the nearest: more general (penetration, piercing bullets) but every caller then sorts and filters. A `raycast_all` can be added without changing these calls.

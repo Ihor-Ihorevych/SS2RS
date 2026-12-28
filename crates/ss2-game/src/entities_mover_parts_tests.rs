@@ -444,6 +444,55 @@ fn make_the_platform_breakable(rig: &mut Rig) {
     rig.physics.set_dynamic(rig.world.colliders());
 }
 
+/// T07-101: a world that is given only what has moved holds what one that is given all of it holds, whatever became of
+/// the parts in between.
+#[test]
+fn a_world_that_keeps_what_stands_still_holds_the_same_colliders() {
+    let mut rig = rig_with(vec![item_at(20, Vec3::new(0.5, 1.0, 0.5))]).0;
+    let mut kept = QueryWorld::new();
+    let mut same = |world: &GameplayWorld, when: &str| -> Vec<Vec3> {
+        world.place_colliders(&mut kept);
+        let mut whole = QueryWorld::new();
+        whole.set_dynamic(world.colliders());
+        let sorted = |w: &QueryWorld| {
+            let mut all: Vec<_> = w.moving().iter().copied().collect();
+            all.sort_by_key(|c| c.id);
+            all
+        };
+        assert_eq!(sorted(&kept), sorted(&whole), "{when}");
+        sorted(&kept).iter().map(|c| c.position).collect()
+    };
+    let at_rest = same(&rig.world, "at rest");
+    assert!(!at_rest.is_empty());
+    rig.world.mover_play(rig.mover, 1.0);
+    for step in 0..20 {
+        rig.world.think_mechanisms(0.06);
+        let now = same(&rig.world, "on its way");
+        assert_ne!(now, at_rest, "{step}");
+    }
+    let up = same(&rig.world, "at the top");
+    assert_eq!(same(&rig.world, "and again"), up);
+    make_the_platform_breakable(&mut rig);
+    same(&rig.world, "hit as its entity");
+    // A saved game brings parts of its own.
+    let bytes = rmp_serde::to_vec_named(&rig.world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&rig.world);
+    loaded.mover_parts.parts[0].boxes = Arc::from([Aabb::new(Vec3::ZERO, Vec3::ONE)]);
+    let theirs = same(&loaded, "of a saved game");
+    assert_ne!(theirs, up);
+    assert_eq!(same(&rig.world, "back in this one"), up);
+    // And so does another level.
+    let mut scene = scene();
+    scene.instances.last_mut().unwrap().transform.scale *= 2.0;
+    scene.detach_entities(&mover_child_serials(&records()));
+    rig.world.register_mover_parts(&scene);
+    assert_ne!(same(&rig.world, "registered anew"), up);
+    let entity = rig.world.mover_parts.parts[0].entity.unwrap();
+    rig.world.flow.hidden.insert(entity);
+    assert!(same(&rig.world, "gone").len() < up.len());
+}
+
 /// T09-855: a character rides a platform that breaks or tells of hits, as the player does.
 #[test]
 fn a_puppet_rides_up_on_a_platform_that_breaks() {

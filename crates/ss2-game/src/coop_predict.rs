@@ -44,7 +44,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
 use ss2_physics::controller::Walker;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, SpatialQuery as _};
+use ss2_physics::moving::Moving;
+use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, QueryWorld, SpatialQuery as _};
 use ss2_physics::spatial::Layers;
 use ss2_sim::EntityId;
 
@@ -632,7 +633,7 @@ impl PlaySession {
     fn mechanisms_at(&mut self, host_tick: f64, near: Option<&[Vec3]>) -> bool {
         let moved = self.gameplay.replica_mechanisms_at(host_tick, near);
         if moved {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         moved
     }
@@ -1414,6 +1415,9 @@ pub struct LagHistory {
     view: Option<Vec<(ProjectileId, Vec3)>>,
     /// T08-010b, inside the same: how far each moving collider is from where it is now.
     moved: BTreeMap<ColliderId, Vec3>,
+    /// The moving colliders of the last rewound world, kept for the next one, which has nearly the same; inside the
+    /// same, those of now.
+    world: Moving,
 }
 
 /// The entry of `ring` a shot that looked at host tick `view_tick` is judged against, seen from `now`
@@ -1549,7 +1553,8 @@ impl PlaySession {
             then
         });
         if let Some(then) = &self.rewound {
-            self.physics.set_dynamic(then.clone());
+            self.lag_history.world.set_all(then.clone());
+            std::mem::swap(&mut self.lag_history.world, self.physics.moving_mut());
         }
         self.lag_history.view = self
             .lag_history
@@ -1566,19 +1571,38 @@ impl PlaySession {
         let out = f(self);
         self.projectiles.set_launch_lag(0);
         if self.rewound.take().is_some() {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            std::mem::swap(&mut self.lag_history.world, self.physics.moving_mut());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         self.lag_history.view = None;
         self.lag_history.moved.clear();
         out
     }
 
-    /// The colliders a shot may meet: the rewound ones inside [`Self::with_rewound_world`],
-    /// otherwise the live ones.
-    pub(super) fn shot_colliders(&self) -> Vec<DynamicCollider> {
-        self.rewound
-            .clone()
-            .unwrap_or_else(|| self.gameplay.colliders())
+    /// The colliders of the targets `ids` a shot may meet, and `others`: the rewound ones inside
+    /// [`Self::with_rewound_world`], otherwise the live ones.
+    pub(super) fn shot_world(
+        &self,
+        ids: &BTreeSet<ColliderId>,
+        others: impl Iterator<Item = DynamicCollider>,
+    ) -> QueryWorld {
+        let Some(then) = &self.rewound else {
+            return self.gameplay.world_of(ids, &self.physics, others);
+        };
+        let mut world = QueryWorld::new();
+        let targets = then.iter().filter(|c| ids.contains(&c.id)).copied();
+        world.set_dynamic(targets.chain(others).collect());
+        world
+    }
+
+    /// The characters a shot may meet, where [`Self::shot_world`] has them.
+    pub(super) fn shot_characters(&self) -> Vec<DynamicCollider> {
+        let mut all = match &self.rewound {
+            Some(then) => then.clone(),
+            None => self.gameplay.loose_colliders(),
+        };
+        all.retain(|c| c.layers == crate::hull::PUPPET_LAYER);
+        all
     }
 }
 

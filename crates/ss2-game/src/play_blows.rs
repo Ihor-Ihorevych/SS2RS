@@ -107,7 +107,7 @@ impl PlaySession {
         }
         drop(targets);
         if self.gameplay.sync_deaths() > 0 {
-            self.physics.set_dynamic(self.gameplay.colliders());
+            self.gameplay.place_colliders(&mut self.physics);
         }
         for slot in self.seated() {
             self.as_player(slot, |s| {

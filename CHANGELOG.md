@@ -38,6 +38,7 @@ mod author.
 - With "Maximum FPS" at 30 the picture stays sharp. Before, the game took the wait between two frames for a slow graphics chip and drew a coarser picture.
 - Android: the game needs less of the phone's processor (4 to 11 % less in heavy fights, measured on a PC): it is now compiled with the same care as the PC version.
 - Drawing a fight with many enemies costs the processor 10 to 13 % less (measured on a PC). The picture is the same.
+- Levels with many lifts and much scenery that can break run faster: in heavy fights the last level needs 29 % less of the processor and Branchester 10 % less (measured on a PC). Levels without them are as fast as before.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
 ## [0.1.2] - 2026-12-28

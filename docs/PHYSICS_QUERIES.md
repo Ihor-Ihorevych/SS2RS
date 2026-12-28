@@ -9,7 +9,10 @@ use ss2_physics::query::*;
 let mut world = QueryWorld::new();
 world.set_static(level_mesh, material_per_triangle)?;       // once per level
 // every tick:
-world.set_dynamic(colliders_this_tick);                    // rebuilt, so there is no state to keep in step
+world.set_dynamic(colliders_this_tick);                    // all of them: there is no state to keep in step
+// or, where things of many colliders mostly stand still (RFC 0007 amendment 6; `GameplayWorld::place_colliders`):
+world.moving_mut().set_loose(loose_colliders_this_tick);
+world.moving_mut().set_assemblies(&roster, keys, |key, out| place(key, out)); // asked only for what has moved
 
 // A bullet: the nearest thing along a ray, ignoring the shooter.
 let filter = QueryFilter { exclude: Some(shooter), ..QueryFilter::default() };

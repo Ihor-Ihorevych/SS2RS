@@ -41,6 +41,7 @@ use std::sync::Arc;
 
 use ss2_core::crew::{KEPT, in_order};
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::moving::{AssemblyKey, Roster};
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, Shape};
 use ss2_physics::spatial::Layers;
 use ss2_render_api::Aabb;
@@ -208,6 +209,10 @@ pub(super) struct MoverParts {
     /// The trigger areas the level's data parents to a mover (directly or through other parents): they
     /// move with it (T09-641, [`GameplayWorld::carry_trigger_areas`]).
     pub(super) areas: Vec<EntityId>,
+    /// What the boxes of [`Self::parts`] are known by to a collision world that keeps those of the parts that stand
+    /// still ([`GameplayWorld::place_colliders`]).
+    #[serde(skip)]
+    roster: Roster,
 }
 
 impl MoverParts {
@@ -383,6 +388,7 @@ impl GameplayWorld {
             part(inst.entity, inst.transform.matrix(), boxes, name, rig);
         }
         self.mover_parts.parts = parts;
+        self.mover_parts.roster = Roster::default();
     }
 
     /// Start every mover's animation looping and run the mechanisms for `seconds` in steps of at most a
@@ -562,7 +568,7 @@ impl GameplayWorld {
     }
 
     /// The part whose box `collider` is. The boxes of a part that breaks or tells of hits carry
-    /// its entity's collider instead of a part's (`push_mover_part_colliders`).
+    /// its entity's collider instead of a part's (`push_part_boxes`).
     pub fn part_of(&self, collider: ColliderId) -> Option<usize> {
         mover_part_of_collider(collider).or_else(|| {
             self.mover_parts.parts.iter().position(|part| {
@@ -684,41 +690,70 @@ impl GameplayWorld {
         self.mover_parts.parts.iter().map(|p| p.boxes.len()).sum()
     }
 
-    /// Add the boxes of every detached placement that collides, at its live placement (module docs, the
-    /// labelled simplification), to `all`, for [`Self::colliders`].
-    pub(super) fn push_mover_part_colliders(&self, all: &mut Vec<DynamicCollider>) {
-        for (index, part) in self.mover_parts.parts.iter().enumerate() {
-            if part.boxes.is_empty() || self.mover_part_gone(part) {
+    /// The detached placements that collide now, and the collider the boxes of each are hit as when that is the entity
+    /// itself: scenery that breaks or tells of a hit (T09-163, T09-261).
+    fn solid_parts(&self) -> impl Iterator<Item = (usize, &MoverPart, Option<ColliderId>)> {
+        (self.mover_parts.parts.iter().enumerate())
+            .filter(|(_, part)| !part.boxes.is_empty() && !self.mover_part_gone(part))
+            .map(|(i, part)| (i, part, part.entity.and_then(|e| self.static_collider(e))))
+    }
+
+    /// Add the hulls of the detached placements that collide with those a clip moves to `all`, for
+    /// [`Self::colliders`] (T09-277: a door's, where the clip a script plays on it has them).
+    pub(super) fn push_posed_part_colliders(&self, all: &mut Vec<DynamicCollider>) {
+        for (index, part, id) in self.solid_parts() {
+            let Some(hulls) = &part.hulls else {
                 continue;
-            }
-            let matrix = self.mover_part_matrix(index);
-            let first = PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART;
-            let added = all.len();
-            // T09-277: a door's hulls, where the clip a script plays on it has them.
-            if let Some(hulls) = &part.hulls {
-                let clip = part.entity.and_then(|e| self.part_clip(e));
-                all.extend(hulls.colliders(matrix, clip, first));
-            } else {
-                let turn = turn_of(matrix);
-                all.extend(part.boxes.iter().enumerate().map(|(b, local)| {
-                    let (shape, position) = placed_box(local, matrix, turn);
-                    DynamicCollider {
-                        id: ColliderId(first + b as u64),
-                        layers: Layers::PLATFORM,
-                        shape,
-                        position,
-                        material: PhysMaterialId::default(),
-                    }
-                }));
-            }
-            // T09-163, T09-261: the boxes of scenery that breaks or tells of a hit are hit as the entity itself.
-            if let Some(id) = part.entity.and_then(|e| self.static_collider(e)) {
-                for collider in &mut all[added..] {
-                    collider.id = id;
-                }
-            }
+            };
+            let clip = part.entity.and_then(|e| self.part_clip(e));
+            let placed = hulls.colliders(self.mover_part_matrix(index), clip, first_box(index));
+            all.extend(placed.into_iter().map(|collider| DynamicCollider {
+                id: id.unwrap_or(collider.id),
+                ..collider
+            }));
         }
     }
+
+    /// The other detached placements that collide, each at its live placement: what
+    /// [`Self::push_part_boxes`] places its boxes by.
+    pub(super) fn part_assemblies(&self) -> impl Iterator<Item = AssemblyKey> {
+        self.solid_parts()
+            .filter(|(_, part, _)| part.hulls.is_none())
+            .map(|(index, _, id)| AssemblyKey {
+                index: index as u32,
+                id,
+                at: self.mover_part_matrix(index),
+            })
+    }
+
+    /// The roster of [`Self::part_assemblies`].
+    pub(super) fn part_roster(&self) -> &Roster {
+        &self.mover_parts.roster
+    }
+
+    /// Add the boxes of the detached placement of `key` to `all` (module docs, the labelled simplification). They
+    /// follow from the key and from what [`Self::register_mover_parts`] was given, and from nothing else: a collision
+    /// world keeps them for as long as both stay the same.
+    pub(super) fn push_part_boxes(&self, key: &AssemblyKey, all: &mut Vec<DynamicCollider>) {
+        let index = key.index as usize;
+        let turn = turn_of(key.at);
+        let boxes = self.mover_parts.parts[index].boxes.iter().enumerate();
+        all.extend(boxes.map(|(b, local)| {
+            let (shape, position) = placed_box(local, key.at, turn);
+            DynamicCollider {
+                id: key.id.unwrap_or(ColliderId(first_box(index) + b as u64)),
+                layers: Layers::PLATFORM,
+                shape,
+                position,
+                material: PhysMaterialId::default(),
+            }
+        }));
+    }
+}
+
+/// The collider id of the first box of detached placement `index`, when its boxes are not hit as its entity.
+const fn first_box(index: usize) -> u64 {
+    PART_COLLIDER_BASE + index as u64 * BOXES_PER_PART
 }
 
 /// The scale and the rotation of a part that stands askew. `None` for one whose boxes stay boxes along
