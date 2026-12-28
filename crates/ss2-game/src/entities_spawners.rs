@@ -915,7 +915,7 @@ impl GameplayWorld {
             Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => Some(p.clone()),
             _ => None,
         };
-        let params = file("en_pppPuppetParams");
+        let params = super::template_model_params(template);
         let stem = params
             .as_deref()
             .and_then(|p| p.rsplit(['/', '\\']).next())
@@ -1264,8 +1264,7 @@ impl GameplayWorld {
             .and_then(|e| e.source_attachment.as_deref())
             .unwrap_or(DEFAULT_SOURCE_ATTACHMENT);
         let at = puppet
-            .params_path
-            .as_deref()
+            .model_params()
             .and_then(|p| self.anims.puppet_clips.get(p))
             .and_then(|(clips, _)| clips.rest_attachment(name))
             .unwrap_or_else(|| crate::model_attach::Placement::new(Vec3::ZERO, Quat::IDENTITY))

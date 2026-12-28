@@ -57,15 +57,45 @@ pub struct PuppetModel {
     pub auto_aim: bool,
 }
 
+/// Between the model of a character's own and its parameter file ([`own_model_params`]). No file of the game has it in
+/// its name.
+const OWN_MODEL: char = '|';
+
+/// The parameter file at `params_path` with `model` in place of the model it names, as one text (T09-886): what a
+/// character placed with a model of its own is known by wherever its model matters. Everything that takes the path of a
+/// character's parameter file for its model, its clips, its sounds or its effects takes this too. The parameter file
+/// comes last, so the text still ends as the file's own path does.
+#[must_use]
+pub fn own_model_params(params_path: &str, model: &str) -> String {
+    format!("{model}{OWN_MODEL}{params_path}")
+}
+
+/// The parameter file's own path in `params_path`, which may be an [`own_model_params`].
+#[must_use]
+pub fn params_file(params_path: &str) -> &str {
+    split_own_model(params_path).1
+}
+
+/// The model of the character's own in `params_path`, if it is an [`own_model_params`], and the parameter file.
+fn split_own_model(params_path: &str) -> (Option<&str>, &str) {
+    match params_path.split_once(OWN_MODEL) {
+        Some((model, params)) => (Some(model), params),
+        None => (None, params_path),
+    }
+}
+
 /// The visual model a puppet parameter file (`.ep`) names and its default animation lerp time,
-/// `None` when the file cannot be read or has no body model.
+/// `None` when the file cannot be read or has no body model. An [`own_model_params`] has the model it says.
 #[must_use]
 pub fn puppet_model(vfs: &dyn Vfs, params_path: &str) -> Option<PuppetModel> {
+    let (own, _) = split_own_model(params_path);
     let params = level_files::params(vfs, params_path).ok()?;
     let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
-    let path = nth_member(body, "SPuppetBodyParams", MODEL_POS)
-        .and_then(ss2_format_ep::ParamValue::as_file)?
-        .to_string();
+    let named = || {
+        nth_member(body, "SPuppetBodyParams", MODEL_POS)
+            .and_then(ss2_format_ep::ParamValue::as_file)
+    };
+    let path = own.or_else(named)?.to_string();
     let lerp = nth_member(body, "SPuppetBodyParams", LERP_POS)
         .and_then(ss2_format_ep::ParamValue::as_f64)
         .map_or(-1.0, |v| v as f32);

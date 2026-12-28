@@ -132,7 +132,7 @@ impl EnemyAudio {
         let paths: Vec<String> = gameplay
             .alive_puppets()
             .filter(|p| p.brain.is_some())
-            .filter_map(|p| p.params_path.clone())
+            .filter_map(|p| p.model_params().map(str::to_owned))
             .collect();
         for path in paths {
             self.prepare_kind(audio, vfs, &path);
@@ -244,7 +244,7 @@ impl EnemyAudio {
             };
             let puppet = gameplay.puppet(*entity);
             let own = puppet
-                .and_then(|p| p.params_path.as_deref())
+                .and_then(|p| p.model_params())
                 .map_or_else(PuppetSoundOverrides::default, |p| self.ranges_of(vfs, p));
             let evil = puppet.is_some_and(|p| p.alignment == Alignment::Evil);
             let line = Alternative {

@@ -882,7 +882,7 @@ impl GameplayWorld {
         let events = self
             .puppets
             .get(&id)
-            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| p.model_params())
             .and_then(|p| self.anims.puppet_clips.get(p))
             .map_or_else(Vec::new, |(clips, _)| {
                 if looped {
@@ -909,7 +909,7 @@ impl GameplayWorld {
     /// The length of `clip` of the model of puppet `id`, at its own pace, when its clips are
     /// known.
     pub(super) fn puppet_clip_seconds(&self, id: EntityId, clip: &str) -> Option<f32> {
-        let params = self.puppets.get(&id)?.params_path.as_ref()?;
+        let params = self.puppets.get(&id)?.model_params()?;
         let (clips, _) = self.anims.puppet_clips.get(params)?;
         clips.clip(clip).map(|(_, seconds, _)| seconds)
     }
@@ -922,7 +922,7 @@ impl GameplayWorld {
         clip: &str,
         kind: crate::model_clips::BlastKind,
     ) -> Option<f32> {
-        let params = self.puppets.get(&id)?.params_path.as_ref()?;
+        let params = self.puppets.get(&id)?.model_params()?;
         let (clips, _) = self.anims.puppet_clips.get(params)?;
         let (clip, _) = clips.clip_info(clip)?;
         clip.blasts
@@ -943,7 +943,7 @@ impl GameplayWorld {
     pub(super) fn rise_spawnee(&mut self, id: EntityId, clip: &str) {
         // The name is a term of the model's animation scheme, or a clip of its own.
         let found = self.puppets.get(&id).and_then(|p| {
-            let (clips, lerp) = self.anims.puppet_clips.get(p.params_path.as_ref()?)?;
+            let (clips, lerp) = self.anims.puppet_clips.get(p.model_params()?)?;
             let resolved = clips.resolve(clip);
             let played = resolved.alternatives.iter().find(|a| a.seconds.is_some())?;
             let lerp = if *lerp >= 0.0 { *lerp } else { DEFAULT_LERP };
@@ -976,7 +976,7 @@ impl GameplayWorld {
         let Some(puppet) = self.puppets.get(&id) else {
             return false;
         };
-        let (alive, params) = (puppet.alive, puppet.params_path.clone());
+        let (alive, params) = (puppet.alive, puppet.model_params().map(str::to_owned));
         // `AttackMelee` is latent too: its script waits for the swing to end.
         let wait = matches!(name, "PlayAnimWait" | "AttackMelee");
         if !alive {
@@ -1248,7 +1248,7 @@ impl GameplayWorld {
         }
         self.puppet_command(target, "PlayAnim", args);
         let clip = args.first().and_then(MacroValue::as_str).unwrap_or("");
-        let params = self.puppets.get(&target)?.params_path.clone();
+        let params = self.puppets.get(&target)?.model_params().map(str::to_owned);
         let seconds = match params.and_then(|p| self.anims.puppet_clips.get(&p)) {
             Some((clips, _)) => clips.clip(clip).map_or(0.0, |(_, s, _)| s),
             None => UNRESOLVED_ANIM_SECONDS,
@@ -1285,8 +1285,7 @@ impl GameplayWorld {
                     ("static model", found.is_some(), found.flatten())
                 } else if let Some(puppet) = self.puppets.get(&target) {
                     let found = puppet
-                        .params_path
-                        .as_ref()
+                        .model_params()
                         .and_then(|p| self.anims.puppet_clips.get(p))
                         .map(|(c, _)| clip.as_deref().and_then(|n| c.clip(n)).map(|(_, s, _)| s));
                     ("character", found.is_some(), found.flatten())
@@ -1397,7 +1396,7 @@ impl GameplayWorld {
     pub fn macro_blend_seconds(&self, id: EntityId) -> f32 {
         self.puppets
             .get(&id)
-            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| p.model_params())
             .and_then(|p| self.anims.puppet_clips.get(p))
             .map_or(
                 DEFAULT_LERP,
@@ -1637,7 +1636,7 @@ impl GameplayWorld {
         puppet: &crate::entities::PuppetRuntime,
     ) -> Option<(usize, usize, f32, f32)> {
         use crate::spine_look::Aiming;
-        let params = puppet.params_path.as_deref()?;
+        let params = puppet.model_params()?;
         let rig = self.anims.puppet_clips.get(params)?.0.bone_rig()?;
         let spine = self.anims.puppet_spines.get(params)?;
         let shift = |bend: (f32, f32)| {
@@ -1672,8 +1671,7 @@ impl GameplayWorld {
             .filter(|p| p.present() && p.alive && p.body.is_some_and(|b| b.bones_move_hulls))
         {
             let Some(rig) = puppet
-                .params_path
-                .as_deref()
+                .model_params()
                 .and_then(|p| anims.puppet_clips.get(p))
                 .and_then(|(clips, _)| clips.bone_rig())
             else {
@@ -1684,8 +1682,7 @@ impl GameplayWorld {
                 .get(&puppet.entity)
                 .map_or(&[][..], Vec::as_slice);
             let spine = puppet
-                .params_path
-                .as_deref()
+                .model_params()
                 .and_then(|p| anims.puppet_spines.get(p));
             puppet.follow_bones(rig, spine.map(|s| &**s), dt, scripts, macro_now);
         }

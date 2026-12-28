@@ -23,6 +23,7 @@ use ss2_sim::{EntityId, MemberKey, Record, RecordValue};
 
 use super::{Corpse, GameplayWorld, PuppetRuntime, moving_anim};
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
+use crate::model_clips::params_file;
 use crate::puppet_anim::AnimIntent;
 
 /// A 32-bit FNV-1a of `text`: the same for the host and the replica.
@@ -293,12 +294,14 @@ impl GameplayWorld {
             effects: self.effects_net(),
             switches: self.switches_net(),
             body_tools: self.body_tools_net(),
-            // What carries a body at rest is the host's business (T09-860).
+            // What carries a body at rest is the host's business (T09-860), and a model of its own is known here
+            // by the puppet it was (T09-886).
             corpses: self
                 .corpses
                 .iter()
                 .map(|c| Corpse {
                     rest: None,
+                    params_path: c.params_path.as_deref().map(|p| params_file(p).to_owned()),
                     ..c.clone()
                 })
                 .collect(),
@@ -462,6 +465,11 @@ impl GameplayWorld {
         self.switches_follow(&net.switches);
         self.body_tools_follow(&net.body_tools);
         self.corpses.clone_from(&net.corpses);
+        for corpse in &mut self.corpses {
+            if let Some(own) = self.replica_own_models.get(&corpse.entity) {
+                corpse.params_path = Some(own.clone());
+            }
+        }
         self.chapters.current = (!net.progress.chapter.is_null()).then_some(net.progress.chapter);
         self.chapters
             .level_exit
@@ -611,6 +619,14 @@ impl GameplayWorld {
         self.sounds.push_death(request);
     }
 
+    /// What the model of the host's puppet `host` is found by, when it has one of its own (T09-886): what the host
+    /// says of a puppet names its parameter file alone.
+    pub(crate) fn replica_own_model(&self, host: u64) -> Option<String> {
+        self.replica_own_models
+            .get(&EntityId::from_u64(host))
+            .cloned()
+    }
+
     /// A host's script line, shown here (T08-037).
     pub fn inject_message(&mut self, mut message: super::ScriptMessage) {
         // The host's character is this machine's own one here.
@@ -641,6 +657,11 @@ impl GameplayWorld {
             };
             seen.insert(local);
             apply_puppet(p, n);
+            if let Some(own) = &p.own_model_params
+                && !self.replica_own_models.contains_key(&n.id)
+            {
+                self.replica_own_models.insert(n.id, own.clone());
+            }
             self.replica_keep_seated(local, n.spawner);
             self.tools_follow(local, &n.tools);
             match n.burning {
@@ -828,7 +849,7 @@ impl GameplayWorld {
                 let puppet = self.puppets.get(id).filter(|p| p.present())?;
                 Some(crate::combat_fx::BurningPuppet {
                     entity: puppet.entity,
-                    params_path: puppet.params_path.clone(),
+                    params_path: puppet.model_params().map(str::to_owned),
                     transform: puppet.world_from_model(),
                     stretch: puppet.puppet_stretch(),
                     flames: usize::from(flames),
@@ -852,3 +873,7 @@ impl GameplayWorld {
 #[cfg(test)]
 #[path = "entities_replica_soak_tests.rs"]
 mod soak_tests;
+
+#[cfg(test)]
+#[path = "entities_own_model_tests.rs"]
+mod own_model_tests;

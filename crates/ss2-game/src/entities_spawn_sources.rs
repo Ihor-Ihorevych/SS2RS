@@ -101,7 +101,7 @@ impl GameplayWorld {
     /// the spawnee leaves at once.
     fn source_clip(&self, source: EntityId, extras: &SpawnExtras) -> Option<(String, f32)> {
         let id = self.spawn_effect(extras)?.source_animation.as_deref()?;
-        let params = self.puppets.get(&source)?.params_path.as_deref()?;
+        let params = self.puppets.get(&source)?.model_params()?;
         let (clips, _) = self.anims.puppet_clips.get(params)?;
         let clip = clips.resolve(id).alternatives.into_iter().next()?;
         let seconds = clip.seconds.filter(|s| *s > 0.0)?;
@@ -298,7 +298,7 @@ impl GameplayWorld {
     ) -> Vec<(f32, String, Option<crate::model_attach::Placement>)> {
         self.puppets
             .get(&source)
-            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| p.model_params())
             .and_then(|p| self.anims.puppet_clips.get(p))
             .and_then(|(clips, _)| clips.clip_info(clip))
             .map_or_else(Vec::new, |(c, _)| {
@@ -365,7 +365,7 @@ impl GameplayWorld {
         let posed = event.and_then(|(name, place)| {
             let puppet = self.puppets.get(&source)?;
             let place = place.or_else(|| {
-                let params = puppet.params_path.as_deref()?;
+                let params = puppet.model_params()?;
                 self.anims.puppet_clips.get(params)?.0.rest_attachment(name)
             })?;
             let at = place.transformed(&puppet.world_from_model());

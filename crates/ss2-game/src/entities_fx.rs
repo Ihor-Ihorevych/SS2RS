@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 
 /// Note that `puppet` exploded as it died ([`GameplayWorld::take_death_bursts`]).
 pub(super) fn note_death_burst(bursts: &mut Vec<DeathBurst>, puppet: &PuppetRuntime) {
-    let Some(params_path) = puppet.params_path.clone() else {
+    let Some(params_path) = puppet.model_params().map(str::to_owned) else {
         return;
     };
     if bursts.len() >= MAX_QUEUED {
@@ -222,7 +222,7 @@ impl GameplayWorld {
         self.puppets
             .values()
             .find(|p| DamageTarget::collider_id(*p) == collider)
-            .and_then(|p| p.params_path.as_deref())
+            .and_then(|p| p.model_params())
     }
 
     /// The model file of the prop, door or mover part whose collider is `collider`; `None` for
@@ -321,7 +321,7 @@ impl GameplayWorld {
                     .find(|p| p.present() && DamageTarget::target_id(*p) == target)?;
                 Some(BurningPuppet {
                     entity: puppet.entity,
-                    params_path: puppet.params_path.clone(),
+                    params_path: puppet.model_params().map(str::to_owned),
                     transform: puppet.world_from_model(),
                     stretch: puppet.puppet_stretch(),
                     flames,

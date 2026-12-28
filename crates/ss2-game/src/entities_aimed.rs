@@ -47,8 +47,7 @@ impl GameplayWorld {
             return None;
         }
         let allowed = puppet
-            .params_path
-            .as_ref()
+            .model_params()
             .is_none_or(|p| !self.no_auto_aim.contains(p));
         let hull = puppet.hull;
         let height = hull.top - hull.bottom;

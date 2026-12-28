@@ -1348,7 +1348,8 @@ pub fn apply_effects(
     puppet.actions.stamp_sounds(
         puppet.entity,
         puppet.position,
-        puppet.params_path.as_deref(),
+        // `model_params`, which would borrow all of the puppet.
+        (puppet.own_model_params.as_deref()).or(puppet.params_path.as_deref()),
     );
     let mut events = Vec::new();
     for effect in puppet.actions.take_effects() {

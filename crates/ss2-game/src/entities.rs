@@ -577,7 +577,8 @@ pub struct Corpse {
     pub stretch: f32,
     /// Its own `.ep` path (`crate::entities::PuppetRuntime::params_path`'s module docs): `ss2-app`
     /// resolves the same model from it a corpse draws with, one `PuppetModelCache` entry shared
-    /// with every living puppet (and every other corpse) that names the same file.
+    /// with every living puppet (and every other corpse) that names the same file. That of a puppet
+    /// with a model of its own is its [`PuppetRuntime::model_params`].
     pub params_path: Option<String>,
     /// The clip it falls with, from its model's moving-animation scheme (T09-190); `None` for a
     /// model that has no such transition.
@@ -674,6 +675,11 @@ pub struct PuppetRuntime {
     /// to resolve or load.
     #[serde(default)]
     pub params_path: Option<String>,
+    /// [`Self::params_path`] with the model the puppet was placed with in place of the file's
+    /// (`en_pmcInstanceModel`, T09-886; [`crate::model_clips::own_model_params`]); `None` for all but
+    /// two of the game's.
+    #[serde(default)]
+    pub(crate) own_model_params: Option<String>,
     /// Current health.
     #[serde(default)]
     pub health: f32,
@@ -1041,6 +1047,15 @@ impl PuppetRuntime {
         self.ground.is_falling() || self.on_arc
     }
 
+    /// What the puppet's model, its clips, its sounds and its effects are found by: its parameter file
+    /// ([`Self::params_path`]), with its own model when it was placed with one (T09-886).
+    #[must_use]
+    pub fn model_params(&self) -> Option<&str> {
+        self.own_model_params
+            .as_deref()
+            .or(self.params_path.as_deref())
+    }
+
     /// Work out how fast the puppet moved since the last tick ([`Self::velocity`]); a jump of
     /// more than [`MAX_TRACKED_SPEED`] is no motion.
     fn note_velocity(&mut self, dt: f32) {
@@ -1378,6 +1393,15 @@ fn puppet_file(record: &Record, name: &str) -> Option<String> {
         Some(RecordValue::File(p) | RecordValue::Text(p)) if !p.is_empty() => Some(p.clone()),
         _ => None,
     }
+}
+
+/// What the model of a puppet placed or made from `record` is found by ([`PuppetRuntime::model_params`]).
+fn template_model_params(record: &Record) -> Option<String> {
+    let params = puppet_file(record, "en_pppPuppetParams")?;
+    Some(match puppet_file(record, "en_pmcInstanceModel") {
+        Some(model) => crate::model_clips::own_model_params(&params, &model),
+        None => params,
+    })
 }
 
 /// A parameter file's attack profile and the land speed range its nominal speed comes from.
@@ -3177,6 +3201,10 @@ pub struct GameplayWorld {
     /// T09-103, replica: the puppets the host says look at a player, each with that player's slot; empty on a host.
     #[serde(skip)]
     replica_looks: BTreeMap<EntityId, u8>,
+    /// T09-886, replica: the host's puppets with a model of their own, each with its
+    /// [`PuppetRuntime::model_params`]: the host names only the parameter file of a body or a voice.
+    #[serde(skip)]
+    replica_own_models: BTreeMap<EntityId, String>,
     /// Set on a co-op replica (T08-037): the host owns what a break spawns and says, so the
     /// replica's own copy of those side effects stays off.
     #[serde(skip)]
@@ -3467,6 +3495,7 @@ impl GameplayWorld {
             replica_unmade: BTreeSet::new(),
             replica_burning: BTreeMap::new(),
             replica_looks: BTreeMap::new(),
+            replica_own_models: BTreeMap::new(),
             replica_mode: false,
             replica_shovable: BTreeSet::new(),
             replica_mechanisms: Default::default(),
@@ -3622,6 +3651,7 @@ impl GameplayWorld {
             velocity_from: position,
             model_transform,
             params_path,
+            own_model_params: None,
             health,
             max_health: health,
             invulnerable: false,
@@ -3716,6 +3746,8 @@ impl GameplayWorld {
         puppet.default_state = record_text(record, "en_idDefaultState");
         puppet.senses = Senses::from_record(record);
         puppet.kind = crate::foe::Kind::from_record(record);
+        puppet.own_model_params =
+            template_model_params(record).filter(|own| puppet.params_path.as_ref() != Some(own));
         puppet.nav.settings = NavSettings::from_record(record);
         puppet.stretch = match record.find(&MemberKey::any("en_fStretch")) {
             Some(RecordValue::Float(v)) if v.is_finite() && *v > 0.0 => *v as f32,
@@ -3739,7 +3771,7 @@ impl GameplayWorld {
     /// from the same range, the same attack profile and the same `.cb` brain. A file pair never
     /// resolved leaves the puppet on the shared stand-in, as before.
     fn equip_from_cache(&self, puppet: &mut PuppetRuntime) {
-        let Some(params) = puppet.params_path.clone() else {
+        let Some(params) = puppet.model_params().map(str::to_owned) else {
             return;
         };
         if let Some(resolved) = self
@@ -4530,7 +4562,7 @@ impl GameplayWorld {
                     position: p.position,
                     model_transform: p.model_transform,
                     stretch: p.puppet_stretch(),
-                    params_path: p.params_path.clone(),
+                    params_path: p.model_params().map(str::to_owned),
                     clip: clip.map(|(name, _)| name),
                     sink_depth: (p.hull.top - p.hull.bottom) * 0.5,
                     diagonal: Vec3::new(
@@ -5692,7 +5724,7 @@ impl GameplayWorld {
             entity: id,
             position: p.position,
             scheme_id: crate::world_sounds::DEATH_EVENT.to_owned(),
-            params_path: p.params_path.clone(),
+            params_path: p.model_params().map(str::to_owned),
         };
         self.sounds.push_death(request);
     }
@@ -6068,7 +6100,7 @@ impl GameplayWorld {
         for puppet in self.puppets.values_mut() {
             let resolved = files.resolve(
                 vfs,
-                puppet.params_path.as_deref(),
+                puppet.model_params(),
                 puppet.behavior_path.as_deref(),
                 fallback,
             );
@@ -6088,7 +6120,7 @@ impl GameplayWorld {
             // resolved for its model with its behaviour's; without them the moment cannot start.
             if let (Some(instance), Some(params), Some(brain)) = (
                 puppet.script.instance.clone(),
-                puppet.params_path.clone(),
+                puppet.model_params().map(str::to_owned),
                 puppet.brain.as_mut(),
             ) && let Ok(def) = brain.def.with_instance(&instance)
             {
@@ -6103,7 +6135,7 @@ impl GameplayWorld {
                     puppet.actions.set_clips(clips);
                 }
             }
-            if let Some(params) = puppet.params_path.clone() {
+            if let Some(params) = puppet.model_params().map(str::to_owned) {
                 self.resolved_cache
                     .insert((params, puppet.behavior_path.clone()), resolved);
             }
@@ -6132,7 +6164,7 @@ impl GameplayWorld {
         self.spawner_templates()
             .filter_map(|template| {
                 Some((
-                    puppet_file(template, "en_pppPuppetParams")?,
+                    template_model_params(template)?,
                     puppet_file(template, "en_pcbCharacterBehavior"),
                 ))
             })
@@ -6156,7 +6188,7 @@ impl GameplayWorld {
         self.spawner_templates()
             .filter_map(|template| {
                 let (id, handler) = self.own_handler(template)?;
-                let params = puppet_file(template, "en_pppPuppetParams")?;
+                let params = template_model_params(template)?;
                 let behavior = puppet_file(template, "en_pcbCharacterBehavior")?;
                 seen.insert(id)
                     .then(|| (id, handler.clone(), params, behavior))
@@ -6173,8 +6205,8 @@ impl GameplayWorld {
             self.spawner_template_kinds().into_iter().collect();
         kinds.extend(self.mount_kinds());
         for puppet in self.puppets.values() {
-            if let Some(params) = &puppet.params_path {
-                kinds.insert((params.clone(), puppet.behavior_path.clone()));
+            if let Some(params) = puppet.model_params() {
+                kinds.insert((params.to_owned(), puppet.behavior_path.clone()));
             }
         }
         kinds.into_iter().collect()
@@ -8297,7 +8329,7 @@ fn death_clip_of(
     puppet: &PuppetRuntime,
     clips: &BTreeMap<String, (Arc<crate::model_clips::ModelClips>, f32)>,
 ) -> Option<(String, f32)> {
-    let (clips, _) = clips.get(puppet.params_path.as_deref()?)?;
+    let (clips, _) = clips.get(puppet.model_params()?)?;
     let yaw = facing::heading_of(puppet_forward(puppet));
     let direction = moving_anim::fall_direction(puppet.death_push, yaw);
     let wanted = moving_selector(puppet, direction, puppet.locomotion.class());
@@ -8311,7 +8343,7 @@ fn animate_movement(
     movement: Movement,
     dt: f32,
 ) {
-    let Some((clips, _)) = puppet.params_path.as_deref().and_then(|p| clips.get(p)) else {
+    let Some((clips, _)) = puppet.model_params().and_then(|p| clips.get(p)) else {
         return;
     };
     let medium = puppet.medium();

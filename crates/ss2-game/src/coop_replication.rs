@@ -963,8 +963,16 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             (crate::combat_fx::CombatFx::Burst(b), NetEvent::Burst { velocity, .. }) => {
                 b.id = session.projectiles.note_replica_burst(*velocity);
             }
-            (crate::combat_fx::CombatFx::Death(d), NetEvent::Death { velocity, .. }) => {
+            (
+                crate::combat_fx::CombatFx::Death(d),
+                NetEvent::Death {
+                    entity, velocity, ..
+                },
+            ) => {
                 session.gameplay.note_death_velocity(d.entity, *velocity);
+                if let Some(own) = session.gameplay.replica_own_model(*entity) {
+                    d.params_path = own;
+                }
             }
             _ => {}
         }
@@ -1001,6 +1009,7 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             scheme,
             at,
         } => {
+            let params_path = session.gameplay.replica_own_model(entity).or(params_path);
             let entity = session.gameplay.replica_local_id(entity);
             session
                 .gameplay
@@ -1807,7 +1816,9 @@ impl PlaySession {
         for v in tapped.voices {
             made.push(NetEvent::PuppetSound {
                 entity: v.entity.to_u64(),
-                params_path: v.params_path,
+                params_path: v
+                    .params_path
+                    .map(|p| crate::model_clips::params_file(&p).to_owned()),
                 scheme: v.scheme_id,
                 at: v.position,
             });

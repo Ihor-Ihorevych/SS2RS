@@ -316,7 +316,7 @@ impl GameplayWorld {
         if tools.is_empty() {
             return;
         }
-        let params = p.params_path.clone();
+        let params = p.model_params().map(str::to_owned);
         let event = clip.and_then(|clip| {
             let (clips, _) = self.anims.puppet_clips.get(params.as_deref()?)?;
             let (found, _) = clips.clip_info(clip)?;
@@ -345,7 +345,7 @@ impl GameplayWorld {
         let tools = std::mem::take(&mut p.tools.tools);
         let owner = (
             p.world_from_model(),
-            p.params_path.clone(),
+            p.model_params().map(str::to_owned),
             p.puppet_stretch(),
         );
         for tool in tools {
@@ -379,7 +379,7 @@ impl GameplayWorld {
             return;
         };
         let tools = std::mem::take(&mut p.tools.tools);
-        let params = p.params_path.clone();
+        let params = p.model_params().map(str::to_owned);
         let mut kept = Vec::with_capacity(tools.len());
         let mut events = Vec::new();
         for mut tool in tools {
@@ -495,7 +495,7 @@ impl GameplayWorld {
         };
         let (m, params, stretch) = (
             p.world_from_model(),
-            p.params_path.clone(),
+            p.model_params().map(str::to_owned),
             p.puppet_stretch(),
         );
         self.launch_tool(id, (m, params, stretch), spec, target, description, hand);

@@ -42,6 +42,7 @@ mod author.
 - Shots, enemies and shadows find the walls and floors of a level in 20 to 55 % less time, which makes a frame of a heavy fight up to 7 % cheaper for the processor (measured on a PC). Levels load as fast as before.
 - Levels with many lifts and much scenery that can break run faster: in heavy fights the last level needs 29 % less of the processor and Branchester 10 % less (measured on a PC). Levels without them are as fast as before.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
+- Two people in the town of Ellenier (level `5_3`), a woman and a man, look as they should. Before, two men of the jungle stood there.
 
 ## [0.1.2] - 2026-12-28
 

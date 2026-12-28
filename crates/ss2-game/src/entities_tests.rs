@@ -2881,7 +2881,7 @@ fn knockout_profile(kick_impulse: f32, sleep: f32) -> EnemyAttackProfile {
 }
 
 /// A punch that pushes with `impulse` kilogram metres per second (15 for a point of damage).
-fn punch_hit(impulse: f32) -> crate::projectile::DamageHit {
+pub(super) fn punch_hit(impulse: f32) -> crate::projectile::DamageHit {
     crate::projectile::DamageHit {
         impulse: None,
         amount: impulse / crate::prop_push::BLAST_IMPULSE_PER_DAMAGE,

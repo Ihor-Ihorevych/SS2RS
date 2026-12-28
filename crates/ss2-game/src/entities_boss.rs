@@ -1105,7 +1105,7 @@ impl GameplayWorld {
                             entity: id,
                             position: puppet.position,
                             scheme_id: text.to_owned(),
-                            params_path: puppet.params_path.clone(),
+                            params_path: puppet.model_params().map(str::to_owned),
                         });
                     }
                 }
