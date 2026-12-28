@@ -154,6 +154,11 @@ over. When writing failed (a full storage) the piece is thrown away. A file that
 where the first stopped, before the import stops with the reason and a *Try again* button. *Untried on a device:* whether
 the providers' streams can jump to the middle of a file; one that cannot is read up to there instead.
 
+**Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
+seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The
+screen stays on while the app is in front. A copy goes on in the background only as long as the system lets the app live;
+there is no foreground service yet, and what was copied until then is kept.
+
 **The pure logic** is the crate `ss2-import` (no platform code, unit-tested on in-memory fake trees and temporary folders):
 the plan, the resume decision, the chunked copy with progress, cancel and the free-space check, the worker job, and the
 `Backend` trait that the platform implements to show a picker. The screens are `ss2_ui::import_screen` (buttons 110 to 140

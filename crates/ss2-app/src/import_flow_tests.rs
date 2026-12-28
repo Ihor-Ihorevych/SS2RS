@@ -488,6 +488,7 @@ fn the_import_screens_render_offscreen() {
                 fraction: 0.37,
                 headline: "Copying file 3 of 8".into(),
                 detail: "1.1 GB of 3 GB (2 already there from before)".into(),
+                pace: "45 MB a second, about a minute left".into(),
                 current: "All_PC_02.gro".into(),
                 note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (mods, the PC installer and profiles), Sam2.log (a log of the PC game).".into()),
             }),

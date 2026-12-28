@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
+- Android: the page that copies the game's files says how fast it goes and about how long it still takes.
 
 ### Fixed
 

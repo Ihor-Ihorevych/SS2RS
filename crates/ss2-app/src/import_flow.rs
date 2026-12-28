@@ -12,6 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use ss2_import::fs::FsDest;
 use ss2_import::job::{ImportJob, JobState};
 use ss2_import::plan::Plan;
+use ss2_import::progress::Pace;
 use ss2_import::{Backend, ImportError, PickState, Setup, SourceTree, format_bytes};
 use ss2_ui::DrawList;
 use ss2_ui::UiInput;
@@ -81,6 +82,9 @@ enum Stage {
     Copying {
         job: ImportJob,
         note: Option<String>,
+        /// How fast it goes, on the clock that began with it.
+        pace: Pace,
+        since: std::time::Instant,
     },
     Verifying(Receiver<Verdict>),
     Accepted,
@@ -123,7 +127,12 @@ fn left_behind(plan: &Plan) -> Option<String> {
     ))
 }
 
-fn copy_view(folder: &str, snap: &ss2_import::Snapshot, note: Option<&String>) -> CopyView {
+fn copy_view(
+    folder: &str,
+    snap: &ss2_import::Snapshot,
+    pace: &Pace,
+    note: Option<&String>,
+) -> CopyView {
     let shown = (snap.files_done + 1).min(snap.files_total);
     let mut detail = if snap.bytes_total > 0 {
         format!(
@@ -149,6 +158,7 @@ fn copy_view(folder: &str, snap: &ss2_import::Snapshot, note: Option<&String>) -
             format!("Copying file {shown} of {}", snap.files_total)
         },
         detail,
+        pace: pace.line(snap),
         current: snap.current.clone(),
         note: note.cloned(),
     }
@@ -265,7 +275,12 @@ impl ImportFlow {
                 self.screen.show(ImportView::Reading {
                     folder: source.label(),
                 });
-                self.stage = Stage::Copying { job, note: None };
+                self.stage = Stage::Copying {
+                    job,
+                    note: None,
+                    pace: Pace::default(),
+                    since: std::time::Instant::now(),
+                };
             }
             Err(e) => self.fail_with(&e),
         }
@@ -370,14 +385,21 @@ impl ImportFlow {
                 ),
                 PickState::Idle | PickState::Waiting => Next::Nothing,
             },
-            Stage::Copying { job, note } => match job.state() {
+            Stage::Copying {
+                job,
+                note,
+                pace,
+                since,
+            } => match job.state() {
                 JobState::Reading => Next::Nothing,
                 JobState::Copying { plan } => {
                     if note.is_none() {
                         *note = left_behind(&plan);
                     }
                     let folder = self.source.as_ref().map_or_else(String::new, |s| s.label());
-                    Next::Show(copy_view(&folder, &job.progress(), note.as_ref()))
+                    let now = job.progress();
+                    pace.look(since.elapsed().as_secs_f64(), &now);
+                    Next::Show(copy_view(&folder, &now, pace, note.as_ref()))
                 }
                 JobState::Finished { .. } => Next::Verify,
                 JobState::Failed(error) => Next::FailWith(error),
