@@ -64,6 +64,16 @@ fn is_gro(name: &str) -> bool {
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("gro"))
 }
 
+/// A packed copy of the game: the picker cannot take a file, so a zip (or rar, or 7z) in the folder is all the player may have.
+fn is_packed(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && ["zip", "rar", "7z"]
+                .iter()
+                .any(|packed| ext.eq_ignore_ascii_case(packed))
+    })
+}
+
 /// A name that is safe to create below the destination: not empty, no separator, not `.` or `..`, no control character.
 pub fn safe_name(name: &str) -> bool {
     !name.is_empty()
@@ -102,6 +112,7 @@ fn find_install(
     source: &dyn SourceTree,
 ) -> Result<(String, String, Vec<SourceEntry>), ImportError> {
     let mut archives_seen = 0usize;
+    let mut packed: Option<String> = None;
     let mut level = vec![(source.root(), source.label())];
     for depth in 0..=SEARCH_DEPTH {
         let mut next = Vec::new();
@@ -112,6 +123,12 @@ fn find_install(
                 .filter(|e| !e.is_dir && is_gro(&e.name))
                 .count();
             archives_seen += gros;
+            if packed.is_none() {
+                packed = entries
+                    .iter()
+                    .find(|e| !e.is_dir && is_packed(&e.name))
+                    .map(|e| e.name.clone());
+            }
             if entries
                 .iter()
                 .any(|e| !e.is_dir && e.name.eq_ignore_ascii_case(BASE_ARCHIVE))
@@ -130,7 +147,10 @@ fn find_install(
         level = next;
     }
     Err(if archives_seen == 0 {
-        ImportError::NoArchives
+        match packed {
+            Some(name) => ImportError::PackedCopy { name },
+            None => ImportError::NoArchives,
+        }
     } else {
         ImportError::NotThisGame {
             archives: archives_seen,
@@ -141,7 +161,7 @@ fn find_install(
 /// Find the install in `source` and say what to copy.
 ///
 /// # Errors
-/// [`ImportError::NoArchives`], [`ImportError::NotThisGame`], [`ImportError::Unreadable`] or
+/// [`ImportError::NoArchives`], [`ImportError::PackedCopy`], [`ImportError::NotThisGame`], [`ImportError::Unreadable`] or
 /// [`ImportError::UnsafeName`].
 pub fn plan(source: &dyn SourceTree) -> Result<Plan, ImportError> {
     let (_, root_name, entries) = find_install(source)?;
@@ -246,6 +266,57 @@ mod tests {
         let mut empty = FakeSource::new("Empty");
         empty.file("notes.txt", 1);
         assert_eq!(plan(&empty), Err(ImportError::NoArchives));
+    }
+
+    #[test]
+    fn a_folder_with_only_a_packed_copy_says_to_unpack_it() {
+        for name in ["Serious Sam 2.zip", "SS2.RAR", "game.7z", "x.Zip"] {
+            let mut s = FakeSource::new("Download");
+            s.file(name, 1000);
+            s.file("notes.txt", 1);
+            assert_eq!(
+                plan(&s),
+                Err(ImportError::PackedCopy { name: name.into() }),
+                "{name}"
+            );
+        }
+        let mut s = FakeSource::new("Download");
+        s.file("Serious Sam 2.zip", 1000);
+        let message = plan(&s).unwrap_err().message();
+        assert_eq!(
+            message,
+            "This folder holds a packed copy (Serious Sam 2.zip). Unpack it first with a file manager, then choose the unpacked folder."
+        );
+        // A very long name is cut in the middle so that the message stays short.
+        let mut long = FakeSource::new("Download");
+        long.file(&format!("{}.zip", "x".repeat(300)), 1);
+        let message = plan(&long).unwrap_err().message();
+        assert!(
+            message.chars().count() < 200 && message.contains("..."),
+            "{message}"
+        );
+        // One level down counts, the shallowest one is named.
+        let mut deep = FakeSource::new("Download");
+        deep.file("More/b.zip", 1);
+        deep.file("a.rar", 1);
+        assert_eq!(
+            plan(&deep),
+            Err(ImportError::PackedCopy {
+                name: "a.rar".into()
+            })
+        );
+        // A real install wins over a zip beside it; a bare extension or a .gro elsewhere does not count.
+        let mut with_zip = retail();
+        with_zip.file("backup.zip", 5);
+        assert!(plan(&with_zip).is_ok());
+        let mut other = FakeSource::new("Mods");
+        other.file("Patch_02_068.gro", 1);
+        other.file("old.zip", 1);
+        assert_eq!(plan(&other), Err(ImportError::NotThisGame { archives: 1 }));
+        let mut bare = FakeSource::new("Empty");
+        bare.file(".zip", 1);
+        bare.file("zip", 1);
+        assert_eq!(plan(&bare), Err(ImportError::NoArchives));
     }
 
     #[test]
