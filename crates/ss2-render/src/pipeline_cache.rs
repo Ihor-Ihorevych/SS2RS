@@ -36,8 +36,9 @@ const FORMAT_VERSION: u32 = 1;
 /// The most a cache file may hold, header included. A driver's cache of this game is well under a few MiB; a file
 /// larger than this is not ours and is not read.
 pub(crate) const MAX_FILE_BYTES: usize = 64 << 20;
-/// How often the game may end while the driver works with the cache before this version does without one on this driver.
-/// More than once, since a player who closes the app behind its first loading screen looks the same.
+/// How often the game may end while the driver works with the cache before this version does without one on this driver, counted
+/// from the last time a kept file proved itself. More than once, since a player whose phone goes out behind the first loading
+/// screen looks the same.
 const MOST_FAILURES: u32 = 3;
 /// The longest key or driver string a header may name.
 const MAX_TEXT: usize = 256;
@@ -251,7 +252,9 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
 /// behind the first loading screen, and has its name back when they are and the driver has given back what it learned:
 /// after a crash there is no file under that name, and the next start begins without one. In the menu it has its name, for
 /// that is where an app is closed. A driver that crashes without a file as well, or over every new one, would still end the
-/// game at every start or every other one: after [`MOST_FAILURES`] this version goes without a cache (T03-133).
+/// game at every start or every other one: after [`MOST_FAILURES`] this version goes without a cache (T03-133). They are
+/// forgotten when a game got through all its pipelines with a file from before; one that began without says nothing about
+/// such a driver.
 struct Shelf {
     path: PathBuf,
 }
@@ -281,6 +284,11 @@ impl Shelf {
             tracing::debug!("the failure of the pipeline cache is not noted: {e}");
         }
         now
+    }
+
+    /// A file from before has proved itself with this driver.
+    fn forget_failures(&self) {
+        let _ = std::fs::remove_file(self.failures());
     }
 
     /// Whatever ends the game from now on is noticed by the next start: the file has another name, and without one there
@@ -345,7 +353,6 @@ struct Inner {
     /// The checksum of what the file holds, so that an unchanged cache is not written again. Held while writing.
     on_disk: Mutex<Option<u64>>,
     /// Whether the cache was started from a file.
-    #[cfg(test)]
     loaded: bool,
     /// Whether the file is on trial now.
     on_trial: AtomicBool,
@@ -431,7 +438,6 @@ impl PipelineStore {
             shelf,
             made: AtomicU32::new(0),
             on_disk: Mutex::new(checked.map(|c| checksum(c.bytes()))),
-            #[cfg(test)]
             loaded: checked.is_some(),
             on_trial: AtomicBool::new(true),
             loading: AtomicBool::new(false),
@@ -466,6 +472,19 @@ impl PipelineStore {
         if !matches!(inner.on_disk.try_lock(), Err(TryLockError::WouldBlock)) {
             inner.begin_trial();
         }
+    }
+
+    /// The game is put aside (T03-136): no pipeline is made until it is back, so what ends it meanwhile is not the driver, and a
+    /// phone does end it. The next step of a loading screen puts the file on trial again.
+    pub(crate) fn put_aside(&self) {
+        self.inner.loading.store(false, Ordering::SeqCst);
+        // Its writer goes first: it may have seen that there is more to come.
+        let _writer = self
+            .inner
+            .on_disk
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.inner.end_trial();
     }
 
     /// All pipelines are made: when the driver has given back what it learned, the file has proved itself, and what is new
@@ -560,6 +579,9 @@ impl Inner {
             return;
         }
         let now = checksum(&data);
+        if self.loaded && self.proven.load(Ordering::SeqCst) {
+            self.shelf.forget_failures();
+        }
         if data.is_empty() || Some(now) == *on_disk {
             // What was read is all there is, and it has proved itself.
             self.end_trial();
