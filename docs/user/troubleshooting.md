@@ -28,6 +28,7 @@ built yet, so the fix is to wait for them. For the install steps, see
 | Android: the APK does not install | An SS2RS from before 2026-12-25, or one somebody built, is on the phone and has another signature; or Android is older than 8. | Remove the older SS2RS first; this deletes its saves. |
 | Android: the game does not find the folder | Up to 0.1.2 it must be named `SeriousSam2`, lie in the main storage next to `DCIM` and `Download` (not inside `Download`, not on an SD card), and hold the `.gro` files themselves. Newer versions find it under any name, up to three folders deep, on a memory card too; it must not lie in `DCIM` or `Android`. | Correct it, then tap *Look for the folder again*. *Choose game folder* is another way: it copies the files into the app's own storage and needs the space twice. |
 | Android: the game closes by itself | It crashed, or the phone ran out of memory. | Open it again. Versions after 0.1.2 then offer to send a report: tap *Send report* and choose where it goes, for example our Telegram group [t.me/fd_rep](https://t.me/fd_rep). The same file lies in the phone's `Download/SS2RS` folder. With an older version tell us the phone's model, the level and what you were doing. Against too little memory: close other apps, and lower the texture size in the video options. |
+| Android: the picture is black, wrong or very slow | Few phones have been tried; every graphics chip is a little different. | Play until you see it, go back to the main menu, tap *Telegram Group* and then *Send report* (after 0.1.2), and say what you see. Against a slow picture: lower the render scale and the texture size in the video options. |
 | Android: "Allow access to all files" does not open the page with the switch | The phone did not accept the game's request. | Open the phone's settings, search for "all files access", choose Serious Sam 2 (SS2RS) and switch it on, then go back to the game. |
 | The window opens with a placeholder menu or the first-run screen, and no campaign | The program has not found your game data. | Pick the folder in the first-run screen, or set `SS2_DATA_DIR` to the folder with the `.gro` files (see [install](install.md)). |
 
@@ -40,7 +41,7 @@ change the detail, for example `SS2_LOG=debug`. When the program cannot start or
 the `crashes` folder inside the log folder: attach it to your report (see the next section).
 
 On Android the log lies in a folder that only the app can read. After a crash the game offers a report with the log in it the next
-time it is opened (after 0.1.2; see the table above).
+time it is opened, and *Telegram Group* in the main menu sends one at any time (after 0.1.2; see the table above).
 
 ## What to include in a report
 

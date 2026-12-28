@@ -7,7 +7,7 @@
 //! reports a failure in the log (`adb logcat -s SS2RS`) and is otherwise ignored, so the worst case is a game with
 //! the system bars showing and no safe margin.
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use android_activity::input::{InputEvent, Keycode};
@@ -17,6 +17,8 @@ use jni::objects::{JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
 use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
 use ss2_platform::system_ui::{SafeInsets, SystemUi};
+
+use crate::report::Reporter;
 
 /// `View.SYSTEM_UI_FLAG_*`: stable layout, laid out behind the navigation bar and the status bar, both hidden, and
 /// "sticky immersive" (a swipe from the edge shows the bars for a moment, then they hide again). The flags are
@@ -44,15 +46,18 @@ const INSETS_TTL: Duration = Duration::from_millis(500);
 /// The registered [`SystemUi`] of the activity.
 pub struct AndroidSystemUi {
     app: AndroidApp,
+    /// The dialog with a report (T03-123); `None` when its Java class could not be loaded.
+    reporter: Option<Arc<Reporter>>,
     insets: Mutex<Option<(Instant, SafeInsets)>>,
     /// The numbers of all input devices at the last look, and the gamepads among them.
     pads: Mutex<(Vec<i32>, Vec<PadDevice>)>,
 }
 
 impl AndroidSystemUi {
-    pub fn new(app: AndroidApp) -> Self {
+    pub fn new(app: AndroidApp, reporter: Option<Arc<Reporter>>) -> Self {
         Self {
             app,
+            reporter,
             insets: Mutex::new(None),
             pads: Mutex::default(),
         }
@@ -545,6 +550,12 @@ impl SystemUi for AndroidSystemUi {
         with_activity(&self.app, |env, activity| view_link(env, activity, url))
             .inspect_err(|error| tracing::warn!("the link was not opened: {error}"))
             .is_ok()
+    }
+
+    fn ask_about_group(&self, url: &str) -> bool {
+        self.reporter
+            .as_ref()
+            .is_some_and(|reporter| reporter.ask_about_group(url))
     }
 
     fn redirect_of(&self, url: &str) -> Option<String> {

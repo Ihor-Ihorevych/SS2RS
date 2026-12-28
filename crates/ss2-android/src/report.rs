@@ -12,7 +12,7 @@ use android_activity::AndroidApp;
 use jni::errors::Result as JniResult;
 use jni::objects::{Global, JByteArray, JClass, JObject};
 use jni::{Env, JValue, jni_sig, jni_str};
-use ss2_app::report::{LastEnd, Trouble, last_trouble, log_dir, this_trouble};
+use ss2_app::report::{LastEnd, Trouble, last_trouble, log_dir, on_request, this_trouble};
 
 use crate::import::{helper, helper_text, load_helper, string_of};
 use crate::system_ui::{is_destroyed, with_activity};
@@ -52,13 +52,13 @@ impl Reporter {
     pub fn offer_last(&self) {
         let end = with_activity(&self.app, |env, activity| self.last_end(env, activity));
         if let Some(trouble) = last_trouble(&self.log_dir, end.ok().flatten(), &self.phone) {
-            self.show(&trouble, "Not now");
+            self.show(&trouble, "Not now", None);
         }
     }
 
     /// After a run that failed: say why, and wait for the answer. Nothing else is on the screen.
     pub fn tell_and_wait(&self) {
-        self.show(&this_trouble(&self.log_dir, &self.phone), "Close");
+        self.show(&this_trouble(&self.log_dir, &self.phone), "Close", None);
         while self.showing() && !is_destroyed(&self.app) {
             self.wait(Duration::from_millis(100));
         }
@@ -66,6 +66,11 @@ impl Reporter {
         while Instant::now() < until && !is_destroyed(&self.app) {
             self.wait(Duration::from_millis(100));
         }
+    }
+
+    /// The player wants to go to the group at `url` (T03-123): ask whether a report shall go out instead. Whether they were asked.
+    pub fn ask_about_group(&self, url: &str) -> bool {
+        self.show(&on_request(&self.log_dir, &self.phone), "Back", Some(url))
     }
 
     /// The end of the app's last process by the system's record, when it was a fault.
@@ -93,30 +98,34 @@ impl Reporter {
         Ok(Some(end))
     }
 
-    fn show(&self, trouble: &Trouble, close: &str) {
+    /// Show the dialog, with a button that opens the group when `group` has its address. Whether the call went through.
+    fn show(&self, trouble: &Trouble, close: &str, group: Option<&str>) -> bool {
         let shown = with_activity(&self.app, |env, activity| {
             let message = env.new_string(&trouble.message)?;
             let close = env.new_string(close)?;
             let report = env.new_string(&trouble.report)?;
             let brief = env.new_string(&trouble.brief)?;
+            let group = env.new_string(group.unwrap_or_default())?;
             helper!(
                 env,
                 &self.class,
                 "show",
-                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
+                "(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V",
                 &[
                     JValue::Object(activity),
                     JValue::Object(&message),
                     JValue::Object(&close),
                     JValue::Object(&report),
                     JValue::Object(&brief),
+                    JValue::Object(&group),
                 ]
             )?;
             Ok(())
         });
-        if let Err(error) = shown {
-            tracing::warn!("the player was not told what went wrong: {error}");
+        if let Err(error) = &shown {
+            tracing::warn!("the dialog could not be shown: {error}");
         }
+        shown.is_ok()
     }
 
     fn showing(&self) -> bool {
