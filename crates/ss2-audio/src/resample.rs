@@ -16,6 +16,8 @@
 //! * **Same rate** is a plain copy.
 //! * Not allocation-free (it grows a `Vec`): it runs on the mixer thread, never in the device callback.
 
+use crate::mixer::Sample;
+
 /// Input frames on each side of an output position when the rate is not lowered (so a kernel of `2 * HALF_TAPS` taps).
 const HALF_TAPS: usize = 24;
 /// The Kaiser window's shape: about 80 dB of rejection.
@@ -105,13 +107,14 @@ impl SourceKernel {
 
     /// The left and right values at `frame + frac` of `samples` (interleaved, 1 or 2 `channels`; a mono source gives both
     /// sides the same). Around the ends a `looped` source wraps round and any other is silent. An empty buffer is silent.
-    pub(crate) fn read(
+    /// `near` belongs to these `samples` and to nothing else.
+    pub(crate) fn read<S: Sample>(
         &self,
-        samples: &[f32],
+        samples: &[S],
         channels: usize,
         looped: bool,
-        frame: usize,
-        frac: f64,
+        (frame, frac): (usize, f64),
+        near: &mut Near,
     ) -> [f32; 2] {
         let frames = samples.len() / channels;
         if frames == 0 {
@@ -136,9 +139,7 @@ impl SourceKernel {
         // The input frames the kernel reaches: `frame - HALF_TAPS + 1 ..= frame + HALF_TAPS`.
         let edge;
         let window = match (frame + 1).checked_sub(HALF_TAPS) {
-            Some(first) if first + TAPS <= frames => {
-                &samples[first * channels..(first + TAPS) * channels]
-            }
+            Some(first) if first + TAPS <= frames => near.window(samples, channels, first),
             _ => {
                 edge = edge_window(samples, channels, looped, frame);
                 &edge[..TAPS * channels]
@@ -162,8 +163,49 @@ impl SourceKernel {
     }
 }
 
+/// The stretch of a buffer that a voice reads just now, as the filter takes it: every output frame reads most of the samples that
+/// the one before it read, and they are made into `f32` once.
+pub(crate) struct Near {
+    /// Which sample of the buffer the first one is.
+    from: usize,
+    len: usize,
+    samples: [f32; Near::MOST],
+}
+
+impl Near {
+    /// Half a block of the mixer's of a sound at half its rate, mono, and the filter's width.
+    const MOST: usize = 512;
+
+    pub(crate) fn new() -> Self {
+        Self {
+            from: 0,
+            len: 0,
+            samples: [0.0; Self::MOST],
+        }
+    }
+
+    /// The `TAPS` frames of `samples` from `first` on, which are all there.
+    #[inline]
+    fn window<S: Sample>(&mut self, samples: &[S], channels: usize, first: usize) -> &[f32] {
+        let (from, to) = (first * channels, (first + TAPS) * channels);
+        if from < self.from || to > self.from + self.len {
+            let ahead = &samples[from..];
+            for (near, sample) in self.samples.iter_mut().zip(ahead) {
+                *near = sample.value();
+            }
+            (self.from, self.len) = (from, ahead.len().min(Self::MOST));
+        }
+        &self.samples[from - self.from..to - self.from]
+    }
+}
+
 /// The kernel's input frames around `frame` when they reach past an end of the buffer: wrapped for a loop, silence otherwise.
-fn edge_window(samples: &[f32], channels: usize, looped: bool, frame: usize) -> [f32; 2 * TAPS] {
+fn edge_window<S: Sample>(
+    samples: &[S],
+    channels: usize,
+    looped: bool,
+    frame: usize,
+) -> [f32; 2 * TAPS] {
     let frames = (samples.len() / channels) as i64;
     let mut window = [0.0f32; 2 * TAPS];
     for (j, dst) in window[..TAPS * channels]
@@ -174,7 +216,9 @@ fn edge_window(samples: &[f32], channels: usize, looped: bool, frame: usize) -> 
         let at = if looped { at.rem_euclid(frames) } else { at };
         if (0..frames).contains(&at) {
             let at = at as usize;
-            dst.copy_from_slice(&samples[at * channels..(at + 1) * channels]);
+            for (dst, sample) in dst.iter_mut().zip(&samples[at * channels..]) {
+                *dst = sample.value();
+            }
         }
     }
     window

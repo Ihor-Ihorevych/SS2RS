@@ -1695,7 +1695,20 @@ fn a_low_rate_stereo_source_keeps_its_channels() {
 #[test]
 #[ignore = "a timing, for docs/MIXER.md"]
 fn cost_of_a_block_of_resampled_voices() {
-    for (rate, what) in [(44_100u32, "linear"), (22_050, "band-limited")] {
+    let whole = |buffer: &SampleBuffer| {
+        let steps = (0..buffer.frames())
+            .map(|i| (buffer.samples.get(i).unwrap() * 32_768.0).round() / 32_768.0)
+            .collect();
+        SampleBuffer::new(buffer.rate, 1, steps).unwrap()
+    };
+    for (rate, pitch, bits, what) in [
+        (44_100u32, 1.0, 16, "copied"),
+        (44_100, 1.0, 32, "copied"),
+        (44_100, 1.01, 16, "linear"),
+        (44_100, 1.01, 32, "linear"),
+        (22_050, 1.01, 16, "band-limited"),
+        (22_050, 1.01, 32, "band-limited"),
+    ] {
         for voices in [8, 32] {
             let mut m = Mixer::new(MixerConfig {
                 sample_rate: MIX,
@@ -1704,9 +1717,10 @@ fn cost_of_a_block_of_resampled_voices() {
                 ..MixerConfig::default()
             })
             .unwrap();
-            m.add_sound(id(1), sine_at(rate, 440.0, rate as usize));
+            let sine = sine_at(rate, 440.0, rate as usize);
+            m.add_sound(id(1), if bits == 16 { whole(&sine) } else { sine });
             for _ in 0..voices {
-                m.play(id(1), &PlayParams::sfx().looped().with_pitch(1.01))
+                m.play(id(1), &PlayParams::sfx().looped().with_pitch(pitch))
                     .unwrap();
             }
             let mut block = vec![0.0f32; 2 * 512];
@@ -1716,7 +1730,9 @@ fn cost_of_a_block_of_resampled_voices() {
             }
             let us = start.elapsed().as_secs_f64() * 1e6 / 2_000.0;
             assert_eq!(m.stats().audible, voices);
-            println!("{what} ({rate} Hz), {voices} voices: {us:.0} us per 512-frame block");
+            println!(
+                "{what} ({rate} Hz, {bits} bits a sample), {voices} voices: {us:.1} us per 512-frame block"
+            );
         }
     }
 }

@@ -37,6 +37,7 @@ mod author.
 - With vertical sync on, the game answers the mouse, the gamepad and the fingers a little sooner: it now waits for the screen before it looks at them, not after.
 - With "Maximum FPS" at 30 the picture stays sharp. Before, the game took the wait between two frames for a slow graphics chip and drew a coarser picture.
 - Android: the game needs less of the phone's processor (4 to 11 % less in heavy fights, measured on a PC): it is now compiled with the same care as the PC version.
+- The sounds of a level take half the memory (some 30 to 40 MB less), and sound just the same.
 - Drawing a fight with many enemies costs the processor 10 to 13 % less (measured on a PC). The picture is the same.
 - Big fights are smoother: the moment in which an enemy appears, falls or is cleared away costs the processor up to 30 % less, and every other moment up to 14 % less (measured on a PC). The picture is the same.
 - Co-op: hosting a game in a level with many lifts costs far less. In the last level every shot of a guest kept the host's computer busy for more than 3 thousandths of a second, enough to make the game stutter when several fire; now it is a fifth of one (measured on a PC).

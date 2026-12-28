@@ -652,7 +652,7 @@ seconds of play bring back 51 to 60 MiB, 250 on an integrated chip whose memory 
 
 **Where it goes** (a level at High, settled, working set): the menu and the program 140 to 230; the level's own data 71 on average and 168 at most
 (`Levels::load` by itself: textures 40, the world file 10, meshes, collision and the rest 7, then it is gone again to within 5 MiB: nothing
-stays when it is dropped); the sounds of the level 62 on average, 97 at most (decoded and kept as 32-bit floats; `BankStats`); the pictures of
+stays when it is dropped); the sounds of the level 62 on average, 97 at most (decoded and kept as 32-bit floats then, with 16 bits and half of it since T06-075; `BankStats`); the pictures of
 the interface 91, **a copy the renderer kept of every picture it was given for a device that is rebuilt**; the rest is the heap that was
 needed at the high-water mark and the graphics driver (private bytes minus working set is 650 to 700 at High and 250 at Low: what the driver
 and the allocator hold that is not touched). The load's peak is not above the settled figure by more than 15 %: reading 360 to 460, sending to the card up to
@@ -680,8 +680,8 @@ That is 150 to 170 MiB less in a level (more than the 91 MiB of the copies thems
 the heap), 66 to 90 less in the menu, and loading takes as long (the two differ by 2 %, inside what a run varies by). The picture is the same: the
 unit test of the renderer draws the named pictures, destroys the device and draws them again.
 
-**What not done, and the next largest:** the sounds' 62 MiB (97 at most) are 32-bit floats; sixteen bits would halve them but changes the
-mixer's sample type in `ss2-audio` (and each sound a little at the last bit), which the owner of that crate decides. The textures of a level are cut on the card by the
+**What not done, and the next largest:** (the sounds' 62 MiB, 97 at most, were 32-bit floats; T06-075 holds them with 16 bits, without
+changing one of them.) The textures of a level are cut on the card by the
 texture size (T04-157), but the top levels are still read and held on the CPU until they are sent: 40 MiB on average, of which 30 are never used at Low
 (not cut: they are not what sets the peak). **On a computer with 4 GB:** Windows takes 1.5 to 2.2 GB, which leaves 1.8 to 2.5 GB. At Low a level takes 0.8 GB
 private on this machine (0.55 of it in RAM), at High 1.3 (0.6), the heaviest 1.4, so High and Low fit, with the browser closed; on an integrated

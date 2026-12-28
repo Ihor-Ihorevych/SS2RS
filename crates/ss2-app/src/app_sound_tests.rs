@@ -741,12 +741,7 @@ fn measure_the_audio_a_level_keeps_decoded() {
         let mut streamed = Vec::new();
         for id in (1..20_000).filter_map(ss2_audio_api::SoundId::from_raw) {
             match (bank.status(id), bank.path_of(id)) {
-                (
-                    Some(SoundStatus::Ready {
-                        frames, channels, ..
-                    }),
-                    Some(path),
-                ) => largest.push((frames * usize::from(channels) * 4, path)),
+                (Some(SoundStatus::Ready { bytes, .. }), Some(path)) => largest.push((bytes, path)),
                 (Some(SoundStatus::Streamed { .. }), Some(path)) => streamed.push(path),
                 _ => {}
             }

@@ -46,6 +46,8 @@ The band-limited read costs more (T06-027; the same machine while it was also bu
 
 **Each kind of block has a loop of its own** (T06-074, `ss2_audio::mix_block`): a buffer is read as a copy (at the mixer's rate, its own pitch, on a whole frame), along a straight line or through the filter, and the gain is steady, a ramp, or a ramp with a fade-out. The samples are the same to the last bit whichever is taken; the tests hold the plain loop to compare with. On the same machine: 25 voices at 44.1 kHz cost **0.8 ms per second of sound** instead of 7.5 (3.4 instead of 7.4 at a pitch of 1.03), 25 at 22.05 kHz 22 ms instead of 31. The conversion to the card's 48 kHz is another 1.3 ms, whatever plays. Not measured on a phone.
 
+**Sounds are held with 16 bits a sample** (T06-075, `ss2_audio::Samples`) when that changes none of them, as for nearly all of the game's files, and as `f32` otherwise. The scale of a sample is a power of two, so it can be applied once to a sum; the filter makes the stretch that a voice reads into `f32` once a block (`resample::Near`), since each output frame reads 48 frames. 32 voices, 512 frames: 8 us (7 with `f32`) copied, 53 to 58 (48) along a line, 480 (490) through the filter.
+
 ## How it was tested
 
 Seven unit tests (wav, compare) and **36 tests of the mixer** with analytic expectations (constants and sines whose output can be computed by hand): the centre gain, the first-block fade-in, a sine through the mixer within the golden tolerance, pitch by interpolation at 2x and 0.5x (on a ramp steep enough for the tolerance to see interpolation),
