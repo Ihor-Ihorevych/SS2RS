@@ -760,6 +760,9 @@ impl Renderer {
     /// is left as it is.
     pub fn release_surface(&mut self) {
         self.held = None;
+        if let Some(store) = &self.pipeline_store {
+            store.put_aside();
+        }
         self.target = match std::mem::replace(&mut self.target, Target::Detached) {
             Target::Window { config, .. } => {
                 tracing::info!("the window surface was released");
