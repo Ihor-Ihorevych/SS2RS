@@ -97,13 +97,14 @@ The emulator's Vulkan is a translation layer over the host GPU; if the renderer 
 ## What GitHub tries before a release (T03-124)
 
 `scripts/apk_in_an_emulator.sh` installs the finished APK in an emulator and does what a player does: opens it and looks for the
-first screen, kills it, opens it again, takes the offer to send a report, looks whether the report is there and names the phone,
-and opens it once more to see that nothing is asked twice. The job `start-android` of `release.yml` runs it on Android 8 (only
-OpenGL ES 3.0 there), Android 14 (Vulkan) and Android 15 with memory pages of 16 KB; a tagged release is not put together when it
-fails. The pictures and logs of a run are kept for a week (`seen-on-android-…`). There is no game data on GitHub, so **no level is drawn**
-and it says nothing about speed: the emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That
-is the emulator's own OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives
-as 127), and a PC's OpenGL draws the same page like Vulkan.
+first screen, changes the phone's settings under it, leaves it and comes back (T03-126), kills it, opens it again, takes the offer
+to send a report, looks whether the report is there and names the phone, and opens it once more to see that nothing is asked
+twice. The job `start-android` of `release.yml` runs it on Android 8 (only OpenGL ES 3.0 there), Android 14 (Vulkan) and Android
+15 with memory pages of 16 KB; a tagged release is not put together when it fails. The pictures and logs of a run are kept for a
+week (`seen-on-android-…`). There is no game data on GitHub, so **no level is drawn** and it says nothing about speed: the
+emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That is the emulator's own
+OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives as 127), and a
+PC's OpenGL draws the same page like Vulkan.
 
 Three faults came to light in its first runs, all of them in every version up to 0.1.2:
 
@@ -222,6 +223,7 @@ by unit tests on a PC and a compile for `aarch64-linux-android`.
 | The app goes to the background | `winit` reports the surface destroyed as `Suspended`. The window loop sends `SurfaceLost` and `Suspended`, then `window_lost`: the renderer **gives up its surface** (`Renderer::release_surface`) and keeps the GPU device, every image and the uploaded level. The app opens the **pause menu**, silences the sound at once (the background draws no frames) and lets go of the held keys. |
 | The app is swiped away, or the system destroys its activity | `winit` does not report it. While there is no window the loop asks the activity (`SystemUi::is_gone`), ends when it is destroyed, and the entry point ends the process (T03-097), so the next start is a fresh one. Going to the background alone keeps the game. |
 | The app comes back | A new window: `window_ready` puts a new surface on the same renderer (`attach_surface`); a device lost meanwhile is rebuilt by the existing recovery (the level is uploaded again from its generation number). The game stays paused until the player resumes. A **lost focus** alone (notification shade, a call, split screen) also opens the pause menu on a phone; on a PC it still changes nothing. |
+| The phone's settings change | Android closes an activity and makes it anew when the size of the letters, the language or the system's colours change (Android 12 and newer: with the wallpaper, and with the dark theme in the evening), unless the manifest says that the app takes care of it. Ours would be gone (the row above), so the manifest names every such change (T03-126). It does so with a number in `crates/ss2-android/res/values/integers.xml`: the SDK we build with (35) has no name for two of them. Android 11 and older make every open app anew all the same when the player changes the look of the system itself (its accent colour, say). |
 | Back | The Back key and gesture arrive as `BrowserBack`; `ss2_platform::input::back_button_event` turns them into the **Escape key**: the pause menu in play, one step back in the menus. |
 | Full screen | `ss2-android/src/system_ui.rs` hides the status and navigation bars (sticky immersive: a swipe shows them for a moment) and asks for the picture to run under the display cut-out (`layoutInDisplayCutoutMode` short edges). Both are JNI calls posted to the Java UI thread (`AndroidApp::run_on_java_main_thread`), repeated whenever the focus returns, since the system shows its bars again after a dialog. A refused call is logged (`adb logcat -s SS2RS`) and ignored. |
 | Safe insets | The cut-out's safe insets are read through `WindowInsets.getDisplayCutout()` (cached for half a second) and reach the window as `PlatformWindow::safe_insets()`. The HUD is laid out inside them (`HudMetrics::with_insets`); the touch controls are too (T03-009). The menus' 16:9 canvas keeps clear of them too (T03-071): it stays centred in the window where that is clear, moves aside only as far as a covered edge asks, and shrinks only when the safe area cannot hold it (`ScreenMetrics::scaled_in`, the one map of the renderer and the pointer); backgrounds still fill the window. On a PC, `SS2_SAFE_INSETS=left,top,right,bottom` (pixels) pretends a cut-out, for a look at the HUD and the menus. |

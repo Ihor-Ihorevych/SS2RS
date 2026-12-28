@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- For `configChanges` of the activity in the manifest (T03-126): every change of the phone's settings that would have
+         Android close the activity and make it anew. Our process cannot take a second activity, so the game would be gone.
+         A number, because the manifest only knows the names of the SDK it is built with (35), and the last two came with 36:
+         0x0000ffff  mcc, mnc, locale, touchscreen, keyboard, keyboardHidden, navigation, orientation, screenLayout, uiMode,
+                     screenSize, smallestScreenSize, density, layoutDirection, colorMode, grammaticalGender
+         0x10000000  fontWeightAdjustment (bold text)
+         0x40000000  fontScale (the size of the letters)
+         0x80000000  assetsPaths (the system's colours: another wallpaper, the dark theme in the evening)
+         0x08000000  resourcesUnused (whatever comes with later versions of Android) -->
+    <integer name="handled_config_changes">0xd800ffff</integer>
+</resources>
