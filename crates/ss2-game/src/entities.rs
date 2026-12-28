@@ -61,7 +61,7 @@ use std::sync::Arc;
 
 use ss2_core::crew::{KEPT, has_helpers, in_order, once};
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, SpatialQuery};
+use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryWorld, SpatialQuery};
 use ss2_sim::wld_records::WldRecordError;
 use ss2_sim::{
     ClassDesc, ClassError, ClassId, ClassSpec, Classes, EntityId, EntityModel, MemberKey,
@@ -4670,12 +4670,54 @@ impl GameplayWorld {
     /// can actually touch one, with the props', doors' and movers' colliders.
     #[must_use]
     pub fn colliders(&self) -> Vec<DynamicCollider> {
+        let mut all = self.loose_colliders();
+        all.reserve(self.mover_part_boxes());
+        for part in self.part_assemblies() {
+            self.push_part_boxes(&part, &mut all);
+        }
+        all
+    }
+
+    /// Give `world` all of [`Self::colliders`] as its moving colliders. The boxes of the lifts and of the scenery
+    /// that is set apart, thousands in some levels, are placed only for what has moved since `world` got them
+    /// (T07-101).
+    pub fn place_colliders(&self, world: &mut QueryWorld) {
+        let moving = world.moving_mut();
+        moving.set_loose(self.loose_colliders());
+        moving.set_assemblies(self.part_roster(), self.part_assemblies(), |part, all| {
+            self.push_part_boxes(part, all);
+        });
+    }
+
+    /// [`Self::place_colliders`] of those alone whose id is among `wanted`, into a world of their own; what `placed`
+    /// holds already is not placed again. `others` are added.
+    pub(crate) fn world_of(
+        &self,
+        wanted: &BTreeSet<ColliderId>,
+        placed: &QueryWorld,
+        others: impl Iterator<Item = DynamicCollider>,
+    ) -> QueryWorld {
+        let mut world = QueryWorld::new();
+        let mut loose = self.loose_colliders();
+        loose.retain(|c| wanted.contains(&c.id));
+        loose.extend(others);
+        let moving = world.moving_mut();
+        *moving = placed.moving().assemblies();
+        moving.set_loose(loose);
+        let parts = self
+            .part_assemblies()
+            .filter(|part| part.id.is_some_and(|id| wanted.contains(&id)));
+        moving.set_assemblies(self.part_roster(), parts, |part, all| {
+            self.push_part_boxes(part, all);
+        });
+        world
+    }
+
+    /// Those of [`Self::colliders`] that are not boxes of a part set apart ([`Self::part_assemblies`]).
+    pub(crate) fn loose_colliders(&self) -> Vec<DynamicCollider> {
         let ridden = self.player_ridden();
         // There are hundreds, gathered a few times a tick: the list is made as long as it gets at once.
-        let room = self.puppets.len() * PUPPET_HULLS
-            + self.props.len() * 2
-            + self.mover_part_boxes()
-            + self.doors.len() * 2;
+        let room = self.puppets.len() * PUPPET_HULLS + self.props.len() * 2 + self.doors.len() * 2;
         let mut all = Vec::with_capacity(room);
         for p in self.puppets.values() {
             if !p.present() || ridden.contains(&p.entity) {
@@ -4701,8 +4743,8 @@ impl GameplayWorld {
         // [`Self::door_colliders`] — the same `QueryWorld::set_dynamic` call a caller already
         // makes from this method clears a door's collision once it is fully open.
         all.extend(self.door_colliders());
-        // T07-059: a mover's children, at their live placement (module `mover_parts`).
-        self.push_mover_part_colliders(&mut all);
+        // T07-059: a mover's children, at their live placement (module `mover_parts`): the doors among them.
+        self.push_posed_part_colliders(&mut all);
         // T09-020d: the diamond hands' hulls.
         all.extend(self.diamond_colliders());
         all

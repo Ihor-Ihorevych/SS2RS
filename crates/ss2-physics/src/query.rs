@@ -22,8 +22,9 @@ use crate::geometry::{
     Aabb, Capsule, Obb, Ray, Sphere, SweepHit, closest_on_segment, closest_points_segment_segment,
     is_left,
 };
+use crate::moving::{Moving, Place};
 use crate::probe::{Probe, solid_of, swept_bounds};
-use crate::spatial::{Bvh, Layers, TriMesh};
+use crate::spatial::{Layers, TriMesh};
 use crate::turned::{Contact, Solid, capsule_axis, cylinder_reach};
 use ss2_core::math::{Quat, Vec3};
 
@@ -393,8 +394,7 @@ pub struct DynamicCollider {
 pub struct QueryWorld {
     statics: Option<TriMesh>,
     materials: Vec<PhysMaterialId>,
-    dynamics: Vec<DynamicCollider>,
-    tree: Bvh<u32>,
+    moving: Moving,
 }
 
 impl Default for QueryWorld {
@@ -416,8 +416,7 @@ impl QueryWorld {
         Self {
             statics: None,
             materials: Vec::new(),
-            dynamics: Vec::new(),
-            tree: Bvh::build(Vec::new()),
+            moving: Moving::default(),
         }
     }
 
@@ -454,50 +453,34 @@ impl QueryWorld {
         }
     }
 
-    /// Replace the moving colliders (call it each tick). They are kept sorted by id, so the
+    /// Replace the moving colliders (call it each tick), all of them by loose ones. They are kept sorted by id, so the
     /// order they are given in never changes an answer. While the same colliders are given again, moved or
     /// not, the tree over them is kept and only fitted to where they are now (T07-093); no answer depends on
     /// which of the two was done.
-    pub fn set_dynamic(&mut self, mut colliders: Vec<DynamicCollider>) {
-        colliders.sort_by_key(|c| c.id);
-        let same = self.tree.len() == colliders.len()
-            && self.dynamics.len() == colliders.len()
-            && self
-                .dynamics
-                .iter()
-                .zip(&colliders)
-                .all(|(a, b)| a.id == b.id);
-        if same
-            && self.tree.refit(|&i| {
-                let c = &colliders[i as usize];
-                (c.shape.bounds_at(c.position), c.layers)
-            })
-        {
-            self.dynamics = colliders;
-            return;
-        }
-        let items = colliders
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.shape.bounds_at(c.position), c.layers, i as u32))
-            .collect();
-        self.tree = Bvh::build(items);
-        self.dynamics = colliders;
+    pub fn set_dynamic(&mut self, colliders: Vec<DynamicCollider>) {
+        self.moving.set_all(colliders);
+    }
+
+    /// The moving colliders.
+    pub const fn moving(&self) -> &Moving {
+        &self.moving
+    }
+
+    /// The moving colliders, for whoever gives the assemblies among them apart (T07-101).
+    pub fn moving_mut(&mut self) -> &mut Moving {
+        &mut self.moving
     }
 
     /// `id`'s current position, if it is one of the colliders given to
     /// [`QueryWorld::set_dynamic`] this tick (`crate::ballistics::splash_query`'s own distance
     /// calculation; `None` is "not a moving collider", not an error).
     pub fn dynamic_position(&self, id: ColliderId) -> Option<Vec3> {
-        self.dynamics
-            .iter()
-            .find(|c| c.id == id)
-            .map(|c| c.position)
+        self.moving.first(id).map(|c| c.position)
     }
 
-    /// The answer for moving collider `index`.
-    fn dynamic_hit(&self, cand: Candidate, index: usize) -> Hit {
-        let c = &self.dynamics[index];
+    /// The answer for the moving collider at `place`.
+    fn dynamic_hit(&self, cand: Candidate, place: Place) -> Hit {
+        let c = self.moving.at(place);
         Hit {
             distance: cand.distance,
             point: cand.point,
@@ -510,6 +493,12 @@ impl QueryWorld {
     }
 
     fn ray_candidate(c: &DynamicCollider, ray: &Ray, limit: f32) -> Option<Candidate> {
+        // A ray meets a box before its limit, but every other shape at it as well. Of several at one distance the
+        // lowest id is met, so a box at the distance of the best so far has to be met too.
+        let limit = match c.shape {
+            Shape::Box { .. } | Shape::TurnedBox { .. } => limit.next_up(),
+            _ => limit,
+        };
         let hit = match c.shape {
             Shape::Sphere { radius } => Sphere::new(c.position, radius).raycast(ray, limit),
             Shape::Capsule {
@@ -854,10 +843,10 @@ impl SpatialQuery for QueryWorld {
         }
         if filter.dynamics {
             let limit = best.map_or(max_distance, |h| h.distance);
-            let mut found: Option<(Candidate, usize)> = None;
-            self.tree
-                .query_ray(ray, limit, filter.mask, 0.0, &mut |index, best_t| {
-                    let c = &self.dynamics[*index as usize];
+            let mut found: Option<(Candidate, (ColliderId, Place))> = None;
+            self.moving
+                .query_ray(ray, limit, filter.mask, &mut |place, best_t| {
+                    let c = self.moving.at(place);
                     if filter.exclude == Some(c.id) {
                         return None;
                     }
@@ -865,19 +854,19 @@ impl SpatialQuery for QueryWorld {
                     let distance = cand.distance;
                     // Of two at the same distance the first by id is met, whichever the tree offers
                     // first (the tree's own rule keeps the distance, which is the same).
-                    let index = *index as usize;
+                    let first = (c.id, place);
                     if found
                         .as_ref()
-                        .is_none_or(|(_, met)| distance < best_t || index < *met)
+                        .is_none_or(|(_, met)| distance < best_t || first < *met)
                     {
-                        found = Some((cand, index));
+                        found = Some((cand, first));
                     }
                     Some(distance)
                 });
-            if let Some((cand, index)) = found
+            if let Some((cand, (_, place))) = found
                 && best.is_none_or(|b| cand.distance < b.distance)
             {
-                best = Some(self.dynamic_hit(cand, index));
+                best = Some(self.dynamic_hit(cand, place));
             }
         }
         best
@@ -908,13 +897,13 @@ impl SpatialQuery for QueryWorld {
             }));
         }
         if filter.dynamics {
-            self.tree
-                .query_ray(ray, max_distance, filter.mask, 0.0, &mut |index, _| {
-                    let c = &self.dynamics[*index as usize];
+            self.moving
+                .query_ray(ray, max_distance, filter.mask, &mut |place, _| {
+                    let c = self.moving.at(place);
                     if filter.exclude != Some(c.id)
                         && let Some(cand) = Self::ray_candidate(c, ray, max_distance)
                     {
-                        out.push(self.dynamic_hit(cand, *index as usize));
+                        out.push(self.dynamic_hit(cand, place));
                     }
                     // Never claim a hit, so the tree keeps offering everything the ray reaches.
                     None
@@ -1011,9 +1000,9 @@ impl SpatialQuery for QueryWorld {
         }
         if filter.dynamics {
             let region = swept_bounds(&shape.bounds_at(from), delta);
-            let mut nearest: Option<(Candidate, usize)> = None;
-            self.tree.query_aabb(&region, filter.mask, &mut |index| {
-                let c = &self.dynamics[*index as usize];
+            let mut nearest: Option<(Candidate, (ColliderId, Place))> = None;
+            self.moving.query_aabb(&region, filter.mask, &mut |place| {
+                let c = self.moving.at(place);
                 if filter.exclude == Some(c.id) {
                     return;
                 }
@@ -1033,19 +1022,20 @@ impl SpatialQuery for QueryWorld {
                     }
                     Shape::Cylinder { .. } => None,
                 };
+                // Of two at the same distance the first by id, as for a ray.
+                let first = (c.id, place);
                 if let Some(cand) = cand
-                    && nearest.as_ref().is_none_or(|(n, i)| {
-                        cand.distance < n.distance
-                            || (cand.distance == n.distance && c.id < self.dynamics[*i].id)
+                    && nearest.as_ref().is_none_or(|(n, met)| {
+                        cand.distance < n.distance || (cand.distance == n.distance && first < *met)
                     })
                 {
-                    nearest = Some((cand, *index as usize));
+                    nearest = Some((cand, first));
                 }
             });
-            if let Some((cand, index)) = nearest
+            if let Some((cand, (_, place))) = nearest
                 && best.is_none_or(|b| cand.distance < b.distance)
             {
-                best = Some(self.dynamic_hit(cand, index));
+                best = Some(self.dynamic_hit(cand, place));
             }
         }
         Ok(best)
@@ -1113,9 +1103,9 @@ impl SpatialQuery for QueryWorld {
         }
         if filter.dynamics {
             let mut touching: Vec<(ColliderId, PhysMaterialId)> = Vec::new();
-            self.tree
-                .query_aabb(&shape.bounds_at(at), filter.mask, &mut |index| {
-                    let c = &self.dynamics[*index as usize];
+            self.moving
+                .query_aabb(&shape.bounds_at(at), filter.mask, &mut |place| {
+                    let c = self.moving.at(place);
                     if filter.exclude != Some(c.id) && Self::overlaps_pair(shape, at, c) {
                         touching.push((c.id, c.material));
                     }
@@ -2002,7 +1992,7 @@ mod tests {
                 colliders[round].position = rng.vec(200.0);
             }
             followed.set_dynamic(colliders.clone());
-            assert_eq!(followed.tree.check(), Ok(()));
+            assert_eq!(followed.moving.check(), Ok(()));
             let mut fresh = QueryWorld::new();
             fresh.set_dynamic(colliders.clone());
             let filter = QueryFilter::default();
@@ -2235,7 +2225,7 @@ mod tests {
         let cast = |exclude: &[u64]| {
             let mut world = QueryWorld::new();
             world.set_dynamic(
-                w.dynamics
+                w.moving
                     .iter()
                     .filter(|c| !exclude.contains(&c.id.0))
                     .copied()

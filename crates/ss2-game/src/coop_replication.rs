@@ -767,7 +767,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     // movers, props) are made again.
     session.settle_scenery();
     session.gameplay.place_movers();
-    session.physics.set_dynamic(session.gameplay.colliders());
+    session.gameplay.place_colliders(&mut session.physics);
     session.kills = kills;
     session.play_time = play_time;
     session

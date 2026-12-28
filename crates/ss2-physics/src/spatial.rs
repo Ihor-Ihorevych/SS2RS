@@ -134,17 +134,20 @@ impl<'a> BoxRay<'a> {
     }
 }
 
+#[derive(Clone)]
 struct Item<T> {
     bounds: Aabb,
     layers: Layers,
     value: T,
 }
 
+#[derive(Clone)]
 enum Kind {
     Leaf { first: u32, count: u32 },
     Inner { left: u32, right: u32 },
 }
 
+#[derive(Clone)]
 struct Node {
     bounds: Aabb,
     layers: Layers,
@@ -153,6 +156,7 @@ struct Node {
 
 /// A bounding volume hierarchy over boxes that carry a value and layers; see the module
 /// documentation.
+#[derive(Clone)]
 pub struct Bvh<T> {
     nodes: Vec<Node>,
     items: Vec<Item<T>>,
@@ -344,6 +348,11 @@ impl<T> Bvh<T> {
     /// The box around everything.
     pub fn bounds(&self) -> Option<Aabb> {
         self.nodes.first().map(|n| n.bounds)
+    }
+
+    /// The box around everything and all the layers anything is on.
+    pub(crate) fn root(&self) -> Option<(Aabb, Layers)> {
+        self.nodes.first().map(|n| (n.bounds, n.layers))
     }
 
     /// The number of levels (0 for an empty tree).

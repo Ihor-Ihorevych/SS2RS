@@ -2382,7 +2382,7 @@ fn shoot_a_prop(
     let Ok(mut physics) = ss2_world::collision::build_static(scene) else {
         return;
     };
-    physics.set_dynamic(gameplay.colliders());
+    gameplay.place_colliders(&mut physics);
     let hit = ss2_physics::geometry::Ray::new(eye, at - eye)
         .and_then(|ray| physics.raycast(&ray, 1_000.0, &QueryFilter::default()));
     let Some(hit) = hit else {
@@ -2670,7 +2670,7 @@ pub(crate) fn take_level_screenshot(
                 // screenshot actually shows the level's item pickups too, not only its enemies.
                 // T09-115: where they have come to rest a few seconds into the level.
                 if let Ok(mut physics) = ss2_world::collision::build_static(&scene) {
-                    physics.set_dynamic(gameplay.colliders());
+                    gameplay.place_colliders(&mut physics);
                     gameplay.settle_items(&physics, 20.0);
                 }
                 let mut item_cache = crate::item_render::ItemModelCache::new();

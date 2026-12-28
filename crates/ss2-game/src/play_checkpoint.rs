@@ -527,7 +527,7 @@ impl PlaySession {
             FALL_DOWN_RANGE,
             &QueryFilter::default(),
         );
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
         hit.filter(|h| !h.started_overlapping)
             .map_or(from, |h| Vec3::new(from.x, from.y - h.distance, from.z))
     }

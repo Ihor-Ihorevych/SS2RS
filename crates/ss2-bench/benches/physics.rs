@@ -351,7 +351,7 @@ fn gameplay_tick(c: &mut Criterion) {
     let mut world = GameplayWorld::new();
     world.spawn_records(&puppets);
     assert_eq!(world.puppet_count(), 300, "the workload's enemies");
-    physics.set_dynamic(world.colliders());
+    world.place_colliders(&mut physics);
     let profile = AiProfile::default();
     let players = [Vec3::new(0.0, 3.0, 0.0)];
     group.bench_function("ai_think_300_puppets", |b| {

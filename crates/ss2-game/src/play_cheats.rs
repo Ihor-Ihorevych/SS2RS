@@ -90,7 +90,7 @@ impl PlaySession {
                 }
             ));
         }
-        self.physics.set_dynamic(self.gameplay.colliders());
+        self.gameplay.place_colliders(&mut self.physics);
         self.cheated = true;
         Ok(format!("spawned {made} x {name}"))
     }
