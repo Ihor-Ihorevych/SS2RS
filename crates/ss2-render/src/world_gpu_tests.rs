@@ -2837,6 +2837,36 @@ fn a_render_at_half_scale_uses_a_half_size_intermediate_and_a_full_size_final_im
     );
 }
 
+/// T04-177: the pass of the interface begins with the smaller picture of the world, and only when there is a world.
+#[test]
+fn the_interface_lies_over_an_upscaled_world_and_the_next_picture_without_one_forgets_it() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
+    r.set_render_scale(0.5);
+    let mut ui = DrawList::default();
+    // The left half of the canvas, half see-through, so that what lies under it counts.
+    ui.quads.push(Quad {
+        rect: Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 960.0,
+            h: 1080.0,
+        },
+        color: Color([0.0, 0.0, 1.0, 0.5]),
+    });
+    let plain = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let both = r.render_world_to_image(&camera(), Some(&ui), SKY).unwrap();
+    let (left, right) = (px(&both, 28, 32), px(&both, 36, 32));
+    assert!(close(left, [128, 0, 128, 255], 60), "{left:?}");
+    assert_eq!(right, px(&plain, 36, 32), "the world beside it");
+    let alone = r.render_to_image(&ui, SKY).unwrap();
+    assert_eq!(px(&alone, 36, 32), SKY_PX, "no world, none shown");
+}
+
 #[test]
 fn render_scale_at_1_0_renders_straight_into_the_target_with_no_intermediate() {
     let _gpu = gpu_test_guard();
