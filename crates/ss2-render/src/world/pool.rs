@@ -47,6 +47,18 @@ impl Region {
         })
     }
 
+    /// The whole buffer it is a piece of, as vertex data.
+    pub(super) fn whole(&self) -> wgpu::BufferSlice<'_> {
+        self.buffer.slice(..)
+    }
+
+    /// Which entry of [`Region::whole`], read `size` bytes at a time (a divisor of [`STEP`]), lies at `offset`.
+    pub(super) fn nth(&self, offset: usize, size: usize) -> Range<u32> {
+        debug_assert!(offset.is_multiple_of(size) && STEP.is_multiple_of(size));
+        let n = ((self.place.start + offset) / size) as u32;
+        n..n + 1
+    }
+
     /// `size` bytes of it from `offset` as vertex data.
     pub(super) fn slice(&self, offset: usize, size: u64) -> wgpu::BufferSlice<'_> {
         let start = (self.place.start + offset) as u64;

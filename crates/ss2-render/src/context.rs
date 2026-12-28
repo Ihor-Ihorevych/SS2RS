@@ -2232,7 +2232,7 @@ impl Renderer {
     /// Upload a mesh for the world. The handle lasts until the world is dropped (see
     /// [`Renderer::world_generation`]).
     pub fn create_mesh(&mut self, mesh: &MeshData) -> Result<MeshHandle, RenderError> {
-        self.world.create_mesh(&self.device, mesh)
+        self.world.create_mesh(&self.device, &self.queue, mesh)
     }
 
     /// Upload a texture for the world. Bytes are used as they are: on an sRGB target the texture is sampled as
@@ -2324,7 +2324,8 @@ impl Renderer {
         mesh: &MeshData,
         mask_uvs: &[[f32; 2]],
     ) -> Result<MeshHandle, RenderError> {
-        self.world.create_layered_mesh(&self.device, mesh, mask_uvs)
+        self.world
+            .create_layered_mesh(&self.device, &self.queue, mesh, mask_uvs)
     }
 
     /// Upload a mesh for shade textures on other UV maps than the base texture's (RFC 0013 amendments 29 and 35, T04-072,
@@ -2337,7 +2338,7 @@ impl Renderer {
         third: Option<&[[f32; 2]]>,
     ) -> Result<MeshHandle, RenderError> {
         self.world
-            .create_shade_mesh(&self.device, mesh, second, third)
+            .create_shade_mesh(&self.device, &self.queue, mesh, second, third)
     }
 
     /// Replace the layered ground the world draws (RFC 0013 amendment 15, T04-065). Nothing changes if it returns an
@@ -2571,7 +2572,8 @@ impl Renderer {
         &mut self,
         mesh: &SkinnedMeshData,
     ) -> Result<SkinnedMeshHandle, RenderError> {
-        self.world.create_skinned_mesh(&self.device, mesh)
+        self.world
+            .create_skinned_mesh(&self.device, &self.queue, mesh)
     }
 
     /// [`Renderer::create_skinned_mesh`] with a second set of texture coordinates, one per vertex, for the shade
@@ -2581,8 +2583,13 @@ impl Renderer {
         mesh: &SkinnedMeshData,
         second_uvs: &[[f32; 2]],
     ) -> Result<SkinnedMeshHandle, RenderError> {
-        self.world
-            .create_skinned_mesh_with_second_uvs(&self.device, mesh, second_uvs, None)
+        self.world.create_skinned_mesh_with_second_uvs(
+            &self.device,
+            &self.queue,
+            mesh,
+            second_uvs,
+            None,
+        )
     }
 
     /// [`Renderer::create_skinned_mesh_with_second_uvs`] with a third set of texture coordinates too, for the shade
@@ -2595,6 +2602,7 @@ impl Renderer {
     ) -> Result<SkinnedMeshHandle, RenderError> {
         self.world.create_skinned_mesh_with_second_uvs(
             &self.device,
+            &self.queue,
             mesh,
             second_uvs,
             Some(third_uvs),

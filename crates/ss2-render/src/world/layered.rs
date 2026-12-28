@@ -14,7 +14,7 @@ use std::sync::Arc;
 use ss2_core::math::Mat4;
 use ss2_render_api::material_animation::LayeredAnimation;
 
-use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
+use super::{DEPTH_FORMAT, Extra, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 use crate::drawing::Drawing;
 use crate::guarded::GuardedDevice;
@@ -253,24 +253,30 @@ impl LayeredGpu {
         }
     }
 
-    /// Draw the batches. The camera bind group must be set on `pass` already.
-    pub(super) fn encode(&self, pass: &mut Drawing<'_>, meshes: &[GpuMesh]) {
+    /// Draw the batches. The camera bind group must be set on `pass` already. `blank_uvs`: for meshes without lightmap UVs.
+    pub(super) fn encode(
+        &self,
+        pass: &mut Drawing<'_>,
+        meshes: &[GpuMesh],
+        blank_uvs: &wgpu::Buffer,
+    ) {
         if self.batches.is_empty() {
             return;
         }
         pass.set_pipeline(&self.pipeline);
         for b in &self.batches {
             let mesh = &meshes[b.mesh as usize];
-            let Some(mask_uvs) = &mesh.mask_uvs else {
+            let Some(mask_uvs) = mesh.mask_uvs() else {
                 continue;
             };
             pass.set_bind_group(1, &b.material, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_vertex_buffer(0, mesh.place.vertices().slice(..));
             pass.set_vertex_buffer(1, b.instances.slice(..));
-            pass.set_vertex_buffer(2, mesh.lightmap_uvs.slice(..));
-            pass.set_vertex_buffer(3, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..));
-            pass.draw_indexed(0..mesh.index_count, 0..b.count);
+            let lightmap = mesh.place.extra(Extra::Lightmap).unwrap_or(blank_uvs);
+            pass.set_vertex_buffer(2, lightmap.slice(..));
+            pass.set_vertex_buffer(3, mask_uvs);
+            pass.set_index_buffer(mesh.place.indices().slice(..));
+            pass.draw_indexed(mesh.place.range(), 0..b.count);
         }
     }
 }
@@ -328,6 +334,7 @@ impl WorldGpu {
     pub(crate) fn create_layered_mesh(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         mesh: &ss2_render_api::scene_data::MeshData,
         mask_uvs: &[[f32; 2]],
     ) -> Result<MeshHandle, RenderError> {
@@ -341,13 +348,10 @@ impl WorldGpu {
         if !mask_uvs.iter().flatten().all(|c| c.is_finite()) {
             return Err(RenderError::World("a mask coordinate is not finite".into()));
         }
-        let handle = self.create_mesh(device, mesh)?;
-        let buffer = device.noted_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("layered mesh mask UVs"),
-            contents: bytemuck::cast_slice(mask_uvs),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        self.meshes[handle.index as usize].mask_uvs = Some(buffer);
+        let handle = self.create_mesh(device, queue, mesh)?;
+        let mesh = &mut self.meshes[handle.index as usize];
+        mesh.place.put(device, queue, Extra::Mask, mask_uvs)?;
+        mesh.masked = true;
         Ok(handle)
     }
 
@@ -357,6 +361,7 @@ impl WorldGpu {
     pub(crate) fn create_shade_mesh(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         mesh: &ss2_render_api::scene_data::MeshData,
         second: &[[f32; 2]],
         third: Option<&[[f32; 2]]>,
@@ -376,13 +381,13 @@ impl WorldGpu {
                 )));
             }
         }
-        let handle = self.create_mesh(device, mesh)?;
-        self.meshes[handle.index as usize].wide_uvs = Some(super::wide_uv_buffer(
-            device,
-            second,
-            third,
-            mesh.lightmap_uvs.as_deref(),
-        ));
+        let handle = self.create_mesh(device, queue, mesh)?;
+        let wide = super::wide_uvs(second, third, mesh.lightmap_uvs.as_deref());
+        let mesh = &mut self.meshes[handle.index as usize];
+        mesh.place.put(device, queue, Extra::Wide, &wide)?;
+        mesh.wide_uvs = Some(super::WideUvs {
+            third: third.is_some(),
+        });
         Ok(handle)
     }
 
@@ -429,7 +434,7 @@ impl WorldGpu {
                 return Err(RenderError::World(problem));
             }
             let mesh = self.mesh_index(b.mesh)?;
-            if self.meshes[mesh as usize].mask_uvs.is_none() {
+            if !self.meshes[mesh as usize].masked {
                 return Err(RenderError::World(format!(
                     "layered batch {i}: the mesh has no mask coordinates"
                 )));
