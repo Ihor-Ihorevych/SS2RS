@@ -282,13 +282,33 @@ impl LoadingScreen {
     pub(crate) fn forget(&mut self, renderer: Option<&mut Renderer>) {
         if let Some(renderer) = renderer {
             self.leave(renderer);
-            let pieces = self.pieces.take().into_iter().flatten().flatten();
-            let kept = [self.overlay.take(), self.logo.take(), self.arrow.take()];
-            for image in kept.into_iter().flatten().chain(pieces) {
-                renderer.destroy_image(image);
-            }
+            self.destroy_kept(renderer);
         }
         *self = Self::default();
+    }
+
+    /// Destroy the pictures kept between levels; their bytes on the card (4 a pixel).
+    fn destroy_kept(&mut self, renderer: &mut Renderer) -> u64 {
+        let pieces = self.pieces.take().into_iter().flatten().flatten();
+        let kept = [self.overlay.take(), self.logo.take(), self.arrow.take()];
+        let mut bytes = 0;
+        for image in kept.into_iter().flatten().chain(pieces) {
+            if let Some((w, h)) = renderer.image_size(image) {
+                bytes += u64::from(w) * u64::from(h) * 4;
+            }
+            renderer.destroy_image(image);
+        }
+        bytes
+    }
+
+    /// T03-138: the phone is short of memory, and no level is loading: give back the pictures kept between levels
+    /// (the frame, the logo, the arrows, the boxes). The next [`LoadingScreen::prepare`] reads them again, behind the
+    /// screen it begins. The bytes on the card that were given back; 0 while the screen is up, which draws with them.
+    pub(crate) fn give_back(&mut self, renderer: &mut Renderer) -> u64 {
+        if self.is_up() {
+            return 0;
+        }
+        self.destroy_kept(renderer)
     }
 
     /// Input for the description; `at` is where the mouse or the finger is, in canvas units.
@@ -535,6 +555,32 @@ impl LoadingScreen {
         }
     }
 
+    /// For tests: keep a picture of 2 by 2 pixels in each place that is kept between levels, as `prepare` does.
+    #[cfg(test)]
+    pub(crate) fn keep_small_pictures(&mut self, renderer: &mut Renderer) {
+        let picture = ss2_render::ImageRgba8 {
+            width: 2,
+            height: 2,
+            pixels: vec![255; 16],
+        };
+        let mut one = || renderer.create_image(&picture).ok();
+        self.overlay = one();
+        self.logo = one();
+        self.arrow = one();
+        self.pieces = Some(PIECES.map(|_| one()));
+    }
+
+    /// For tests: how many pictures are kept between levels.
+    #[cfg(test)]
+    pub(crate) fn kept_pictures(&self) -> usize {
+        let pieces = self.pieces.iter().flatten().flatten().count();
+        pieces
+            + [&self.overlay, &self.logo, &self.arrow]
+                .iter()
+                .filter(|p| p.is_some())
+                .count()
+    }
+
     /// Whether the pictures of a level being loaded are still held: its frame can be drawn.
     pub(crate) fn is_up(&self) -> bool {
         self.level.is_some()
@@ -560,6 +606,43 @@ mod tests {
     use std::sync::Arc;
 
     use ss2_render::UiCommand;
+
+    /// T03-138: the pictures kept between levels are given back when no level is loading, and not while one is.
+    #[test]
+    fn the_pictures_kept_between_levels_are_given_back_but_not_while_one_loads() {
+        let _gpu = crate::test_frames::gpu_guard();
+        let mut renderer = match ss2_render::Renderer::new_offscreen((64, 64)) {
+            Ok(renderer) => renderer,
+            Err(e) => {
+                eprintln!("SKIPPED (no GPU adapter): {e}");
+                return;
+            }
+        };
+        let mut screen = LoadingScreen::default();
+        screen.keep_small_pictures(&mut renderer);
+        let images = renderer.image_count();
+        assert_eq!(screen.kept_pictures(), 3 + PIECES.len());
+        screen.level = Some("1_1".into());
+        assert_eq!(
+            screen.give_back(&mut renderer),
+            0,
+            "a screen that is up keeps them"
+        );
+        assert_eq!(screen.kept_pictures(), 3 + PIECES.len());
+        screen.level = None;
+        assert_eq!(
+            screen.give_back(&mut renderer),
+            (3 + PIECES.len() as u64) * 16,
+            "2 by 2 pixels at 4 bytes each"
+        );
+        assert_eq!(screen.kept_pictures(), 0);
+        assert_eq!(renderer.image_count(), images - 3 - PIECES.len());
+        assert_eq!(
+            screen.give_back(&mut renderer),
+            0,
+            "and nothing the second time"
+        );
+    }
 
     use super::*;
     use crate::play::{Loading, TEST_ROOM_ID};

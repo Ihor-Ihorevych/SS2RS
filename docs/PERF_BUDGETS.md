@@ -689,6 +689,8 @@ chip the card's textures come out of the same memory (at Low 162 MiB, at High 45
 walk (two levels only, Medium: working set 640 and 900, private 900 and 1,200), a game of four in co-op (the host holds the same level plus three more
 bodies and their weapons; no measurement here), a phone.
 
+**When Android says memory is short (T03-138):** the platform delivers `LifecycleEvent::LowMemory` and the app gives back the pictures the loading screen keeps between levels, once in ten seconds, with one log line (`low memory: gave back ...`). In `7_7_mental` at High that was 5.16 MiB on the card, which the card's allocator kept reserved, and the process's own memory did not fall; `SS2_VRAM=memory SS2_VRAM_LOWMEM=1` prints it. What else was looked at and why it stays is in `crates/ss2-app/src/low_memory.rs`.
+
 **When memory is short:** a large allocation that fails ends the game without a word (the allocator's answer is an abort, which neither the panic
 hook nor the crash report sees, and a window has no console to print on). Nothing here fills the memory to
 see it. A line that says so before a level was tried and left out: Windows tells how much memory is free only through `unsafe`, a new dependency

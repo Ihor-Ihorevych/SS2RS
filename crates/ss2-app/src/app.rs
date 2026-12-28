@@ -122,6 +122,8 @@ mod entry;
 mod keyboard;
 #[path = "app_language.rs"]
 mod language;
+#[path = "low_memory.rs"]
+mod low_memory;
 #[path = "app_mods.rs"]
 pub(crate) mod mods_flow;
 #[path = "app_movies.rs"]
@@ -914,6 +916,8 @@ struct App {
     draw_list: DrawList,
     /// The pictures and the frame of the screen a level loads behind (T10-009b).
     loading_screen: LoadingScreen,
+    /// T03-138: when the system last said memory is short, and what the answer gave back.
+    low_memory: low_memory::LowMemory,
     /// The menus in the original's look (T10-047).
     menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
@@ -1434,6 +1438,7 @@ impl App {
             screen_wait: ScreenWait::default(),
             scale_input: crate::gpu_scale::ScaleInput::default(),
             loading_screen: LoadingScreen::default(),
+            low_memory: Default::default(),
             menu_view: MenuView::default(),
             level_end: None,
             movie: None,
@@ -6218,6 +6223,8 @@ impl AppHandler for App {
         }
         match event {
             PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => self.exit = true,
+            // T03-138: the phone is running short of memory: give back what can be done without.
+            PlatformEvent::Lifecycle(LifecycleEvent::LowMemory) => self.low_memory(),
             PlatformEvent::Lifecycle(event @ LifecycleEvent::FocusChanged(focused)) => {
                 self.os_focused = focused;
                 self.apply_focus();

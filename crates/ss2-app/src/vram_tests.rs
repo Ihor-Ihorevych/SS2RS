@@ -11,6 +11,7 @@
 //! |---|---|---|
 //! | `SS2_VRAM` | `levels`: every level in turn, one line each; `memory`: the main memory of the process in the same walk (T03-110) | none: nothing happens |
 //! | `SS2_VRAM_FIGHT` | `1` (with `memory`): spawn every kind of enemy of the level, 8 of each, and fire for 8 seconds | off |
+//! | `SS2_VRAM_LOWMEM` | `1` (with `memory`): send the low-memory warning in each level and print what it gave back and how the process moved (T03-138) | off |
 //! | `SS2_VRAM_TRIM` | `1` (with `memory`): empty the working set after the level's play and play two more seconds; the `active_*` columns are what came back (what the level really touches). The working set of the next level starts low then, so the other columns are not comparable with a run without it | off |
 //! | `SS2_KEEP_IMAGE_PIXELS` | any value: the renderer keeps the interface pictures' pixels as before T03-110 (to measure what that saves) | off |
 //! | `SS2_VRAM_CHANGES` | with `memory`: how many level changes in a row (the first ten levels, again) | 0 |
@@ -798,6 +799,33 @@ fn memory(dir: &std::path::Path) {
                     rig.frame(Duration::from_nanos(16_666_667));
                 }
                 let active = sampler.take_peak();
+                // T03-138: what the system's low-memory warning gives back in this level, with the working set and the private
+                // bytes before and after it (the sound and the interface pictures are what the app holds and does not give back).
+                if std::env::var("SS2_VRAM_LOWMEM").is_ok_and(|v| v == "1") {
+                    let (before_ws, before_private) = sampler.now();
+                    let before_gpu = rig.gpu();
+                    rig.app.low_memory = Default::default();
+                    rig.app.event(ss2_platform_api::PlatformEvent::Lifecycle(
+                        ss2_platform_api::LifecycleEvent::LowMemory,
+                    ));
+                    for _ in 0..30 {
+                        rig.frame(Duration::from_millis(16));
+                    }
+                    std::thread::sleep(Duration::from_millis(300));
+                    let (after_ws, after_private) = sampler.now();
+                    let after_gpu = rig.gpu();
+                    let given = rig.app.low_memory.given.unwrap_or_default();
+                    println!(
+                        "low memory in {id}: gave back {:.2} MiB (loading pictures {:.2}); working set {before_ws} -> {after_ws} MiB, private {before_private} -> {after_private} MiB; card allocated {:.1} -> {:.1} MiB, reserved {:.1} -> {:.1} MiB; sounds {:.1} MiB kept",
+                        mib(given.total()),
+                        mib(given.loading_pictures),
+                        mib(before_gpu.as_ref().map_or(0, |m| m.allocated_bytes)),
+                        mib(after_gpu.as_ref().map_or(0, |m| m.allocated_bytes)),
+                        mib(before_gpu.as_ref().map_or(0, |m| m.reserved_bytes)),
+                        mib(after_gpu.as_ref().map_or(0, |m| m.reserved_bytes)),
+                        mib(rig.app.sound.decoded_bytes()),
+                    );
+                }
                 let mut fought = (0, 0);
                 if fight && n < ids.len() {
                     let names = match &rig.app.phase {
