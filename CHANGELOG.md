@@ -26,6 +26,7 @@ mod author.
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
+- Android: a quick tap of a gamepad's cross or trigger always counts. Before, one that was shorter than a frame was lost.
 - Android: the page where you choose the game's folder is no longer empty now and then (seen on Android 15).
 - Android: the game stays open when the phone changes its look while you play: the dark theme in the evening, another wallpaper, bigger or bold text, another language. Before, it closed.
 - Android: the game's textures take about half the memory on nearly every phone, and a level's are ready sooner. The picture stays the same, and in the biggest levels your hands and weapons are no longer made blurry to save memory.

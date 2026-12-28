@@ -9,7 +9,7 @@
 #
 # Needs Linux with KVM and the Android SDK (ANDROID_HOME) with its command line tools; downloads the emulator and one system
 # image (about 1 GB). Made for a throwaway machine: it makes a virtual device named `ss2rs` and replaces an old one.
-set -euo pipefail
+set -Eeuo pipefail
 
 arguments=("$@")
 apk="$1"
@@ -35,6 +35,9 @@ fail() {
   grep -E "SS2RS|RustPanic|RustStdoutStderr|AndroidRuntime|DEBUG  |ActivityManager.*ss2rs" "${out}/logcat.txt" | tail -80 || true
   exit 1
 }
+
+# A command that nobody expected to fail says which one it was.
+trap '[ "${BASH_SUBSHELL}" != 0 ] || fail "${BASH_SOURCE[0]##*/}, line ${LINENO}: ${BASH_COMMAND}"' ERR
 
 # within <seconds> <command...>: whether the command succeeds in that time.
 within() {
@@ -67,7 +70,8 @@ screen() {
   # A dump that fails must not leave the one before it to be read.
   adb shell rm -f /data/local/tmp/ss2rs-ui.xml
   adb shell uiautomator dump /data/local/tmp/ss2rs-ui.xml > /dev/null 2>&1 || true
-  adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
+  # While something on it moves the tool has nothing to say: then nothing is seen, and the caller looks again.
+  adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r' || true
 }
 shows() { screen | grep -qi "text=\"$1\""; }
 # press <x> <y>: as long as a finger. With `by_hand` the emulator itself is touched (from the upright phone's corner), not Android's
@@ -227,6 +231,12 @@ for round in 1 2 3 4; do
   back_from "a turn of the phone" "turn-${round}"
 done
 adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
+
+# Android has the tool for it from 12 on, and before 11 the page the pad opens is another one.
+if [ "${api}" -ge 31 ]; then
+  # shellcheck source=scripts/gamepad_in_an_emulator.sh
+  . "${here}/gamepad_in_an_emulator.sh"
+fi
 
 echo "== a crash, and the start after it"
 within 60 rooted || fail "the emulator gives no root"

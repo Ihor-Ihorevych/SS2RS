@@ -41,6 +41,8 @@ D-pad one motion event that carries every axis.
 - `gamepad::android_queue` reads the queue in the window loop's `new_events`, just before `winit` empties it, and **only while the system lists a
   gamepad** (`SystemUi::pads`, asked once a second through `InputDevice`; or once a pad's button came through `winit`). Fingers and an attached
   keyboard wait in the same queue, so then they are passed on from here too. Without a pad nothing is different from before.
+- One motion event tells everything that moved since the last frame. All of it is read, so a tap of the cross or a trigger that was shorter
+  than a frame counts too (T03-128).
 - A pad that is no longer listed (switched off, out of reach, battery) lets go of everything and pauses the game, as on a PC. Input that was
   thrown away during a long load (`system_ui::answer_input`) lets go of everything too: the end of a press may have been in it.
 - **The touch controls** are not shown while the pad is used. The first finger that lands brings them back and does nothing else; one that
@@ -68,8 +70,8 @@ points and re-ran them to see them fail.
   a `PadEvent` is tested only for the events that can be built; its other arms are plain field copies checked by the compiler.
 - **Triggers reported as `Z` axes** are treated as 0 to 1 (negative reads 0); a pad that reports them as -1 to 1 with -1 at rest would read as a
   half-pressed trigger. I do not know of one that `gilrs` maps this way.
-- Linux and macOS (only Windows ran it). **Android** was written without a phone or a pad at hand: the mapping is tested, the reading of the
-  queue is only compiled.
+- Linux and macOS (only Windows ran it). On **Android** the emulator has tried it since T03-128 (`scripts/gamepad_in_an_emulator.sh`): a made-up
+  Xbox pad, as one that is connected by Bluetooth describes itself, drives our first page. No real pad, nothing in a level.
 
 ## What the app does with a pad
 
