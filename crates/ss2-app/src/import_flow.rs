@@ -12,7 +12,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use ss2_import::fs::FsDest;
 use ss2_import::job::{ImportJob, JobState};
 use ss2_import::plan::Plan;
-use ss2_import::progress::Pace;
+use ss2_import::progress::{Pace, Snapshot};
 use ss2_import::{Backend, ImportError, PickState, Setup, SourceTree, format_bytes};
 use ss2_ui::DrawList;
 use ss2_ui::UiInput;
@@ -105,6 +105,16 @@ pub(crate) struct ImportFlow {
     /// The time since the system was last asked about the permission.
     since_access_poll: f32,
     last_poll: Option<std::time::Instant>,
+}
+
+/// How far a copy is, for the log: `1.2 GB of 3.0 GB, in All_PC_01.gro`.
+fn how_far(now: &Snapshot) -> String {
+    format!(
+        "{} of {}, in {}",
+        format_bytes(now.bytes_done),
+        format_bytes(now.bytes_total),
+        now.current
+    )
 }
 
 /// The sentence that says what a plan leaves behind: `Not copied, the engine does not read them: Bin (...), ...`.
@@ -265,6 +275,11 @@ impl ImportFlow {
     fn start_job(&mut self, source: Arc<dyn SourceTree>) {
         let backend = self.backend.clone();
         let dir = self.dest_dir.clone();
+        tracing::info!(
+            "copying the game's files from \"{}\" to {}",
+            source.label(),
+            dir.display()
+        );
         let free_dir = dir.clone();
         let dest = Arc::new(
             FsDest::new(dir).with_free_space(Box::new(move || backend.free_space(&free_dir))),
@@ -366,6 +381,7 @@ impl ImportFlow {
                 if state != self.screen.access() {
                     self.screen.set_access(state);
                     if state == AccessState::Granted {
+                        tracing::info!("the app may read all files now");
                         self.rescan();
                     }
                 }
@@ -401,9 +417,25 @@ impl ImportFlow {
                     pace.look(since.elapsed().as_secs_f64(), &now);
                     Next::Show(copy_view(&folder, &now, pace, note.as_ref()))
                 }
-                JobState::Finished { .. } => Next::Verify,
-                JobState::Failed(error) => Next::FailWith(error),
-                JobState::Cancelled => Next::Cancelled,
+                JobState::Finished { report, .. } => {
+                    tracing::info!(
+                        "the game's files are copied: {} copied, {} of them went on where they had stopped, {} were there; {} in {} s",
+                        report.copied,
+                        report.continued,
+                        report.resumed,
+                        format_bytes(report.bytes_copied),
+                        since.elapsed().as_secs()
+                    );
+                    Next::Verify
+                }
+                JobState::Failed(error) => {
+                    tracing::warn!("the copy stopped at {}", how_far(&job.progress()));
+                    Next::FailWith(error)
+                }
+                JobState::Cancelled => {
+                    tracing::info!("the copy was cancelled at {}", how_far(&job.progress()));
+                    Next::Cancelled
+                }
             },
             Stage::Verifying(rx) => match rx.try_recv() {
                 Ok(verdict) if verdict.usable => Next::Accept,
