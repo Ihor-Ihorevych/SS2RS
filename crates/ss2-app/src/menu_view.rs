@@ -12,8 +12,10 @@ use ss2_ui::accessibility::AccessibilitySettings;
 use ss2_ui::high_contrast;
 use ss2_ui::hud::{HAlign, HudFrame, HudImage, PadPicture};
 use ss2_ui::l10n::StringTable;
+use ss2_ui::level_select::LevelsView;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
 use ss2_ui::profile_screen::ProfileView;
+use ss2_ui::single_setup::SetupView;
 use ss2_ui::slot_screen::SlotView;
 use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
@@ -214,13 +216,23 @@ impl MenuView {
         self.convert()
     }
 
-    /// Build the frame of any other screen from its `list`. `false` without assets.
-    pub(crate) fn build_list(&mut self, list: &DrawList) -> bool {
+    /// Build the frame of the level list in the original's look. `false` without assets.
+    pub(crate) fn build_levels(&mut self, view: &LevelsView<'_>, time: f32) -> bool {
         let Some(assets) = &self.assets else {
             return false;
         };
         self.hud.clear();
-        assets.skin.draw_list(list, &mut self.hud);
+        assets.skin.draw_levels(view, time, &mut self.hud);
+        self.convert()
+    }
+
+    /// Build the frame of the single player settings in the original's look. `false` without assets.
+    pub(crate) fn build_setup(&mut self, view: &SetupView<'_>, time: f32) -> bool {
+        let Some(assets) = &self.assets else {
+            return false;
+        };
+        self.hud.clear();
+        assets.skin.draw_setup(view, time, &mut self.hud);
         self.convert()
     }
 
@@ -495,7 +507,10 @@ mod tests {
     fn without_assets_nothing_is_built() {
         let mut view = MenuView::default();
         assert!(!view.ready());
-        assert!(!view.build_list(&DrawList::default()));
+        let setup = ss2_ui::single_setup::SetupScreen::new(Default::default(), "Jungle");
+        assert!(!view.build_setup(&setup.view(), 0.0));
+        let picker = ss2_ui::level_select::LevelPicker::new(Vec::new());
+        assert!(!view.build_levels(&picker.view(), 0.0));
         assert!(view.frame().is_empty());
     }
 }

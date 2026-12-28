@@ -19,10 +19,15 @@ use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::finger;
-use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
-use crate::side_actions::{draw_finger_back, finger_back};
+use crate::side_actions::{draw_finger_back, finger_back, hint_top};
 use crate::theme;
+
+/// Canvas units per unit of the original's 640 by 480 screen, across and down: the page's boxes stand where the original's
+/// list pages have theirs (T10-190), under the caption and over the button bar.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
 
 /// The values of the "enemy max multiplier" box, per cent.
 pub const MAX_MULTIPLIERS: [i32; 18] = [
@@ -47,16 +52,44 @@ const START: usize = LABELS.len();
 /// The focus row of "select level".
 const SELECT: usize = START + 1;
 
-const ROW_W: f32 = 1100.0;
-const ROW_H: f32 = 48.0;
-const ROW_PITCH: f32 = 58.0;
-const ROWS_TOP: f32 = 210.0;
-/// With a finger the seven boxes scroll above two buttons side by side: the buttons' top and where the boxes end
-/// (T03-106).
-const TOUCH_BUTTONS_TOP: f32 = 750.0;
-const TOUCH_ROWS_END: f32 = 735.0;
-/// The line that says what the keys do, where the level list has it.
-const HINT_Y: f32 = 944.0;
+const ROW_X: f32 = 54.5 * SX;
+const ROW_W: f32 = 531.0 * SX;
+const ROW_H: f32 = 23.0 * SY;
+const ROW_PITCH: f32 = 24.0 * SY;
+const ROWS_TOP: f32 = 116.0 * SY;
+/// The two buttons stand a little apart from the boxes.
+const BUTTONS_GAP: f32 = 10.0 * SY;
+/// One line of the warning, canvas units.
+const WARNING_LINE: f32 = 12.0 * SY;
+
+/// Where the lines under the boxes stand (canvas units): the one that says what the keys do, the warning (on the
+/// original's page the same under the buttons, with a finger above the line that says what it does), and with a finger where
+/// the two buttons stand and where the boxes end (T03-106).
+struct Layout {
+    hint_y: f32,
+    warning_y: f32,
+    buttons_top: f32,
+    rows_end: f32,
+}
+
+fn layout() -> Layout {
+    // Over the bar's "back", which a finger makes taller.
+    let hint_y = hint_top();
+    let warning_y = match finger::press() {
+        Some(press) if press > ROW_PITCH => hint_y - 2.0 * WARNING_LINE - 6.0,
+        _ => 348.0 * SY,
+    };
+    let buttons_top = warning_y - 10.0 - finger::press().unwrap_or(0.0);
+    Layout {
+        hint_y,
+        warning_y,
+        buttons_top,
+        rows_end: buttons_top - 10.0,
+    }
+}
+
+/// What the page says when a multiplier is not at its default.
+const WARNING: &str = "Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk.";
 
 /// What the seven boxes hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +133,43 @@ pub enum SetupCommand {
     SelectLevel,
     /// Close the screen.
     Back,
+}
+
+/// One box or button of the page as the menus' look draws it (T10-190).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupRow {
+    /// Where it is drawn and pressed.
+    pub rect: Rect,
+    /// What it is called, in English.
+    pub label: &'static str,
+    /// What the box holds, in English; empty for a button.
+    pub value: String,
+    /// The focused one.
+    pub focused: bool,
+    /// "Start game" or "select level" and not a box.
+    pub button: bool,
+}
+
+/// What the menus' look draws of the page: the boxes and buttons in view, the marks of a finger's scrolling, the warning
+/// and the line under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SetupView<'a> {
+    /// The level's name.
+    pub level: &'a str,
+    /// The boxes and buttons in view.
+    pub rows: Vec<SetupRow>,
+    /// With a finger: the first box in view when boxes are scrolled off above it.
+    pub more_above: Option<Rect>,
+    /// With a finger: the last box in view when boxes are below it.
+    pub more_below: Option<Rect>,
+    /// A multiplier is not at its default: what the page warns of, in English.
+    pub warning: Option<&'static str>,
+    /// The top of the warning, canvas units.
+    pub warning_y: f32,
+    /// What the keys, the pad or a finger do, in English.
+    pub hint: &'static str,
+    /// The top of that line, canvas units.
+    pub hint_y: f32,
 }
 
 /// The state of the screen.
@@ -194,7 +264,7 @@ impl SetupScreen {
     fn visible() -> usize {
         match finger::press() {
             Some(press) if press > ROW_PITCH => {
-                (((TOUCH_ROWS_END - ROWS_TOP) / press).floor() as usize).clamp(2, START)
+                (((layout().rows_end - ROWS_TOP) / press).floor() as usize).clamp(2, START)
             }
             _ => START,
         }
@@ -302,7 +372,56 @@ impl SetupScreen {
             || MAX_MULTIPLIERS[max_index(self.options.enemy_max_multiplier)] != 100
     }
 
-    /// Append this frame's quads and texts to `out`.
+    /// The line under the boxes: what the keys, the pad or a finger do.
+    fn hint(&self) -> &'static str {
+        if self.pad {
+            "A: choose    Left/Right: change    B: back"
+        } else if finger::on() {
+            "Tap a box to change it, drag them to see the others."
+        } else {
+            "Enter: choose    Left/Right: change    Esc or right button: back"
+        }
+    }
+
+    /// What the menus' look draws (T10-190): the rows at the places [`SetupScreen::handle`] hears them at.
+    pub fn view(&self) -> SetupView<'_> {
+        let rows = (0..=SELECT)
+            .filter(|&row| self.rect(row).h > 0.0)
+            .map(|row| SetupRow {
+                rect: self.rect(row),
+                label: LABELS.get(row).copied().unwrap_or(if row == START {
+                    "START GAME"
+                } else {
+                    "SELECT LEVEL"
+                }),
+                value: if row < START {
+                    self.value(row)
+                } else {
+                    String::new()
+                },
+                focused: row == self.focus,
+                button: row >= START,
+            })
+            .collect();
+        let touch = finger::on();
+        let (first, last) = (
+            self.rect(self.first),
+            self.rect(self.first + Self::visible() - 1),
+        );
+        SetupView {
+            level: &self.level,
+            rows,
+            more_above: (touch && self.first > 0).then_some(first),
+            more_below: (touch && self.first + Self::visible() < START).then_some(last),
+            warning: self.warns().then_some(WARNING),
+            warning_y: layout().warning_y,
+            hint: self.hint(),
+            hint_y: layout().hint_y,
+        }
+    }
+
+    /// Append this frame's quads and texts to `out`, for a screen without the menus' look (the page's own title and
+    /// "back" included).
     pub fn draw(&self, out: &mut DrawList) {
         let mut text = |x: f32, y: f32, s: Cow<'static, str>, size: f32, color, align| {
             out.texts.push(TextRun {
@@ -378,25 +497,14 @@ impl SetupScreen {
             }
         }
         if self.warns() {
-            let below = if finger::on() {
-                TOUCH_BUTTONS_TOP - 52.0
-            } else {
-                row_rect(SELECT).y + ROW_PITCH + 24.0
-            };
-            let warning = "Warning: These options may have detrimental effects on performance and \
-                           gameplay. Use at your own risk.";
+            let below = layout().warning_y;
+            let warning = WARNING;
             let amber = Color([0.95, 0.75, 0.25, 1.0]);
             text(middle, below, warning.into(), 24.0, amber, centre);
         }
-        let hint = if self.pad {
-            "A: choose    Left/Right: change    B: back"
-        } else if finger::on() {
-            "Tap a box to change it, drag them to see the others."
-        } else {
-            "Enter: choose    Left/Right: change    Esc or right button: back"
-        };
+        let hint = self.hint();
         let grey = Color([0.55, 0.55, 0.60, 1.0]);
-        text(middle, HINT_Y, hint.into(), 28.0, grey, centre);
+        text(middle, layout().hint_y, hint.into(), 28.0, grey, centre);
         draw_finger_back(out);
     }
 }
@@ -420,10 +528,10 @@ fn max_index(percent: i32) -> usize {
 
 /// Where row `row` is with `first` boxes scrolled off the top (only a finger scrolls).
 fn place(row: usize, first: usize) -> Rect {
-    let x = (CANVAS_W - ROW_W) / 2.0;
+    let x = ROW_X;
     let Some(press) = finger::press().filter(|p| *p > ROW_PITCH) else {
         // The two buttons stand a little apart from the boxes.
-        let gap = if row >= START { 30.0 } else { 0.0 };
+        let gap = if row >= START { BUTTONS_GAP } else { 0.0 };
         return Rect {
             x,
             y: ROWS_TOP + row as f32 * ROW_PITCH + gap,
@@ -436,7 +544,7 @@ fn place(row: usize, first: usize) -> Rect {
         let w = (ROW_W - 20.0) / 2.0;
         return Rect {
             x: x + (row - START) as f32 * (w + 20.0),
-            y: TOUCH_BUTTONS_TOP,
+            y: layout().buttons_top,
             w,
             h: press,
         };
@@ -459,6 +567,7 @@ fn place(row: usize, first: usize) -> Rect {
     }
 }
 
+#[cfg(test)]
 fn row_rect(row: usize) -> Rect {
     place(row, 0)
 }
@@ -561,5 +670,40 @@ mod tests {
             "Jungle",
         );
         assert!(texts(&harder).iter().any(|t| t.starts_with("Warning")));
+    }
+
+    // T10-190: what the skin draws is what the pointer hits, with and without a finger, and it stays clear of the bar.
+    #[test]
+    fn the_view_has_the_rows_the_pointer_hits_and_leaves_room_for_the_bar() {
+        for press in [None, Some(117.0), Some(140.0)] {
+            finger::with_press(press, || {
+                let s = screen();
+                let view = s.view();
+                assert!(view.rows.iter().any(|r| r.button), "{press:?}");
+                let top = crate::side_actions::bar_back(crate::side_actions::BAR_LEFT).y;
+                assert!(
+                    view.hint_y + 30.0 <= top,
+                    "{press:?}: the hint is over the bar"
+                );
+                assert!(
+                    view.warning_y + 2.0 * WARNING_LINE <= view.hint_y,
+                    "{press:?}"
+                );
+                for row in &view.rows {
+                    assert!(row.rect.y >= 100.0 * SY, "{press:?}: under the caption");
+                    assert!(
+                        row.rect.y + row.rect.h <= view.warning_y,
+                        "{press:?}: {row:?} runs into the warning"
+                    );
+                    let c = Vec2 {
+                        x: row.rect.x + row.rect.w / 2.0,
+                        y: row.rect.y + row.rect.h / 2.0,
+                    };
+                    let hit = (0..=SELECT).find(|&i| s.rect(i) == row.rect);
+                    assert_eq!(s.row_at(c), hit, "{press:?}: {row:?}");
+                }
+                assert_eq!(view.rows.iter().filter(|r| r.focused).count(), 1);
+            });
+        }
     }
 }

@@ -17,6 +17,12 @@ pub(crate) fn bar_back(left: f32) -> Rect {
     })
 }
 
+/// The top of the line a list page has over its button bar, canvas units: where the original's pages put their small texts
+/// (386 on the 480 high screen), or higher where a finger's taller buttons start sooner.
+pub(crate) fn hint_top() -> f32 {
+    (386.0 * CANVAS_H / 480.0).min(bar_back(BAR_LEFT).y - 34.0)
+}
+
 /// The left edge of [`bar_back`] on a whole page.
 pub(crate) const BAR_LEFT: f32 = 48.5;
 

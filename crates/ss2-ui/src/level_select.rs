@@ -25,24 +25,71 @@ use ss2_core::input::NavInput;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::finger;
-use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::geometry::{CANVAS_H, CANVAS_W, Rect, Vec2};
 use crate::menu::UiInput;
-use crate::side_actions::{draw_finger_back, finger_back};
+use crate::side_actions::{draw_finger_back, finger_back, hint_top};
 use crate::theme;
 
+/// Canvas units per unit of the original's 640 by 480 screen, across and down: the list stands where the original's list
+/// pages have theirs (T10-190), under the caption and over the button bar.
+const SX: f32 = CANVAS_W / 640.0;
+const SY: f32 = CANVAS_H / 480.0;
+/// Left edge of the list.
+pub const LIST_X: f32 = 54.5 * SX;
 /// Width of the list.
-pub const LIST_W: f32 = 1100.0;
+pub const LIST_W: f32 = 531.0 * SX;
 /// Top of the first visible row.
-pub const LIST_TOP: f32 = 200.0;
+pub const LIST_TOP: f32 = 112.0 * SY;
 /// Height of one row.
-pub const ROW_H: f32 = 48.0;
+pub const ROW_H: f32 = 23.0 * SY;
 /// Gap between rows.
-pub const ROW_GAP: f32 = 8.0;
+pub const ROW_GAP: f32 = SY;
 /// How many rows fit on screen at once.
-pub const VISIBLE_ROWS: usize = 13;
+pub const VISIBLE_ROWS: usize = 11;
 
 const HEADER: Color = Color([0.65, 0.65, 0.70, 1.0]);
 const HINT: Color = Color([0.55, 0.55, 0.60, 1.0]);
+
+/// The heading a group of levels is listed under (T10-190): the folder's name without its number, the planet's name written
+/// properly. The group string itself is the key the list is sorted and grouped by and stays as it is.
+///
+/// ```
+/// use ss2_ui::level_select::group_title;
+/// assert_eq!(group_title("01_mdigbo"), "M'Digbo");
+/// assert_eq!(group_title("03_chifang"), "Chi Fang");
+/// assert_eq!(group_title("08_somewhere"), "Somewhere");
+/// assert_eq!(group_title("multiplayer"), "Multiplayer");
+/// ```
+pub fn group_title(group: &str) -> String {
+    let name = match group.split_once('_') {
+        Some((number, rest))
+            if !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()) =>
+        {
+            rest
+        }
+        _ => group,
+    };
+    let known = match name.to_ascii_lowercase().as_str() {
+        "mdigbo" => "M'Digbo",
+        "chifang" => "Chi Fang",
+        "magnor" => "Magnor",
+        "kleer" => "Kleer",
+        "ellenier" => "Ellenier",
+        "kronor" => "Kronor",
+        "sirius" => "Sirius",
+        _ => "",
+    };
+    if !known.is_empty() {
+        return known.to_string();
+    }
+    // Words the folder's name is made of ("my_levels" is "My levels"); the first letter is a capital.
+    let spaced = name.replace('_', " ");
+    let mut letters = spaced.trim().chars();
+    match letters.next() {
+        Some(first) => first.to_uppercase().chain(letters).collect(),
+        None => group.to_string(),
+    }
+}
 
 /// One level the player can pick.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,6 +126,37 @@ pub enum PickerCommand {
 enum Row {
     Header(String),
     Level(usize),
+}
+
+/// One row of the list as the menus' look draws it (T10-190).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelRow {
+    /// Where it is drawn and pressed.
+    pub rect: Rect,
+    /// A heading ([`group_title`]) or the level's name.
+    pub label: String,
+    /// A heading: it cannot be chosen.
+    pub header: bool,
+    /// The focused level.
+    pub focused: bool,
+}
+
+/// What the menus' look draws of the picker: the rows in view at the places [`LevelPicker::handle`] hears them at, the
+/// scroll bar, the sentence over the list and the line under it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelsView<'a> {
+    /// The rows in view, top to bottom.
+    pub rows: Vec<LevelRow>,
+    /// The scroll bar's track and thumb, when the list does not fit.
+    pub bar: Option<(Rect, Rect)>,
+    /// Why the last level did not load, if it did not.
+    pub note: Option<&'a str>,
+    /// There are no levels to show.
+    pub empty: bool,
+    /// What the keys, the pad or a finger do, in English.
+    pub hint: &'static str,
+    /// The top of that line, canvas units.
+    pub hint_y: f32,
 }
 
 /// The picker's state.
@@ -276,7 +354,7 @@ impl LevelPicker {
     /// The scroll bar's track, when the list does not fit.
     fn track(&self) -> Option<Rect> {
         (self.rows.len() > visible()).then(|| Rect {
-            x: (CANVAS_W - LIST_W) / 2.0 + LIST_W + 16.0,
+            x: LIST_X + LIST_W + 16.0,
             y: LIST_TOP,
             w: 8.0,
             h: list_height(),
@@ -317,7 +395,55 @@ impl LevelPicker {
         }
     }
 
-    /// Append this frame's quads and texts to `out`.
+    /// The line under the list: what the keys, the pad or a finger do.
+    fn hint(&self) -> &'static str {
+        if self.pad {
+            "A: play    Left/Right: a page    B: back"
+        } else if finger::on() {
+            "Tap a level to play it, drag the list to see the others."
+        } else {
+            "Enter: play    Left/Right or wheel: scroll    Esc or right button: back"
+        }
+    }
+
+    /// What the menus' look draws (T10-190): the same rows at the same places as [`LevelPicker::draw`] puts them.
+    pub fn view(&self) -> LevelsView<'_> {
+        let rows = (self.rows.iter().enumerate())
+            .skip(self.scroll)
+            .take(visible())
+            .map(|(slot, row)| {
+                let rect = row_rect(slot - self.scroll);
+                match row {
+                    Row::Header(group) => LevelRow {
+                        rect,
+                        label: group_title(group),
+                        header: true,
+                        focused: false,
+                    },
+                    Row::Level(i) => {
+                        let e = &self.entries[*i];
+                        LevelRow {
+                            rect,
+                            label: if e.label.is_empty() { &e.id } else { &e.label }.clone(),
+                            header: false,
+                            focused: self.focus == Some(slot),
+                        }
+                    }
+                }
+            })
+            .collect();
+        LevelsView {
+            rows,
+            bar: self.track().zip(self.thumb()),
+            note: self.note.as_deref(),
+            empty: self.focus.is_none(),
+            hint: self.hint(),
+            hint_y: hint_top(),
+        }
+    }
+
+    /// Append this frame's quads and texts to `out`, for a screen without the menus' look (the list's own title and
+    /// "back" included).
     pub fn draw(&self, out: &mut DrawList) {
         out.texts.push(TextRun {
             pos: Vec2 {
@@ -375,7 +501,7 @@ impl LevelPicker {
                         x: rect.x,
                         y: rect.y + 10.0 + inset,
                     },
-                    text: Cow::Owned(name.clone()),
+                    text: Cow::Owned(group_title(name)),
                     size: 30.0,
                     color: HEADER,
                     align: TextAlign::Left,
@@ -421,13 +547,7 @@ impl LevelPicker {
                 x: CANVAS_W / 2.0,
                 y: LIST_TOP + list_height() + 24.0,
             },
-            text: Cow::Borrowed(if self.pad {
-                "A: play    Left/Right: a page    B: back"
-            } else if finger::on() {
-                "Tap a level to play it, drag the list to see the others."
-            } else {
-                "Enter: play    Left/Right or wheel: scroll    Esc or right button: back"
-            }),
+            text: Cow::Borrowed(self.hint()),
             size: 28.0,
             color: HINT,
             align: TextAlign::Center,
@@ -511,7 +631,7 @@ impl LevelPicker {
 /// Where visible slot `slot` is drawn.
 fn row_rect(slot: usize) -> Rect {
     Rect {
-        x: (CANVAS_W - LIST_W) / 2.0,
+        x: LIST_X,
         y: LIST_TOP + slot as f32 * pitch(),
         w: LIST_W,
         h: finger::row_height(ROW_H + ROW_GAP, ROW_H),
@@ -699,8 +819,8 @@ mod tests {
         list[1].label.clear();
         let p = LevelPicker::new(list);
         let t = texts(&drawn(&p));
-        assert_eq!(t.iter().filter(|s| *s == "01_episode").count(), 1);
-        assert_eq!(t.iter().filter(|s| *s == "02_episode").count(), 1);
+        assert_eq!(t.iter().filter(|s| *s == "Episode").count(), 2);
+        assert!(!t.iter().any(|s| s.contains("01_")), "{t:?}");
         assert!(t.iter().any(|s| s == "level_01"), "{t:?}");
         assert!(t.iter().any(|s| s == "Level 0"));
     }
@@ -826,5 +946,86 @@ mod tests {
         assert_eq!(p.level_row_at(at), Some(1));
         p.handle(UiInput::PointerPressed(at));
         assert!(p.handle(UiInput::PointerReleased(at)).is_some());
+    }
+
+    #[test]
+    fn a_group_is_shown_as_a_readable_heading_and_stays_the_key() {
+        for (folder, shown) in [
+            ("01_mdigbo", "M'Digbo"),
+            ("02_magnor", "Magnor"),
+            ("03_chifang", "Chi Fang"),
+            ("04_kleer", "Kleer"),
+            ("05_ellenier", "Ellenier"),
+            ("06_kronor", "Kronor"),
+            ("07_sirius", "Sirius"),
+            ("felevels", "Felevels"),
+            ("multiplayer", "Multiplayer"),
+            ("12_my_mod_levels", "My mod levels"),
+            ("_x", "X"),
+            ("", ""),
+        ] {
+            assert_eq!(group_title(folder), shown, "{folder}");
+        }
+        let entries = vec![
+            PickerEntry::new("a", "01_mdigbo", "A"),
+            PickerEntry::new("b", "01_mdigbo", "B"),
+            PickerEntry::new("c", "07_sirius", "C"),
+        ];
+        let p = LevelPicker::new(entries.clone());
+        let view = p.view();
+        let heads: Vec<&str> = (view.rows.iter())
+            .filter(|r| r.header)
+            .map(|r| r.label.as_str())
+            .collect();
+        assert_eq!(heads, ["M'Digbo", "Sirius"]);
+        assert_eq!(entries[0].group, "01_mdigbo", "the key is not touched");
+    }
+
+    // T10-190: what the skin draws is what the pointer hits, with and without a finger, and it stays clear of the bar.
+    #[test]
+    fn the_view_has_the_rows_the_pointer_hits_and_leaves_room_for_the_bar() {
+        for press in [None, Some(117.0), Some(140.0)] {
+            finger::with_press(press, || {
+                let mut p = LevelPicker::new(entries(40));
+                for _ in 0..12 {
+                    nav(&mut p, NavInput::Down);
+                }
+                let view = p.view();
+                assert!(!view.rows.is_empty());
+                let last_bottom = view
+                    .rows
+                    .iter()
+                    .map(|r| r.rect.y + r.rect.h)
+                    .fold(0.0, f32::max);
+                assert!(
+                    last_bottom <= view.hint_y,
+                    "{press:?}: {last_bottom} over the hint"
+                );
+                let top = crate::side_actions::bar_back(crate::side_actions::BAR_LEFT).y;
+                assert!(
+                    view.hint_y + 30.0 <= top,
+                    "{press:?}: the hint is over the bar"
+                );
+                assert!(
+                    view.rows[0].rect.y >= 100.0 * SY,
+                    "{press:?}: under the caption"
+                );
+                for row in view.rows.iter().filter(|r| !r.header) {
+                    let c = centre(row.rect);
+                    let hit = p
+                        .level_row_at(c)
+                        .unwrap_or_else(|| panic!("{press:?}: {row:?}"));
+                    let Row::Level(i) = p.rows[hit] else {
+                        panic!("a heading")
+                    };
+                    assert_eq!(p.entries[i].label, row.label, "{press:?}");
+                }
+                // A header is not pressed.
+                for row in view.rows.iter().filter(|r| r.header) {
+                    assert_eq!(p.level_row_at(centre(row.rect)), None);
+                }
+                assert_eq!(view.rows.iter().filter(|r| r.focused).count(), 1);
+            });
+        }
     }
 }

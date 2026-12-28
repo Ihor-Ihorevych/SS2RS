@@ -1252,6 +1252,8 @@ mod about;
 mod bar;
 #[path = "menu_skin_coop.rs"]
 mod coop;
+#[path = "menu_skin_lists.rs"]
+mod lists;
 #[path = "menu_skin_mods.rs"]
 pub mod mods;
 #[path = "menu_skin_profiles.rs"]
