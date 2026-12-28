@@ -278,6 +278,18 @@ pub struct Renderer {
     started: Instant,
 }
 
+/// What the pass of the interface begins with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Under {
+    /// One colour: there is no world.
+    Clear(wgpu::Color),
+    /// What the picture holds: the world was drawn into it.
+    Kept,
+    /// The world from its smaller target, stretched over the picture. In the pass of the interface and not in one before it:
+    /// a phone's chip would write the whole picture to memory in between and read it back (T04-177).
+    Upscale,
+}
+
 /// `size` scaled by `scale` and rounded, never below 1x1 (roadmap T04-020b).
 fn scaled_size(size: (u32, u32), scale: f32) -> (u32, u32) {
     (
@@ -1308,8 +1320,8 @@ impl Renderer {
             || view.clone(),
             |_| self.gamma.scene(&self.device, size, &view),
         );
-        let ui_clear = self.encode_world(&mut encoder, &drawn, size, world, clear);
-        self.draw(&drawn, &mut encoder, scene, ui_clear, size, &canvas, true)?;
+        let under = self.encode_world(&mut encoder, &drawn, size, world, clear);
+        self.draw(&drawn, &mut encoder, scene, under, size, &canvas, true)?;
         if let Some(ramp) = ramp {
             self.gamma.encode(
                 &self.device,
@@ -1543,12 +1555,12 @@ impl Renderer {
             || view.clone(),
             |_| self.gamma.scene(&self.device, (w, h), &view),
         );
-        let ui_clear = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
+        let under = self.encode_world(&mut encoder, &drawn, (w, h), world, clear);
         self.draw(
             &drawn,
             &mut encoder,
             overlay.unwrap_or(&DrawList::default()),
-            ui_clear,
+            under,
             size,
             &canvas,
             true,
@@ -1653,8 +1665,8 @@ impl Renderer {
         Ok(pixels)
     }
 
-    /// With a camera, clear `view` and draw the world into it, then return `None` so the 2D pass draws on top;
-    /// without one, return the clear colour for the 2D pass.
+    /// With a camera, clear `view` and draw the world into it (or beside it, at a render scale below 1). Returns what the
+    /// 2D pass has to begin with.
     fn encode_world(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1662,13 +1674,13 @@ impl Renderer {
         size: (u32, u32),
         camera: Option<&Camera>,
         clear: Color,
-    ) -> Option<wgpu::Color> {
+    ) -> Under {
         let clear = to_wgpu_color(clear);
         let Some(camera) = camera else {
-            return Some(clear);
+            return Under::Clear(clear);
         };
         // Render scale (roadmap T04-020b): below 1.0 the world, the view model and the bloom are drawn into an
-        // offscreen target at the scaled size and then upscaled into `view` with linear filtering; at 1.0 (the
+        // offscreen target at the scaled size, which the 2D pass begins with, upscaled with linear filtering; at 1.0 (the
         // default) they go straight into `view`, exactly as before the setting existed.
         let scale = self.render_scale.min(self.scale_cap);
         if scale < 0.999
@@ -1696,7 +1708,8 @@ impl Renderer {
                 // The scaled target is a texture of its own: the bloom may add onto it.
                 self.encode_world_pass(encoder, &target_view, world_size, camera, clear, true);
             }
-            self.blit_scaled_target(encoder, view, size);
+            self.place_scaled_target(size);
+            return Under::Upscale;
         } else if let Some(fxaa) = self.fxaa_gpu.as_mut().filter(|_| self.fxaa) {
             let scene = fxaa.scene(&self.device, size, view);
             let own = fxaa.has_scene();
@@ -1707,7 +1720,7 @@ impl Renderer {
         } else {
             self.encode_world_pass(encoder, view, size, camera, clear, false);
         }
-        None
+        Under::Kept
     }
 
     /// The world, then the view model on top of it, then the bloom (if any) into `view` at `size`, with no
@@ -1920,17 +1933,10 @@ impl Renderer {
         std::mem::take(&mut self.memory_notes)
     }
 
-    /// Draw the offscreen render-scale target (made by [`Renderer::ensure_scaled_target`]) into `dst`
-    /// (`dst_size` pixels) as one linear-filtered full-window quad.
-    fn blit_scaled_target(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        dst: &wgpu::TextureView,
-        dst_size: (u32, u32),
-    ) {
-        let Some((_, _, bind_group, _)) = &self.scaled_target else {
-            return;
-        };
+    /// Lay out the full-window quad of `dst_size` pixels that carries the offscreen render-scale target (made by
+    /// [`Renderer::ensure_scaled_target`]) into the picture. [`Renderer::draw`] draws it, linear-filtered, before the
+    /// interface ([`Under::Upscale`]).
+    fn place_scaled_target(&self, dst_size: (u32, u32)) {
         let (w, h) = (dst_size.0 as f32, dst_size.1 as f32);
         const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
         let quad = [
@@ -1967,41 +1973,11 @@ impl Renderer {
         ];
         self.queue
             .write_buffer(&self.blit_vertices, 0, bytemuck::cast_slice(&quad));
-        self.queue
-            .write_buffer(&self.uniform, 0, bytemuck::cast_slice(&[w, h, 0.0, 0.0]));
-        let stamp = crate::gpu_timer::stamp("upscale");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("render-scale upscale"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: dst,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: stamp.as_ref().map(crate::gpu_timer::PassStamp::writes),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind_group, &[]);
-        pass.set_bind_group(1, bind_group, &[]);
-        pass.set_bind_group(
-            2,
-            &self.samplers[crate::ui_frame::Filter::Linear as usize],
-            &[],
-        );
-        pass.set_scissor_rect(0, 0, dst_size.0.max(1), dst_size.1.max(1));
-        pass.set_vertex_buffer(0, self.blit_vertices.slice(..));
-        pass.draw(0..6, 0..1);
     }
 
     /// Draw `scene` into `view` (a texture of `size` pixels): plan the batches, upload the vertices and prepare
     /// the text, then one render pass that draws the batches in order, each with its own scissor rectangle. The
-    /// pass clears to `clear`, or keeps what `view` holds when it is `None` (the world is under the 2D pass).
+    /// pass begins with what `under` says.
     /// With `strict` an image the scene names that is not registered is an error; without it the command is
     /// skipped (used to draw a render target again, whose images may have been destroyed since).
     #[allow(clippy::too_many_arguments)]
@@ -2010,7 +1986,7 @@ impl Renderer {
         view: &wgpu::TextureView,
         encoder: &mut wgpu::CommandEncoder,
         scene: &dyn UiScene,
-        clear: Option<wgpu::Color>,
+        under: Under,
         size: (u32, u32),
         canvas: &Canvas,
         strict: bool,
@@ -2073,7 +2049,11 @@ impl Renderer {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: clear.map_or(wgpu::LoadOp::Load, wgpu::LoadOp::Clear),
+                    load: match under {
+                        Under::Clear(colour) => wgpu::LoadOp::Clear(colour),
+                        Under::Kept => wgpu::LoadOp::Load,
+                        Under::Upscale => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -2082,6 +2062,15 @@ impl Renderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let (Under::Upscale, Some((_, _, world, _))) = (under, &self.scaled_target) {
+            let linear = &self.samplers[crate::ui_frame::Filter::Linear as usize];
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &self.bind_group, &[]);
+            pass.set_bind_group(1, world, &[]);
+            pass.set_bind_group(2, linear, &[]);
+            pass.set_vertex_buffer(0, self.blit_vertices.slice(..));
+            pass.draw(0..6, 0..1);
+        }
         let mut slot = 0;
         for batch in &plan.batches {
             match batch.scissor {
@@ -3151,7 +3140,7 @@ impl Renderer {
             &view,
             &mut encoder,
             frame,
-            Some(premultiplied),
+            Under::Clear(premultiplied),
             size,
             &canvas,
             strict,
