@@ -306,8 +306,11 @@ them, which an ASTC block of 4 x 4 texels can say as well. So where the device r
 (`ss2-render/src/astc.rs`): no search, no texel more than 2 of 255 off (checked on an Intel UHD 770, which reads ASTC), a quarter of the
 unpacked size. BC2 and BC3 have more steps of alpha than such a block has room for beside its colours, so they are still unpacked, and so is a mod's
 BC1 texture with a transparent texel. Measured over the 58 levels at their start, `SS2_GPU_LIMITS=mali` on that chip, with against
-without: 86 MiB of textures against 190 on average, 135 against 294 at most; 0.25 s to send them against 0.64 s. A level's
-picture differs by at most 1 of 255 in 99 % of its pixels.
+without: 86 MiB of textures against 190 on average, 135 against 294 at most; 0.25 s to send them against 0.64 s. The pictures were compared
+pixel by pixel (no anti-aliasing): on average 99.7 % of a picture's pixels are within 1 of 255, 98 % in the worst level, and hardly any (under
+0.01 %) is off by more than 3. Two levels have more: in `dm_cliff` the unpacked textures ran over the budget, so the player's hands were
+blurred, and the new picture is the one that matches a PC's; in `6_5_bossarena` a bump map (a texture of directions) shifts a reflection in a wall by
+less than a pixel, some 30 pixels in all.
 **The speed on a phone is not measured.** On the Intel chip the pass that draws the world takes 7 to 14 % longer with ASTC than with
 unpacked textures (9.97 ms against 9.29 in the jungle). For the Mali, Arm's *GPU Best Practices* (revision 3.4, 8.4 "Texture sampling
 performance") does not have ASTC among the formats that take extra cycles and names it first for textures that do not change; it also says that
