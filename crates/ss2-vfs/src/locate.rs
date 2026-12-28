@@ -80,6 +80,13 @@ pub trait Environment {
     fn home_dir(&self) -> Option<PathBuf>;
     /// The names of the entries (files and folders) of `dir`; `None` when it does not exist or cannot be read.
     fn list_dir(&self, dir: &Path) -> Option<Vec<String>>;
+    /// The same with whether each entry is a folder. This one asks for every entry; a system that knows them from the
+    /// listing does better.
+    fn list_entries(&self, dir: &Path) -> Option<Vec<(String, bool)>> {
+        let folder = |name: &String| self.list_dir(&dir.join(name)).is_some();
+        let names = self.list_dir(dir)?;
+        Some(names.into_iter().map(|n| (n.clone(), folder(&n))).collect())
+    }
     /// The text of a small file; `None` when it cannot be read.
     fn read_text(&self, file: &Path) -> Option<String>;
     /// A string value of the Windows registry (`key` such as `HKCU\Software\Valve\Steam`); `None` elsewhere and when it is not there.
@@ -128,6 +135,20 @@ impl Environment for SystemEnvironment {
                 .flatten()
                 .take(MAX_LISTED)
                 .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect(),
+        )
+    }
+
+    fn list_entries(&self, dir: &Path) -> Option<Vec<(String, bool)>> {
+        let entries = std::fs::read_dir(dir).ok()?;
+        Some(
+            entries
+                .flatten()
+                .take(MAX_LISTED)
+                .map(|e| {
+                    let folder = e.file_type().is_ok_and(|t| t.is_dir());
+                    (e.file_name().to_string_lossy().into_owned(), folder)
+                })
                 .collect(),
         )
     }
@@ -422,7 +443,7 @@ pub enum CandidateSource {
     Gog,
     /// The usual places of a disc install.
     Retail,
-    /// A folder in the main shared storage of a phone (`SeriousSam2` next to `DCIM` and `Download`), which the app reads in place
+    /// A folder in the main shared storage of a phone (`SeriousSam2` next to `DCIM` and `Download`) or on its memory card, which the app reads in place
     /// once it has "all files access" (T03-080).
     SharedStorage,
     /// The app's own game-data folder (`Android/data/<package>/files/game-data`), where `adb push` and the import put the install.
@@ -619,9 +640,70 @@ pub const ANDROID_FOLDER_NAMES: [&str; 5] = [
 /// The two spellings of the main shared storage (the first is the real one, the second a link to it on most phones).
 pub const ANDROID_STORAGE_ROOTS: [&str; 2] = ["/storage/emulated/0", "/sdcard"];
 
+/// How far below the top of a phone's storage the game is looked for: `Documents/From my PC/Serious Sam 2` is three.
+const SEARCH_DEPTH: usize = 3;
+/// How many folders of one storage are looked into at most, the ones nearest to its top first: the start must not wait for a full
+/// phone.
+const SEARCH_FOLDERS: usize = 800;
+/// Folders at the top of a storage that hold many files and never the game: other apps' and the camera's.
+const NOT_SEARCHED: [&str; 2] = ["Android", "DCIM"];
+
+/// Every folder below `root` that holds the anchor archive (T03-121).
+fn search_storage(env: &dyn Environment, root: PathBuf, out: &mut Vec<(CandidateSource, PathBuf)>) {
+    let mut next = std::collections::VecDeque::from([(root, 0)]);
+    for _ in 0..SEARCH_FOLDERS {
+        let Some((dir, depth)) = next.pop_front() else {
+            return;
+        };
+        let Some(entries) = env.list_entries(&dir) else {
+            continue;
+        };
+        let anchor =
+            |(name, folder): &(String, bool)| !folder && name.eq_ignore_ascii_case(ANCHOR_ARCHIVE);
+        if entries.iter().any(anchor) {
+            out.push((CandidateSource::SharedStorage, dir));
+            continue;
+        }
+        if depth == SEARCH_DEPTH {
+            continue;
+        }
+        let searched = |name: &String| {
+            !name.starts_with('.')
+                && (depth > 0 || !NOT_SEARCHED.iter().any(|n| n.eq_ignore_ascii_case(name)))
+        };
+        next.extend(
+            entries
+                .into_iter()
+                .filter(|(name, folder)| *folder && searched(name))
+                .map(|(name, _)| (dir.join(name), depth + 1)),
+        );
+    }
+}
+
+/// The tops of the memory cards (and USB sticks) of a phone: `/storage/<number>`, by the listing of `/storage` and by the mounts,
+/// since not every Android lets an app list it.
+fn memory_cards(env: &dyn Environment) -> Vec<PathBuf> {
+    let storage = Path::new("/storage");
+    let mut names = env.list_dir(storage).unwrap_or_default();
+    let mounts = env
+        .read_text(Path::new("/proc/self/mounts"))
+        .unwrap_or_default();
+    names.extend(
+        mounts
+            .lines()
+            .filter_map(|line| line.split(' ').nth(1)?.strip_prefix("/storage/"))
+            .filter(|name| !name.contains('/'))
+            .map(str::to_owned),
+    );
+    names.retain(|name| name != "emulated" && name != "self");
+    names.sort();
+    names.dedup();
+    names.iter().map(|name| storage.join(name)).collect()
+}
+
 /// The places an install may be on a phone: the folders of [`ANDROID_FOLDER_NAMES`] in the main storage (read in place, needs the
-/// "all files access" permission) and the app's own `game-data` folder.
-fn android_candidates(out: &mut Vec<(CandidateSource, PathBuf)>) {
+/// "all files access" permission), the app's own `game-data` folder, and wherever else it is in the main storage or on a memory card.
+fn android_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathBuf)>) {
     for root in ANDROID_STORAGE_ROOTS {
         for name in ANDROID_FOLDER_NAMES {
             out.push((CandidateSource::SharedStorage, Path::new(root).join(name)));
@@ -635,6 +717,14 @@ fn android_candidates(out: &mut Vec<(CandidateSource, PathBuf)>) {
                 .join(ANDROID_PACKAGE)
                 .join("files/game-data"),
         ));
+    }
+    // One of the two spellings is enough.
+    let main = ANDROID_STORAGE_ROOTS.iter().map(PathBuf::from);
+    if let Some(root) = main.into_iter().find(|root| env.list_dir(root).is_some()) {
+        search_storage(env, root, out);
+    }
+    for card in memory_cards(env) {
+        search_storage(env, card, out);
     }
 }
 
@@ -685,7 +775,7 @@ fn store_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathB
                 out.push((CandidateSource::Retail, drive.join("Serious Sam 2")));
             }
         }
-        Os::Android => android_candidates(out),
+        Os::Android => android_candidates(env, out),
         Os::Linux | Os::MacOs => {
             if let Some(home) = env.home_dir() {
                 out.push((

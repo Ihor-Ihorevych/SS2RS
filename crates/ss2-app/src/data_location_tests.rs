@@ -600,6 +600,18 @@ fn a_phone_prefers_the_main_storage_folder_and_a_pc_folder_is_not_a_phone_folder
         phone_candidate(&discover(&env, None)),
         Some(PathBuf::from("/storage/emulated/0/Serious Sam 2"))
     );
+    // T03-121: half a copy does not stand in the way of a whole one.
+    let half = FakeEnvironment::new(Os::Android)
+        .with_dir("/storage/emulated/0/SeriousSam2", &["All_PC_01.gro"])
+        .with_dir("/storage/emulated/0", &["SeriousSam2", "Download"])
+        .with_dir(
+            "/storage/emulated/0/Download",
+            &["All_PC_01.gro", "All_PC_02.gro"],
+        );
+    assert_eq!(
+        phone_candidate(&discover(&half, None)),
+        Some(PathBuf::from("/storage/emulated/0/Download"))
+    );
     // A folder that is only the current folder is not a phone place.
     let mut cwd = FakeEnvironment::new(Os::Android).with_dir("/work", &["All_PC_01.gro"]);
     cwd.current_dir = Some(PathBuf::from("/work"));

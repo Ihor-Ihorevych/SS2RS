@@ -237,7 +237,7 @@ impl ImportFlow {
             None => {
                 self.show_welcome();
                 self.screen.set_message(Some(
-                    "No Serious Sam 2 folder found yet. Copy it to the phone as SeriousSam2, then tap Look for the folder again.".into(),
+                    "The game was not found on this phone. Copy your Serious Sam 2 folder, the one that holds All_PC_01.gro, to it, then tap Look for the folder again.".into(),
                 ));
             }
         }
