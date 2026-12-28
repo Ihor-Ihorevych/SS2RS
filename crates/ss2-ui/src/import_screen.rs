@@ -83,6 +83,8 @@ pub struct CopyView {
     pub headline: String,
     /// `1.2 GB of 3.1 GB`.
     pub detail: String,
+    /// `45 MB a second, about 2 minutes left`; empty while nobody can tell.
+    pub pace: String,
     /// The file being copied.
     pub current: String,
     /// What is left behind, and why (one sentence), when something is.
@@ -586,15 +588,18 @@ impl ImportScreen {
         );
         Self::centered(list, 440.0, 44.0, theme::TEXT, copy.headline.clone());
         Self::centered(list, 505.0, 38.0, DIM, copy.detail.clone());
+        if !copy.pace.is_empty() {
+            Self::centered(list, 557.0, 38.0, theme::TEXT, copy.pace.clone());
+        }
         if !copy.current.is_empty() {
-            Self::centered(list, 570.0, 32.0, DIM, shorten_middle(&copy.current, 70));
+            Self::centered(list, 612.0, 30.0, DIM, shorten_middle(&copy.current, 70));
         }
         if let Some(note) = &copy.note {
-            Self::paragraph(list, 650.0, DIM, note, 3);
+            Self::paragraph(list, 664.0, DIM, note, 3);
         }
         Self::centered(
             list,
-            800.0,
+            806.0,
             30.0,
             DIM,
             "Keep the app open. If the copy is stopped, the next one goes on from there.",

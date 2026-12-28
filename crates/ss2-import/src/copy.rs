@@ -153,7 +153,7 @@ fn copy_one(
     let (mut reader, mut writer) = match going_on {
         Some((at, ends)) => {
             counted.kept = at;
-            progress.add_bytes(at);
+            progress.add_kept(at);
             ends
         }
         None => (
