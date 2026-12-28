@@ -5605,6 +5605,9 @@ impl App {
                     events.extend(broke.into_iter().map(ss2_game::combat_fx::CombatFx::Broke));
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
+                    // T09-908: a thrown piece whose model has a `Flying` sound sounds while it is in the air.
+                    self.sound
+                        .pieces(&mut playing.sounds, vfs, playing.debris.pieces());
                     let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
                     let at = playing.animation_time as f32;
                     let poses = |death: &ss2_game::combat_fx::DeathBurst, names: &[String]| {

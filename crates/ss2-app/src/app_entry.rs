@@ -636,6 +636,9 @@ impl Entry {
         }
         sound.prepare_break(&mut playing.sounds, vfs, model, config.as_ref());
         let pieces = playing.debris.prepare_break(model, config);
+        for piece in &pieces {
+            sound.prepare_piece(&mut playing.sounds, vfs, piece);
+        }
         let pieces: Vec<Step> = pieces.into_iter().map(Step::Piece).collect();
         if !pieces.is_empty() {
             self.read_ahead(pieces.iter());

@@ -10,6 +10,8 @@
 //!   configuration; a **prop phase that breaks** plays its destruction sounds and, of its model's scheme, [`DESTRUCTION_EVENT`]: all
 //!   that is heard of a barrel (T06-069). The original cuts the second short on a prop that a spawner made, as it is taken away at
 //!   once; here it is heard (a **stand-in**).
+//! * A **thrown piece** (debris) whose model's scheme has a `Flying` event sounds as a source that follows it for as long as it is in
+//!   the air (T09-908: of the shipped game's pieces the vending machine's can has one); it ends as the piece lands or is gone.
 //! * A **spawn effect** plays its sound where the enemy is about to appear; one that a projectile carries
 //!   (an egg, a blob of vomit) is heard bursting where the enemy appears, as its flight is not modelled.
 //!
@@ -29,6 +31,7 @@ use ss2_game::combat_fx::{
 use ss2_game::combat_fx_data::{
     self, BULLET_HIT_EVENT, EXPLOSION_EVENT, ProjectileSounds, SoundRange, TRAIL_EVENT,
 };
+use ss2_game::debris::Piece;
 use ss2_game::projectile::ProjectileId;
 use ss2_game::weapon_contact::WeaponContact;
 use ss2_game::world_sounds::WorldSound;
@@ -59,6 +62,14 @@ const IMPACTS_PER_FRAME: usize = 3;
 /// The most flying loops at once: a bound, as [`BURST_VOICES`] (it was 12, and the thirteenth rocket flew without a sound however
 /// near it was). **Chosen.**
 const MAX_FLYING: usize = 48;
+/// The most thrown pieces that sound as they fly at once (T09-908). A bound. **Chosen.**
+const MAX_FLYING_PIECES: usize = 16;
+/// How far a flying piece is heard: the global defaults of a projectile's flying sound (`FLYING_RANGE` of
+/// `combat_fx_data`). The range of a piece's own source was not read: a **stand-in**.
+const PIECE_RANGE: SoundRange = SoundRange {
+    hot_spot: 1.0,
+    fall_off: 30.0,
+};
 /// The most explosions, and the most breaking sounds, at once; a further one cuts the oldest. Only a bound: which of them are
 /// heard in a big fight is the mixer's choice, by loudness (T06-069; it was 10, taken in turn, so that a row of far explosions cut
 /// a near one). **Chosen.**
@@ -350,6 +361,8 @@ pub(crate) struct FightAudio {
     carriers: BTreeMap<String, Option<ProjectileSounds>>,
     /// The flying loop of each live projectile (`None`: it has none).
     flying: BTreeMap<ProjectileId, Option<VoiceId>>,
+    /// The flying loop of each thrown piece that is in the air, by [`Piece::id`] (`None`: its model has none).
+    pieces: BTreeMap<u64, Option<VoiceId>>,
     impacts: ContactAudio,
     bursts: Voices,
     breaks: Voices,
@@ -381,6 +394,7 @@ impl FightAudio {
             projectiles: None,
             carriers: BTreeMap::new(),
             flying: BTreeMap::new(),
+            pieces: BTreeMap::new(),
             impacts: ContactAudio::with_range(materials, BULLET_RANGE),
             bursts: Voices::new(BURST_VOICES),
             breaks: Voices::new(BURST_VOICES),
@@ -743,6 +757,56 @@ impl FightAudio {
         }
     }
 
+    /// Ask the bank for the `Flying` sound of the piece model `model`, so that it is there when the piece first flies.
+    pub(crate) fn prepare_piece(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, model: &str) {
+        self.book.choices(audio, vfs, model, TRAIL_EVENT);
+    }
+
+    /// Start, move and stop the sounds of thrown pieces (T09-908): a piece whose model's sound scheme has a `Flying`
+    /// event sounds, as a source that follows it (a loop when the scheme says so), for as long as it is in the air.
+    /// It ends where the piece lands or is gone (its time, the limit, a break, another game).
+    pub(crate) fn follow_pieces(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, pieces: &[Piece]) {
+        let in_air: BTreeSet<u64> = pieces
+            .iter()
+            .filter(|p| p.flying().is_some())
+            .map(|p| p.id)
+            .collect();
+        self.pieces.retain(|id, voice| {
+            let there = in_air.contains(id);
+            if !there && let Some(voice) = voice {
+                audio.stop(*voice, CUT);
+            }
+            there
+        });
+        for piece in pieces.iter().filter(|p| in_air.contains(&p.id)) {
+            if let Some(voice) = self.pieces.get(&piece.id) {
+                if let Some(voice) = voice {
+                    let update = VoiceUpdate {
+                        position: Some(piece.position).filter(|p| p.is_finite()),
+                        ..VoiceUpdate::default()
+                    };
+                    // A voice the mixer dropped is not an error worth a line.
+                    let _ = audio.update_voice(*voice, &update);
+                }
+                continue;
+            }
+            let mut started = None;
+            if self.pieces.values().flatten().count() < MAX_FLYING_PIECES {
+                let drawn =
+                    self.book
+                        .draw_source(audio, vfs, &piece.model, TRAIL_EVENT, &mut self.rng);
+                if let Some((sound, params)) = drawn {
+                    let params = placed(params, piece.position, PIECE_RANGE);
+                    started = audio
+                        .play(sound, &params)
+                        .map_err(|why| tracing::warn!("flying piece sound not played: {why}"))
+                        .ok();
+                }
+            }
+            self.pieces.insert(piece.id, started);
+        }
+    }
+
     fn destruction_of(
         &mut self,
         audio: &mut dyn Audio,
@@ -802,6 +866,16 @@ impl FightAudio {
     #[cfg(test)]
     pub(crate) fn spawning(&self, audio: &dyn Audio) -> usize {
         self.spawns.playing(audio)
+    }
+
+    /// Thrown pieces that sound as they fly, playing now.
+    #[cfg(test)]
+    pub(crate) fn pieces_playing(&self, audio: &dyn Audio) -> usize {
+        self.pieces
+            .values()
+            .flatten()
+            .filter(|v| audio.is_playing(**v))
+            .count()
     }
 
     /// Explosions, breaking sounds, flying loops and pellet impacts playing now.
