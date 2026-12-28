@@ -2597,6 +2597,16 @@ pub(crate) fn take_level_screenshot(
                     )?;
                     uploaded.scenery.sway.add(&scene, &mut draws);
                 }
+                // T09-902: the items whose model plays a clip are in the pool, from the first moment (`--at` seconds on).
+                let mut item_cache = crate::item_render::ItemModelCache::new();
+                let item_models: std::collections::BTreeSet<String> = gameplay
+                    .alive_items()
+                    .filter_map(|i| i.model_path.clone())
+                    .collect();
+                for model in &item_models {
+                    item_cache.load(&mut renderer, game.vfs(), model);
+                }
+                item_cache.add_alive(&gameplay, &mut draws, 0.0);
                 draws.send(&mut renderer).map_err(|e| e.to_string())?;
                 uploaded
                     .scenery
@@ -2681,7 +2691,6 @@ pub(crate) fn take_level_screenshot(
                     gameplay.place_colliders(&mut physics);
                     gameplay.settle_items(&physics, 20.0);
                 }
-                let mut item_cache = crate::item_render::ItemModelCache::new();
                 // T09-154: the models a level stores itself for its props.
                 item_cache.load_in_world(
                     &mut renderer,
@@ -2702,6 +2711,13 @@ pub(crate) fn take_level_screenshot(
                     renderer.vis_groups_drawn(&shot_camera(&scene, size, &view), &mut vis_drawn);
                 }
                 item_groups.clone_from(&item_draws.groups);
+                item_cache.pose_alive(
+                    &mut renderer,
+                    &gameplay,
+                    f64::from(view.at),
+                    &item_draws.groups,
+                    &vis_drawn,
+                )?;
                 let mut world_batches = uploaded.static_batches.clone();
                 world_batches.extend(door_batches);
                 world_batches.extend(item_batches);

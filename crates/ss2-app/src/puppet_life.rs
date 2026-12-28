@@ -22,17 +22,17 @@ const ALIVE: &str = "Alive";
 
 /// The clips a model's puppets draw from: the weight of each and which of the model's animations it is, if it has it.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct Life(Vec<(u32, Option<u32>)>);
+pub(crate) struct Life(Vec<(u32, Option<u32>)>);
 
 impl Life {
     /// Those of the model at `model_path`, which `skinned` was built from.
-    pub(super) fn read(vfs: &dyn Vfs, model_path: &str, skinned: &SkinnedModelData) -> Self {
+    pub(crate) fn read(vfs: &dyn Vfs, model_path: &str, skinned: &SkinnedModelData) -> Self {
         let names = ss2_game::model_clips::scheme_names(vfs, model_path, ALIVE);
         Self::of(&names, skinned)
     }
 
     /// The clips `names`, with their weights, among the animations of `skinned`.
-    fn of(names: &[(u32, String)], skinned: &SkinnedModelData) -> Self {
+    pub(crate) fn of(names: &[(u32, String)], skinned: &SkinnedModelData) -> Self {
         let clip = |name: &str| {
             let mut all = skinned.animations.iter();
             let at = all.position(|a| a.name.eq_ignore_ascii_case(name))?;
@@ -41,8 +41,13 @@ impl Life {
         Self(names.iter().map(|(w, name)| (*w, clip(name))).collect())
     }
 
+    /// Whether the model has one of the clips at all: a puppet or an item whose model has none plays none (T09-902).
+    pub(crate) fn has_clip(&self) -> bool {
+        self.0.iter().any(|(_, clip)| clip.is_some())
+    }
+
     /// The one the puppet `id` plays: always the same, and another than its neighbour's as a rule.
-    pub(super) fn pick(&self, id: EntityId) -> Option<u32> {
+    pub(crate) fn pick(&self, id: EntityId) -> Option<u32> {
         let total: u64 = self.0.iter().map(|(w, _)| u64::from(*w)).sum();
         let mixed = u64::from(id.index().wrapping_mul(0x9E37_79B9) >> 8);
         let mut left = mixed.checked_rem(total)?;

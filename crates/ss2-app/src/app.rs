@@ -4789,6 +4789,8 @@ impl App {
                     if playing.puppet_alive_at_build != Some((alive, corpses))
                         || !playing.door_built
                         || world.scenery.sway.is_stale()
+                        // T09-902: a parrot that beats his wings came or went.
+                        || playing.item_cache.alive_stale(playing.session.gameplay())
                         || changed
                         || !playing.seat_bodies.keys().eq(others.iter())
                         // T09-009: somebody looks like somebody else now.
@@ -4842,6 +4844,12 @@ impl App {
                             // T09-906: and the broken scenery that moves.
                             let sway = &mut world.scenery.sway;
                             sway.add(playing.session.scene(), &mut draws);
+                            // T09-902: and the items whose model plays a clip.
+                            playing.item_cache.add_alive(
+                                playing.session.gameplay(),
+                                &mut draws,
+                                playing.animation_time,
+                            );
                             match draws.send(renderer) {
                                 Ok(()) => {
                                     // T03-104: the level's own stay as they are, but the first time they are as sent.
@@ -5173,6 +5181,18 @@ impl App {
                         self.game.video.fov,
                     );
                     renderer.vis_groups_drawn(&eye, &mut vis_drawn);
+                }
+                // T09-902: the items whose model plays a clip, in the pool, posed and placed as the others turn.
+                if let Some(renderer) = self.renderer.as_mut()
+                    && let Err(e) = playing.item_cache.pose_alive(
+                        renderer,
+                        playing.session.gameplay(),
+                        playing.animation_time,
+                        &playing.item_draws.groups,
+                        &vis_drawn,
+                    )
+                {
+                    tracing::warn!(error = %e, "items that move not posed");
                 }
                 let mut moves = playing.item_cache.turning(
                     &playing.item_draws,
