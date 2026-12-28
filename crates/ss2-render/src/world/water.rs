@@ -311,15 +311,15 @@ impl WaterGpu {
                 bound = Some(b.opaque);
             }
             let mesh = &meshes[b.mesh as usize];
-            let Some(mask_uvs) = &mesh.mask_uvs else {
+            let Some(mask_uvs) = mesh.mask_uvs() else {
                 continue;
             };
             pass.set_bind_group(1, &b.material, &[]);
-            pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+            pass.set_vertex_buffer(0, mesh.place.vertices().slice(..));
             pass.set_vertex_buffer(1, b.instances.slice(..));
-            pass.set_vertex_buffer(2, mask_uvs.slice(..));
-            pass.set_index_buffer(mesh.indices.slice(..));
-            pass.draw_indexed(0..mesh.index_count, 0..b.count);
+            pass.set_vertex_buffer(2, mask_uvs);
+            pass.set_index_buffer(mesh.place.indices().slice(..));
+            pass.draw_indexed(mesh.place.range(), 0..b.count);
         }
     }
 }
@@ -427,7 +427,7 @@ impl WorldGpu {
                 return Err(RenderError::World(problem));
             }
             let mesh = self.mesh_index(b.mesh)?;
-            if self.meshes[mesh as usize].mask_uvs.is_none() {
+            if !self.meshes[mesh as usize].masked {
                 return Err(RenderError::World(format!(
                     "water batch {i}: the mesh has no mask coordinates"
                 )));

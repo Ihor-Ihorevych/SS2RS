@@ -289,9 +289,10 @@ impl WorldGpu {
                     let mesh = &self.skinned_meshes[d.mesh as usize];
                     pass.set_bind_group(1, &d.palette_group, &[]);
                     pass.set_vertex_buffer(0, d.vertices(mesh));
-                    pass.set_vertex_buffer(1, d.region.slice(super::MATRIX_AT, 64));
-                    pass.set_index_buffer(mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+                    pass.set_vertex_buffer(1, d.matrices());
+                    let indices = mesh.place.indices().slice(..);
+                    pass.set_index_buffer(indices, wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(mesh.place.range(), 0, d.instance());
                 }
             }
         }

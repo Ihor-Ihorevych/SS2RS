@@ -673,16 +673,16 @@ impl RefractionGpu {
             Surface::Batch { batch, instance } => {
                 let batch = &self.batches[batch];
                 let mesh = &geometry.meshes[batch.mesh as usize];
-                let Some(mask_uvs) = &mesh.mask_uvs else {
+                let Some(mask_uvs) = mesh.mask_uvs() else {
                     return;
                 };
                 pass.set_pipeline(&self.pipeline);
                 pass.set_bind_group(1, &batch.look.material, &[]);
-                pass.set_vertex_buffer(0, mesh.vertices.slice(..));
+                pass.set_vertex_buffer(0, mesh.place.vertices().slice(..));
                 pass.set_vertex_buffer(1, batch.instances.slice(..));
-                pass.set_vertex_buffer(2, mask_uvs.slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..));
-                pass.draw_indexed(0..mesh.index_count, instance..instance + 1);
+                pass.set_vertex_buffer(2, mask_uvs);
+                pass.set_index_buffer(mesh.place.indices().slice(..));
+                pass.draw_indexed(mesh.place.range(), instance..instance + 1);
             }
             Surface::Skinned(i) => {
                 let d = &geometry.skinned[i];
@@ -695,9 +695,9 @@ impl RefractionGpu {
                 pass.set_bind_group(3, &d.palette_group, &[]);
                 pass.set_vertex_buffer(0, d.vertices(mesh));
                 pass.set_vertex_buffer(1, r.instance.slice(..));
-                pass.set_vertex_buffer(2, mesh.second_uvs().slice(..));
-                pass.set_index_buffer(mesh.indices.slice(..));
-                pass.draw_indexed(0..mesh.index_count, 0..1);
+                pass.set_vertex_buffer(2, mesh.second_uvs());
+                pass.set_index_buffer(mesh.place.indices().slice(..));
+                pass.draw_indexed(mesh.place.range(), 0..1);
             }
         }
     }
@@ -924,7 +924,7 @@ impl WorldGpu {
                 return Err(RenderError::World(problem));
             }
             let mesh = self.mesh_index(b.mesh)?;
-            if self.meshes[mesh as usize].mask_uvs.is_none() {
+            if !self.meshes[mesh as usize].masked {
                 return Err(RenderError::World(format!(
                     "refraction batch {i}: the mesh has no mask coordinates"
                 )));

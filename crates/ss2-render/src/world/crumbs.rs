@@ -297,9 +297,9 @@ impl CrumbsGpu {
                     }
                     let mesh = &meshes[part.mesh as usize];
                     pass.set_bind_group(1, &part.material, &[]);
-                    pass.set_vertex_buffer(0, mesh.vertices.slice(..));
-                    pass.set_index_buffer(mesh.indices.slice(..));
-                    pass.draw_indexed(0..mesh.index_count, run.instances.clone());
+                    pass.set_vertex_buffer(0, mesh.place.vertices().slice(..));
+                    pass.set_index_buffer(mesh.place.indices().slice(..));
+                    pass.draw_indexed(mesh.place.range(), run.instances.clone());
                 }
             }
         }
