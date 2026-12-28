@@ -47,6 +47,10 @@ mod no_room_gpu_tests;
 pub mod particles;
 #[cfg(test)]
 mod particles_gpu_tests;
+mod pipeline_cache;
+#[cfg(test)]
+mod pipeline_cache_gpu_tests;
+mod pipeline_cache_open;
 #[cfg(test)]
 mod plain_gpu_tests;
 mod plan;

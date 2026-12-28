@@ -17,6 +17,7 @@ mod author.
 - Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
 - Android: "Telegram Group" in the main menu can also send such a report at any time, for a picture that is black, wrong or slow.
 - Android: the page that copies the game's files says how fast it goes and about how long it still takes.
+- With Vulkan (nearly every phone): what the graphics driver prepares for the game is kept, so that it need not be done again after every start. Meant to shorten the first loading screen on a phone; on a PC most drivers do this themselves, so expect no difference there.
 
 ### Fixed
 

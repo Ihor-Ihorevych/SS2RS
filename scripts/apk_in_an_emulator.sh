@@ -154,4 +154,9 @@ sleep 5
 if offered; then fail "the same crash is told twice"; fi
 running || fail "the app closed by itself"
 adb logcat -d > "${out}/logcat.txt"
+# With Vulkan what the driver learned is kept from start to start (T05-008).
+if logged "(Vulkan"; then
+  adb logcat -d -s SS2RS:* | grep "pipeline cache" || true
+  logged "pipeline cache: [0-9]* KB read" || fail "nothing was kept of what the graphics driver prepared"
+fi
 echo "== it starts on Android API ${api}"
