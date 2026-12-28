@@ -56,23 +56,3 @@ jobs:
           name: seen-${{ matrix.api }}
           path: seen
           retention-days: 3
-  # Does the published 0.1.1 fail on a phone with 16 KB pages, as its layout says?
-  before:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v7
-      - env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release download v0.1.1 -p '*.apk' -D apk
-      - name: Let this user use KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - run: scripts/apk_in_an_emulator.sh apk/*.apk 35 seen google_apis_ps16k
-      - if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: seen-before
-          path: seen
-          retention-days: 3

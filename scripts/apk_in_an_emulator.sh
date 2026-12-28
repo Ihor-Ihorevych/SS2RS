@@ -67,6 +67,12 @@ tap() {
   adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
 
+# What lies over the app at its first start on a newer Android: how to leave the full screen.
+offered() {
+  if shows "Got it"; then tap "Got it"; fi
+  shows "Send report"
+}
+
 echo "== a phone with Android API ${api} (${kind})"
 image="system-images;android-${api};${kind};x86_64"
 (yes || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" > /dev/null
@@ -89,6 +95,9 @@ within 90 logged "GPU: " || fail "no picture: the renderer did not come up"
 within 30 logged "first-run" || fail "the first screen did not come up"
 sleep 10
 running || fail "the app closed by itself"
+# Our own dialog after a failure keeps the app alive.
+if offered; then fail "the app stopped with an error"; fi
+sleep 1
 adb exec-out screencap -p > "${out}/first-start.png"
 adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU|audio|first-run|WARN|ERROR| W | E " | head -20 || true
 if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
@@ -97,18 +106,20 @@ echo "== a crash, and the start after it"
 adb root > /dev/null
 sleep 3
 adb wait-for-device
-adb shell kill -SEGV "$(pid)"
+# Android 10 and older show a dialog of their own over ours, and keep no record that could be read: there the app just goes.
+if [ "${api}" -ge 30 ]; then signal=SEGV; else signal=KILL; fi
+adb shell kill "-${signal}" "$(pid)"
 gone() { ! running; }
 within 30 gone || fail "the app outlived a crash"
 if [ "${api}" -lt 30 ]; then
-  # These keep no record of how an app ended; there a crash report of ours says it.
+  # A crash report of ours says it.
   crashes="/data/data/${package}/files/state/SS2RS/logs/crashes"
   adb shell "mkdir -p ${crashes} && echo 'Panic: made by the test' > ${crashes}/crash-1.txt && chmod -R 777 ${crashes}"
 fi
 sleep 3
 adb logcat -c || true
 start
-within 60 shows "Send report" || { screen > "${out}/screen.xml"; fail "nobody offers a report after the crash"; }
+within 60 offered || { screen > "${out}/screen.xml"; fail "nobody offers a report after the crash"; }
 adb exec-out screencap -p > "${out}/offer.png"
 screen | grep -oE 'text="[^"]+"' | head -8
 tap "Send report"
@@ -135,7 +146,7 @@ adb logcat -c || true
 start
 within 60 logged "first-run" || fail "the first screen did not come up again"
 sleep 5
-if shows "Send report"; then fail "the same crash is told twice"; fi
+if offered; then fail "the same crash is told twice"; fi
 running || fail "the app closed by itself"
 adb logcat -d > "${out}/logcat.txt"
 echo "== it starts on Android API ${api}"

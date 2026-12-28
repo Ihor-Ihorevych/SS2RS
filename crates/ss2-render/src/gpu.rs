@@ -889,16 +889,51 @@ pub fn choose_surface_format(
         .map(|f| (f, None))
 }
 
-/// A new instance for `config`: with only the chosen backend if one was chosen.
+/// The backends to enable for a window, or `None` to leave wgpu's own default.
+///
+/// On `android` only one, unless one was chosen (T03-124): wgpu makes a surface for every enabled backend, and Android's Vulkan
+/// takes the window for itself even on a phone with no Vulkan device, so that OpenGL, which is there for just that phone, cannot
+/// have it any more ("already connected to another API").
+fn window_backends(
+    choice: BackendChoice,
+    android: bool,
+    has_vulkan: impl FnOnce() -> bool,
+) -> Option<wgpu::Backends> {
+    choice.backends().or_else(|| {
+        android.then(|| {
+            if has_vulkan() {
+                wgpu::Backends::VULKAN
+            } else {
+                wgpu::Backends::GL
+            }
+        })
+    })
+}
+
+/// Whether there is a Vulkan device wgpu can use. Needs no window.
+fn has_vulkan() -> bool {
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = wgpu::Backends::VULKAN;
+    let instance = wgpu::Instance::new(descriptor);
+    !pollster::block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN)).is_empty()
+}
+
+/// A new instance for `config`: with only the chosen backend if one was chosen. With a `display` it is one for a window.
 pub(crate) fn make_instance(
     config: &GpuConfig,
     display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
 ) -> wgpu::Instance {
-    let mut descriptor = match display {
-        Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(display),
-        None => wgpu::InstanceDescriptor::new_without_display_handle(),
+    let (backends, mut descriptor) = match display {
+        Some(display) => (
+            window_backends(config.backend, cfg!(target_os = "android"), has_vulkan),
+            wgpu::InstanceDescriptor::new_with_display_handle(display),
+        ),
+        None => (
+            config.backend.backends(),
+            wgpu::InstanceDescriptor::new_without_display_handle(),
+        ),
     };
-    if let Some(backends) = config.backend.backends() {
+    if let Some(backends) = backends {
         descriptor.backends = backends;
     }
     wgpu::Instance::new(descriptor)
@@ -1267,6 +1302,25 @@ mod tests {
         assert!(
             down.check_limits(&adapter),
             "an adapter that offers `adapter` can give these limits"
+        );
+    }
+
+    #[test]
+    fn a_phone_without_vulkan_gets_its_window_for_opengl_alone() {
+        use wgpu::Backends;
+        let auto = BackendChoice::Auto;
+        assert_eq!(
+            window_backends(auto, true, || false),
+            Some(Backends::GL),
+            "with Vulkan enabled beside it OpenGL cannot have the window"
+        );
+        assert_eq!(window_backends(auto, true, || true), Some(Backends::VULKAN));
+        // A PC keeps wgpu's own choice, and what a player chose stands everywhere; neither has to look.
+        let not_asked = || panic!("nothing to look for");
+        assert_eq!(window_backends(auto, false, not_asked), None);
+        assert_eq!(
+            window_backends(BackendChoice::Gl, true, not_asked),
+            Some(Backends::GL)
         );
     }
 
