@@ -333,3 +333,173 @@ fn only_a_full_pool_cuts_the_oldest_that_plays() {
     assert!(!audio.is_playing(long), "no room: the oldest goes");
     assert!(audio.is_playing(second) && audio.is_playing(third));
 }
+
+/// A debris effect that throws one piece of `model` up and sideways, which lives `life` seconds.
+fn throw_of(model: &str, life: f32) -> ss2_format_mdl::DestructionDebris {
+    ss2_format_mdl::DestructionDebris {
+        alternatives: vec![ss2_format_mdl::WeightedDebris {
+            weight: 1,
+            model: model.to_owned(),
+            stretch: [1.0, 1.0],
+            speed: [6.0, 6.0],
+            direction: Vec3::new(1.0, 1.0, 0.0),
+            fixed_direction: true,
+            disturbance: [[0.0; 2]; 3],
+            spin: [90.0, 90.0],
+            life: [life, life],
+            trail: None,
+            toughness: 4,
+            explode_on_timer: false,
+            collision: 3,
+        }],
+        translation: Vec3::new(0.0, 2.0, 0.0),
+        rotation: ss2_core::math::Quat::IDENTITY,
+        bone: String::new(),
+        spread: ss2_format_mdl::Spread::Point,
+        transfer_velocity: false,
+    }
+}
+
+/// A floor at height 0.
+fn floor() -> ss2_physics::query::QueryWorld {
+    let corners = [
+        Vec3::new(-100.0, 0.0, -100.0),
+        Vec3::new(-100.0, 0.0, 100.0),
+        Vec3::new(100.0, 0.0, 100.0),
+        Vec3::new(100.0, 0.0, -100.0),
+    ];
+    let mesh = ss2_physics::spatial::TriMesh::new(&corners, &[0, 1, 2, 0, 2, 3]).unwrap();
+    let mut world = ss2_physics::query::QueryWorld::new();
+    world.set_static(mesh, vec![Default::default(); 2]).unwrap();
+    world
+}
+
+/// One piece of `model`, thrown from a model that broke at the origin.
+fn thrown(model: &str, life: f32) -> ss2_game::debris::Debris {
+    let mut debris = ss2_game::debris::Debris::default();
+    let at = ss2_game::debris::ModelBreak::new(
+        "machine.mdl".into(),
+        Vec3::ZERO,
+        ss2_core::math::Quat::IDENTITY,
+        1.0,
+    );
+    debris.spawn(&throw_of(model, life), &at);
+    debris
+}
+
+/// T09-908: a piece whose model's scheme has a `Flying` sound sounds as it flies, from where it is, and is quiet once it
+/// lands; a piece without one is silent.
+#[test]
+fn a_thrown_piece_sounds_while_it_is_in_the_air() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    fight.book.teach(&mut audio, "plank.mdl", TRAIL_EVENT, &[]);
+    let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));
+
+    let plank = thrown("plank.mdl", 20.0);
+    fight.follow_pieces(&mut audio, &vfs, plank.pieces());
+    assert_eq!(audio.playing_count(), 0, "a plank has no sound of its own");
+    // The same ids come again from another `Debris`: another game.
+    fight.follow_pieces(&mut audio, &vfs, &[]);
+
+    let mut debris = thrown("can.mdl", 20.0);
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(fight.pieces_playing(&audio), 1, "the can rattles");
+    let voice = fight.pieces.values().flatten().next().copied().unwrap();
+    assert!(audio.voice(voice).unwrap().1.looped);
+
+    let mut last = debris.pieces()[0].position;
+    for _ in 0..4 {
+        debris.step(&world, gravity, 0.05);
+        fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    }
+    let heard_at = audio.voice(voice).unwrap().1.spatial.unwrap().position;
+    assert!((heard_at - debris.pieces()[0].position).length() < 1e-4);
+    assert!((heard_at - last).length() > 0.5, "the sound moved with it");
+    last = heard_at;
+    assert!(last.is_finite());
+
+    let mut steps = 0;
+    while debris
+        .pieces()
+        .first()
+        .is_some_and(|p| p.flying().is_some())
+        && steps < 400
+    {
+        debris.step(&world, gravity, 0.05);
+        steps += 1;
+    }
+    assert!(debris.pieces()[0].flying().is_none(), "it landed");
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), 0, "it lands quiet");
+    assert!(fight.pieces.is_empty());
+}
+
+/// T09-908: no rattle is left looping: a piece that is taken away in the air (its time, the limit, a load) ends it too.
+#[test]
+fn a_piece_that_is_taken_away_in_the_air_stops_sounding() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    let (world, gravity) = (floor(), Vec3::new(0.0, -20.0, 0.0));
+
+    // Its time is up before it comes down.
+    let mut debris = thrown("can.mdl", 0.2);
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), 1);
+    for _ in 0..8 {
+        debris.step(&world, gravity, 0.05);
+    }
+    assert!(debris.pieces().is_empty(), "its time was up");
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), 0);
+
+    // The limit takes it, or a game is loaded: it is no longer among the pieces.
+    let debris = thrown("can.mdl", 20.0);
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), 1);
+    fight.follow_pieces(&mut audio, &vfs, &[]);
+    assert_eq!(audio.playing_count(), 0);
+    assert!(fight.pieces.is_empty());
+}
+
+/// T09-908: a hail of pieces cannot fill the mixer, and the ones that do not sound do not start later in the air.
+#[test]
+fn only_so_many_flying_pieces_sound() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    let mut debris = ss2_game::debris::Debris::default();
+    let at = ss2_game::debris::ModelBreak::new(
+        "machine.mdl".into(),
+        Vec3::ZERO,
+        ss2_core::math::Quat::IDENTITY,
+        1.0,
+    );
+    for _ in 0..(MAX_FLYING_PIECES + 6) {
+        debris.spawn(&throw_of("can.mdl", 20.0), &at);
+    }
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+    fight.follow_pieces(&mut audio, &vfs, &[]);
+    assert_eq!(audio.playing_count(), 0);
+}
