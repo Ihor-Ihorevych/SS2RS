@@ -227,8 +227,8 @@
 //! taken as sRGB and made linear like the sky's tint, the alpha byte carried as it is (`/ 255`; the
 //! engine reads it, what for is open). `fade_margin` is `.5` raised to
 //! [`HazeVolume::MIN_FADE_MARGIN`], `near` is `.6` as stored (it may be negative) and `far` is the
-//! engine's clamp `max(.6, 0.01, .7)` (reader invariant 8). `.10` is not carried (its role is not
-//! established). A haze whose size is not positive or whose numbers are not finite is left out
+//! engine's clamp `max(.6, 0.01, .7)` (reader invariant 8). `.10` is `clip`, the far clip distance
+//! the haze asks for (`environment.md`, T01-415; below 0 counts as none; RFC 0013 amendment 73). A haze whose size is not positive or whose numbers are not finite is left out
 //! with a skipped line. A haze attached to a moving parent is placed where the world file has it;
 //! following the parent is the game's job.
 //!
@@ -1609,13 +1609,17 @@ fn haze_volume(h: &Haze, skipped: &mut Vec<String>) -> Option<HazeVolume> {
         fade_margin: h.fade.max(HazeVolume::MIN_FADE_MARGIN),
         near: h.near,
         far: h.near.max(0.01).max(h.far),
+        clip: h.value_10.max(0.0),
     };
-    if [h.fade, h.near, h.far].iter().all(|v| v.is_finite()) {
+    if [h.fade, h.near, h.far, h.value_10]
+        .iter()
+        .all(|v| v.is_finite())
+    {
         Some(volume)
     } else {
         skipped.push(format!(
-            "haze {} ({}): fade {}, near {}, far {} are not all finite",
-            h.serial, h.name, h.fade, h.near, h.far
+            "haze {} ({}): fade {}, near {}, far {}, clip {} are not all finite",
+            h.serial, h.name, h.fade, h.near, h.far, h.value_10
         ));
         None
     }

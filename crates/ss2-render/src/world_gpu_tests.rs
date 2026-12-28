@@ -2368,6 +2368,7 @@ fn fog_fades_a_see_through_surface_out() {
             near: 0.1,
             far: 0.2,
             strength,
+            clip: None,
         }))
         .unwrap();
         let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
@@ -2397,6 +2398,7 @@ fn fog_greys_out_the_far_surface_and_leaves_the_near_one_and_the_sky_alone() {
         near: 10.0,
         far: 20.0,
         strength: 1.0,
+        clip: None,
     };
     // A red square 3 m away is before the fog starts.
     r.set_world(vec![batch(mesh, RED, -3.0)]).unwrap();
@@ -2424,6 +2426,7 @@ fn fog_greys_out_the_far_surface_and_leaves_the_near_one_and_the_sky_alone() {
     // Half strength: half way (the target is sRGB, so compare in linear terms loosely: neither pure colour).
     r.set_fog(Some(ss2_render_api::scene_data::Fog {
         strength: 0.5,
+        clip: None,
         ..blue
     }))
     .unwrap();
@@ -2454,6 +2457,60 @@ fn fog_greys_out_the_far_surface_and_leaves_the_near_one_and_the_sky_alone() {
         r.set_fog(Some(ss2_render_api::scene_data::Fog { far: 1.0, ..blue }))
             .is_err()
     );
+}
+
+/// The haze's far clip (RFC 0013 amendment 73, T04-145): what lies past it is not drawn, the sky stays, a far plane
+/// beyond it changes nothing, and no clip leaves the picture as it was.
+#[test]
+fn the_hazes_far_clip_cuts_the_world_but_not_the_sky() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let mesh = r.create_mesh(&square()).unwrap();
+    // A red square 30 m away (scaled to fill the same view); the fog itself is far past it.
+    let mut far = batch(mesh, RED, -30.0);
+    far.instances = vec![Mat4::from_scale_rotation_translation(
+        Vec3::splat(10.0),
+        Quat::IDENTITY,
+        Vec3::new(0.0, 0.0, -30.0),
+    )];
+    r.set_world(vec![far]).unwrap();
+    let fog = |clip: Option<f32>| ss2_render_api::scene_data::Fog {
+        colour: [0.0, 0.0, 1.0],
+        near: 1000.0,
+        far: 2000.0,
+        strength: 1.0,
+        clip,
+    };
+    let mut shot = |clip: Option<f32>| {
+        r.set_fog(Some(fog(clip))).unwrap();
+        px(
+            &r.render_world_to_image(&camera(), None, SKY).unwrap(),
+            32,
+            32,
+        )
+    };
+    let (open, beyond, inside, on) = (
+        shot(None),
+        shot(Some(500.0)),
+        shot(Some(20.0)),
+        shot(Some(29.0)),
+    );
+    assert!(close(open, [255, 0, 0, 255], 2), "{open:?}");
+    assert_eq!(beyond, open, "a far plane past it changes nothing");
+    assert_eq!(inside, SKY_PX, "cut: the sky shows");
+    assert_eq!(on, SKY_PX, "cut just short of it");
+    // The sky is drawn as it was while the world is cut.
+    r.clear_world();
+    test_sky(&mut r);
+    let clipped = {
+        r.set_fog(Some(fog(Some(5.0)))).unwrap();
+        r.render_world_to_image(&camera(), None, SKY).unwrap()
+    };
+    r.set_fog(Some(fog(None))).unwrap();
+    let plain = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    assert_eq!(clipped.pixels, plain.pixels);
 }
 
 #[test]
@@ -2633,6 +2690,7 @@ fn with_the_sky_fog_option_the_sky_takes_the_flat_fog_colour_only_while_there_is
         near: 10.0,
         far: 20.0,
         strength: 1.0,
+        clip: None,
     };
     let clear = r.render_world_to_image(&camera(), None, SKY).unwrap();
     // The option alone changes nothing without fog.

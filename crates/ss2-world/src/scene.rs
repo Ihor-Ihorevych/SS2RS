@@ -1041,6 +1041,9 @@ pub struct HazeVolume {
     pub near: f32,
     /// Where the fog is full (`.7`), at least `near`.
     pub far: f32,
+    /// The far clip distance the haze asks for (`.10`, 0 to 2,500): averaged like `near` and `far`, and when the average
+    /// is above 0 it pulls the view's far clip plane in to it (`docs/re/environment.md`, T01-415). 0: none.
+    pub clip: f32,
 }
 
 impl HazeVolume {
@@ -1061,9 +1064,13 @@ fn haze_problem(h: &HazeVolume) -> Option<String> {
         && h.colour.iter().all(|c| c.is_finite())
         && h.fade_margin.is_finite()
         && h.near.is_finite()
-        && h.far.is_finite();
+        && h.far.is_finite()
+        && h.clip.is_finite();
     if !finite {
         return Some("is not finite".into());
+    }
+    if h.clip < 0.0 {
+        return Some(format!("clip {} below 0", h.clip));
     }
     if h.min.cmpgt(h.max).any() {
         return Some(format!("box {} .. {} is inside out", h.min, h.max));
@@ -1754,9 +1761,10 @@ impl LevelScene {
     /// The fog with the eye at `eye` (RFC 0013 amendment 4, `docs/re/environment.md` "Combining several hazes",
     /// T01-412 and T01-415): every volume with a [`HazeVolume::fade`] above 0 contributes. Its weight is its fade
     /// times (the largest contributing box diagonal / its own box diagonal), so a small haze outweighs a large one at
-    /// the same fade; near, far and the colour are the averages by that weight (alpha is averaged by the original too,
-    /// but its effect on the pixels is open, T01-427, and it is not carried). When the plain fades sum to less than 1
-    /// the range widens towards no fog: near times that sum, far divided by it. `None` when no volume reaches the eye.
+    /// the same fade; near, far, the clip distance and the colour are the averages by that weight (alpha is averaged by
+    /// the original too, but its effect on the fog is none, T01-427, and it is not carried). When the plain fades sum to
+    /// less than 1 the range widens towards no fog: near times that sum, far and the clip distance divided by it. The
+    /// clip distance is [`Fog::clip`] when it is above 0 (RFC 0013 amendment 73). `None` when no volume reaches the eye.
     pub fn fog_at(&self, eye: Vec3) -> Option<Fog> {
         let active: Vec<(f32, &HazeVolume)> = self
             .hazes
@@ -1773,27 +1781,30 @@ impl LevelScene {
             .map(|(_, h)| diagonal(h))
             .fold(0.0f32, f32::max);
         let (mut fades, mut weights) = (0.0, 0.0);
-        let (mut near, mut far, mut colour) = (0.0, 0.0, [0.0f32; 3]);
+        let (mut near, mut far, mut clip, mut colour) = (0.0, 0.0, 0.0, [0.0f32; 3]);
         for (fade, h) in &active {
             let w = fade * largest / diagonal(h);
             fades += fade;
             weights += w;
             near += w * h.near;
             far += w * h.far;
+            clip += w * h.clip;
             for (c, v) in colour.iter_mut().zip(h.colour) {
                 *c += w * v;
             }
         }
-        let (mut near, mut far) = (near / weights, far / weights);
+        let (mut near, mut far, mut clip) = (near / weights, far / weights, clip / weights);
         if fades < 1.0 {
             near *= fades;
             far /= fades;
+            clip /= fades;
         }
         Some(Fog {
             colour: colour.map(|c| c / weights),
             near,
             far: far.max(near),
             strength: 1.0,
+            clip: (clip > 0.0 && clip.is_finite()).then_some(clip),
         })
     }
 
@@ -2139,6 +2150,7 @@ pub const TEST_HAZE: HazeVolume = HazeVolume {
     fade_margin: 1.0,
     near: 2.0,
     far: 15.0,
+    clip: 0.0,
 };
 
 /// Where [`LevelScene::test_room`] keeps the floor's lightmap in its textures.
@@ -2726,6 +2738,42 @@ mod haze_tests {
     }
 
     #[test]
+    fn the_hazes_clip_distance_is_averaged_like_far_and_pulls_the_plane_in() {
+        let a = HazeVolume {
+            min: Vec3::splat(-10.0),
+            max: Vec3::splat(10.0),
+            near: 0.0,
+            far: 800.0,
+            clip: 450.0,
+            fade_margin: 1.0,
+            ..TEST_HAZE
+        };
+        let mut scene = LevelScene::test_room();
+        scene.hazes = vec![a];
+        assert_eq!(scene.fog_at(Vec3::ZERO).unwrap().clip, Some(450.0));
+        // None where the haze asks for none (0 is the stored value of a haze that does not).
+        scene.hazes = vec![HazeVolume { clip: 0.0, ..a }];
+        assert_eq!(scene.fog_at(Vec3::ZERO).unwrap().clip, None);
+        // Two of equal size and fade: the plain average, a haze without a clip counting as 0.
+        scene.hazes = vec![a, HazeVolume { clip: 0.0, ..a }];
+        assert_eq!(scene.fog_at(Vec3::ZERO).unwrap().clip, Some(225.0));
+        // A weak total fade widens it like far: a fade of 0.5 doubles it.
+        let half = HazeVolume {
+            min: Vec3::new(-20.0, -20.0, -20.0),
+            max: Vec3::new(0.0, 20.0, 20.0),
+            fade_margin: 10.0,
+            ..a
+        };
+        scene.hazes = vec![half];
+        let eye = Vec3::new(-5.0, 0.0, 0.0);
+        assert!((half.fade(eye) - 0.5).abs() < 1e-5);
+        let clip = scene.fog_at(eye).unwrap().clip.unwrap();
+        assert!((clip - 900.0).abs() < 1e-2, "{clip}");
+        // Past the haze's own box nothing applies, so there is no fog and no clip.
+        assert_eq!(scene.fog_at(Vec3::splat(100.0)), None);
+    }
+
+    #[test]
     fn the_test_room_fogs_its_far_half() {
         let room = LevelScene::test_room();
         room.validate().unwrap();
@@ -2756,6 +2804,8 @@ mod haze_tests {
         assert!(check(&|h| h.rotation = Quat::from_xyzw(0.0, 0.0, 0.0, 2.0)));
         assert!(check(&|h| h.fade_margin = 0.0));
         assert!(check(&|h| h.far = 1.0));
+        assert!(check(&|h| h.clip = -1.0));
+        assert!(check(&|h| h.clip = f32::NAN));
     }
 }
 

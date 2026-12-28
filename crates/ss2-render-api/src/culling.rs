@@ -178,13 +178,19 @@ impl Frustum {
     /// The frustum of `camera` for a viewport of `aspect` = width / height; an invalid camera
     /// (see [`Camera::is_valid`]) sees nothing.
     pub fn from_camera(camera: &Camera, aspect: f32) -> Self {
+        Self::from_camera_clipped(camera, aspect, None)
+    }
+
+    /// [`Frustum::from_camera`] with the far plane pulled in to `far` (see [`Camera::view_projection_clipped`]): six
+    /// planes, so what lies past it is `Outside`.
+    pub fn from_camera_clipped(camera: &Camera, aspect: f32, far: Option<f32>) -> Self {
         if !camera.is_valid() || !(aspect.is_finite() && aspect > 0.0) {
             return Self {
                 planes: Vec::new(),
                 sees_nothing: true,
             };
         }
-        Self::from_view_projection(camera.view_projection(aspect))
+        Self::from_view_projection(camera.view_projection_clipped(aspect, far))
     }
 
     /// The planes, with unit normals pointing inwards.
@@ -330,6 +336,27 @@ mod tests {
         assert!(
             f.contains_point(Vec3::new(0.0, 0.0, -1.0e6)),
             "no far plane: far things are visible"
+        );
+    }
+
+    #[test]
+    fn a_clipped_frustum_has_a_far_plane_and_skips_what_lies_past_it() {
+        let cam = camera();
+        let open = frustum(&cam);
+        let f = Frustum::from_camera_clipped(&cam, 1.0, Some(100.0));
+        assert_eq!(open.planes().len(), 5);
+        assert_eq!(f.planes().len(), 6);
+        let at = |z: f32| Aabb::new(Vec3::new(-1.0, -1.0, z - 1.0), Vec3::new(1.0, 1.0, z + 1.0));
+        assert!(f.contains_point(Vec3::new(0.0, 0.0, -99.0)));
+        assert!(!f.contains_point(Vec3::new(0.0, 0.0, -101.0)));
+        assert_eq!(f.test_aabb(at(-150.0)), Visibility::Outside);
+        assert_eq!(f.test_aabb(at(-100.0)), Visibility::Intersecting);
+        assert_eq!(f.test_aabb(at(-50.0)), Visibility::Inside);
+        assert_ne!(open.test_aabb(at(-150.0)), Visibility::Outside);
+        assert_eq!(
+            Frustum::from_camera_clipped(&cam, 1.0, None),
+            open,
+            "no clip is the plain frustum"
         );
     }
 

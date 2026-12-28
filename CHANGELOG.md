@@ -40,6 +40,7 @@ mod author.
 - Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
 - Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
 - Android: the picture moves evenly. The game starts with 60 frames a second and asks the phone to show 60 pictures too; before, it drew as many as it could, which looked uneven on screens with 90 or 120 and warmed the phone. Options, Video, "Maximum FPS" has 30, 90, 120 and no limit.
+- In the four levels where the haze limits how far you see (`1_7_city_metropolis`, `2_5_land_of_giants`, `3_1_chifang_suburbs`, `3_2_chifang_city`), scenery past that distance is no longer drawn, as in the original; it costs less, and a far balloon or tower can end where the haze does.
 - With vertical sync on, the game answers the mouse, the gamepad and the fingers a little sooner: it now waits for the screen before it looks at them, not after.
 - The little trees (bonsai) of `3_4` and `3_5` have their baked shade now, like the plants around them. Before, they were drawn without it and looked flat beside them.
 - A stray grey triangle under the ground of `7_7` is no longer seen from beneath the level; the one other like it, in `dm_deserttemple`, is drawn as the original draws it, on its front only.

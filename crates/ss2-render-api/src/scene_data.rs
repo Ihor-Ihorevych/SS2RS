@@ -950,6 +950,10 @@ pub struct Fog {
     pub far: f32,
     /// Overall weight in 0..=1 (0: no fog).
     pub strength: f32,
+    /// The far clip plane the haze pulls in (RFC 0013 amendment 73): nothing past this view depth is drawn, by the
+    /// frame's projection and by the cull; the sky, which has its own view in the original, stays. `None`: the plane
+    /// stays where it was (infinite).
+    pub clip: Option<f32>,
 }
 
 impl Fog {
@@ -964,7 +968,8 @@ impl Fog {
         let finite = self.colour.iter().all(|c| c.is_finite())
             && self.near.is_finite()
             && self.far.is_finite()
-            && self.strength.is_finite();
+            && self.strength.is_finite()
+            && self.clip.is_none_or(|c| c.is_finite() && c > 0.0);
         if !finite || self.far < self.near || !(0.0..=1.0).contains(&self.strength) {
             return Err(Error::invalid("fog", format!("{self:?}")));
         }
@@ -1294,8 +1299,26 @@ mod tests {
             near: 10.0,
             far: 30.0,
             strength: 0.5,
+            clip: None,
         };
         fog.validate().unwrap();
+        Fog {
+            clip: Some(20.0),
+            ..fog
+        }
+        .validate()
+        .unwrap();
+        for bad in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(
+                Fog {
+                    clip: Some(bad),
+                    ..fog
+                }
+                .validate()
+                .is_err(),
+                "{bad}"
+            );
+        }
         assert_eq!(fog.factor(5.0), 0.0);
         assert_eq!(fog.factor(20.0), 0.25);
         assert_eq!(fog.factor(100.0), 0.5);

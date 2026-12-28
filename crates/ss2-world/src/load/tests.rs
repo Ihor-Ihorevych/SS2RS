@@ -1806,6 +1806,20 @@ fn a_hazes_far_is_clamped_and_its_colour_alpha_carried() {
 }
 
 #[test]
+fn a_hazes_clip_is_the_stored_value_10() {
+    let mut skipped = Vec::new();
+    // `1_7_city_metropolis`'s haze asks for 2,000; the village's for none.
+    let mut h = village_haze();
+    assert_eq!(haze_volume(&h, &mut skipped).unwrap().clip, 0.0);
+    h.value_10 = 2000.0;
+    assert_eq!(haze_volume(&h, &mut skipped).unwrap().clip, 2000.0);
+    h.value_10 = -5.0;
+    assert_eq!(haze_volume(&h, &mut skipped).unwrap().clip, 0.0);
+    h.value_10 = f32::NAN;
+    assert!(haze_volume(&h, &mut skipped).is_none());
+}
+
+#[test]
 fn an_unusable_haze_is_left_out_or_unturned_with_a_line() {
     let mut skipped = Vec::new();
     let mut flat = village_haze();
