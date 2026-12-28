@@ -582,3 +582,20 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
     missing.dedup();
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
+
+/// T03-129: "no limit" in a phone's older options file was nobody's choice.
+#[test]
+fn a_phone_starts_at_60_frames_a_second_and_keeps_what_its_player_chose() {
+    assert_eq!(phone_limit("", 0), 60);
+    let old = GameSettings::default().options_text();
+    assert_eq!(phone_limit(&old, 0), 60, "written down with another option");
+    assert_eq!(phone_limit(&old, 120), 120);
+    let own = format!("{PHONE_LIMIT_KNOWN}\n{old}");
+    assert_eq!(phone_limit(&own, 0), 0, "chosen since");
+    assert_eq!(phone_limit(&own, 30), 30);
+    // The line does not hurt the file.
+    let mut game = GameSettings::default();
+    game.video.max_fps = 90;
+    let text = format!("{PHONE_LIMIT_KNOWN}\n{}", game.options_text());
+    assert_eq!(GameSettings::default().with_options_text(&text), game);
+}

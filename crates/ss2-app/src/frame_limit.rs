@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use ss2_platform::system_ui::SystemUi;
+
 /// The part of the wait that is spun, not slept: the sleep may end late by about this much.
 const SPIN: Duration = Duration::from_micros(1500);
 
@@ -29,6 +31,98 @@ pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool, hidden: bo
         _ if hidden => held_to(max_fps, UNFOCUSED_FPS),
         _ if focused || keeps_rate => max_fps,
         limit => held_to(limit, UNFOCUSED_FPS),
+    }
+}
+
+/// How often the screen's refresh rate is read again: the system changes it by itself (its battery saver, another app).
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// The screen's part in the limit, where the system can be asked for one (a phone, T03-129): pictures come evenly only when
+/// each is shown for as many of the screen's refreshes as the next. So the screen is asked for a rate that fits the limit, and
+/// where it then shows no more than that by itself, its own sync is the limit: a wait beside it would drift against it and now
+/// and then miss one.
+#[derive(Default)]
+pub(crate) struct ScreenRate {
+    asked: Option<u32>,
+    /// The rate, and when it was read.
+    seen: Option<(Instant, Option<f32>)>,
+}
+
+impl ScreenRate {
+    /// Call once a frame: asks for a rate when `limit` (0: none) is another one than before. Whether the screen itself holds
+    /// the game to `limit`, which takes its sync (`vsync`).
+    pub(crate) fn holds(&mut self, limit: u32, vsync: bool, ui: Option<&dyn SystemUi>) -> bool {
+        let Some(ui) = ui else {
+            return false;
+        };
+        if self.asked != Some(limit) {
+            self.asked = Some(limit);
+            self.seen = None;
+            ui.prefer_frame_rate(limit);
+        }
+        if limit == 0 || !vsync {
+            return false;
+        }
+        let rate = match self.seen {
+            Some((at, rate)) if at.elapsed() < LOOK_EVERY => rate,
+            _ => {
+                let rate = ui.refresh_rate();
+                self.seen = Some((Instant::now(), rate));
+                rate
+            }
+        };
+        rate.is_some_and(|rate| rate > 0.0 && rate < limit as f32 * 1.02)
+    }
+}
+
+/// Sleeps until `due`, to the point.
+fn wait_until(due: Instant) {
+    let rest = due.saturating_duration_since(Instant::now());
+    if rest > SPIN {
+        std::thread::sleep(rest - SPIN);
+    }
+    while Instant::now() < due {
+        std::hint::spin_loop();
+    }
+}
+
+/// What is left of the wait for the screen where it was: enough that a frame that takes a little longer than the last still
+/// gets its picture in time.
+const MARGIN: Duration = Duration::from_millis(3);
+
+/// The longest wait before a frame, whatever the screen.
+const LONGEST: Duration = Duration::from_millis(25);
+
+/// Waits for the screen before the player's input is read and not after it (T03-130). With the screen's sync on, a game that
+/// is done early waits in the middle of its next frame until the screen gives back a picture to draw into; all that time what
+/// the player did is already read, and gets old. So the frame begins later by as much as the last ones waited there. The game
+/// still waits there a little in every frame, and so the screen still sets the pace.
+#[derive(Default)]
+pub(crate) struct ScreenWait {
+    delay: Duration,
+}
+
+impl ScreenWait {
+    /// How much later the next frame begins, when the last one waited `waited` for the screen: more by small steps, less at once.
+    fn next(&mut self, waited: Duration) -> Duration {
+        self.delay = if waited > MARGIN {
+            (self.delay + (waited - MARGIN) / 8).min(LONGEST)
+        } else if waited > MARGIN / 6 {
+            self.delay.saturating_sub(MARGIN - waited)
+        } else {
+            // The frame was late, or nothing holds the game.
+            self.delay.saturating_sub(MARGIN) / 2
+        };
+        self.delay
+    }
+
+    /// Call once at the end of a frame.
+    pub(crate) fn wait(&mut self, waited: Duration) {
+        let delay = self.next(waited);
+        // Not worth a sleep.
+        if delay > MARGIN / 6 {
+            wait_until(Instant::now() + delay);
+        }
     }
 }
 
@@ -56,15 +150,7 @@ impl FrameLimiter {
             return;
         };
         let due = now + wait_for(now.saturating_duration_since(last), max_fps);
-        if due > now {
-            let rest = due - now;
-            if rest > SPIN {
-                std::thread::sleep(rest - SPIN);
-            }
-            while Instant::now() < due {
-                std::hint::spin_loop();
-            }
-        }
+        wait_until(due);
         // A frame that took longer than its period does not make the next one shorter.
         self.last = Some(due.max(now));
     }
@@ -73,6 +159,163 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// A phone whose screen has 60 and 120 and follows, or stays at 120.
+    struct Phone {
+        follows: bool,
+        rate: Mutex<f32>,
+        asked: Mutex<Vec<u32>>,
+    }
+
+    impl SystemUi for Phone {
+        fn enter_immersive(&self) {}
+
+        fn safe_insets(&self) -> ss2_platform::system_ui::SafeInsets {
+            ss2_platform::system_ui::SafeInsets::ZERO
+        }
+
+        fn prefer_frame_rate(&self, limit: u32) {
+            self.asked.lock().unwrap().push(limit);
+            if self.follows {
+                let rate = ss2_platform::system_ui::refresh_for(limit, &[60.000_004, 120.0]);
+                *self.rate.lock().unwrap() = rate.unwrap_or(120.0);
+            }
+        }
+
+        fn refresh_rate(&self) -> Option<f32> {
+            Some(*self.rate.lock().unwrap())
+        }
+    }
+
+    fn phone(follows: bool) -> Phone {
+        Phone {
+            follows,
+            rate: Mutex::new(120.0),
+            asked: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn a_phones_screen_is_asked_once_and_then_holds_the_game_itself() {
+        let (ui, mut screen) = (phone(true), ScreenRate::default());
+        assert!(screen.holds(60, true, Some(&ui)));
+        assert!(screen.holds(60, true, Some(&ui)));
+        assert_eq!(*ui.asked.lock().unwrap(), [60], "not in every frame");
+        // 30 on a screen of 60 is the game's to hold.
+        assert!(!screen.holds(30, true, Some(&ui)));
+        assert!(!screen.holds(0, true, Some(&ui)), "no limit, none to hold");
+        assert_eq!(*ui.asked.lock().unwrap(), [60, 30, 0]);
+        assert_eq!(ui.refresh_rate(), Some(120.0), "the system's own again");
+        assert!(screen.holds(120, true, Some(&ui)));
+        assert!(!screen.holds(120, false, Some(&ui)), "without its sync");
+    }
+
+    /// A game on a screen that shows a picture every `period` ms and has three of them: one shown, one that waits, one to draw
+    /// into. A frame needs `before` ms until it asks for its picture, `after` ms then, and `chip` ms on the graphics chip. The
+    /// mean age of the player's input when it is seen, and how many times the screen had nothing new to show.
+    fn play(
+        period: f64,
+        early: bool,
+        frames: usize,
+        work: impl Fn(usize) -> (f64, f64, f64),
+    ) -> (f64, usize) {
+        let mut screen = ScreenWait::default();
+        let (mut shown, mut now, mut drawn) = (vec![0.0, period], 0.0f64, 0.0f64);
+        let (mut age, mut missed) = (0.0, 0);
+        for i in 0..frames {
+            let (before, after, chip) = work(i);
+            let input = now;
+            // The picture of three frames ago is free once the one after it is on the screen.
+            let asked = now + before;
+            let given = asked.max(shown[shown.len() - 2]);
+            now = given + after;
+            drawn = drawn.max(now) + chip;
+            let last = shown[shown.len() - 1];
+            let at = ((drawn / period).ceil() * period).max(last + period);
+            // The first second is for finding the pace.
+            if i >= frames / 4 {
+                missed += usize::from(at > last + 1.5 * period);
+                age += at - input;
+            }
+            shown.push(at);
+            if early {
+                let waited = Duration::from_secs_f64((given - asked) / 1e3);
+                now += screen.next(waited).as_secs_f64() * 1e3;
+            }
+        }
+        (age / (frames - frames / 4) as f64, missed)
+    }
+
+    #[test]
+    fn the_players_input_is_newer_and_no_picture_is_late_for_it() {
+        // Frames of 5 to 9 ms, in no order.
+        let work = |i: usize| {
+            (
+                2.0 + (i * 7 % 5) as f64 * 0.5,
+                3.0 + (i * 11 % 5) as f64 * 0.5,
+                0.0,
+            )
+        };
+        let (old, old_missed) = play(16.667, false, 2000, work);
+        let (new, new_missed) = play(16.667, true, 2000, work);
+        assert_eq!((old_missed, new_missed), (0, 0));
+        assert!(new < old - 5.0, "{new:.1} ms old against {old:.1}");
+    }
+
+    #[test]
+    fn a_game_that_is_only_just_fast_enough_or_too_slow_is_not_made_slower() {
+        for whole in [14.0, 16.0, 20.0, 30.0] {
+            let work = |i: usize| (whole / 2.0 + (i % 3) as f64 * 0.4, whole / 2.0, 0.0);
+            let (_, old) = play(16.667, false, 2000, work);
+            let (_, new) = play(16.667, true, 2000, work);
+            assert!(new <= old + 1, "{whole} ms: {new} missed against {old}");
+        }
+    }
+
+    #[test]
+    fn a_chip_that_is_too_slow_keeps_its_frames_and_shows_newer_input() {
+        let work = |i: usize| (3.0, 2.0, 14.0 + (i * 7 % 9) as f64);
+        for period in [16.667, 8.333] {
+            let (old, old_missed) = play(period, false, 4000, work);
+            let (new, new_missed) = play(period, true, 4000, work);
+            assert!(new < old - 5.0, "{new:.1} ms old against {old:.1}");
+            assert!(
+                new_missed <= old_missed + 3,
+                "{new_missed} against {old_missed}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_long_frame_now_and_then_is_no_worse_than_before() {
+        // 6 ms, and every hundredth 25: the picture that waits in line covers a part of it.
+        let work = |i: usize| (if i % 100 == 99 { 22.0 } else { 3.0 }, 3.0, 0.0);
+        let (_, old) = play(16.667, false, 4000, work);
+        let (_, new) = play(16.667, true, 4000, work);
+        assert_eq!((old, new), (0, 0));
+    }
+
+    #[test]
+    fn a_game_that_nothing_holds_begins_its_frames_at_once() {
+        let mut screen = ScreenWait::default();
+        for _ in 0..300 {
+            screen.next(Duration::from_millis(9));
+        }
+        assert!(screen.delay > Duration::from_millis(9));
+        assert!(screen.delay <= LONGEST);
+        // The sync goes off, or a heavy fight begins.
+        for _ in 0..5 {
+            screen.next(Duration::ZERO);
+        }
+        assert_eq!(screen.delay, Duration::ZERO);
+    }
+
+    #[test]
+    fn a_screen_that_stays_faster_or_a_pc_leaves_the_limit_to_the_game() {
+        assert!(!ScreenRate::default().holds(60, true, Some(&phone(false))));
+        assert!(!ScreenRate::default().holds(60, true, None));
+    }
 
     #[test]
     fn a_window_without_the_focus_is_held_to_20_frames_a_second() {

@@ -1489,6 +1489,7 @@ fn a_long_real_frame_lowers_the_renderer_s_render_scale_through_dynamic_resoluti
         Err(e) => panic!("renderer creation failed: {e}"),
     };
     a.renderer = Some(renderer);
+    a.state.scene = Scene::Playing;
     a.quality = QualitySettings {
         dynamic_resolution: true,
         render_scale: 1.0,

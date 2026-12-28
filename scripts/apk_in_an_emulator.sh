@@ -164,6 +164,13 @@ adb exec-out screencap -p > "${out}/first-start.png"
 adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU: |driver: |limits requested|audio device|first-run| E " | head -20 || true
 if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
 
+echo "== the screen is asked for 60 pictures a second"
+# What a phone starts with (T03-129). The emulator's screen has no other rate, so this shows that Android takes the wish, no more.
+within 30 logged "it is asked for Some(60" || fail "the screen was not asked for a rate that suits the game's"
+adb logcat -d -s SS2RS:* | grep -oE "the screen has the refresh rates.*|no refresh rate was.*" | cut -c1-240 | tail -3
+adb shell dumpsys window windows > "${out}/window-rate.txt"
+grep -oE "preferredRefreshRate=[0-9.]+" "${out}/window-rate.txt" | sort -u || fail "Android does not know of our wish for a rate"
+
 echo "== the phone's settings change while the app is open"
 # Android closes an app and makes it anew for a change it does not say it takes care of, and ours cannot be made twice (T03-126).
 opened=$(pid)

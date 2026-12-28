@@ -1103,6 +1103,11 @@ impl Renderer {
         self.picture_wait
     }
 
+    /// The same, once: zero until another frame has waited.
+    pub fn take_picture_wait(&mut self) -> std::time::Duration {
+        std::mem::take(&mut self.picture_wait)
+    }
+
     /// Whether FXAA is on ([`Renderer::set_fxaa`]).
     pub fn fxaa(&self) -> bool {
         self.fxaa
