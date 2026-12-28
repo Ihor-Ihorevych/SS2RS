@@ -430,10 +430,9 @@ impl WorldGpu {
         let batches = self.batches.iter().filter(|b| {
             b.look.blend.is_none() && self.pipeline_of(b, &b.instances) != &self.pipeline
         });
-        let skinned = self
-            .skinned
-            .iter()
-            .filter(|d| d.blend.is_none() && self.skinned_pipeline_of(d) != &self.skinned_pipeline);
+        let skinned = self.skinned.iter().filter(|d| {
+            d.look.blend.is_none() && self.skinned_pipeline_of(d) != &self.skinned_pipeline
+        });
         batches.count() + skinned.count()
     }
 }
