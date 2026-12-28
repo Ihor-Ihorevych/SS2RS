@@ -60,6 +60,15 @@ struct Shot {
     behind: Vec3,
 }
 
+/// A past of loose colliders alone, and all that is in one.
+fn past_of(colliders: Vec<DynamicCollider>) -> Past {
+    Past::new(colliders, &Default::default())
+}
+
+fn all_of(past: &Past) -> Vec<DynamicCollider> {
+    past.colliders().copied().collect()
+}
+
 #[test]
 fn a_shot_that_hits_on_the_client_hits_on_the_host_at_100_ms_ping() {
     let link = LinkConfig {
@@ -79,10 +88,10 @@ fn a_shot_that_hits_on_the_client_hits_on_the_host_at_100_ms_ping() {
         tick += 1;
         let now = tick_time_us(tick);
         // The host: where the puppet is, remembered, and the shots that arrived.
-        lag.record(tick, vec![body(1, puppet_x(tick), -20.0)]);
+        lag.record(tick, past_of(vec![body(1, puppet_x(tick), -20.0)]));
         for (_, shot) in up.poll(now) {
             arrived += 1;
-            let past = lag.at(tick, shot.view_tick).map(<[_]>::to_vec);
+            let past = lag.at(tick, shot.view_tick).map(all_of);
             let live = lag
                 .at(tick, 0)
                 .is_none()
@@ -159,12 +168,12 @@ fn a_hostile_view_tick_gains_nothing() {
     let mut lag = LagHistory::default();
     let now = 80;
     for tick in 1..=now {
-        lag.record(tick, vec![body(1, puppet_x(tick), -20.0)]);
+        lag.record(tick, past_of(vec![body(1, puppet_x(tick), -20.0)]));
     }
     let hits = |view_tick: u32, aimed_at_tick: u32| {
         let colliders = lag
             .at(now, view_tick)
-            .map_or_else(|| vec![body(1, puppet_x(now), -20.0)], <[_]>::to_vec);
+            .map_or_else(|| vec![body(1, puppet_x(now), -20.0)], all_of);
         cast(&colliders, Vec3::new(puppet_x(aimed_at_tick), 0.0, -20.0))
     };
     // An honest 150 ms old view is believed; so is the limit.
@@ -197,7 +206,7 @@ fn a_thousand_rewound_casts_with_four_seats_and_a_hundred_puppets_are_cheap() {
                 )
             })
             .collect();
-        lag.record(tick, puppets);
+        lag.record(tick, past_of(puppets));
     }
     let now = LAG_HISTORY as u32 + 1;
     let started = Instant::now();
@@ -206,7 +215,7 @@ fn a_thousand_rewound_casts_with_four_seats_and_a_hundred_puppets_are_cheap() {
         for shot in 0..250u32 {
             // What `with_rewound_world` does around a seat's shot: copy the past, cast in it.
             let view_tick = now - 1 - (shot % 12);
-            let colliders = lag.at(now, view_tick).map(<[_]>::to_vec).unwrap();
+            let colliders = lag.at(now, view_tick).map(all_of).unwrap();
             let aim = Vec3::new((shot % 30) as f32, 0.0, -10.0 - seat as f32);
             hit += u32::from(cast(&colliders, aim));
         }
@@ -325,14 +334,11 @@ mod missiles {
                 at: Vec3::new(puppet_x(now), 0.0, -20.0),
                 hurt: false,
             };
-            let at = |l: u8| {
-                let wanted = now.saturating_sub(u32::from(l));
-                let mut lag = LagHistory::default();
-                for t in now.saturating_sub(LAG_HISTORY as u32 - 1)..=now {
-                    lag.record(t.max(1), past[t as usize].clone());
-                }
-                lag.at(now, wanted).map(<[_]>::to_vec)
-            };
+            let mut lag = LagHistory::default();
+            for t in now.saturating_sub(LAG_HISTORY as u32 - 1)..=now {
+                lag.record(t.max(1), past_of(past[t as usize].clone()));
+            }
+            let at = |l: u8| lag.at(now, now.saturating_sub(u32::from(l)));
             let hits = world.step_lagged(
                 1.0 / TICK_HZ as f32,
                 &live,

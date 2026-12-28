@@ -188,6 +188,11 @@ fn only_what_has_moved_is_placed_again() {
     assert_eq!(give(&mut other, &roster, &elsewhere), 1);
     assert_eq!(moving.iter().count(), before);
     assert_eq!(give(&mut moving, &roster, &things), 0);
+    // Some of them, picked by their keys.
+    let mut some = moving.assemblies();
+    some.retain_assemblies(|key| (things[2].index..=things[4].index).contains(&key.index));
+    assert_eq!((some.iter().count(), some.check()), (own, Ok(())));
+    assert_eq!(moving.iter().count(), before);
     // The same names in another level.
     assert_eq!(give(&mut moving, &Roster::default(), &things), 11);
     // The plain way takes them all back.

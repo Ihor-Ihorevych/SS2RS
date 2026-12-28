@@ -716,7 +716,7 @@ impl GameplayWorld {
 
     /// The other detached placements that collide, each at its live placement: what
     /// [`Self::push_part_boxes`] places its boxes by.
-    pub(super) fn part_assemblies(&self) -> impl Iterator<Item = AssemblyKey> {
+    pub(crate) fn part_assemblies(&self) -> impl Iterator<Item = AssemblyKey> {
         self.solid_parts()
             .filter(|(_, part, _)| part.hulls.is_none())
             .map(|(index, _, id)| AssemblyKey {

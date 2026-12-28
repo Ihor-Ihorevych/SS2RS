@@ -2196,13 +2196,13 @@ impl ProjectileWorld {
     /// the live ones, while it is younger than [`LAG_FLIGHT_SECONDS`]; the static world is always
     /// `world`'s. Colliders of targets that no longer exist are left out (a dead puppet is not
     /// hit). The explosion and its damage are the live ones, as ever (T08-066).
-    pub fn step_lagged(
+    pub fn step_lagged<'p>(
         &mut self,
         dt: f32,
         world: &dyn SpatialQuery,
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
-        past: &dyn Fn(u8) -> Option<Vec<ss2_physics::query::DynamicCollider>>,
+        past: &dyn Fn(u8) -> Option<&'p crate::coop_past::Past>,
     ) -> Vec<Explosion> {
         let mut explosions = Vec::new();
         let mut views: Vec<(u8, Option<crate::projectile_lag::LagView<'_>>)> = Vec::new();
@@ -2212,15 +2212,10 @@ impl ProjectileWorld {
             let lag = self.live[i].lag_ticks;
             let lagged = lag > 0 && self.live[i].age < LAG_FLIGHT_SECONDS;
             if lagged && !views.iter().any(|(l, _)| *l == lag) {
-                let view = past(lag).map(|colliders| {
-                    let ids: Vec<_> = targets.iter().map(|t| t.collider_id()).collect();
-                    crate::projectile_lag::LagView::new(
-                        world,
-                        colliders
-                            .into_iter()
-                            .filter(|c| ids.contains(&c.id))
-                            .collect(),
-                    )
+                let view = past(lag).map(|then| {
+                    let ids = targets.iter().map(|t| t.collider_id()).collect();
+                    let then = then.world_of(&ids, std::iter::empty());
+                    crate::projectile_lag::LagView::new(world, then)
                 });
                 views.push((lag, view));
             }

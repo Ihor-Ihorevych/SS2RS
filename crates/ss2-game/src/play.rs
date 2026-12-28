@@ -27,7 +27,7 @@ use std::sync::Arc;
 use ss2_core::math::{Quat, Vec2, Vec3};
 use ss2_physics::controller::{WalkConfig, WalkInput, Walker, WaterPose};
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{DynamicCollider, PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
+use ss2_physics::query::{PhysMaterialId, QueryFilter, QueryWorld, SpatialQuery};
 use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_sim::SpawnReport;
 use ss2_sim::wld_records::ParsedWld;
@@ -449,7 +449,7 @@ pub struct PlaySession {
     /// The target colliders of the last host ticks, for rewound shots (T08-042).
     lag_history: coop_predict::LagHistory,
     /// The targets' colliders a shot is judged against inside `with_rewound_world` (T08-042).
-    rewound: Option<Vec<DynamicCollider>>,
+    rewound: Option<crate::coop_past::Past>,
     /// Events for the clients, waiting for [`coop_replication::take_events`].
     coop_events: Vec<Vec<u8>>,
     /// What a co-op host watches to make its events (T08-037, module `coop_replication`).
@@ -1182,11 +1182,7 @@ impl PlaySession {
                     &self.physics,
                     self.scene.gravity,
                     &targets,
-                    &|lag| {
-                        history
-                            .at(now, now.saturating_sub(u32::from(lag)))
-                            .map(<[_]>::to_vec)
-                    },
+                    &|lag| history.at(now, now.saturating_sub(u32::from(lag))),
                 );
                 // T07-065: the flamer's flame goes out on touching water, without a burst or damage
                 // (only the flamer's file deals `DMT_HEAT`, as below).

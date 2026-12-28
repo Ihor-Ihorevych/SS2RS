@@ -3,9 +3,7 @@
 
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
-use ss2_physics::query::{
-    DynamicCollider, Hit, Overlap, QueryError, QueryFilter, QueryWorld, Shape, SpatialQuery,
-};
+use ss2_physics::query::{Hit, Overlap, QueryError, QueryFilter, QueryWorld, Shape, SpatialQuery};
 
 /// `live` for the static world, a world of the past for the moving colliders; no other part of the
 /// live moving world is ever consulted.
@@ -15,9 +13,8 @@ pub(crate) struct LagView<'a> {
 }
 
 impl<'a> LagView<'a> {
-    pub(crate) fn new(live: &'a dyn SpatialQuery, colliders: Vec<DynamicCollider>) -> Self {
-        let mut past = QueryWorld::new();
-        past.set_dynamic(colliders);
+    /// `past`: a world of its moving colliders alone.
+    pub(crate) const fn new(live: &'a dyn SpatialQuery, past: QueryWorld) -> Self {
         Self { live, past }
     }
 }

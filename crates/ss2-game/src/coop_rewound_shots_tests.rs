@@ -114,6 +114,83 @@ fn an_enemy_that_is_gone_does_not_stop_a_shot_at_where_it_was() {
     assert_eq!(there, None);
 }
 
+/// T08-144: the boxes of a lift are kept once for as long as it stands still. What the host remembers of every tick,
+/// what a shot of that tick meets, and what is there afterwards is still all of it.
+#[test]
+fn a_shot_meets_a_lift_where_its_shooter_saw_it() {
+    for hit_as_its_entity in [false, true] {
+        a_lift_is_where_it_was(hit_as_its_entity);
+    }
+}
+
+fn a_lift_is_where_it_was(hit_as_its_entity: bool) {
+    const LIFT: u32 = super::between_tests::SERIAL;
+    let sorted = |colliders: &mut dyn Iterator<Item = DynamicCollider>| {
+        let mut all: Vec<_> = colliders.collect();
+        all.sort_by_key(|c| c.id);
+        all
+    };
+    let (mut s, mover) = super::between_tests::lift_session();
+    s.seat_player(PlayerSlot(1), "Two");
+    if hit_as_its_entity {
+        s.gameplay
+            .register_static_breakables(vec![crate::entities::StaticSetup::vanishing(LIFT)]);
+    }
+    let rider = s.gameplay.alive_puppets().next().unwrap();
+    let (rider, body) = (rider.entity, rider.collider_id());
+    let lift = s.gameplay.static_model_by_serial(LIFT).unwrap();
+    let mut seen = Vec::new();
+    for tick in 0..40 {
+        if tick == 20 {
+            s.gameplay.mover_play(mover, 4.0);
+        }
+        s.gameplay.think_mechanisms(DT);
+        s.record_lag_tick();
+        let all = sorted(&mut s.gameplay.colliders().into_iter());
+        seen.push((s.net_tick(), all));
+    }
+    let seen = &seen[seen.len() - MAX_REWIND_TICKS as usize..seen.len() - 1];
+    assert!(seen[0].1 == seen[1].1 && seen[27].1 != seen[28].1);
+    let all = &seen[0].1;
+    let boxes: Vec<_> = all.iter().filter(|c| c.id != body).collect();
+    let as_one = boxes.iter().all(|c| c.id == boxes[0].id);
+    assert!(boxes.len() > 1 && as_one == hit_as_its_entity);
+    // What a shot may hit: what has an entity.
+    let mut targets = BTreeSet::from([body]);
+    targets.extend(hit_as_its_entity.then_some(boxes[0].id));
+    let steps = [
+        (None, all.len()),
+        (Some((rider, "Disappear")), boxes.len()),
+        (Some((lift, "Disappear")), 0),
+        (Some((lift, "Appear")), boxes.len()),
+    ];
+    for (step, (what, left)) in steps.into_iter().enumerate() {
+        if let Some((entity, action)) = what {
+            let target = crate::macros::MacroValue::Entity(entity);
+            s.gameplay.action_for_test(target, action, &[]);
+        }
+        let now = sorted(&mut s.gameplay.colliders().into_iter());
+        assert_eq!(now.len(), left, "step {step}");
+        for (tick, then) in seen {
+            let kept = s.rewound_puppet_positions(*tick).unwrap();
+            let kept = sorted(&mut kept.into_iter());
+            assert_eq!(&kept, then, "step {step}, tick {tick}");
+            let mut still = then.clone();
+            still.retain(|c| now.iter().any(|n| n.id == c.id));
+            let (met, hit) = s.with_rewound_world(*tick, |s| {
+                let hit = s.shot_world(&targets, std::iter::empty());
+                let sorted = |w: &QueryWorld| sorted(&mut w.moving().iter().copied());
+                (sorted(&s.physics), sorted(&hit))
+            });
+            assert_eq!(met, still, "step {step}, tick {tick}");
+            still.retain(|c| targets.contains(&c.id));
+            assert_eq!(hit, still, "step {step}, tick {tick}");
+            let after = sorted(&mut s.physics.moving().iter().copied());
+            assert_eq!(after, now, "step {step}, tick {tick}");
+        }
+    }
+}
+
 #[test]
 fn a_client_names_the_tick_nearest_to_what_it_shows() {
     for tick in [1, 59, 60, 61, 100_000] {

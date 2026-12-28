@@ -111,7 +111,7 @@ pub struct Moving {
     /// In the order of [`AssemblyKey::index`]. Several worlds may hold the same one.
     assemblies: Vec<Arc<Assembly>>,
     /// Over the assemblies that have a collider.
-    over: Bvh<u32>,
+    over: Arc<Bvh<u32>>,
 }
 
 impl fmt::Debug for Moving {
@@ -129,7 +129,7 @@ impl Default for Moving {
             loose: Group::default(),
             roster: Roster::default(),
             assemblies: Vec::new(),
-            over: Bvh::build(Vec::new()),
+            over: Arc::new(Bvh::build(Vec::new())),
         }
     }
 }
@@ -140,20 +140,30 @@ impl Moving {
     pub fn set_all(&mut self, colliders: Vec<DynamicCollider>) {
         if !self.assemblies.is_empty() {
             self.assemblies.clear();
-            self.over = Bvh::build(Vec::new());
+            self.over = Arc::new(Bvh::build(Vec::new()));
         }
         self.set_loose(colliders);
     }
 
-    /// The assemblies of `self` and nothing else, for a world that needs some of them: a
-    /// [`Moving::set_assemblies`] with the keys of those has to follow, and places no collider that is placed here.
+    /// The assemblies of `self` and nothing else, for another world, or to know later where they were. They are shared
+    /// until one of the two is given them somewhere else; a [`Moving::set_assemblies`] that follows places no collider
+    /// that is placed here.
     #[must_use]
     pub fn assemblies(&self) -> Self {
         Self {
             loose: Group::default(),
             roster: self.roster.clone(),
             assemblies: self.assemblies.clone(),
-            over: self.over.clone(),
+            over: Arc::clone(&self.over),
+        }
+    }
+
+    /// Leave out the assemblies `keep` does not pick.
+    pub fn retain_assemblies(&mut self, keep: impl Fn(&AssemblyKey) -> bool) {
+        let before = self.assemblies.len();
+        self.assemblies.retain(|a| keep(&a.key));
+        if self.assemblies.len() < before {
+            self.fit_over(true);
         }
     }
 
@@ -202,21 +212,25 @@ impl Moving {
         }
         others |= at < self.assemblies.len();
         self.assemblies.truncate(at);
-        if !(moved || others) {
-            return;
+        if moved || others {
+            self.fit_over(others);
         }
+    }
+
+    /// Put the tree over the assemblies round them again; `others`: they are not those it was made for.
+    fn fit_over(&mut self, others: bool) {
         let assemblies = &self.assemblies;
         let around = |i: u32| assemblies[i as usize].group.tree.root();
         // One without a collider is not in the tree: no box is around it.
         let nowhere = (Aabb::new(Vec3::NAN, Vec3::NAN), Layers::NONE);
         let there = |a: &&Arc<Assembly>| a.group.tree.root().is_some();
         let same = !others && self.over.len() == assemblies.iter().filter(there).count();
-        if !(same && self.over.refit(|&i| around(i).unwrap_or(nowhere))) {
+        if !(same && Arc::make_mut(&mut self.over).refit(|&i| around(i).unwrap_or(nowhere))) {
             let items = (0..assemblies.len() as u32).filter_map(|i| {
                 let (bounds, layers) = around(i)?;
                 Some((bounds, layers, i))
             });
-            self.over = Bvh::build(items.collect());
+            self.over = Arc::new(Bvh::build(items.collect()));
         }
     }
 
