@@ -448,6 +448,13 @@ impl PipelineStore {
         self.inner.loaded
     }
 
+    /// Asks whether nobody has this cache any more, its writers included (tests).
+    #[cfg(test)]
+    pub(crate) fn watch(&self) -> impl Fn() -> bool + use<> {
+        let inner = Arc::downgrade(&self.inner);
+        move || inner.strong_count() == 0
+    }
+
     /// Where the cache is kept (tests).
     #[cfg(test)]
     pub(crate) fn path(&self) -> &Path {

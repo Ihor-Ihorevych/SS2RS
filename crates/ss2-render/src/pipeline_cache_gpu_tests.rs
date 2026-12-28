@@ -64,14 +64,17 @@ fn loaded(r: &Renderer) -> bool {
     r.pipeline_store().expect("the cache").was_loaded()
 }
 
-fn wait_for_file(path: &std::path::Path) -> Vec<u8> {
+/// The end of a game: `r` is gone, and so is what it still wrote.
+fn end(r: Renderer) {
+    let gone = r.pipeline_store().expect("the cache").watch();
+    drop(r);
     for _ in 0..200 {
-        if let Ok(bytes) = std::fs::read(path) {
-            return bytes;
+        if gone() {
+            return;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("{} was not written", path.display());
+    panic!("the cache is still written after ten seconds");
 }
 
 #[test]
@@ -82,38 +85,41 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     let Some(mut cold) = renderer_in(&dir) else {
         return;
     };
-    let Some(store) = cold.pipeline_store().cloned() else {
+    let Some(store) = cold.pipeline_store() else {
         eprintln!("SKIPPED (this adapter has no pipeline cache: not Vulkan)");
         return;
     };
-    assert!(!store.was_loaded(), "an empty folder holds no cache");
+    let (path, identity) = (store.path().to_path_buf(), store.identity().clone());
+    assert!(!loaded(&cold), "an empty folder holds no cache");
     let first = run(&mut cold);
-    let path = store.path().to_path_buf();
-    let written = wait_for_file(&path);
+    end(cold);
+    let written = std::fs::read(&path).expect("written");
     eprintln!("pipeline cache file: {} bytes", written.len());
-    let identity = store.identity().clone();
-    drop(store);
     assert!(
         decode(&identity, &written).is_ok(),
         "what was written passes our own check"
     );
-    drop(cold);
 
     // A second renderer starts from the file and draws the same picture.
     let mut warm = renderer_in(&dir).expect("the adapter is there");
     assert!(loaded(&warm), "the file was used");
-    assert!(path.exists(), "in the menu the file has its name");
     let second = run(&mut warm);
     assert_eq!(first.pixels, second.pixels, "the picture is the same");
-    drop(warm);
-    wait_for_file(&path);
+    end(warm);
+    assert!(path.exists());
 
-    // The game ends behind the loading screen, as in a crash of the driver: the next start does without the file, and the one
-    // after that has a new one.
+    // A game that ends in the menu keeps it.
+    let menu = renderer_in(&dir).expect("the adapter is there");
+    assert!(loaded(&menu));
+    end(menu);
+    assert!(path.exists(), "in the menu the file has its name");
+
+    // One that ends behind the loading screen, as in a crash of the driver, does not: the next start does without the file,
+    // and the one after that has a new one.
     let crashed = renderer_in(&dir).expect("the adapter is there");
     assert!(loaded(&crashed));
     crashed.prepare_pipelines();
-    drop(crashed);
+    end(crashed);
     assert!(!path.exists(), "it was on trial");
     let mut careful = renderer_in(&dir).expect("the adapter is there");
     assert!(
@@ -121,17 +127,14 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
         "what may have crashed the game is not tried again"
     );
     run(&mut careful);
-    wait_for_file(&path);
-    drop(careful);
+    end(careful);
+    assert!(path.exists());
 
     // A damaged file and a foreign one are ignored, and written anew.
+    let mut flipped = written.clone();
+    flipped[written.len() / 2] ^= 0xff;
     for damaged in [
-        {
-            let mut bytes = written.clone();
-            let at = bytes.len() / 2;
-            bytes[at] ^= 0xff;
-            bytes
-        },
+        flipped,
         written[..written.len() / 3].to_vec(),
         b"this is not a cache".to_vec(),
         Vec::new(),
@@ -141,15 +144,8 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
         assert!(!loaded(&r), "a damaged file is not used");
         let again = run(&mut r);
         assert_eq!(first.pixels, again.pixels, "the picture is the same");
-        drop(r);
-        let mut fresh = Vec::new();
-        for _ in 0..200 {
-            fresh = wait_for_file(&path);
-            if decode(&identity, &fresh).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(50));
-        }
+        end(r);
+        let fresh = std::fs::read(&path).expect("written");
         assert!(decode(&identity, &fresh).is_ok(), "written anew");
     }
     std::fs::remove_dir_all(&dir).unwrap();
