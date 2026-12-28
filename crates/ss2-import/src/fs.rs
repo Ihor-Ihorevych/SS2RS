@@ -172,6 +172,15 @@ impl FsDest {
         &self.dir
     }
 
+    /// Whether an earlier try left a file it had not finished.
+    pub fn has_unfinished(&self) -> bool {
+        fs::read_dir(&self.dir).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
+        })
+    }
+
     fn part(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}{PART_SUFFIX}"))
     }

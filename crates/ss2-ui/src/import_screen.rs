@@ -47,6 +47,8 @@ pub enum ImportView {
     Welcome {
         /// The folder picked on an earlier run that the system still allows reading, by name.
         remembered: Option<String>,
+        /// Whether a copy was begun and not finished (the app was closed, the card taken out).
+        unfinished: bool,
     },
     /// The system's folder picker is open.
     Picking,
@@ -136,6 +138,7 @@ enum Row {
     Rescan,
     Pick,
     Remembered,
+    Continue,
     TypePath,
     Quit,
     Cancel,
@@ -144,12 +147,22 @@ enum Row {
 }
 
 impl Row {
+    /// The button for the folder picked before.
+    fn picked_before(unfinished: bool) -> Self {
+        if unfinished {
+            Self::Continue
+        } else {
+            Self::Remembered
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Row::Allow => "Allow access to all files",
             Row::Rescan => "Look for the folder again",
             Row::Pick => "Choose game folder",
             Row::Remembered => "Import again",
+            Row::Continue => "Continue copying",
             Row::TypePath => "Type a path",
             Row::Quit => "Quit",
             Row::Cancel => "Cancel",
@@ -163,7 +176,7 @@ impl Row {
             Row::Allow => ImportCommand::AllowAccess,
             Row::Rescan => ImportCommand::Rescan,
             Row::Pick => ImportCommand::Pick,
-            Row::Remembered => ImportCommand::UseRemembered,
+            Row::Remembered | Row::Continue => ImportCommand::UseRemembered,
             Row::TypePath => ImportCommand::TypePath,
             Row::Quit => ImportCommand::Quit,
             Row::Cancel => ImportCommand::Cancel,
@@ -189,7 +202,10 @@ impl ImportScreen {
     /// The welcome screen. `message` is a sentence for the top (why the screen shows), `can_type_path` offers the PC wizard.
     pub fn new(message: Option<String>, can_type_path: bool) -> Self {
         Self {
-            view: ImportView::Welcome { remembered: None },
+            view: ImportView::Welcome {
+                remembered: None,
+                unfinished: false,
+            },
             message,
             can_type_path,
             quit_label: "Quit",
@@ -231,8 +247,18 @@ impl ImportScreen {
     pub fn show(&mut self, view: ImportView) {
         let same_kind = std::mem::discriminant(&self.view) == std::mem::discriminant(&view);
         self.view = view;
-        if !same_kind {
-            self.focus = 0;
+        if !same_kind
+            || matches!(
+                self.view,
+                ImportView::Welcome {
+                    unfinished: true,
+                    ..
+                }
+            )
+        {
+            // A copy that was cut off is what the player came back for.
+            let next = self.rows().iter().position(|(r, _)| *r == Row::Continue);
+            self.focus = next.unwrap_or(0);
             self.pressed = None;
         }
         self.focus = self.focus.min(self.rows().len().saturating_sub(1));
@@ -258,7 +284,10 @@ impl ImportScreen {
             h: HALF_H,
         };
         match &self.view {
-            ImportView::Welcome { remembered } if self.access != AccessState::NotApplicable => {
+            ImportView::Welcome {
+                remembered,
+                unfinished,
+            } if self.access != AccessState::NotApplicable => {
                 // The phone's first choice is the folder in the main storage; the picker's copy is the second way.
                 let first = if self.access == AccessState::Needed {
                     Row::Allow
@@ -269,7 +298,7 @@ impl ImportScreen {
                 let y = 600.0 + BIG_H + GAP;
                 if remembered.is_some() {
                     out.push((Row::Pick, half(y, false)));
-                    out.push((Row::Remembered, half(y, true)));
+                    out.push((Row::picked_before(*unfinished), half(y, true)));
                 } else {
                     out.push((Row::Pick, big(y, HALF_H)));
                 }
@@ -282,11 +311,14 @@ impl ImportScreen {
                 }
                 out
             }
-            ImportView::Welcome { remembered } => {
+            ImportView::Welcome {
+                remembered,
+                unfinished,
+            } => {
                 let mut out = vec![(Row::Pick, big(600.0, BIG_H))];
                 let mut y = 600.0 + BIG_H + GAP;
                 if remembered.is_some() {
-                    out.push((Row::Remembered, big(y, HALF_H)));
+                    out.push((Row::picked_before(*unfinished), big(y, HALF_H)));
                     y += HALF_H + GAP;
                 }
                 if self.can_type_path {
@@ -480,7 +512,10 @@ impl ImportScreen {
     pub fn draw_into(&self, list: &mut DrawList) {
         list.clear();
         match &self.view {
-            ImportView::Welcome { remembered } => {
+            ImportView::Welcome {
+                remembered,
+                unfinished,
+            } => {
                 Self::centered(
                     list,
                     40.0,
@@ -513,10 +548,19 @@ impl ImportScreen {
                     )
                 };
                 if let Some(name) = remembered {
-                    body.push_str(&format!(
-                        " Last time you picked \"{}\": Import again uses it.",
-                        shorten_middle(name, 40)
-                    ));
+                    let name = shorten_middle(name, 40);
+                    if *unfinished {
+                        body.insert_str(
+                            0,
+                            &format!(
+                                "The copy from \"{name}\" was not finished: tap Continue copying, and it goes on where it stopped. "
+                            ),
+                        );
+                    } else {
+                        body.push_str(&format!(
+                            " Last time you picked \"{name}\": Import again uses it."
+                        ));
+                    }
                 }
                 Self::paragraph(list, y, theme::TEXT, &body, MAX_BODY_LINES);
             }

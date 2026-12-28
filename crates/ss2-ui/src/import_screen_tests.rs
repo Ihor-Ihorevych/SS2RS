@@ -24,9 +24,13 @@ fn button(screen: &ImportScreen, label: &str) -> Rect {
 
 fn every_view() -> Vec<ImportView> {
     vec![
-        ImportView::Welcome { remembered: None },
+        ImportView::Welcome {
+            remembered: None,
+            unfinished: false,
+        },
         ImportView::Welcome {
             remembered: Some("Serious Sam 2".into()),
+            unfinished: false,
         },
         ImportView::Picking,
         ImportView::Reading { folder: "x".into() },
@@ -109,11 +113,39 @@ fn the_remembered_folder_adds_a_button() {
     let mut s = ImportScreen::new(None, false);
     s.show(ImportView::Welcome {
         remembered: Some("Sam".into()),
+        unfinished: false,
     });
     let labels: Vec<_> = s.buttons().iter().map(|(l, _)| *l).collect();
     assert_eq!(labels, ["Choose game folder", "Import again", "Quit"]);
     let r = button(&s, "Import again");
     assert_eq!(tap(&mut s, center(r)), Some(ImportCommand::UseRemembered));
+}
+
+#[test]
+fn a_copy_that_was_cut_off_is_offered_to_go_on() {
+    for access in [AccessState::NotApplicable, AccessState::Needed] {
+        let mut s = ImportScreen::new(None, false);
+        s.set_access(access);
+        s.show(ImportView::Welcome {
+            remembered: Some("Sam".into()),
+            unfinished: true,
+        });
+        let r = button(&s, "Continue copying");
+        assert!(s.buttons().iter().all(|(l, _)| *l != "Import again"));
+        let said: String = s
+            .draw()
+            .texts
+            .iter()
+            .map(|t| format!("{} ", t.text))
+            .collect();
+        assert!(said.contains("\"Sam\" was not finished"), "{said}");
+        // A pad or a keyboard has it in hand at once.
+        assert_eq!(
+            s.handle(UiInput::Nav(NavInput::Activate)),
+            Some(ImportCommand::UseRemembered)
+        );
+        assert_eq!(tap(&mut s, center(r)), Some(ImportCommand::UseRemembered));
+    }
 }
 
 #[test]
@@ -181,7 +213,10 @@ fn a_failure_offers_try_again_only_when_it_can() {
 fn numbers_changing_keep_the_focus_and_a_new_screen_resets_it() {
     let mut s = ImportScreen::new(None, true);
     s.handle(UiInput::Nav(NavInput::Down));
-    s.show(ImportView::Welcome { remembered: None });
+    s.show(ImportView::Welcome {
+        remembered: None,
+        unfinished: false,
+    });
     assert_eq!(s.focus, 1);
     s.show(ImportView::Picking);
     assert_eq!(s.focus, 0);
@@ -254,6 +289,7 @@ fn the_phone_welcome_keeps_import_again_beside_the_picker() {
     s.set_access(AccessState::Needed);
     s.show(ImportView::Welcome {
         remembered: Some("Sam".into()),
+        unfinished: false,
     });
     let labels: Vec<_> = s.buttons().iter().map(|(l, _)| *l).collect();
     assert_eq!(
