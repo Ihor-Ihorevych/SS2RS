@@ -187,25 +187,14 @@ impl MenuSkin {
             // All of it, between the buttons and the line that says what the keys do: a long translation wraps to
             // more lines, and the type gets smaller until they fit (T10-191).
             let space = (view.hint_y - view.warning_y - 1.0 * SY).max(0.0);
-            let mut size = height;
-            let lines = loop {
-                // What is drawn is as high as the menu's text scale makes it, and so is the room it takes.
-                let drawn = out.menu_line(size).0;
-                let texels = room / drawn * verdana.line_height().max(1) as f32;
-                let mut lines = Vec::new();
-                verdana.wrap(&warning, texels as i32, |line: &str| {
-                    lines.push(line.to_string())
-                });
-                if lines.len() as f32 * drawn * 1.1 <= space || size < height * 0.4 {
-                    break lines;
-                }
-                size *= 0.92;
-            };
-            let pitch = out.menu_line(size).0 * 1.1;
+            let (lines, size) = Self::warning_lines(out, verdana, &warning, room, space, height);
+            let (drawn, up) = out.menu_line(size);
+            let pitch = drawn * 1.1;
             for (i, line) in lines.iter().enumerate() {
+                // `line` grows a line about its middle: put it where its top stands at its place in the room.
                 let at = Vec2 {
                     x: CANVAS_W / 2.0,
-                    y: view.warning_y + i as f32 * pitch,
+                    y: view.warning_y + i as f32 * pitch + up,
                 };
                 let middle = HAlign::Center;
                 Self::line(out, verdana, line, at, size, middle, PENDING_TEXT, room);
@@ -214,5 +203,60 @@ impl MenuSkin {
         self.list_hint(view.hint, view.hint_y, out);
         self.draw_choose(PAGE, "select", 591.5, out);
         self.draw_back(PAGE, "back", 54.5, out);
+    }
+
+    /// The lines of the set-up page's warning and the height each is drawn at (T10-191, T10-192): `text` broken to
+    /// `room` wide, the type made smaller until all of it fits into `space` high; where it cannot get smaller (the
+    /// menus' lowest text, [`HudFrame::min_text`]) or there is no more room at the smallest size tried, the lines that
+    /// do not fit are cut off and the last one ends in an ellipsis. Text that fits comes out as it always did.
+    fn warning_lines(
+        out: &HudFrame,
+        font: &BitmapFont,
+        text: &str,
+        room: f32,
+        space: f32,
+        height: f32,
+    ) -> (Vec<String>, f32) {
+        let mut size = height;
+        let mut lines = loop {
+            // What is drawn is as high as the menu's text scale makes it, and so is the room it takes.
+            let drawn = out.menu_line(size).0;
+            let texels = room / drawn * font.line_height().max(1) as f32;
+            let mut lines = Vec::new();
+            font.wrap(text, texels as i32, |line: &str| {
+                lines.push(line.to_string())
+            });
+            if lines.len() as f32 * drawn * 1.1 <= space || size < height * 0.4 {
+                break lines;
+            }
+            size *= 0.92;
+        };
+        let drawn = out.menu_line(size).0;
+        let pitch = drawn * 1.1;
+        let fits = (0..=lines.len())
+            .rev()
+            .find(|n| *n as f32 * pitch <= space)
+            .unwrap_or(0);
+        // The last line needs no gap under it: one line may stand where a whole pitch does not fit.
+        let most = if fits == 0 && drawn <= space { 1 } else { fits };
+        if lines.len() > most {
+            lines.truncate(most);
+            if let Some(last) = lines.last_mut() {
+                let ellipsis = if font.has_glyph('\u{2026}') {
+                    "\u{2026}"
+                } else {
+                    "..."
+                };
+                let k = drawn / font.line_height().max(1) as f32;
+                let mut cut = last.trim_end().to_string();
+                while !cut.is_empty() && (font.width(&cut) + font.width(ellipsis)) as f32 * k > room
+                {
+                    cut.pop();
+                }
+                cut.push_str(ellipsis);
+                *last = cut;
+            }
+        }
+        (lines, size)
     }
 }
