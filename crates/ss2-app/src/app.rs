@@ -66,7 +66,7 @@ use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
-use crate::frame_limit::{self, FrameLimiter, ScreenRate};
+use crate::frame_limit::{self, FrameLimiter, ScreenRate, ScreenWait};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
@@ -1148,6 +1148,8 @@ struct App {
     frame_limiter: FrameLimiter,
     /// T03-129: a phone's screen, which can hold the limit itself.
     screen_rate: ScreenRate,
+    /// T03-130: the wait for the screen, before the next frame's input.
+    screen_wait: ScreenWait,
     /// T03-129: what the render scale is chosen by, from frame to frame.
     scale_input: crate::gpu_scale::ScaleInput,
 }
@@ -1429,6 +1431,7 @@ impl App {
             dev: DevConsole::new(),
             frame_limiter: FrameLimiter::default(),
             screen_rate: ScreenRate::default(),
+            screen_wait: ScreenWait::default(),
             scale_input: crate::gpu_scale::ScaleInput::default(),
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
@@ -6521,6 +6524,9 @@ impl AppHandler for App {
             wait = 0;
         }
         self.frame_limiter.wait(wait);
+        if let Some(renderer) = &mut self.renderer {
+            self.screen_wait.wait(renderer.take_picture_wait());
+        }
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {
