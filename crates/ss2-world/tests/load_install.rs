@@ -1108,7 +1108,7 @@ fn every_level_is_lightmapped() {
         animated_lit_instances += animated_lit;
         eprintln!(
             "{:<24} lit {:>4}/{:<4} placements ({:>3} no UVs, {} bad texture, {:>3} dropped); models {:>3}: by name \
-             {}, guessed {:?}, none {}",
+             {}, guessed {:?}, positions {}, none {}",
             info.id,
             r.lightmapped,
             r.lit_placements,
@@ -1118,6 +1118,7 @@ fn every_level_is_lightmapped() {
             r.lit_models,
             r.by_name,
             r.guessed,
+            r.at_positions,
             r.none_in_range
         );
         all.lit_placements += r.lit_placements;
@@ -1128,6 +1129,7 @@ fn every_level_is_lightmapped() {
         all.dropped += r.dropped;
         all.lit_models += r.lit_models;
         all.by_name += r.by_name;
+        all.at_positions += r.at_positions;
         all.none_in_range += r.none_in_range;
         for (k, n) in r.guessed {
             *all.guessed.entry(k).or_default() += n;
@@ -1144,9 +1146,10 @@ fn every_level_is_lightmapped() {
     // counted by `unlit_no_uvs`/`unlit_texture` like a static one; `unlit_animated` is the residual count of
     // those left unlit for neither reason, which has stayed 0 for every level the loader has been run against.
     assert_eq!(all.unlit_animated, 0, "{all:?}");
-    // As measured: the 18,195 lit placements of `ss2-format-wld` (58 levels), static and animated alike. 50 are of a
-    // model with neither a stream of the modifier's name nor one in [0, 1] and are drawn unlit, and one placement of
-    // `dm_cockaleekie` is not in the scene. Before T04-143 chose by name, 100 were unlit for want of a stream.
+    // As measured: the 18,195 lit placements of `ss2-format-wld` (58 levels), static and animated alike. One placement
+    // of `dm_cockaleekie` is not in the scene. Before T04-143 chose by name, 100 were unlit for want of a stream, and
+    // before T04-181 the 50 of the bonsai (`3_4`, `3_5`), a model with neither a stream of the modifier's name nor one
+    // in [0, 1], were drawn unlit; they read their lightmap at the vertices' positions now.
     assert_eq!(
         (
             all.lit_placements,
@@ -1154,13 +1157,19 @@ fn every_level_is_lightmapped() {
             all.unlit_no_uvs,
             all.dropped
         ),
-        (18_195, 18_144, 50, 1)
+        (18_195, 18_194, 0, 1)
     );
     // The models, by the rule that applied: the stream of the modifier's name, a guess from the layout (by its
-    // position), or no stream.
+    // position), or the vertices' positions (the bonsai of two levels).
     assert_eq!(
-        (all.lit_models, all.by_name, &all.guessed, all.none_in_range),
-        (2_645, 2_636, &BTreeMap::from([(0, 6), (1, 1)]), 2)
+        (
+            all.lit_models,
+            all.by_name,
+            &all.guessed,
+            all.at_positions,
+            all.none_in_range
+        ),
+        (2_645, 2_636, &BTreeMap::from([(0, 6), (1, 1)]), 2, 0)
     );
 }
 

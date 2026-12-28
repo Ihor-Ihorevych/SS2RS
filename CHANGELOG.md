@@ -24,6 +24,7 @@ mod author.
 
 ### Fixed
 
+- Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
@@ -36,6 +37,8 @@ mod author.
 - Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
 - Android: the picture moves evenly. The game starts with 60 frames a second and asks the phone to show 60 pictures too; before, it drew as many as it could, which looked uneven on screens with 90 or 120 and warmed the phone. Options, Video, "Maximum FPS" has 30, 90, 120 and no limit.
 - With vertical sync on, the game answers the mouse, the gamepad and the fingers a little sooner: it now waits for the screen before it looks at them, not after.
+- The little trees (bonsai) of `3_4` and `3_5` have their baked shade now, like the plants around them. Before, they were drawn without it and looked flat beside them.
+- A stray grey triangle under the ground of `7_7` is no longer seen from beneath the level; the one other like it, in `dm_deserttemple`, is drawn as the original draws it, on its front only.
 - With "Maximum FPS" at 30 the picture stays sharp. Before, the game took the wait between two frames for a slow graphics chip and drew a coarser picture.
 - Android: the game needs less of the phone's processor (4 to 11 % less in heavy fights, measured on a PC): it is now compiled with the same care as the PC version.
 - The sounds of a level take half the memory (some 30 to 40 MB less), and sound just the same.

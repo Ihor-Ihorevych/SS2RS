@@ -93,152 +93,238 @@ const SOURCE_PHASES: usize = 512;
 
 /// The band-limited read of a decoded buffer **at any position**, for a source that is played below the mixer's rate. Unlike
 /// [`Resampler`] it keeps no state: the position, the loop and the end stay the voice's own. The table is built once (about
-/// 100 KiB), and reading allocates nothing.
+/// 200 KiB: the rows and the differences between them), and reading allocates nothing.
 pub(crate) struct SourceKernel {
-    table: Vec<f32>,
+    /// `SOURCE_PHASES + 1` rows of the kernel, the last one only for the interpolation after the one before it.
+    rows: Vec<[f32; TAPS]>,
+    slopes: Vec<[f32; TAPS]>,
 }
 
 impl SourceKernel {
     pub(crate) fn new() -> Self {
-        Self {
-            table: kernel_table(HALF_TAPS, SOURCE_PHASES, CUTOFF),
-        }
+        let table = kernel_table(HALF_TAPS, SOURCE_PHASES, CUTOFF);
+        let rows = table.as_chunks::<TAPS>().0.to_vec();
+        let slopes = rows
+            .windows(2)
+            .map(|pair| std::array::from_fn(|j| pair[1][j] - pair[0][j]))
+            .collect();
+        Self { rows, slopes }
     }
 
-    /// The left and right values at `frame + frac` of `samples` (interleaved, 1 or 2 `channels`; a mono source gives both
-    /// sides the same). Around the ends a `looped` source wraps round and any other is silent. An empty buffer is silent.
-    /// `near` belongs to these `samples` and to nothing else.
-    pub(crate) fn read<S: Sample>(
+    /// The left and right values at `frame + frac` of `frames` (a mono source gives both sides the same). Around the ends a
+    /// `looped` source wraps round and any other is silent. An empty buffer is silent. `near` belongs to these `frames` and to
+    /// nothing else.
+    #[inline(never)]
+    pub(crate) fn read<S: Sample, const C: usize>(
         &self,
-        samples: &[S],
-        channels: usize,
+        frames: &[[S; C]],
         looped: bool,
         (frame, frac): (usize, f64),
         near: &mut Near,
     ) -> [f32; 2] {
-        let frames = samples.len() / channels;
-        if frames == 0 {
+        const { assert!(C == 1 || C == 2) };
+        if frames.is_empty() {
             return [0.0; 2];
         }
         // The weights for this fraction.
         let x = frac * SOURCE_PHASES as f64;
         let row = (x as usize).min(SOURCE_PHASES - 1);
         let mu = (x - row as f64) as f32;
-        let rows = &self.table[row * TAPS..(row + 2) * TAPS];
-        let (k0, k1) = rows.split_at(TAPS);
-        let mut between = [0.0f32; TAPS];
-        // On a row (every place of a sound at half or a quarter of the rate, at its own pitch) the row is the answer.
-        let weights: &[f32; TAPS] = if mu == 0.0 {
-            k0.try_into().expect("a row is the kernel's width")
-        } else {
-            for ((w, a), b) in between.iter_mut().zip(k0).zip(k1) {
-                *w = a + (b - a) * mu;
-            }
-            &between
-        };
         // The input frames the kernel reaches: `frame - HALF_TAPS + 1 ..= frame + HALF_TAPS`.
         let edge;
-        let window = match (frame + 1).checked_sub(HALF_TAPS) {
-            Some(first) if first + TAPS <= frames => near.window(samples, channels, first),
+        let planes = match (frame + 1).checked_sub(HALF_TAPS) {
+            Some(first) if first + TAPS <= frames.len() => near.window(frames, first),
             _ => {
-                edge = edge_window(samples, channels, looped, frame);
-                &edge[..TAPS * channels]
+                edge = edge_window(frames, looped, frame);
+                edge.each_ref()
             }
         };
-        if channels == 1 {
-            let mono: &[f32; TAPS] = window.try_into().expect("the window is the kernel's width");
-            let v = dot(weights, mono);
-            [v, v]
+        // On a row (every place of a sound at half or a quarter of the rate, at its own pitch) the row is the answer.
+        let sums = if mu == 0.0 {
+            filter(&self.rows[row], planes)
         } else {
-            let (mut left, mut right) = ([0.0f32; TAPS], [0.0f32; TAPS]);
-            for ((l, r), f) in left
-                .iter_mut()
-                .zip(&mut right)
-                .zip(window.as_chunks::<2>().0)
-            {
-                [*l, *r] = *f;
-            }
-            [dot(weights, &left), dot(weights, &right)]
-        }
+            filter_between((&self.rows[row], &self.slopes[row]), mu, planes)
+        };
+        [sums[0], sums[C - 1]]
     }
 }
 
 /// The stretch of a buffer that a voice reads just now, as the filter takes it: every output frame reads most of the samples that
-/// the one before it read, and they are made into `f32` once.
+/// the one before it read, and they are made into `f32` once, each channel on its own.
 pub(crate) struct Near {
-    /// Which sample of the buffer the first one is.
+    /// Which frame of the buffer the first one is.
     from: usize,
     len: usize,
-    samples: [f32; Near::MOST],
+    planes: [[f32; Near::MOST]; 2],
 }
 
 impl Near {
-    /// Half a block of the mixer's of a sound at half its rate, mono, and the filter's width.
+    /// Frames: a block of the mixer's of a sound at half its rate, and the filter's width.
     const MOST: usize = 512;
 
     pub(crate) fn new() -> Self {
         Self {
             from: 0,
             len: 0,
-            samples: [0.0; Self::MOST],
+            planes: [[0.0; Self::MOST]; 2],
         }
     }
 
-    /// The `TAPS` frames of `samples` from `first` on, which are all there.
+    /// The `TAPS` frames of `frames` from `first` on, which are all there, a run of them for each of the `C` channels.
     #[inline]
-    fn window<S: Sample>(&mut self, samples: &[S], channels: usize, first: usize) -> &[f32] {
-        let (from, to) = (first * channels, (first + TAPS) * channels);
-        if from < self.from || to > self.from + self.len {
-            let ahead = &samples[from..];
-            for (near, sample) in self.samples.iter_mut().zip(ahead) {
-                *near = sample.value();
+    fn window<S: Sample, const C: usize>(
+        &mut self,
+        frames: &[[S; C]],
+        first: usize,
+    ) -> [&[f32; TAPS]; C] {
+        if first < self.from || first + TAPS > self.from + self.len {
+            let ahead = &frames[first..];
+            let ahead = &ahead[..ahead.len().min(Self::MOST)];
+            for (c, plane) in self.planes.iter_mut().take(C).enumerate() {
+                for (near, frame) in plane.iter_mut().zip(ahead) {
+                    *near = frame[c].value();
+                }
             }
-            (self.from, self.len) = (from, ahead.len().min(Self::MOST));
+            (self.from, self.len) = (first, ahead.len());
         }
-        &self.samples[from - self.from..to - self.from]
+        let at = first - self.from;
+        std::array::from_fn(|c| {
+            self.planes[c][at..at + TAPS]
+                .try_into()
+                .expect("the window is the kernel's width")
+        })
     }
 }
 
 /// The kernel's input frames around `frame` when they reach past an end of the buffer: wrapped for a loop, silence otherwise.
-fn edge_window<S: Sample>(
-    samples: &[S],
-    channels: usize,
+fn edge_window<S: Sample, const C: usize>(
+    frames: &[[S; C]],
     looped: bool,
     frame: usize,
-) -> [f32; 2 * TAPS] {
-    let frames = (samples.len() / channels) as i64;
-    let mut window = [0.0f32; 2 * TAPS];
-    for (j, dst) in window[..TAPS * channels]
-        .chunks_exact_mut(channels)
-        .enumerate()
-    {
+) -> [[f32; TAPS]; C] {
+    let count = frames.len() as i64;
+    let mut window = [[0.0f32; TAPS]; C];
+    for j in 0..TAPS {
         let at = frame as i64 + j as i64 + 1 - HALF_TAPS as i64;
-        let at = if looped { at.rem_euclid(frames) } else { at };
-        if (0..frames).contains(&at) {
-            let at = at as usize;
-            for (dst, sample) in dst.iter_mut().zip(&samples[at * channels..]) {
-                *dst = sample.value();
+        let at = if looped { at.rem_euclid(count) } else { at };
+        if (0..count).contains(&at) {
+            for (plane, sample) in window.iter_mut().zip(&frames[at as usize]) {
+                plane[j] = sample.value();
             }
         }
     }
     window
 }
 
-/// The sum of `weights[j] * samples[j]`, in eight lanes so that the compiler can use vector instructions.
-#[inline]
-fn dot(weights: &[f32; TAPS], samples: &[f32; TAPS]) -> f32 {
-    const LANES: usize = 8;
-    let mut lanes = [0.0f32; LANES];
-    for (w, s) in weights
-        .as_chunks::<LANES>()
-        .0
-        .iter()
-        .zip(samples.as_chunks::<LANES>().0)
-    {
-        for i in 0..LANES {
-            lanes[i] += w[i] * s[i];
+/// Four weights or samples, one SIMD register of a 128-bit machine.
+type Quad = [f32; 4];
+
+/// The sum of `weight(n) * samples[n]` over the quads of the window, for each channel. The even quads and the odd ones add up in
+/// a register of their own (two chains instead of one, which the processor works at once); at the end the two are added lane by
+/// lane and the four lanes in pairs. (Before T06-076 the eight lanes were added one after the other, which is a chain of seven
+/// that the processor cannot take apart: the output differs by the rounding of those few additions.)
+#[inline(always)]
+fn sum<const C: usize>(weight: impl Fn(usize) -> Quad, planes: [&[f32; TAPS]; C]) -> [f32; C] {
+    let mut lanes = [[[0.0f32; 4]; 2]; C];
+    for n in 0..TAPS / 4 {
+        let w = weight(n);
+        for (sums, plane) in lanes.iter_mut().zip(&planes) {
+            let s = plane.as_chunks::<4>().0[n];
+            for i in 0..4 {
+                sums[n % 2][i] += w[i] * s[i];
+            }
         }
     }
+    lanes.map(|[even, odd]| {
+        let both: Quad = std::array::from_fn(|i| even[i] + odd[i]);
+        (both[0] + both[2]) + (both[1] + both[3])
+    })
+}
+
+/// The sums of the window with the weights of one row.
+#[inline]
+fn filter<const C: usize>(weights: &[f32; TAPS], planes: [&[f32; TAPS]; C]) -> [f32; C] {
+    let weights = weights.as_chunks::<4>().0;
+    sum(|n| weights[n], planes)
+}
+
+/// [`filter`] with the weights a share `mu` of the way from one row to the next.
+#[inline]
+fn filter_between<const C: usize>(
+    (k0, slope): (&[f32; TAPS], &[f32; TAPS]),
+    mu: f32,
+    planes: [&[f32; TAPS]; C],
+) -> [f32; C] {
+    let (k0, slope) = (k0.as_chunks::<4>().0, slope.as_chunks::<4>().0);
+    sum(
+        |n| std::array::from_fn(|i| k0[n][i] + slope[n][i] * mu),
+        planes,
+    )
+}
+
+/// The filter worked out frame by frame the plain way, for the tests to hold the fast read to.
+#[cfg(test)]
+impl SourceKernel {
+    /// The left and right values at `frame + frac` of `samples` (interleaved, 1 or 2 `channels`). The sum of each channel is the
+    /// eight lanes of the kernel's taps (lane `i` has the taps `i`, `i + 8`, ...) put together by `together`: `lanes_in_pairs`
+    /// is what [`SourceKernel::read`] does bit for bit, `lanes_in_a_row` what the filter did before T06-076.
+    pub(crate) fn read_plain(
+        &self,
+        samples: &[f32],
+        channels: usize,
+        looped: bool,
+        (frame, frac): (usize, f64),
+        together: fn([f32; 8]) -> f32,
+    ) -> [f32; 2] {
+        let frames = samples.len() / channels;
+        if frames == 0 {
+            return [0.0; 2];
+        }
+        let x = frac * SOURCE_PHASES as f64;
+        let row = (x as usize).min(SOURCE_PHASES - 1);
+        let mu = (x - row as f64) as f32;
+        let (k0, k1) = (&self.rows[row], &self.rows[row + 1]);
+        let mut weights = *k0;
+        if mu != 0.0 {
+            for ((w, a), b) in weights.iter_mut().zip(k0).zip(k1) {
+                *w = a + (b - a) * mu;
+            }
+        }
+        let mut sides = [[0.0f32; TAPS]; 2];
+        for j in 0..TAPS {
+            let at = frame as i64 + j as i64 + 1 - HALF_TAPS as i64;
+            let at = if looped {
+                at.rem_euclid(frames as i64)
+            } else {
+                at
+            };
+            if (0..frames as i64).contains(&at) {
+                for (side, plane) in sides.iter_mut().enumerate() {
+                    plane[j] = samples[at as usize * channels + side.min(channels - 1)];
+                }
+            }
+        }
+        let dot = |samples: &[f32; TAPS]| {
+            let mut lanes = [0.0f32; 8];
+            for (tap, (w, s)) in weights.iter().zip(samples).enumerate() {
+                lanes[tap % 8] += w * s;
+            }
+            together(lanes)
+        };
+        [dot(&sides[0]), dot(&sides[1])]
+    }
+}
+
+/// The eight lanes put together as [`SourceKernel::read`] does.
+#[cfg(test)]
+pub(crate) fn lanes_in_pairs(lanes: [f32; 8]) -> f32 {
+    let both: Quad = std::array::from_fn(|i| lanes[i] + lanes[i + 4]);
+    (both[0] + both[2]) + (both[1] + both[3])
+}
+
+/// The eight lanes put together as the filter did until T06-076: one after the other.
+#[cfg(test)]
+pub(crate) fn lanes_in_a_row(lanes: [f32; 8]) -> f32 {
     lanes.iter().sum()
 }
 
@@ -554,5 +640,63 @@ mod tests {
         assert_eq!(peak, 200);
         // The pass-band ends at 96.5 % of the Nyquist frequency, so a one-sample impulse is a little smoothed.
         assert!((0.93..1.0).contains(&out[400]), "{}", out[400]);
+    }
+
+    /// Noise in -1..1 (a worst case for rounding: nothing cancels), frames of `channels`.
+    fn noise_frames<const C: usize>(frames: usize) -> Vec<[f32; C]> {
+        let mut seed = 0x9e37_79b9_u32;
+        (0..frames)
+            .map(|_| {
+                std::array::from_fn(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+                })
+            })
+            .collect()
+    }
+
+    /// T06-076: the filter reads every place of a buffer, near its ends and inside, in a loop and not, as the plain sum does (bit
+    /// for bit), and as the sum did before (all but the rounding of the last few additions).
+    fn the_source_filter_is_the_plain_sum<const C: usize>() -> f32 {
+        let kernel = SourceKernel::new();
+        let frames = noise_frames::<C>(1_500);
+        let flat: Vec<f32> = frames.iter().flatten().copied().collect();
+        let mut worst = 0.0f32;
+        for looped in [false, true] {
+            // Out of order too, so that the stretch of `Near` is made again and again.
+            let mut near = Near::new();
+            let places = (0..1_500).step_by(7).chain((0..1_500).rev().step_by(11));
+            for frame in places {
+                for frac in [0.0, 0.25, 0.5, 0.123_456_7, 0.999_9, 1.0 - 1e-12] {
+                    let got = kernel.read(&frames, looped, (frame, frac), &mut near);
+                    let at = (frame, frac);
+                    let plain = kernel.read_plain(&flat, C, looped, at, lanes_in_pairs);
+                    assert_eq!(
+                        got.map(f32::to_bits),
+                        plain.map(f32::to_bits),
+                        "{C} channels, looped {looped}, frame {frame} + {frac}"
+                    );
+                    let before = kernel.read_plain(&flat, C, looped, at, lanes_in_a_row);
+                    for (a, b) in got.iter().zip(&before) {
+                        worst = worst.max((a - b).abs());
+                    }
+                }
+            }
+        }
+        worst
+    }
+
+    #[test]
+    fn the_source_filter_differs_from_what_it_was_by_less_than_rounding() {
+        for worst in [
+            the_source_filter_is_the_plain_sum::<1>(),
+            the_source_filter_is_the_plain_sum::<2>(),
+        ] {
+            // Noise at full scale: the sums reach about 1; a difference of 5e-7 is -126 dB (16 bits are -96 dB).
+            println!("the largest difference from the old order of the sum: {worst:e}");
+            assert!(worst < 5e-7, "{worst}");
+        }
     }
 }

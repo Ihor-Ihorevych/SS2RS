@@ -11,7 +11,8 @@
 //! **overlap** is the share of the rasterized area of all its triangles (all surfaces together, since they share one
 //! lightmap) covered twice or more. The in-range stream with the least overlap is taken; overlaps within
 //! [`OVERLAP_TIE`] of it go to a stream no surface's material uses (the UV map of a non-empty texture group of any
-//! config, `mtr.md`), then to the lowest position. With no stream in range the model is drawn unlit.
+//! config, `mtr.md`), then to the lowest position. With no stream in range the lightmap is read at the vertices'
+//! positions, as the original reads any UV map a mesh lacks (T04-138, T04-181: the bonsai of `3_4` and `3_5`).
 
 use ss2_format_bmf::Surface;
 
@@ -30,6 +31,11 @@ pub(crate) enum LightStream {
     Named(String),
     /// The stream at this position: the guess for a mesh that does not have the name.
     At(usize),
+    /// No stream at all: the lightmap is read at each vertex's own position, across and up. The original looks a UV map
+    /// up by its name among the channels a mesh gives and takes the position channel when there is none (T04-138);
+    /// `bonsai.mdl`, whose placements are baked against a stream named `Shadow` that the mesh does not have, is the one
+    /// retail model that comes to this (T04-181).
+    Positions,
 }
 
 impl LightStream {
@@ -38,12 +44,36 @@ impl LightStream {
         match self {
             Self::Named(name) => surface.uv_map_names.iter().position(|n| n == name),
             Self::At(k) => Some(*k),
+            Self::Positions => None,
         }
+    }
+
+    /// The lightmap coordinates of every vertex of `surface`, in step with its vertices: zeros where the surface has
+    /// no such stream or a value is not finite.
+    pub(crate) fn uvs(&self, surface: &Surface) -> Vec<[f32; 2]> {
+        let finite = |uv: [f32; 2]| Some(uv).filter(|u| u.iter().all(|c| c.is_finite()));
+        if matches!(self, Self::Positions) {
+            return surface
+                .positions
+                .iter()
+                .map(|p| finite([p[0], p[1]]).unwrap_or([0.0, 0.0]))
+                .collect();
+        }
+        let set = self.of(surface).and_then(|k| surface.uv_sets.get(k));
+        (0..surface.positions.len())
+            .map(|i| {
+                set.and_then(|s| s.get(i))
+                    .copied()
+                    .and_then(finite)
+                    .unwrap_or([0.0, 0.0])
+            })
+            .collect()
     }
 }
 
 /// Choose the lightmap stream of the surfaces of one level of detail: the one named `uv_map` when every surface with
-/// triangles has it, else the guess of the module docs; `None` when there is neither. `material_uv_ids[i]` holds the
+/// triangles has it, else the guess of the module docs, else the positions; `None` when no surface has triangles.
+/// `material_uv_ids[i]` holds the
 /// UV map ids that surface `i`'s material uses (empty without a material); a surface past its end counts as using
 /// none.
 pub(crate) fn choose(
@@ -62,6 +92,7 @@ pub(crate) fn choose(
     {
         return Some(named);
     }
+    drawn().next()?;
     let streams = drawn().map(|(_, s)| s.uv_sets.len()).max().unwrap_or(0);
     let used = |k: usize| {
         drawn().any(|(i, s)| {
@@ -83,7 +114,8 @@ pub(crate) fn choose(
         .filter(|(o, _)| *o <= least + OVERLAP_TIE)
         .map(|(_, k)| *k)
         .min_by_key(|&k| (used(k), k))
-        .map(LightStream::At)
+        .map_or(LightStream::Positions, LightStream::At)
+        .into()
 }
 
 /// Whether stream `k` exists and is in [0, 1] on every surface with triangles (and there is one).
@@ -355,12 +387,42 @@ mod tests {
     #[test]
     fn a_stream_outside_the_unit_square_is_never_guessed() {
         let s = surface(2, vec![stream(2, |_| tile(3.0)), stream(2, |_| tile(2.0))]);
-        assert_eq!(pick(&[s]), None);
+        assert_eq!(pick(&[s]), Some(LightStream::Positions));
         // A stream in range on one surface but missing from another is not in range either.
         let a = surface(1, vec![stream(1, |_| tile(2.0)), stream(1, |_| tile(1.0))]);
         let b = surface(1, vec![stream(1, |_| tile(2.0))]);
-        assert_eq!(pick(&[a, b]), None);
+        assert_eq!(pick(&[a, b]), Some(LightStream::Positions));
+        // Nothing drawn: nothing to light.
         assert_eq!(pick(&[]), None);
-        assert_eq!(pick(&[surface(2, vec![])]), None);
+    }
+
+    /// T04-181: the bonsai's meshes have the streams `Gradient` and `Texture` and no `Shadow`, though their placements
+    /// carry a lightmap baked against `Shadow`; the lightmap is read at the vertices' positions, across and up (the
+    /// original takes the position channel for a UV map it does not find), not left off.
+    #[test]
+    fn a_mesh_with_neither_the_name_nor_an_unwrap_reads_its_lightmap_at_the_positions() {
+        let mut s = named(
+            surface(2, vec![stream(2, |_| tile(3.0)), stream(2, |_| tile(4.0))]),
+            &["Gradient", "Texture"],
+        );
+        s.positions = [
+            [0.25, 0.5, 9.0],
+            [1.0, 2.0, 9.0],
+            [f32::NAN, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]
+        .into_iter()
+        .cycle()
+        .take(8)
+        .collect();
+        let s = [s];
+        let choice = choose(&s, "Shadow", &[]).expect("a choice");
+        assert_eq!(choice, LightStream::Positions);
+        assert_eq!(choice.of(&s[0]), None);
+        assert_eq!(
+            &choice.uvs(&s[0])[..4],
+            &[[0.25, 0.5], [1.0, 2.0], [0.0, 0.0], [0.0, 0.0]]
+        );
+        assert_eq!(choice.uvs(&s[0]).len(), 8);
     }
 }

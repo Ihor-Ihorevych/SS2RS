@@ -57,4 +57,5 @@ def main():
     sys.exit(0 if len(colours) >= int(sys.argv[2]) else 1)
 
 
-main()
+if __name__ == "__main__":
+    main()
