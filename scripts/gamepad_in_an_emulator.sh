@@ -5,6 +5,12 @@
 # The numbers are the kernel's: 1 is a key, 3 an axis, 0 the end of a message.
 exec {pad}> >("${ANDROID_HOME}/platform-tools/adb" shell uinput - > "${out}/gamepad.txt" 2>&1)
 pad_says() { printf '{"id":1,"command":"inject","events":[%s,0,0,0]}\n' "$1" >&"${pad}"; }
+# push <event> <event back>: held as long as a thumb does.
+push() {
+  pad_says "$1"
+  sleep 0.2
+  pad_says "$2"
+}
 stick='"minimum":0,"maximum":65535,"fuzz":255,"flat":4095,"resolution":0'
 trigger='"value":0,"minimum":0,"maximum":1023,"fuzz":3,"flat":63,"resolution":0'
 cross='"value":0,"minimum":-1,"maximum":1,"fuzz":0,"flat":0,"resolution":0'
@@ -35,24 +41,16 @@ echo "== a gamepad"
 within 20 logged "gamepad .*Xbox" || no_pad "the app does not see the gamepad"
 adb logcat -d -s SS2RS:* | grep "gamepad" | cut -c1-200
 first=$(picture first)
-pad_says 3,17,1
-pad_says 3,17,0
+push 3,17,1 3,17,0
 [ "$(picture cross-down)" != "${first}" ] || no_pad "the pad's cross does nothing"
-pad_says 3,17,-1
-pad_says 3,17,0
+push 3,17,-1 3,17,0
 [ "$(picture cross-up)" = "${first}" ] || no_pad "the pad's cross does not lead back"
-pad_says 3,1,65535
-sleep 0.2
-pad_says 3,1,32768
+push 3,1,65535 3,1,32768
 [ "$(picture stick-down)" != "${first}" ] || no_pad "the pad's stick does nothing"
-pad_says 3,1,0
-sleep 0.2
-pad_says 3,1,32768
+push 3,1,0 3,1,32768
 [ "$(picture stick-up)" = "${first}" ] || no_pad "the pad's stick does not lead back"
 # The first button is the one that opens Android's page for the permission.
-pad_says 1,304,1
-sleep 0.1
-pad_says 1,304,0
+push 1,304,1 1,304,0
 elsewhere() { ! in_front; }
 within 15 elsewhere || no_pad "the pad's A does nothing"
 adb shell input keyevent KEYCODE_BACK
