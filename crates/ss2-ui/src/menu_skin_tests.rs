@@ -1192,3 +1192,145 @@ fn a_long_warning_of_the_settings_is_drawn_whole_between_the_buttons_and_the_hin
         });
     }
 }
+
+/// A font about the size of the game's small one: a line 54 texels high, 24 across a letter, the full stop and (when `ellipsis`) the
+/// ellipsis each a glyph of their own, so that they can be told apart in the drawn quads.
+fn small_font(ellipsis: bool) -> BitmapFont {
+    let glyph = |x: u32| GlyphRect {
+        x,
+        y: 0,
+        w: 20,
+        h: 54,
+        x_offset: 0,
+        advance: 24,
+    };
+    let blank = GlyphRect {
+        x: 0,
+        y: 0,
+        w: 0,
+        h: 0,
+        x_offset: 0,
+        advance: 24,
+    };
+    // 0 blank, 1 any letter, 2 the full stop, 3 the ellipsis.
+    let mut table = vec![1u32; 128];
+    table[b'.' as usize] = 2;
+    if ellipsis {
+        table.resize(0x2027, 0);
+        table[0x2026] = 3;
+    }
+    let glyphs = vec![blank, glyph(0), glyph(25), glyph(50)];
+    BitmapFont::new(
+        HudImage::Menu(MenuImage::VerdanaFont),
+        (100, 100),
+        glyphs,
+        table,
+        54,
+    )
+    .unwrap()
+}
+
+/// The quads of the warning's letters, in the order drawn.
+fn warning_letters(frame: &HudFrame) -> Vec<(Rect, f32)> {
+    frame
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Image {
+                image,
+                rect,
+                tint,
+                uv,
+                ..
+            } if *image == HudImage::Menu(MenuImage::VerdanaFont) && *tint == PENDING_TEXT => {
+                Some((*rect, uv[0]))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// T10-192: the warning keeps to the room between the buttons and the hint line, whatever the lowest text the menus draw is
+/// (a phone, a screen of many pixels to the inch): when the type cannot get smaller, a line that does not fit is cut off.
+#[test]
+fn a_warning_stays_clear_of_the_hint_at_the_lowest_text_size() {
+    use crate::single_setup::SetupScreen;
+    const ENGLISH: &str = "Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk.";
+    let long: &'static str = Box::leak(ENGLISH.repeat(6).into_boxed_str());
+    for press in [None, Some(117.0)] {
+        crate::finger::with_press(press, || {
+            let skin = MenuSkin::new(small_font(false), small_font(false));
+            let setup = SetupScreen::new(Default::default(), "Jungle");
+            let mut view = setup.view();
+            for text in [ENGLISH, long] {
+                view.warning = Some(text);
+                for min_text in [0.0, 36.0, 60.0] {
+                    let mut frame = HudFrame {
+                        min_text,
+                        ..HudFrame::default()
+                    };
+                    skin.draw_setup(&view, 0.0, &mut frame);
+                    let drawn = warning_letters(&frame);
+                    if min_text <= 36.0 {
+                        assert!(!drawn.is_empty(), "{press:?} {min_text}: something is said");
+                    }
+                    for (r, _) in &drawn {
+                        let at = format!("{press:?} min {min_text} {} chars: {r:?}", text.len());
+                        assert!(r.y >= view.warning_y - 0.5, "{at}: above its room");
+                        assert!(
+                            r.y + r.h <= view.hint_y + 0.5,
+                            "{at}: runs into the hint at {}",
+                            view.hint_y
+                        );
+                        assert!(
+                            r.x >= CANVAS_W * 0.0 && r.x + r.w <= CANVAS_W,
+                            "{at}: off the screen"
+                        );
+                    }
+                }
+            }
+        });
+    }
+}
+
+/// T10-192: what is cut off ends in an ellipsis when the font has one, in three full stops when it has not; a text that fits
+/// has neither.
+#[test]
+fn a_cut_warning_ends_in_an_ellipsis() {
+    use crate::single_setup::SetupScreen;
+    let long: &'static str = Box::leak(
+        "Warning: These options may have detrimental effects on performance and gameplay. Use at your own risk. "
+            .repeat(6)
+            .into_boxed_str(),
+    );
+    crate::finger::with_press(Some(117.0), || {
+        let setup = SetupScreen::new(Default::default(), "Jungle");
+        let mut view = setup.view();
+        for ellipsis in [true, false] {
+            let skin = MenuSkin::new(small_font(ellipsis), small_font(ellipsis));
+            let mut draw = |text: &'static str| {
+                view.warning = Some(text);
+                let mut frame = HudFrame {
+                    min_text: 36.0,
+                    ..HudFrame::default()
+                };
+                skin.draw_setup(&view, 0.0, &mut frame);
+                warning_letters(&frame)
+            };
+            let cut = draw(long);
+            let tail: Vec<f32> = cut.iter().rev().take(3).map(|(_, u)| *u).collect();
+            if ellipsis {
+                assert_eq!(tail[0], 0.5, "the ellipsis ends it: {tail:?}");
+                assert_ne!(tail[1], 0.5, "just the one");
+            } else {
+                assert_eq!(tail, [0.25; 3], "three full stops end it");
+            }
+            // A line that fits is as it was.
+            let whole = draw("Use at your own risk.");
+            let dots = whole.iter().filter(|(_, u)| *u == 0.5).count();
+            assert_eq!(dots, 0, "no ellipsis: nothing was cut");
+            // The test font draws the spaces too.
+            assert_eq!(whole.len(), "Use at your own risk.".len());
+        }
+    });
+}

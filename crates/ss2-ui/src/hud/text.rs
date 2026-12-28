@@ -98,6 +98,11 @@ impl BitmapFont {
         self.code_table.get(ch as usize).map_or(0, |&i| i as usize)
     }
 
+    /// Whether the font has a glyph of its own for `ch` (not the blank one, and not a stand-in).
+    pub(crate) fn has_glyph(&self, ch: char) -> bool {
+        self.index_of(ch) != 0
+    }
+
     /// The glyph for `ch`. **Stand-in (T10-169):** a letter the font lacks is drawn as the plain letter it stands for (`Ё` as `Е`,
     /// `Ś` as `S`, a Greek letter as its Latin one) and one with no such letter as `?`, where the original leaves a blank of the
     /// width of glyph 0; a control character and what a font maps to glyph 0 on purpose (the invisible ones) stay blank.
