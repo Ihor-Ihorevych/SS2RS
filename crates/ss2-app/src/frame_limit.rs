@@ -7,6 +7,8 @@
 
 use std::time::{Duration, Instant};
 
+use ss2_platform::system_ui::SystemUi;
+
 /// The part of the wait that is spun, not slept: the sleep may end late by about this much.
 const SPIN: Duration = Duration::from_micros(1500);
 
@@ -29,6 +31,47 @@ pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool, hidden: bo
         _ if hidden => held_to(max_fps, UNFOCUSED_FPS),
         _ if focused || keeps_rate => max_fps,
         limit => held_to(limit, UNFOCUSED_FPS),
+    }
+}
+
+/// How often the screen's refresh rate is read again: the system changes it by itself (its battery saver, another app).
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+/// The screen's part in the limit, where the system can be asked for one (a phone, T03-129): pictures come evenly only when
+/// each is shown for as many of the screen's refreshes as the next. So the screen is asked for a rate that fits the limit, and
+/// where it then shows no more than that by itself, its own sync is the limit: a wait beside it would drift against it and now
+/// and then miss one.
+#[derive(Default)]
+pub(crate) struct ScreenRate {
+    asked: Option<u32>,
+    /// The rate, and when it was read.
+    seen: Option<(Instant, Option<f32>)>,
+}
+
+impl ScreenRate {
+    /// Call once a frame: asks for a rate when `limit` (0: none) is another one than before. Whether the screen itself holds
+    /// the game to `limit`, which takes its sync (`vsync`).
+    pub(crate) fn holds(&mut self, limit: u32, vsync: bool, ui: Option<&dyn SystemUi>) -> bool {
+        let Some(ui) = ui else {
+            return false;
+        };
+        if self.asked != Some(limit) {
+            self.asked = Some(limit);
+            self.seen = None;
+            ui.prefer_frame_rate(limit);
+        }
+        if limit == 0 || !vsync {
+            return false;
+        }
+        let rate = match self.seen {
+            Some((at, rate)) if at.elapsed() < LOOK_EVERY => rate,
+            _ => {
+                let rate = ui.refresh_rate();
+                self.seen = Some((Instant::now(), rate));
+                rate
+            }
+        };
+        rate.is_some_and(|rate| rate > 0.0 && rate < limit as f32 * 1.02)
     }
 }
 
@@ -73,6 +116,63 @@ impl FrameLimiter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// A phone whose screen has 60 and 120 and follows, or stays at 120.
+    struct Phone {
+        follows: bool,
+        rate: Mutex<f32>,
+        asked: Mutex<Vec<u32>>,
+    }
+
+    impl SystemUi for Phone {
+        fn enter_immersive(&self) {}
+
+        fn safe_insets(&self) -> ss2_platform::system_ui::SafeInsets {
+            ss2_platform::system_ui::SafeInsets::ZERO
+        }
+
+        fn prefer_frame_rate(&self, limit: u32) {
+            self.asked.lock().unwrap().push(limit);
+            if self.follows {
+                let rate = ss2_platform::system_ui::refresh_for(limit, &[60.000_004, 120.0]);
+                *self.rate.lock().unwrap() = rate.unwrap_or(120.0);
+            }
+        }
+
+        fn refresh_rate(&self) -> Option<f32> {
+            Some(*self.rate.lock().unwrap())
+        }
+    }
+
+    fn phone(follows: bool) -> Phone {
+        Phone {
+            follows,
+            rate: Mutex::new(120.0),
+            asked: Mutex::default(),
+        }
+    }
+
+    #[test]
+    fn a_phones_screen_is_asked_once_and_then_holds_the_game_itself() {
+        let (ui, mut screen) = (phone(true), ScreenRate::default());
+        assert!(screen.holds(60, true, Some(&ui)));
+        assert!(screen.holds(60, true, Some(&ui)));
+        assert_eq!(*ui.asked.lock().unwrap(), [60], "not in every frame");
+        // 30 on a screen of 60 is the game's to hold.
+        assert!(!screen.holds(30, true, Some(&ui)));
+        assert!(!screen.holds(0, true, Some(&ui)), "no limit, none to hold");
+        assert_eq!(*ui.asked.lock().unwrap(), [60, 30, 0]);
+        assert_eq!(ui.refresh_rate(), Some(120.0), "the system's own again");
+        assert!(screen.holds(120, true, Some(&ui)));
+        assert!(!screen.holds(120, false, Some(&ui)), "without its sync");
+    }
+
+    #[test]
+    fn a_screen_that_stays_faster_or_a_pc_leaves_the_limit_to_the_game() {
+        assert!(!ScreenRate::default().holds(60, true, Some(&phone(false))));
+        assert!(!ScreenRate::default().holds(60, true, None));
+    }
 
     #[test]
     fn a_window_without_the_focus_is_held_to_20_frames_a_second() {

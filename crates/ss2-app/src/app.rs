@@ -66,7 +66,7 @@ use crate::crosshair::{CrosshairChoice, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
-use crate::frame_limit::{self, FrameLimiter};
+use crate::frame_limit::{self, FrameLimiter, ScreenRate};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
@@ -1146,6 +1146,10 @@ struct App {
     dev: DevConsole,
     /// T10-130: the options' "Maximum FPS".
     frame_limiter: FrameLimiter,
+    /// T03-129: a phone's screen, which can hold the limit itself.
+    screen_rate: ScreenRate,
+    /// T03-129: what the render scale is chosen by, from frame to frame.
+    scale_input: crate::gpu_scale::ScaleInput,
 }
 
 /// The debug marks of shots (T09-039), drawn only when `switched_on` (T04-060): a yellow cross on every live
@@ -1424,6 +1428,8 @@ impl App {
             draw_list: DrawList::default(),
             dev: DevConsole::new(),
             frame_limiter: FrameLimiter::default(),
+            screen_rate: ScreenRate::default(),
+            scale_input: crate::gpu_scale::ScaleInput::default(),
             loading_screen: LoadingScreen::default(),
             menu_view: MenuView::default(),
             level_end: None,
@@ -6420,12 +6426,11 @@ impl AppHandler for App {
                 let playing = self.state.scene == Scene::Playing;
                 // Asked for here as well, so that the first frame to ask has times to wait for.
                 let timed = renderer.set_gpu_timing(true);
-                match crate::gpu_scale::controller_input(
+                match self.scale_input.next(
                     timed.then(|| renderer.gpu_pass_times()),
                     renderer.gpu_frame_ms(),
                     dt * 1000.0,
                     playing,
-                    crate::gpu_scale::config().target_ms,
                 ) {
                     Some(ms) => self.dynres.frame(ms),
                     None => self.dynres.scale(),
@@ -6503,12 +6508,19 @@ impl AppHandler for App {
             || self.dedicated.is_some()
             || self.frames_left.is_some()
             || self.stats.as_ref().is_some_and(FrameStats::reports);
-        self.frame_limiter.wait(frame_limit::in_force(
-            self.game.video.max_fps,
-            self.window_focused,
-            keeps_rate,
-            self.minimised,
-        ));
+        let limit = self.game.video.max_fps;
+        let mut wait =
+            frame_limit::in_force(limit, self.window_focused, keeps_rate, self.minimised);
+        self.scale_input.limit = wait;
+        let screen = ss2_platform::system_ui::system_ui();
+        if self
+            .screen_rate
+            .holds(limit, self.state.settings.vsync, screen)
+            && wait == limit
+        {
+            wait = 0;
+        }
+        self.frame_limiter.wait(wait);
         if let Some(left) = self.frames_left.as_mut() {
             *left = left.saturating_sub(1);
             if *left == 0 {

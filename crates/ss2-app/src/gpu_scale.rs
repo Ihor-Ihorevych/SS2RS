@@ -89,10 +89,177 @@ pub(crate) fn controller_input(
     Some(timed)
 }
 
+/// How many frames in a row must be on time before a device that cannot time its passes tries a larger picture: ten seconds.
+const PATIENCE: u32 = 600;
+
+/// The longest it waits for the next try, after tries that were too much for it: about five minutes.
+const MOST_PATIENCE: u32 = 32 * PATIENCE;
+
+/// How long after a try a late frame is the try's fault, in frames.
+const TRIAL: u32 = 120;
+
+/// What the controller is fed, with what has to be remembered between the frames (T03-129).
+pub(crate) struct ScaleInput {
+    /// The frame limit in force for the last frame (0: none).
+    pub(crate) limit: u32,
+    /// Frames on time in a row, on a device that cannot time its passes.
+    on_time: u32,
+    patience: u32,
+    /// Frames since the last try began.
+    since_try: u32,
+}
+
+impl Default for ScaleInput {
+    fn default() -> Self {
+        Self {
+            limit: 0,
+            on_time: 0,
+            patience: PATIENCE,
+            since_try: u32::MAX,
+        }
+    }
+}
+
+impl ScaleInput {
+    /// [`controller_input`] for the frame that has just ended, in the controller's terms: a player who limits the game to
+    /// fewer frames than the controller aims at has that much longer for each, and the wait for it is not the GPU's time.
+    pub(crate) fn next(
+        &mut self,
+        gpu: Option<Option<&[PassTiming]>>,
+        frame_ms: Option<f64>,
+        wall_ms: f32,
+        world_drawn: bool,
+    ) -> Option<f32> {
+        let target = config().target_ms;
+        let goal = if self.limit == 0 {
+            target
+        } else {
+            target.max(1000.0 / self.limit as f32)
+        };
+        let ms = if gpu.is_some() {
+            controller_input(gpu, frame_ms, wall_ms, world_drawn, goal)
+        } else if world_drawn {
+            Some(self.untimed(wall_ms, goal))
+        } else {
+            None
+        };
+        ms.map(|ms| ms * target / goal)
+    }
+
+    /// Only the wall clock is known. A frame that lasts as long as it should was held there by the display or the limit, and
+    /// does not say whether there is room for more: it changes nothing. Now and then a larger picture is tried, less often
+    /// each time that was too much; else one slow moment would leave the picture small for good.
+    fn untimed(&mut self, wall_ms: f32, goal: f32) -> f32 {
+        let config = config();
+        self.since_try = self.since_try.saturating_add(1);
+        if wall_ms > goal * SLOW_WALL {
+            if self.since_try <= TRIAL {
+                self.patience = (self.patience * 2).min(MOST_PATIENCE);
+                self.since_try = u32::MAX;
+            }
+            self.on_time = 0;
+            return wall_ms;
+        }
+        if wall_ms < goal * config.up_threshold {
+            return wall_ms;
+        }
+        self.on_time += 1;
+        // As many frames as the controller needs for one step, whichever of its windows the first falls in.
+        let step = (config.up_after + 1) * config.window as u32;
+        if self.on_time <= self.patience {
+            return goal * (config.up_threshold + config.down_threshold) / 2.0;
+        }
+        if self.on_time == self.patience + 1 {
+            self.since_try = 0;
+        }
+        if self.on_time >= self.patience + step {
+            self.on_time = 0;
+        }
+        goal * config.up_threshold / 2.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ss2_render_api::quality::DynamicResolution;
+
+    /// The scale after `frames` frames that each take what `wall` says of the scale they are drawn at.
+    fn run(
+        input: &mut ScaleInput,
+        control: &mut DynamicResolution,
+        frames: u32,
+        gpu: Option<f64>,
+        wall: impl Fn(u32, f32) -> f32,
+    ) -> f32 {
+        let times = gpu.map(|ms| [pass("world", Some(ms))]);
+        for i in 0..frames {
+            let took = wall(i, control.scale());
+            let gpu = times.as_ref().map(|t| Some(t.as_slice()));
+            if let Some(ms) = input.next(gpu, None, took, true) {
+                control.frame(ms);
+            }
+        }
+        control.scale()
+    }
+
+    fn control() -> DynamicResolution {
+        DynamicResolution::new(config(), 0.75).unwrap()
+    }
+
+    /// T03-129: a phone held to 60 frames a second, whose chip has no clock: every frame is about 16.7 ms long.
+    #[test]
+    fn frames_on_time_do_not_make_the_picture_small() {
+        let (mut input, mut control) = (ScaleInput::default(), control());
+        input.limit = 60;
+        let jitter = |i: u32, _: f32| if i.is_multiple_of(2) { 17.4 } else { 16.1 };
+        assert_eq!(run(&mut input, &mut control, 3000, None, jitter), 0.75);
+        // A slow moment makes it smaller, and it comes back.
+        let small = run(&mut input, &mut control, 40, None, |_, _| 33.3);
+        assert!(small < 0.6, "{small}");
+        assert_eq!(run(&mut input, &mut control, 6000, None, jitter), 0.75);
+    }
+
+    #[test]
+    fn a_picture_that_is_too_much_is_tried_less_and_less_often() {
+        let (mut input, mut control) = (ScaleInput::default(), control());
+        input.limit = 60;
+        // The chip manages 0.6 and no more.
+        let wall = |_: u32, scale: f32| if scale > 0.61 { 33.3 } else { 16.7 };
+        run(&mut input, &mut control, 1000, None, wall);
+        let mut late = 0;
+        for _ in 0..36_000 {
+            let took = wall(0, control.scale());
+            late += u32::from(took > 20.0);
+            if let Some(ms) = input.next(None, None, took, true) {
+                control.frame(ms);
+            }
+        }
+        assert!(control.scale() < 0.66, "{}", control.scale());
+        assert!(late < 100, "{late} late frames in ten minutes");
+    }
+
+    /// The wait for a limit of 30 is not the chip's time, and the picture may use the longer frame.
+    #[test]
+    fn a_limit_under_60_leaves_the_picture_as_large_as_it_allows() {
+        for (gpu, limit, expected) in [
+            (12.0, 30, 0.75),
+            (24.0, 30, 0.75),
+            (12.0, 60, 0.75),
+            (24.0, 60, 0.5),
+        ] {
+            let (mut input, mut control) = (ScaleInput::default(), control());
+            input.limit = limit;
+            let period = 1000.0 / limit as f32;
+            let wall = |_: u32, _: f32| period.max(gpu as f32 + WINDOW_MS);
+            let got = run(&mut input, &mut control, 2000, Some(gpu), wall);
+            assert_eq!(got, expected, "a GPU of {gpu} ms and a limit of {limit}");
+        }
+        // The same without the chip's clock.
+        let (mut input, mut control) = (ScaleInput::default(), control());
+        input.limit = 30;
+        assert_eq!(run(&mut input, &mut control, 2000, None, |_, _| 33.4), 0.75);
+    }
 
     const TARGET: f32 = 1000.0 / 60.0;
 

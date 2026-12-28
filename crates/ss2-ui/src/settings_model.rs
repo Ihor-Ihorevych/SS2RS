@@ -597,6 +597,16 @@ impl SettingsScreen {
         self.sync_presets(None);
     }
 
+    /// Let *Reset to defaults* return row `id` to `value` (what a phone starts with, T03-129). A value the row does not take, or
+    /// a row that is not there, changes nothing.
+    pub fn set_default(&mut self, id: &str, value: &str) {
+        if let Ok(i) = self.index(id)
+            && let Some(value) = self.rows[i].kind.canonical(value)
+        {
+            self.defaults[i] = value;
+        }
+    }
+
     /// Every word row `id` can show with its English text, before any translation: the words of a choice row, `on` and
     /// `off` of a toggle. Empty for any other row, and for one that shows somebody's name for a thing
     /// ([`ValueFormat::Verbatim`]).

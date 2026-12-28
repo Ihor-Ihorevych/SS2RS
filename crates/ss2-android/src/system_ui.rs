@@ -13,10 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use android_activity::input::{InputEvent, Keycode};
 use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
-use jni::objects::{JIntArray, JObject, JString};
+use jni::objects::{JFloatArray, JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
 use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
-use ss2_platform::system_ui::{SafeInsets, SystemUi};
+use ss2_platform::system_ui::{SafeInsets, SystemUi, refresh_for};
 
 use crate::report::Reporter;
 
@@ -145,6 +145,81 @@ fn go_immersive(env: &mut Env, activity: &JObject) -> JniResult<()> {
         &[JValue::Int(IMMERSIVE_FLAGS)],
     )?;
     Ok(())
+}
+
+/// The screen the activity is on.
+fn display<'a>(env: &mut Env<'a>, activity: &JObject) -> JniResult<JObject<'a>> {
+    let manager = env
+        .call_method(
+            activity,
+            jni_str!("getWindowManager"),
+            jni_sig!("()Landroid/view/WindowManager;"),
+            &[],
+        )?
+        .l()?;
+    env.call_method(
+        &manager,
+        jni_str!("getDefaultDisplay"),
+        jni_sig!("()Landroid/view/Display;"),
+        &[],
+    )?
+    .l()
+}
+
+/// Ask for the refresh rate that suits `limit` frames a second while our window is in front (T03-129).
+fn prefer_rate(env: &mut Env, activity: &JObject, limit: u32) -> JniResult<()> {
+    let display = display(env, activity)?;
+    let rates = env
+        .call_method(
+            &display,
+            jni_str!("getSupportedRefreshRates"),
+            jni_sig!("()[F"),
+            &[],
+        )?
+        .l()?;
+    let rates = env.cast_local::<JFloatArray>(rates)?;
+    let mut offered = vec![0.0; rates.len(env)?];
+    rates.get_region(env, 0, &mut offered)?;
+    let wanted = refresh_for(limit, &offered);
+    let window = env
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
+        .l()?;
+    let params = env
+        .call_method(
+            &window,
+            jni_str!("getAttributes"),
+            jni_sig!("()Landroid/view/WindowManager$LayoutParams;"),
+            &[],
+        )?
+        .l()?;
+    env.set_field(
+        &params,
+        jni_str!("preferredRefreshRate"),
+        jni_sig!("F"),
+        JValue::Float(wanted.unwrap_or(0.0)),
+    )?;
+    env.call_method(
+        &window,
+        jni_str!("setAttributes"),
+        jni_sig!("(Landroid/view/WindowManager$LayoutParams;)V"),
+        &[JValue::Object(&params)],
+    )?;
+    tracing::info!(
+        "the screen has the refresh rates {offered:?}; for a limit of {limit} frames a second it is asked for {wanted:?}"
+    );
+    Ok(())
+}
+
+/// The screen's refresh rate now.
+fn read_rate(env: &mut Env, activity: &JObject) -> JniResult<f32> {
+    let display = display(env, activity)?;
+    env.call_method(&display, jni_str!("getRefreshRate"), jni_sig!("()F"), &[])?
+        .f()
 }
 
 /// One side of the cut-out's safe insets, in pixels.
@@ -493,6 +568,26 @@ impl SystemUi for AndroidSystemUi {
         if let Ok(mut cached) = self.insets.lock() {
             *cached = None;
         }
+    }
+
+    fn prefer_frame_rate(&self, limit: u32) {
+        let app = self.app.clone();
+        self.app.run_on_java_main_thread(Box::new({
+            let app = app.clone();
+            move || {
+                if let Err(error) =
+                    with_activity(&app, |env, activity| prefer_rate(env, activity, limit))
+                {
+                    tracing::warn!("no refresh rate was asked for: {error}");
+                }
+            }
+        }));
+    }
+
+    fn refresh_rate(&self) -> Option<f32> {
+        with_activity(&self.app, read_rate)
+            .inspect_err(|error| tracing::warn!("the refresh rate was not read: {error}"))
+            .ok()
     }
 
     fn safe_insets(&self) -> SafeInsets {

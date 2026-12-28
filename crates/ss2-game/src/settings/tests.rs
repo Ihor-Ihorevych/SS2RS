@@ -2204,6 +2204,18 @@ fn a_capped_preset_keeps_the_cap_and_still_reads_as_the_preset() {
     assert_eq!(screen.pending("quality_preset"), Some("ultra"));
 }
 
+/// T03-129: a phone starts at 60 frames a second, and *Reset to defaults* returns there.
+#[test]
+fn a_row_can_be_given_another_default() {
+    let mut screen = default_screen();
+    screen.set_default("max_fps", "60");
+    screen.set_default("max_fps", "75");
+    screen.set_default("no such row", "60");
+    assert_eq!(screen.pending("max_fps"), Some("no limit"), "not chosen");
+    screen.reset_row("max_fps").unwrap();
+    assert_eq!(pending_settings(&screen).unwrap().video.max_fps, 60);
+}
+
 #[test]
 fn the_radar_offset_is_a_row_that_is_saved() {
     let mut screen = default_screen();
