@@ -181,13 +181,14 @@ impl Moving {
         keys: impl Iterator<Item = AssemblyKey>,
         mut place: impl FnMut(&AssemblyKey, &mut Vec<DynamicCollider>),
     ) {
+        // Whether one is somewhere else, and whether they are not those they were.
+        let (mut moved, mut others) = (false, false);
         if self.roster != *roster {
             self.roster = roster.clone();
+            others = !self.assemblies.is_empty();
             self.assemblies.clear();
         }
         let (mut at, mut spare) = (0, Vec::new());
-        // Whether one is somewhere else, and whether they are not those they were.
-        let (mut moved, mut others) = (false, false);
         for key in keys {
             debug_assert!(at == 0 || self.assemblies[at - 1].key.index < key.index);
             let gone = self.assemblies[at..].partition_point(|a| a.key.index < key.index);
