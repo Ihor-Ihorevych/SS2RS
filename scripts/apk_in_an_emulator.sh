@@ -300,6 +300,29 @@ adb logcat -d > "${out}/logcat.txt"
 if logged "(Vulkan"; then
   adb logcat -d -s SS2RS:* | grep "pipeline cache" || true
   logged "pipeline cache: [0-9]* KB read" || fail "nothing was kept of what the graphics driver prepared"
+
+  echo "== a graphics driver that crashes over what was kept, three times"
+  # A driver that did would end the game at every start; after three times the game does without (T03-133).
+  kept=$(adb shell "find /data/data/${package} -path '*/pipelines/*'" | tr -d '\r')
+  echo "${kept}"
+  if grep -q '\.failed$' <<< "${kept}"; then fail "leaving, turning and closing the app count as crashes of the graphics driver"; fi
+  cache=$(grep '\.bin$' <<< "${kept}") || fail "the file of the graphics driver is not where it belongs"
+  for round in 1 2 3; do
+    adb shell am force-stop "${package}"
+    sleep 2
+    # The name it has as long as the driver works with it: what a crash leaves behind.
+    adb shell "mv ${cache} ${cache%.bin}.trying" || fail "the start before kept nothing"
+    adb logcat -c || true
+    start
+    within 60 logged "first-run" || fail "the first screen did not come up after crash ${round} of the driver"
+    if [ "${round}" -lt 3 ]; then within 30 logged "pipeline cache: [0-9]* KB written" || fail "nothing new was kept after crash ${round}"; fi
+  done
+  adb logcat -d -s SS2RS:* | grep "pipeline cache" || true
+  logged "this version goes without" || fail "the game goes on with what the driver crashes over"
+  sleep 5
+  running || fail "the app closed by itself"
+  adb exec-out screencap -p > "${out}/without-cache.png"
+  if ! python3 "${here}/picture_has_colours.py" "${out}/without-cache.png" 12; then fail "the screen is empty without the cache"; fi
 fi
 echo "== it starts on Android API ${api}"
 
