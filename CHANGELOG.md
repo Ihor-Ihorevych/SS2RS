@@ -16,6 +16,7 @@ mod author.
 
 ### Fixed
 
+- Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
 ## [0.1.2] - 2026-12-28

@@ -38,10 +38,36 @@ pub trait SourceTree: Send + Sync {
     /// # Errors
     /// [`ImportError::Source`] when it cannot be opened.
     fn open(&self, id: &str) -> Result<Box<dyn Read + Send>, ImportError>;
+
+    /// Open the file `id` for reading from the byte `offset` on (T03-060). This one reads up to there and throws it away;
+    /// a source that can jump does better.
+    ///
+    /// # Errors
+    /// [`ImportError::Source`] when it cannot be opened, or read that far.
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        let mut reader = self.open(id)?;
+        skip_by_reading(&mut *reader, offset).map_err(|e| ImportError::Source {
+            file: id.rsplit(['/', ':']).next().unwrap_or(id).into(),
+            reason: e.to_string(),
+        })?;
+        Ok(reader)
+    }
+}
+
+/// Read `count` bytes of `reader` and throw them away.
+///
+/// # Errors
+/// What the reader says, or [`io::ErrorKind::UnexpectedEof`] when it ends before.
+pub fn skip_by_reading(reader: &mut (dyn Read + Send), count: u64) -> io::Result<()> {
+    if io::copy(&mut reader.take(count), &mut io::sink())? < count {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    Ok(())
 }
 
 /// The folder the copy goes into (the game data folder of the app). Files are made under a temporary name and
-/// renamed when complete, so a finished name is always a whole file.
+/// renamed when complete, so a finished name is always a whole file. An unfinished one is kept for the next try, unless
+/// it is thrown away.
 pub trait DestTree: Send + Sync {
     /// The size of the finished file `name`, `None` when there is none.
     fn len(&self, name: &str) -> Option<u64>;
@@ -60,6 +86,21 @@ pub trait DestTree: Send + Sync {
 
     /// Throw an unfinished file away.
     fn abandon(&self, name: &str);
+
+    /// The size of what an earlier try left of `name` unfinished, `None` when there is none (T03-060).
+    fn part_len(&self, name: &str) -> Option<u64>;
+
+    /// Read what is there of the unfinished `name`, from the byte `offset` on.
+    ///
+    /// # Errors
+    /// What the file system says.
+    fn read_part(&self, name: &str, offset: u64) -> io::Result<Box<dyn Read + Send>>;
+
+    /// Go on writing the unfinished `name` at its end.
+    ///
+    /// # Errors
+    /// What the file system says.
+    fn append(&self, name: &str) -> io::Result<Box<dyn Write + Send>>;
 
     /// Free bytes on the storage, when it can be asked.
     fn free_space(&self) -> Option<u64>;
