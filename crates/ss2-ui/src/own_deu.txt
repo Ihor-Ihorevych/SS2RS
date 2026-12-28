@@ -194,6 +194,7 @@ SS2RSMsg.ModsDiffer=Andere Mods: Du hast diese Mods an: {mods}, und der Gastgebe
 SS2RSMsg.NewSave=NEUER SPIELSTAND
 SS2RSMsg.QuickSave=SCHNELLSPEICHERUNG
 SS2RSMsg.AutoSave=AUTOSPEICHERUNG
+SS2RSMsg.LeftOff=WO DU AUFGEHÖRT HAST
 SS2RSMsg.NoMovies=Keine Filme.
 SS2RSMsg.NoDemos=Keine Demos.
 SS2RSMsg.NoMods=Keine Mods installiert.

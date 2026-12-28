@@ -36,6 +36,7 @@ fn slot_name(file: &str, given: &str) -> String {
     match stem {
         "quicksave" => "QUICK SAVE".to_string(),
         "autosave" => "AUTOSAVE".to_string(),
+        "left_off" => "WHERE YOU LEFT OFF".to_string(),
         other => other.replace('_', " ").to_uppercase(),
     }
 }
@@ -389,6 +390,8 @@ mod tests {
     fn slots_are_named_for_the_player() {
         assert_eq!(slot_name("quicksave.ss2save", ""), "QUICK SAVE");
         assert_eq!(slot_name("autosave.ss2save", ""), "AUTOSAVE");
+        let left_off = slot_name(crate::app::saves::LEFT_OFF_SAVE, "");
+        assert_eq!(left_off, "WHERE YOU LEFT OFF");
         assert_eq!(slot_name("save_0012.ss2save", ""), "SAVE 0012");
     }
 
