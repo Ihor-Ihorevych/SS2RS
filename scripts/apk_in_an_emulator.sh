@@ -123,19 +123,59 @@ changed() {
 changed "bigger letters" settings put system font_scale 1.3
 changed "everything bigger" wm density 360
 changed "the dark theme" cmd uimode night yes
-changed "the system's look" cmd overlay enable com.android.internal.display.cutout.emulation.corner
+# Android 11 and older make every open app anew for this one, whatever it says; the image with pages of 16 KB may restart its system.
+if [ "${api}" -ge 34 ] && [ "${kind}" = default ]; then
+  changed "the system's look" cmd overlay enable com.android.internal.display.cutout.emulation.corner
+fi
 if [ "${api}" -ge 31 ]; then changed "bold text" settings put secure font_weight_adjustment 300; fi
 if [ "${api}" -ge 33 ]; then changed "another language" cmd locale set-app-locales "${package}" --locales de-DE; fi
 adb exec-out screencap -p > "${out}/settings.png"
 if ! python3 "${here}/picture_has_colours.py" "${out}/settings.png" 12; then fail "the screen is empty after the settings changed"; fi
 if [ "${api}" -ge 33 ]; then adb shell cmd locale set-app-locales "${package}" --locales en-US; fi
 if [ "${api}" -ge 31 ]; then adb shell settings put secure font_weight_adjustment 0; fi
-adb shell cmd overlay disable com.android.internal.display.cutout.emulation.corner || true
+adb shell cmd overlay disable com.android.internal.display.cutout.emulation.corner > /dev/null 2>&1 || true
 adb shell cmd uimode night no > /dev/null || true
 adb shell wm density reset
 adb shell settings put system font_scale 1.0
 sleep 5
 if [ "$(pid)" != "${opened}" ]; then fail "the app closes when the settings change back"; fi
+
+echo "== away and back"
+# The app gives its window back when it goes, and draws into another one when it returns (T03-008).
+in_front() {
+  adb shell dumpsys window > "${out}/window.txt"
+  grep -E "mCurrentFocus|mFocusedApp" "${out}/window.txt" | grep -q "${package}"
+}
+# back_from <where>: the same app is in front again and draws.
+back_from() {
+  within 20 in_front || fail "the app does not come back from: $1"
+  sleep 5
+  if [ "$(pid)" != "${opened}" ]; then fail "the app closes on the way back from: $1"; fi
+  adb exec-out screencap -p > "${out}/back-$2.png"
+  if ! python3 "${here}/picture_has_colours.py" "${out}/back-$2.png" 12; then fail "the screen is empty on the way back from: $1"; fi
+}
+for round in 1 2 3; do
+  adb shell input keyevent KEYCODE_HOME
+  sleep 4
+  start
+  back_from "the home screen" "home-${round}"
+done
+adb shell input keyevent KEYCODE_SLEEP
+sleep 5
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard || true
+back_from "a dark screen" dark
+adb shell input keyevent KEYCODE_APP_SWITCH
+sleep 4
+start
+back_from "the list of apps" list
+# Upright, on the other side, upright again, and as it was.
+for round in 1 2 3 4; do
+  adb emu rotate > /dev/null
+  sleep 3
+  back_from "a turn of the phone" "turn-${round}"
+done
+adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
 
 echo "== a crash, and the start after it"
 adb root > /dev/null
@@ -161,7 +201,7 @@ start
 within 60 offered || { screen > "${out}/screen.xml"; fail "nobody offers a report after the crash"; }
 adb exec-out screencap -p > "${out}/offer.png"
 screen | grep -oE 'text="[^"]+"' | head -8
-tap "Send report"
+within 20 tap "Send report" || fail "the button of the report is gone"
 sleep 6
 adb exec-out screencap -p > "${out}/share.png"
 adb shell dumpsys activity permissions > "${out}/permissions.txt" || true
