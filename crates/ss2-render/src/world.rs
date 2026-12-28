@@ -548,6 +548,10 @@ const LIGHTING_BYTES: u64 = (LIGHTING_FLOATS * 4) as u64;
 
 /// Where a skinned draw's matrix is in its region, and its palette ([`GpuSkinnedDraw::region`]).
 const MATRIX_AT: usize = LIGHTING_FLOATS * 4;
+const _: () = assert!(
+    MATRIX_AT.is_multiple_of(64),
+    "the matrices of a pool are read by their number"
+);
 const PALETTE_AT: usize = (MATRIX_AT + 64).next_multiple_of(pool::STEP);
 
 /// The environment variable that keeps the top mip levels the texture detail leaves out (a diagnostic, T04-157): the card holds them
