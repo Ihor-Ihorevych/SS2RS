@@ -15,7 +15,7 @@ use flate2::write::ZlibEncoder;
 use ss2_core::crew::Crew;
 use ss2_core::math::{Quat, Vec3};
 use ss2_format_tex::{PixelFormat, Texture, WRAP_CLAMP, WRAP_REPEAT};
-use ss2_render_api::scene_data::{AlphaMode, MaterialData, TexelFormat, TextureData};
+use ss2_render_api::scene_data::{AlphaMode, TexelFormat, TextureData};
 use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
 use ss2_vfs::{DirEntry, MemoryVfs, ReadSeek, Stat};
 
@@ -1524,6 +1524,55 @@ fn the_stream_of_the_oven_modifiers_name_is_the_lightmaps() {
     }
 }
 
+/// T04-181: a lit model whose mesh has no stream of the modifier's name and none that is an unwrap (the bonsai of `3_4`
+/// and `3_5`: `Gradient` and `Texture`, tiling) is not left unlit: its placements get their lightmaps, read at the
+/// vertices' positions as the original reads a UV map a mesh lacks.
+#[test]
+fn a_lit_model_without_a_lightmap_stream_reads_its_lightmap_at_the_positions() {
+    let mut world = world_with_two_streams(["Gradient", "Texture"]);
+    let mut model = world.embedded_models[0].model.clone().unwrap();
+    let MeshSource::Embedded(mesh) = &mut model.meshes[0] else {
+        panic!("Box.mdl's mesh is embedded");
+    };
+    for surface in &mut mesh.lods[0].surfaces {
+        for set in &mut surface.uv_sets {
+            set.iter_mut()
+                .for_each(|uv| *uv = uv.map(|c| c * 3.0 + 2.0));
+        }
+    }
+    world.embedded_models[0].model = Ok(model);
+    let (scene, report) = scene_of_world(
+        &CountingVfs::new(&all_files()),
+        &VfsPath::new(WLD).unwrap(),
+        &world,
+        &OPTIONS,
+        &mut |_| {},
+    );
+    scene.validate().unwrap();
+    assert!(scene.instances.iter().all(|i| i.lightmap.is_some()));
+    let mesh = &scene.models[0].parts[0].mesh;
+    let expected: Vec<[f32; 2]> = mesh
+        .vertices
+        .iter()
+        .map(|v| [v.position[0], v.position[1]])
+        .collect();
+    assert_eq!(mesh.lightmap_uvs, Some(expected));
+    assert_eq!(
+        (
+            report.lightmapped,
+            report.unlit_no_uvs,
+            report.at_positions,
+            report.by_name
+        ),
+        (2, 0, 1, 0),
+        "{report:?}"
+    );
+    assert_eq!(
+        skipped_mentions(&scene, "read at the vertices' positions"),
+        1
+    );
+}
+
 #[test]
 fn a_lightmap_that_cannot_be_read_leaves_the_placement_unlit_with_a_line() {
     let vfs = CountingVfs::new(&lit_files(b"not zlib"));
@@ -1574,9 +1623,9 @@ fn append_surface_keeps_lightmap_uvs_in_step_with_the_vertices() {
         broken_morphs: Vec::new(),
     };
     let mut mesh = MeshData::default();
-    append_surface(&mut mesh, &surface(3, 2), None, Some(1));
+    append_surface(&mut mesh, &surface(3, 2), None, Some(&LightStream::At(1)));
     // A surface without that stream gets zeros.
-    append_surface(&mut mesh, &surface(4, 1), None, Some(1));
+    append_surface(&mut mesh, &surface(4, 1), None, Some(&LightStream::At(1)));
     let uvs = mesh.lightmap_uvs.as_ref().unwrap();
     assert_eq!(uvs.len(), mesh.vertices.len());
     assert_eq!(&uvs[..3], &[[1.0, 0.0], [1.0, 0.1], [1.0, 0.2]]);
@@ -1909,12 +1958,27 @@ fn a_missing_texture_becomes_white_and_keeps_the_material() {
     assert_eq!(scene.instances.len(), 2);
 }
 
+/// T04-181: a surface with no material (a stray triangle of `terrain_all.mdl` in `7_7`; 11 of the install's surfaces) or
+/// one whose material cannot be read is drawn as the original's default shader does: the front faces plain light grey
+/// (`0xAAAAAA`, lit), and nothing on the back. The old stand-in was a darker grey (0.5) seen from both sides, which showed
+/// the triangle from under the level; only a shade material is drawn one-sided.
 #[test]
-fn a_missing_material_becomes_the_grey_fallback() {
+fn a_missing_material_becomes_the_default_shaders_grey_on_the_front_only() {
     let (scene, _) = load(&CountingVfs::new(&without(BOX_MTR)));
     assert_eq!(skipped_mentions(&scene, BOX_MTR), 1, "{:?}", scene.skipped);
-    assert_eq!(scene.materials, [MaterialData::FALLBACK]);
-    assert!(scene.textures.is_empty());
+    assert_eq!(scene.materials.len(), 1);
+    let grey = &scene.materials[0];
+    // Only a shade material is culled by its back (the renderer draws any other one from both sides).
+    let shade = grey.shade.as_ref().expect("a shade material");
+    assert!(!grey.double_sided, "the back is not drawn");
+    assert!(!shade.full_bright, "lit");
+    assert_eq!(
+        shade.colour,
+        [170.0 / 255.0, 170.0 / 255.0, 170.0 / 255.0, 1.0]
+    );
+    // The mid grey texel, which twice the colour leaves at the colour.
+    let texel = grey.base_texture.expect("a grey texel");
+    assert_eq!(scene.textures[texel as usize].mips[0][..3], [128; 3]);
     assert_eq!(scene.instances.len(), 2);
 }
 
