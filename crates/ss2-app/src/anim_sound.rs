@@ -176,10 +176,7 @@ impl AnimAudio {
             return;
         }
         self.roster = Some(gameplay.roster_serial());
-        for path in gameplay
-            .alive_puppets()
-            .filter_map(|p| p.params_path.as_deref())
-        {
+        for path in gameplay.alive_puppets().filter_map(|p| p.model_params()) {
             self.table(audio, vfs, path);
         }
     }

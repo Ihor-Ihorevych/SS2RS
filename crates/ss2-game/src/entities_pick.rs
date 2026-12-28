@@ -202,7 +202,7 @@ impl GameplayWorld {
         let params = self
             .puppets
             .get(&holder)
-            .and_then(|p| p.params_path.clone());
+            .and_then(|p| p.model_params().map(str::to_owned));
         let clip = (!immediately)
             .then(|| self.tool_clip(params.as_deref(), PICK_TERM, BlastKind::AttachTool))
             .flatten();
@@ -247,7 +247,7 @@ impl GameplayWorld {
         let params = self
             .puppets
             .get(&holder)
-            .and_then(|p| p.params_path.clone());
+            .and_then(|p| p.model_params().map(str::to_owned));
         match self.tool_clip(params.as_deref(), THROW_TERM, BlastKind::DetachTool) {
             Some((clip, seconds, event)) => {
                 self.play_tool_clip(holder, &clip, seconds);
@@ -277,7 +277,7 @@ impl GameplayWorld {
     /// known.
     fn hand_of(&self, holder: EntityId) -> Option<Vec3> {
         let p = self.puppets.get(&holder)?;
-        let (clips, _) = self.anims.puppet_clips.get(p.params_path.as_deref()?)?;
+        let (clips, _) = self.anims.puppet_clips.get(p.model_params()?)?;
         let hand = clips.rest_attachment(HAND_SLOT)?;
         Some(p.world_from_model().transform_point3(hand.position))
     }

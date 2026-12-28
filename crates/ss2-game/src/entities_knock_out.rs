@@ -148,7 +148,7 @@ impl PuppetRuntime {
             entity: self.entity,
             position: self.position,
             scheme_id: SOUND.to_owned(),
-            params_path: self.params_path.clone(),
+            params_path: self.model_params().map(str::to_owned),
         });
         self.locomotion.play_once(clip.clone(), seconds);
         self.model_transform.w_axis = self.position.extend(1.0);
@@ -176,7 +176,7 @@ pub(super) fn lie<S: SpatialQuery>(
     let KnockOutState::Down { remaining } = puppet.ko else {
         return false;
     };
-    let known = puppet.params_path.as_deref().and_then(|p| clips.get(p));
+    let known = puppet.model_params().and_then(|p| clips.get(p));
     let (Some((clips, lerp)), false) = (known, puppet.fixed_mount) else {
         // A model that was not read: it only stands and waits.
         let remaining = remaining - dt;

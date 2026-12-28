@@ -86,6 +86,7 @@ impl GameplayWorld {
             replica_unmade,
             replica_burning,
             replica_looks,
+            replica_own_models,
             replica_shovable,
             replica_shakes,
             death_spawned,

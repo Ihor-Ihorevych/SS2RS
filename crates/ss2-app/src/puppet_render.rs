@@ -101,8 +101,8 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::action_run::ClipPlay;
 use ss2_game::entities::{Alignment, GameplayWorld, MacroAnimMode, PuppetRuntime};
+use ss2_game::model_clips::params_file;
 use ss2_game::puppet_anim::AnimIntent;
-use ss2_game::weapon_data::nth_member;
 use ss2_render::{
     MeshHandle, PassLook, Renderer, ShadeLook, SkinnedDraw, SkinnedMeshHandle, TextureHandle,
     WorldBatch,
@@ -130,14 +130,8 @@ use crate::script_anim::{
 };
 use ss2_game::spine_look::LookParams;
 
-/// Position of `SPuppetBodyParams` among `SPuppetParams`'s own 18 declared members (module docs;
-/// `ep-schema.md`'s `SPuppetParams.2`).
-const BODY_PARAMS_POS: usize = 1;
-/// Position of `pbp_pmcModel` among `SPuppetBodyParams`'s own 16 declared members (module docs;
-/// `ep-schema.md`'s `SPuppetBodyParams.pbp_pmcModel`).
-const MODEL_POS: usize = 1;
-
-/// Read puppet parameters file `path`'s own visual model path (module docs). `None` when the file
+/// Read puppet parameters file `path`'s own visual model path (module docs), or the model a puppet has in its
+/// place ([`ss2_game::model_clips::own_model_params`], T09-886). `None` when the file
 /// cannot be read or parsed, or either position is missing or not the expected shape (an
 /// `SPuppetParams`-derived root with no body record, or a body record with no model) — a puppet
 /// whose `.ep` file this module cannot make sense of simply gets no model, not an error that
@@ -146,20 +140,15 @@ const MODEL_POS: usize = 1;
 /// # Errors
 /// Never: failure is folded into `None` (module docs).
 pub(crate) fn resolve_model_path(vfs: &dyn Vfs, path: &VfsPath) -> Option<String> {
-    let bytes = vfs.read(path).ok()?;
-    let params = EntityParams::from_bytes(&bytes).ok()?;
-    let body = nth_member(&params.root, "SPuppetParams", BODY_PARAMS_POS)?.as_object()?;
-    nth_member(body, "SPuppetBodyParams", MODEL_POS)
-        .and_then(ParamValue::as_file)
-        .map(str::to_string)
+    ss2_game::model_clips::puppet_model_path(vfs, path.as_str())
 }
 
 /// The attachment slots the parameter file at `path` shows (`pp_aiShownAttachments`: the
 /// footballer's `Ball`), by name; empty when it cannot be read or names none.
 fn shown_attachments(vfs: &dyn Vfs, path: &VfsPath) -> Vec<String> {
-    let Some(params) = vfs
-        .read(path)
+    let Some(params) = VfsPath::new(params_file(path.as_str()))
         .ok()
+        .and_then(|file| vfs.read(&file).ok())
         .and_then(|bytes| EntityParams::from_bytes(&bytes).ok())
     else {
         return Vec::new();
@@ -1175,7 +1164,8 @@ pub(crate) fn rebuild(
     cache.load_tools(renderer, vfs, &world.tool_paths());
     for puppet in world.alive_puppets() {
         report.total += 1;
-        let Some(ep_path) = &puppet.params_path else {
+        // T09-886: with its own model, when it was placed with one.
+        let Some(ep_path) = puppet.model_params() else {
             continue;
         };
         let Some(model) = cache.get_or_load(renderer, vfs, ep_path) else {
@@ -1184,7 +1174,7 @@ pub(crate) fn rebuild(
             if cache.load_static(renderer, vfs, ep_path) {
                 statics.insert(
                     puppet.entity,
-                    (static_transform(world, puppet), ep_path.clone()),
+                    (static_transform(world, puppet), ep_path.to_owned()),
                 );
                 report.resolved += 1;
             }
@@ -1203,7 +1193,7 @@ pub(crate) fn rebuild(
                 first,
                 parts,
                 transform,
-                ep_path: ep_path.clone(),
+                ep_path: ep_path.to_owned(),
                 player,
                 action: None,
                 living_intent: Some(AnimIntent::Idle),
@@ -1240,7 +1230,7 @@ pub(crate) fn rebuild(
                 first,
                 parts,
                 transform: corpse.world_from_model(),
-                ep_path: ep_path.clone(),
+                ep_path: ep_path.to_owned(),
                 player,
                 action: None,
                 living_intent: None,
@@ -2451,6 +2441,13 @@ mod tests {
         assert_eq!(
             resolved.as_deref(),
             Some("Content/SeriousSam2/Models/Enemies/Kleer/Kleer.mdl")
+        );
+        // T09-886: one placed with a model of its own.
+        let own = ss2_game::model_clips::own_model_params(path.as_str(), "Models/Own.mdl");
+        let own = VfsPath::new(&own).unwrap();
+        assert_eq!(
+            resolve_model_path(&vfs, &own).as_deref(),
+            Some("models/own.mdl")
         );
     }
 

@@ -195,7 +195,7 @@ impl PuppetLoops {
         let bodies = gameplay.alive_puppets().filter_map(|p| {
             Some(Body {
                 id: p.entity,
-                params: p.params_path.as_deref()?,
+                params: p.model_params()?,
                 position: p.position,
                 evil: p.alignment == Alignment::Evil,
                 ratio: p.moving_sound_ratio(SOME_SPEED),

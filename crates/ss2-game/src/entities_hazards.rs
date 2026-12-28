@@ -409,10 +409,10 @@ impl GameplayWorld {
                     entity: puppet.entity,
                     position: puppet.position,
                     scheme_id: event.to_owned(),
-                    params_path: puppet.params_path.clone(),
+                    params_path: puppet.model_params().map(str::to_owned),
                 });
             }
-            if let Some(params_path) = &puppet.params_path {
+            if let Some(params_path) = puppet.model_params() {
                 let eye = puppet.eye_point(crate::ai::AiProfile::default().eye_height);
                 let (_, rotation, _) = puppet.model_transform.to_scale_rotation_translation();
                 for drown in [
@@ -426,7 +426,7 @@ impl GameplayWorld {
                         self.water_fx.remove(0);
                     }
                     self.water_fx.push(crate::combat_fx::PuppetWater {
-                        params_path: params_path.clone(),
+                        params_path: params_path.to_owned(),
                         drown,
                         position: eye,
                         rotation,

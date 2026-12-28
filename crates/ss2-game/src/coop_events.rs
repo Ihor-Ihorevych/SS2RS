@@ -36,6 +36,7 @@ use crate::entities::{
     MAX_SYNC_BEACONS, MAX_SYNC_ICONS, MAX_SYNC_OBJECTIVES, MacroAnimMode, MissionSync, NetClip,
     NetClips, ScriptMessage, Speaker, StaticSoundCommand,
 };
+use crate::model_clips::params_file;
 use crate::play::DeathCause;
 use crate::projectile::ProjectileId;
 use crate::weapon_contact::{BEAM_EVENT, SAW_EVENT};
@@ -1564,14 +1565,14 @@ impl NetEvent {
                 seat,
             },
             CombatFx::PuppetWater(w) => Self::PuppetWater {
-                params_path: w.params_path.clone(),
+                params_path: params_file(&w.params_path).to_owned(),
                 drown: w.drown,
                 at: w.position,
                 rotation: w.rotation,
             },
             CombatFx::Death(d) => Self::Death {
                 entity: d.entity.to_u64(),
-                params_path: d.params_path.clone(),
+                params_path: params_file(&d.params_path).to_owned(),
                 transform: d.transform,
                 stretch: d.stretch,
                 impulse: d.impulse,
