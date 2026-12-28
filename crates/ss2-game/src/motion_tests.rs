@@ -336,6 +336,80 @@ fn an_aircraft_record_has_one_flight_record_and_a_turret_has_none() {
     assert!(Motion::from_params(&params("STurretPuppetParams", vec![])).is_none());
 }
 
+/// T09-858: the enemy hover craft (`Levitator`) has a movement record of its own: it was none, so
+/// it never turned to its foe. The numbers are those of its file.
+fn levitator_params(with_heading_motor: bool) -> EntityParams {
+    let float = |n: &str, v: f64| member("SHovercraftPuppetParams", n, ParamValue::Float(v));
+    let mut abilities = moving_abilities(MA_WALK | MA_CAN_STRAFE_H, 180.0, 0);
+    if let ParamValue::Object(o) = &mut abilities {
+        o.members.push(member(
+            "SMovingAbilities",
+            "ma_fHorAngleForMaxSteering",
+            ParamValue::Float(45.0),
+        ));
+    }
+    let mut members = vec![
+        member("SPuppetParams", "7", abilities),
+        float("hpp_fFrontAcceleration", 10.0),
+        float("hpp_fFrontDecceleration", 20.0),
+        float("hpp_fMaxVelForward", 9.0),
+    ];
+    if with_heading_motor {
+        members.push(float("hpp_fMaxHVelocity", 150.0));
+    }
+    params("SHovercraftPuppetParams", members)
+}
+
+#[test]
+fn a_hover_craft_that_steers_itself_moves_and_turns_by_its_hover_members() {
+    let m = Motion::from_params(&levitator_params(true)).expect("a hover craft record");
+    assert_eq!(m.medium(m.abilities), Medium::Land);
+    assert_eq!(m.nominal_speed(Medium::Land, 0.5), Some(9.0));
+    let land = m.environment(Medium::Land).unwrap();
+    assert_eq!((land.acceleration, land.deceleration), (10.0, 20.0));
+    assert_eq!(land.moving_rotation.blend(0.5), 150.0);
+    assert_eq!(land.standing_rotation.blend(0.5), 150.0);
+    // The turn falls with the angle left below the 45 degrees of its file.
+    assert!((m.turn_ease - 45.0_f32.to_radians()).abs() < 1.0e-6);
+    // Without its heading motor the record is not one.
+    assert!(Motion::from_params(&levitator_params(false)).is_none());
+}
+
+/// T09-858: such a craft comes round to its foe at its heading motor's rate, slowing as the angle
+/// left falls under the 45 degrees of its file (it used to keep the way it was placed).
+#[test]
+fn a_hover_craft_comes_round_to_its_foe_at_the_heading_motor_s_rate() {
+    let motion = Motion::from_params(&levitator_params(true)).unwrap();
+    let far = cb_band("Far", 500.0, 1.0, 1.0);
+    let (mut w, id) = world_with(vec![far], vec![], 1, Some(motion));
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    // The foe is 90 degrees to the side of where it looks (it looks along -Z).
+    let foe = [Vec3::new(90.0, 0.0, 0.0)];
+    w.wait_out_reaction_delay(&physics, &foe, &profile);
+    let heading = |w: &GameplayWorld| {
+        crate::facing::heading_of(crate::entities::puppet_forward(w.puppet(id).unwrap()))
+    };
+    let mut turned_at = Vec::new();
+    for _ in 0..120 {
+        w.think_ai(&physics, &foe, &profile, 1.0 / 60.0);
+        turned_at.push(heading(&w).abs());
+    }
+    // At no step faster than 150 degrees a second.
+    let fastest = turned_at
+        .windows(2)
+        .map(|p| (p[1] - p[0]).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(fastest > 0.5_f32.to_radians(), "it turns: {fastest}");
+    assert!(
+        fastest <= 150.0_f32.to_radians() / 60.0 + 1.0e-4,
+        "{fastest}"
+    );
+    // And is round after two seconds.
+    let last = *turned_at.last().unwrap();
+    assert!((last - std::f32::consts::FRAC_PI_2).abs() < 0.05, "{last}");
+}
+
 // ---- the movement step in `think_ai` --------------------------------------------------------------
 
 pub(crate) fn cb_band(name: &str, distance: f32, speed: f32, mover_speed: f32) -> CbBand {
