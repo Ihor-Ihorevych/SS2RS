@@ -13,6 +13,9 @@ fn plain(
     (out, around): (&mut [f32], &mut [f32]),
 ) -> bool {
     let end = buffer.frames();
+    let samples: Vec<f32> = (0..buffer.samples.len())
+        .map(|i| buffer.samples.get(i).unwrap())
+        .collect();
     let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
     let channels = usize::from(buffer.channels);
     for f in 0..ctx.frames {
@@ -27,16 +30,21 @@ fn plain(
             let i = *cursor as usize;
             let frac = *cursor - i as f64;
             let frame = if f64::from(buffer.rate) < ctx.mixer_rate {
-                kernel.read(&buffer.samples, channels, params.looped, i, frac)
+                kernel.read(
+                    &samples,
+                    channels,
+                    params.looped,
+                    (i, frac),
+                    &mut Near::new(),
+                )
             } else {
                 let next = match i + 1 {
                     next if next < end => next,
                     _ if params.looped => 0,
                     _ => i,
                 };
-                let sample = |frame: usize, side: usize| {
-                    buffer.samples[frame * channels + side.min(channels - 1)]
-                };
+                let sample =
+                    |frame: usize, side: usize| samples[frame * channels + side.min(channels - 1)];
                 let frac = frac as f32;
                 [0, 1].map(|side| sample(i, side) * (1.0 - frac) + sample(next, side) * frac)
             };
@@ -50,17 +58,51 @@ fn plain(
 const MIX: u32 = 44_100;
 const FRAMES: usize = 64;
 
-fn noise(frames: usize, channels: u8, rate: u32) -> SampleBuffer {
+/// Noise of whole steps of 16 bits, or of any numbers.
+fn noise(frames: usize, channels: u8, rate: u32, steps: bool) -> SampleBuffer {
     let mut seed = 0x2545_f491_u32;
     let samples = (0..frames * usize::from(channels))
         .map(|_| {
             seed ^= seed << 13;
             seed ^= seed >> 17;
             seed ^= seed << 5;
-            seed as f32 / u32::MAX as f32 * 2.0 - 1.0
+            let any = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            if steps {
+                Sample::value((any * 32_767.0) as i16)
+            } else {
+                any
+            }
         })
         .collect();
-    SampleBuffer::new(rate, channels, samples).unwrap()
+    let buffer = SampleBuffer::new(rate, channels, samples).unwrap();
+    assert!(frames == 0 || matches!(buffer.samples, Samples::Steps(_)) == steps);
+    buffer
+}
+
+/// T06-075: what a file of 8 or 16 bits holds takes 16 bits here and is the same number again; anything else stays as it is.
+#[test]
+fn samples_are_held_small_only_where_none_of_them_changes() {
+    let small = |samples: &[f32]| {
+        let held = Samples::from(samples.to_vec());
+        assert_eq!(held.len(), samples.len());
+        for (i, sample) in samples.iter().enumerate() {
+            assert_eq!(held.get(i).unwrap().to_bits(), sample.to_bits(), "{sample}");
+        }
+        assert_eq!(held.get(samples.len()), None);
+        matches!(held, Samples::Steps(_))
+    };
+    let every: Vec<f32> = (i16::MIN..=i16::MAX)
+        .map(|s| f32::from(s) / 32_768.0)
+        .collect();
+    assert!(small(&every));
+    let bytes: Vec<f32> = (0..=255u8)
+        .map(|b| (f32::from(b) - 128.0) / 128.0)
+        .collect();
+    assert!(small(&bytes));
+    // Louder than 16 bits can say, finer than their steps, and no number at all.
+    for other in [1.0, -1.5, 0.1, 0.5 / 32_768.0, f32::NAN, f32::INFINITY] {
+        assert!(!small(&[0.0, 0.5, other]), "{other}");
+    }
 }
 
 /// The gains of a block: steady, on the way up, and while the game is being suspended.
@@ -90,11 +132,14 @@ fn runs() -> [BlockCtx; 4] {
 fn every_way_of_mixing_a_block_gives_the_samples_of_the_plain_loop() {
     let kernel = SourceKernel::new();
     let mut compared = 0;
-    for rate in [11_025, 22_050, MIX, 48_000] {
+    for (rate, steps) in [11_025, 22_050, MIX, 48_000]
+        .into_iter()
+        .flat_map(|rate| [(rate, false), (rate, true)])
+    {
         for channels in [1, 2] {
             // One buffer ends inside the first block, one inside the third; the empty one has nothing to give.
             for length in [0, 40, 150] {
-                let buffer = noise(length, channels, rate);
+                let buffer = noise(length, channels, rate, steps);
                 for (pitch, start) in [(1.0, 0.0), (1.0, 3.25), (1.03, 0.0), (0.7, 11.0)] {
                     for looped in [false, true] {
                         for (stop, pairs) in [(None, 0), (Some((50, 80)), 0), (None, 2)] {
@@ -107,7 +152,7 @@ fn every_way_of_mixing_a_block_gives_the_samples_of_the_plain_loop() {
                                         ..PlayParams::sfx()
                                     };
                                     let what = format!(
-                                        "{rate} Hz, {channels} channels, {length} frames, pitch {pitch} from {start}, looped {looped}, stop {stop:?}, {pairs} more pairs, mixing {mixing}"
+                                        "{rate} Hz, steps {steps}, {channels} channels, {length} frames, pitch {pitch} from {start}, looped {looped}, stop {stop:?}, {pairs} more pairs, mixing {mixing}"
                                     );
                                     let three_blocks = |mix: Mix| {
                                         let (mut cursor, mut stop) = (start, stop);
@@ -154,7 +199,7 @@ fn every_way_of_mixing_a_block_gives_the_samples_of_the_plain_loop() {
             }
         }
     }
-    assert_eq!(compared, 4 * 2 * 3 * 4 * 2 * 3 * 2 * 4);
+    assert_eq!(compared, 4 * 2 * 2 * 3 * 4 * 2 * 3 * 2 * 4);
 }
 
 type Mix = fn(

@@ -89,7 +89,8 @@ fn a_sound_is_decoded_and_handed_to_the_sink() {
         Some(SoundStatus::Ready {
             frames: 441,
             rate: 22_050,
-            channels: 1
+            channels: 1,
+            bytes: 2 * 441,
         })
     );
     assert_eq!(
@@ -97,7 +98,8 @@ fn a_sound_is_decoded_and_handed_to_the_sink() {
         Some(SoundStatus::Ready {
             frames: 100,
             rate: 44_100,
-            channels: 2
+            channels: 2,
+            bytes: 2 * 100 * 2,
         })
     );
     let added = sink.added.lock().unwrap();
@@ -105,13 +107,13 @@ fn a_sound_is_decoded_and_handed_to_the_sink() {
     let (_, buffer) = added.iter().find(|(id, _)| *id == m).unwrap();
     // 16-bit quantization of the tone, within one step.
     let expect = 0.5 * (7.0f32 * 0.05).sin();
-    assert!((buffer.samples[7] - expect).abs() < 1.0 / 16_384.0);
+    assert!((buffer.samples.get(7).unwrap() - expect).abs() < 1.0 / 16_384.0);
     assert_eq!(
         bank.stats(),
         BankStats {
             ready: 2,
             // 441 mono frames and 100 stereo ones, four bytes a sample.
-            decoded_bytes: (441 + 100 * 2) * 4,
+            decoded_bytes: (441 + 100 * 2) * 2,
             ..BankStats::default()
         }
     );

@@ -47,7 +47,97 @@ use crate::resample::SourceKernel;
 use crate::reverb::{Reverb, ReverbParams, reverb_for_environment};
 use crate::stream::StreamReader;
 
-/// Decoded audio: interleaved `f32` frames of 1 (mono) or 2 (stereo) channels.
+/// The samples of a [`SampleBuffer`], as small as they can be held without changing one of them (T06-075): the original's sound
+/// files hold 16 bits a sample, and a level's sounds are what fills the memory here.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Samples {
+    /// Every sample is one of 65536 steps from -1 to just under 1.
+    Steps(Arc<[i16]>),
+    /// Anything else (a decoded Vorbis file, a file of more than 16 bits).
+    Floats(Arc<[f32]>),
+}
+
+impl Samples {
+    /// How many samples, all channels counted.
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Steps(samples) => samples.len(),
+            Self::Floats(samples) => samples.len(),
+        }
+    }
+
+    /// The memory they take, in bytes.
+    pub fn bytes(&self) -> usize {
+        match self {
+            Self::Steps(samples) => size_of_val(&**samples),
+            Self::Floats(samples) => size_of_val(&**samples),
+        }
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Sample `i`, if there is one.
+    pub fn get(&self, i: usize) -> Option<f32> {
+        match self {
+            Self::Steps(samples) => samples.get(i).map(|s| s.value()),
+            Self::Floats(samples) => samples.get(i).copied(),
+        }
+    }
+}
+
+impl From<Vec<f32>> for Samples {
+    fn from(samples: Vec<f32>) -> Self {
+        // `as` holds at the ends and makes 0 of what is no number: neither is the same again.
+        let step = |s: f32| (s * STEPS) as i16;
+        if samples.iter().all(|&s| step(s).value() == s) {
+            Self::Steps(samples.into_iter().map(step).collect())
+        } else {
+            Self::Floats(samples.into())
+        }
+    }
+}
+
+/// The steps from 0 to 1 in a sample of 16 bits.
+const STEPS: f32 = 32_768.0;
+
+/// One sample as it is held.
+pub(crate) trait Sample: Copy + Default {
+    /// What the number held is multiplied by to be the sample. A power of two: a sum of many multiplied once at the end is the
+    /// same to the last bit as the sum of samples.
+    const SCALE: f32;
+
+    /// The number held.
+    fn held(self) -> f32;
+
+    /// The sample as the mixer adds it up.
+    #[inline]
+    fn value(self) -> f32 {
+        self.held() * Self::SCALE
+    }
+}
+
+impl Sample for i16 {
+    const SCALE: f32 = 1.0 / STEPS;
+
+    #[inline]
+    fn held(self) -> f32 {
+        f32::from(self)
+    }
+}
+
+impl Sample for f32 {
+    const SCALE: f32 = 1.0;
+
+    #[inline]
+    fn held(self) -> f32 {
+        self
+    }
+}
+
+/// Decoded audio: interleaved frames of 1 (mono) or 2 (stereo) channels.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SampleBuffer {
     /// Frames per second of the samples.
@@ -55,7 +145,7 @@ pub struct SampleBuffer {
     /// 1 or 2.
     pub channels: u8,
     /// Interleaved samples; its length is a multiple of `channels`.
-    pub samples: Arc<[f32]>,
+    pub samples: Samples,
 }
 
 impl SampleBuffer {

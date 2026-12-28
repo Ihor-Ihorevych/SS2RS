@@ -92,6 +92,8 @@ pub enum SoundStatus {
         rate: u32,
         /// 1 or 2.
         channels: u8,
+        /// The memory its samples take.
+        bytes: usize,
     },
     /// Too big to hold decoded ([`DeliveryPolicy`]): played by streaming (`crate::stream`, as the music is), not by `Audio::play`; silent there.
     Streamed {
@@ -113,7 +115,7 @@ pub struct BankStats {
     pub streamed: usize,
     /// Could not be loaded.
     pub failed: usize,
-    /// The memory the registered sounds' samples take, in bytes (the engine holds them as 32-bit floats).
+    /// The memory the registered sounds' samples take, in bytes.
     pub decoded_bytes: u64,
 }
 
@@ -220,11 +222,9 @@ impl SoundBank {
         for entry in state.entries.values() {
             match entry.status {
                 SoundStatus::Pending => stats.pending += 1,
-                SoundStatus::Ready {
-                    frames, channels, ..
-                } => {
+                SoundStatus::Ready { bytes, .. } => {
                     stats.ready += 1;
-                    stats.decoded_bytes += frames as u64 * u64::from(channels) * 4;
+                    stats.decoded_bytes += bytes as u64;
                 }
                 SoundStatus::Streamed { .. } => stats.streamed += 1,
                 SoundStatus::Failed(_) => stats.failed += 1,
@@ -394,6 +394,7 @@ impl Worker {
                             frames: buffer.frames(),
                             rate: buffer.rate,
                             channels: buffer.channels,
+                            bytes: buffer.samples.bytes(),
                         };
                         self.sink.add_sound(job.id, buffer);
                         status

@@ -105,7 +105,7 @@ fn what_the_mixer_makes_reaches_the_device_unchanged_at_the_mixing_rate() {
     let onset = first_sound_frame(&out);
     // The first block of a new voice fades in; from the second on every frame is the source times the centre gain.
     for n in 512..8_000 {
-        let want = source.samples[n] * CENTRE;
+        let want = source.samples.get(n).unwrap() * CENTRE;
         let (l, r) = (out[2 * (onset + n)], out[2 * (onset + n) + 1]);
         assert!(
             (l - want).abs() < 1e-6 && (r - want).abs() < 1e-6,
