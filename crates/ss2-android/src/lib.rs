@@ -27,8 +27,9 @@ fn game_data_folder(app: &AndroidApp) -> Option<std::path::PathBuf> {
         .map(|base| base.join(GAME_DATA_FOLDER))
 }
 
-/// The arguments the client starts with: `--data <folder>` when the game data folder exists and is not empty, otherwise
-/// none, so that the client shows the import screen.
+/// The arguments the client starts with: `--data <folder>` when the game data folder exists, is not empty and holds no copy that
+/// was begun and not finished (T03-141: the marker of a copy under way, or a piece it left), otherwise none, so that the client
+/// looks for the game itself and shows the import screen. A folder from `adb push` or from an older version has neither.
 fn client_args(folder: Option<&std::path::Path>) -> Vec<String> {
     // No logging yet (the client sets it up in `run`); the client logs the folder it ends up using.
     let Some(folder) = folder else {
@@ -36,7 +37,7 @@ fn client_args(folder: Option<&std::path::Path>) -> Vec<String> {
     };
     let _ = std::fs::create_dir_all(folder);
     let has_files = std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_some());
-    if has_files {
+    if has_files && !ss2_import::fs::copy_unfinished(folder) {
         vec!["--data".into(), folder.to_string_lossy().into_owned()]
     } else {
         Vec::new()

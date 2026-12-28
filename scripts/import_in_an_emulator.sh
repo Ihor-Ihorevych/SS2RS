@@ -101,6 +101,9 @@ pick_the_folder() {
   tap "Allow" || true
   by_hand=""
 }
+# T03-141: a copy that was begun and not finished carries a small mark, taken away when the copy is whole and checked.
+marked() { adb shell "ls -a '${copy}'" | tr -d '\r' | grep -q "^.ss2rs-copy-unfinished$"; }
+unmarked() { ! marked; }
 same() { [ "$(adb shell "cd '${game}' && sha1sum *.gro")" = "$(adb shell "cd '${copy}' && sha1sum *.gro")" ]; }
 
 echo "== choose the folder, and it is copied"
@@ -111,6 +114,7 @@ within 30 logged "copying the game's files" || fail "the copy did not begin"
 see copying
 within 300 logged "the game's files are copied" || { see stuck; fail "the copy did not end"; }
 within 60 logged "chosen in the wizard" || fail "the copy was not opened"
+within 30 unmarked || fail "the finished copy still says it was not finished"
 sleep 5
 see copied
 adb logcat -d -s SS2RS:* | grep -E "import_flow|wizard_scene|import:" | cut -c1-240
@@ -131,6 +135,7 @@ picking=$!
 adb shell "while [ \"\$(stat -c %s '${copy}/All_PC_01.gro.part' 2>/dev/null || echo 0)\" -lt 80000000 ]; do sleep 0.05; done; kill -9 ${app}"
 wait "${picking}" || true
 adb shell "ls -la '${copy}'"
+marked || fail "the copy that was cut off does not say it was not finished"
 sleep 2
 adb logcat -c || true
 start
@@ -140,6 +145,7 @@ see half-again
 tap_at 646 755
 within 300 logged "the game's files are copied" || { see stuck; fail "the copy did not go on"; }
 adb logcat -d -s SS2RS:* | grep "the game's files are copied" | cut -c1-240
+within 60 unmarked || fail "the copy that went on is whole but still says it was not finished"
 logged " 1 of them went on where they had stopped" || fail "the copy began again from the start"
 same || fail "the copy that went on is not the same as the player's files"
 
