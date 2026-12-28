@@ -38,7 +38,7 @@ use crate::particles::{ParticlesGpu, blend_state};
 use crate::viewmodel::ViewModel;
 use crate::world::bits::BitsMap;
 use crate::world::layered::LayerTexture;
-use crate::world::passes::{GpuPass, PassLook};
+use crate::world::passes::PassLook;
 use crate::world::pipelines::{Plain, Program, Side};
 use crate::world::pool::{Pool, Region, Uniform};
 use crate::world::shapes::{MeshShapes, Shaped};
@@ -386,25 +386,13 @@ struct GpuSkinnedMesh {
 
 struct GpuSkinnedDraw {
     mesh: u32,
-    /// As [`kept::GpuBatchLook::plain`].
-    plain: Option<Plain>,
-    /// What it was built from, the pose left out: a later [`WorldGpu::set_skinned`] that holds a draw of the same
-    /// look keeps these objects ([`held_for`]).
-    look: SkinnedDraw,
-    material: wgpu::BindGroup,
-    /// Its material's animation, when its look has one.
-    animated: Option<AnimatedMaterial>,
+    /// Its materials, shared with the draws that look alike. A later [`WorldGpu::set_skinned`] with a draw of the same
+    /// mesh and look takes over the objects of this one ([`held_for`]).
+    look: Arc<kept::SharedLook>,
     /// Its own numbers: its lighting (the level lights' coefficients for this draw, then its average light and the turn
     /// from its space to the world; group 2, binding 1; RFC 0013 amendments 19 and 26), at [`MATRIX_AT`] its
     /// model-to-world matrix (one instance), at [`PALETTE_AT`] a skin matrix for every bone of its mesh.
     region: Region,
-    /// The blended pipeline pair it is drawn with (index into [`ParticleBlend::ALL`]); `None`: opaque.
-    blend: Option<usize>,
-    /// Its first pass is drawn in its place (RFC 0013 amendment 27): the draw itself is not drawn, `blend` is the
-    /// pass's.
-    replaced: bool,
-    /// Its material's later configs (RFC 0013 amendment 26).
-    passes: Vec<GpuPass>,
     /// How opaque the draw is this frame (T04-024c): 0 when its level of detail is not the one chosen or it is past
     /// its cull distance, 1 whole, between while it fades out; judged once a frame by [`WorldGpu::update_levels`].
     opacity: f32,
@@ -433,7 +421,7 @@ struct GpuSkinnedDraw {
     /// The placement (in the world) and lights generation its lighting was last computed for; `None`: never.
     lit_for: Option<(Mat4, u64)>,
     /// What draws it in the refraction pass instead of the plain draws.
-    refraction: Option<refraction::GpuSkinnedRefraction>,
+    refraction: Option<Box<refraction::GpuSkinnedRefraction>>,
     /// Its own vertices, if its pose has shown a shape of its mesh.
     shaped: Option<Shaped>,
 }
@@ -580,7 +568,7 @@ struct GpuTexture {
 struct GpuBatch {
     mesh: u32,
     /// What it is drawn with, shared with the batches that look alike and kept by a later list ([`kept`]).
-    look: Arc<kept::GpuBatchLook>,
+    look: Arc<kept::SharedLook>,
     instances: Range<u32>,
     /// For a batch blended in an order-dependent mode (alpha, premultiplied): each instance's placement box in the
     /// world, what it is sorted back to front by its distance to (RFC 0013 amendment 29; [`crate::blend_order`]);
@@ -804,6 +792,8 @@ pub(crate) struct WorldGpu {
     known_boxes: Option<KnownBoxes>,
     /// The palette [`WorldGpu::set_bone_palette`] was given last and found good.
     looked_through: Option<Arc<[Mat4]>>,
+    /// The looks of the skinned draws and the view model's, and of those that were drawn since the level began.
+    skinned_looks: kept::KeptLooks,
     /// How many skinned draws [`WorldGpu::set_skinned`] has made GPU objects for.
     #[cfg(test)]
     pub(crate) skinned_built: u64,
@@ -1261,6 +1251,7 @@ impl WorldGpu {
             lights_generation: 0,
             pool: RefCell::default(),
             skinned_order: RefCell::default(),
+            skinned_looks: kept::KeptLooks::default(),
             #[cfg(test)]
             skinned_built: 0,
             #[cfg(test)]
@@ -1327,6 +1318,7 @@ impl WorldGpu {
         self.skinned_meshes.clear();
         self.lod.clear();
         self.skinned.clear();
+        self.skinned_looks.clear();
         self.known_boxes = None;
         self.looked_through = None;
         self.viewmodel_fov_near = None;
@@ -1730,8 +1722,9 @@ impl WorldGpu {
         let mut built = 0;
         for (i, b) in (start.batches..).zip(rest) {
             let mesh = self.mesh_index(b.mesh)?;
-            let texture = b.texture.map(|t| self.texture(t)).transpose()?;
-            let lightmap = b.lightmap.map(|t| self.texture(t)).transpose()?;
+            for t in b.texture.iter().chain(&b.lightmap) {
+                self.texture(*t)?;
+            }
             let cutoff = b.alpha_cutoff.unwrap_or(0.0);
             if !b.tint.iter().all(|c| c.is_finite()) || !cutoff.is_finite() {
                 return Err(RenderError::World(format!(
@@ -1794,45 +1787,20 @@ impl WorldGpu {
                 wide.is_some_and(|w| w.third),
             )
             .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
-            let mut found = looks.find(b);
+            let mut found = looks.find(b.into());
             if found.is_none() && !all_held {
                 all_held = true;
                 for b in &self.batches[..start.drawn] {
                     looks.hold(&b.look);
                 }
-                found = looks.find(b);
+                found = looks.find(b.into());
             }
             let look = match found {
                 Some(look) => look,
                 None => {
-                    let (view, sampler) = match texture {
-                        Some(t) => (&t.view, self.wrap(t)),
-                        None => (&self.white, &self.samplers[3]),
-                    };
-                    let shade = b.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
-                    let (material, animated) = self.material_with(
-                        device,
-                        view,
-                        sampler,
-                        b.tint,
-                        cutoff,
-                        false,
-                        lightmap.map(|l| &l.view),
-                        shade.as_ref().map(|(s, _)| s),
-                    );
-                    let passes = self
-                        .build_passes(device, &b.passes, lightmap.map(|l| &l.view))
+                    let look = self
+                        .build_look(device, b.into())
                         .map_err(|e| RenderError::World(format!("batch {i}: {e}")))?;
-                    let replaced = passes::replaced_blend(&passes);
-                    let look = Arc::new(kept::GpuBatchLook {
-                        source: kept::BatchLook::of(b),
-                        plain: Plain::of(b.shade.as_ref(), cutoff),
-                        material,
-                        animated,
-                        blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
-                        replaced: replaced.is_some(),
-                        passes,
-                    });
                     looks.hold(&look);
                     #[cfg(test)]
                     {
@@ -2157,6 +2125,41 @@ impl WorldGpu {
         (group, animated)
     }
 
+    /// The GPU objects of `of`.
+    fn build_look(
+        &self,
+        device: &wgpu::Device,
+        of: kept::Look<'_>,
+    ) -> Result<Arc<kept::SharedLook>, RenderError> {
+        let texture = of.texture.map(|t| self.texture(t)).transpose()?;
+        let lightmap = of.lightmap.map(|t| self.texture(t)).transpose()?;
+        let lightmap = lightmap.map(|l| &l.view);
+        let cutoff = of.alpha_cutoff.unwrap_or(0.0);
+        let (view, sampler) = match texture {
+            Some(t) => (&t.view, self.wrap(t)),
+            None => (&self.white, &self.samplers[3]),
+        };
+        let shade = of.shade.map(|s| self.shade_look(s)).transpose()?;
+        let material = self.material_with(
+            device,
+            view,
+            sampler,
+            of.tint,
+            cutoff,
+            false,
+            lightmap,
+            shade.as_ref().map(|(s, _)| s),
+        );
+        let passes = self.build_passes(device, of.passes, lightmap)?;
+        Ok(Arc::new(kept::SharedLook::new(
+            of,
+            Plain::of(of.shade, cutoff),
+            material,
+            passes,
+            shade.and_then(|(_, b)| b),
+        )))
+    }
+
     /// The sampler `t`'s wrapping needs.
     fn wrap(&self, t: &GpuTexture) -> &wgpu::Sampler {
         &self.samplers
@@ -2314,15 +2317,10 @@ impl WorldGpu {
     fn build_skinned_draw(
         &self,
         device: &wgpu::Device,
+        mesh: u32,
         d: &SkinnedDraw,
+        look: Arc<kept::SharedLook>,
     ) -> Result<GpuSkinnedDraw, RenderError> {
-        let mesh = self.skinned_mesh_index(d.mesh)?;
-        let texture = d.texture.map(|t| self.texture(t)).transpose()?;
-        let lightmap = d.lightmap.map(|t| self.texture(t)).transpose()?;
-        let cutoff = d.alpha_cutoff.unwrap_or(0.0);
-        finite_draw(d)?;
-        let posed = &self.skinned_meshes[mesh as usize];
-        Self::check_palette(posed, &d.palette)?;
         let region = {
             let mut pool = self.pool.borrow_mut();
             pool.region(
@@ -2345,11 +2343,6 @@ impl WorldGpu {
                 },
             ],
         });
-        let (view, sampler) = match texture {
-            Some(t) => (&t.view, self.wrap(t)),
-            None => (&self.white, &self.samplers[3]),
-        };
-        let shade = d.shade.as_ref().map(|s| self.shade_look(s)).transpose()?;
         let wide = self.skinned_meshes[mesh as usize].wide_uvs.as_ref();
         if d.shade.as_ref().is_some_and(ShadeLook::reads_second_uvs) && wide.is_none() {
             return Err(RenderError::World(
@@ -2365,37 +2358,16 @@ impl WorldGpu {
         }
         // A skinned pass has inputs left for every set.
         passes::check_second_uvs(&d.passes, false, wide.is_some(), false)?;
-        let (material, animated) = self.material_with(
-            device,
-            view,
-            sampler,
-            d.tint,
-            cutoff,
-            false,
-            lightmap.map(|l| &l.view),
-            shade.as_ref().map(|(s, _)| s),
-        );
-        let passes = self.build_passes(device, &d.passes, lightmap.map(|l| &l.view))?;
-        let replaced = passes::replaced_blend(&passes);
         let refraction = d
             .refraction
             .as_ref()
-            .map(|r| self.skinned_refraction(device, r))
+            .map(|r| self.skinned_refraction(device, r).map(Box::new))
             .transpose()?;
         Ok(GpuSkinnedDraw {
             refraction,
             shaped: None,
             mesh,
-            plain: Plain::of(d.shade.as_ref(), cutoff),
-            look: SkinnedDraw {
-                palette: Arc::default(),
-                ..d.clone()
-            },
-            material,
-            animated,
-            blend: replaced.unwrap_or_else(|| shade.and_then(|(_, b)| b)),
-            replaced: replaced.is_some(),
-            passes,
+            look,
             region,
             opacity: 1.0,
             faded: 0,
@@ -2424,6 +2396,8 @@ impl WorldGpu {
     ) -> Result<(), RenderError> {
         self.replace_draws(device, 0, &draws, false)?;
         self.known_boxes = None;
+        // Another level's.
+        self.skinned_looks.drop_unused();
         Ok(())
     }
 
@@ -2454,39 +2428,11 @@ impl WorldGpu {
         draws: &[SkinnedDraw],
         viewmodel: bool,
     ) -> Result<(), RenderError> {
-        /// What becomes of one draw of the new list.
-        enum Planned {
-            /// The held draw at this index, with the pose, place and box of the new one.
-            Held(usize),
-            New(Box<GpuSkinnedDraw>),
-        }
-        let (list, what) = if viewmodel {
-            (&self.viewmodel_draws, "viewmodel draw")
-        } else {
-            (&self.skinned, "skinned draw")
-        };
-        let held: Vec<(&SkinnedDraw, Mat4)> = list[known..]
-            .iter()
-            .map(|d| (&d.look, d.transform))
-            .collect();
-        let kept = held_for(&held, draws);
-        // Everything that can fail comes before anything changes.
-        let mut planned = Vec::with_capacity(draws.len());
-        for (i, (d, kept)) in draws.iter().zip(kept).enumerate() {
-            let in_draw = |e| RenderError::World(format!("{what} {}: {e}", known + i));
-            planned.push(match kept {
-                Some(j) => {
-                    finite_draw(d).map_err(in_draw)?;
-                    let mesh = self.skinned_mesh_index(d.mesh).map_err(in_draw)?;
-                    Self::check_palette(&self.skinned_meshes[mesh as usize], &d.palette)
-                        .map_err(in_draw)?;
-                    Planned::Held(j)
-                }
-                None => Planned::New(Box::new(
-                    self.build_skinned_draw(device, d).map_err(in_draw)?,
-                )),
-            });
-        }
+        // Everything that can fail comes before anything changes; a look made in vain harms nobody.
+        let mut looks = std::mem::take(&mut self.skinned_looks);
+        let planned = self.plan_draws(device, &mut looks, known, draws, viewmodel);
+        self.skinned_looks = looks;
+        let planned = planned?;
         let list = if viewmodel {
             &mut self.viewmodel_draws
         } else {
@@ -2554,6 +2500,67 @@ impl WorldGpu {
             self.skinned.append(&mut new);
         }
         Ok(())
+    }
+
+    /// What becomes of each of `draws` when they replace the ones after the first `known`, its look taken from `looks`
+    /// or added there.
+    fn plan_draws(
+        &self,
+        device: &wgpu::Device,
+        looks: &mut kept::KeptLooks,
+        known: usize,
+        draws: &[SkinnedDraw],
+        viewmodel: bool,
+    ) -> Result<Vec<Planned>, RenderError> {
+        let (list, what) = if viewmodel {
+            (&self.viewmodel_draws, "viewmodel draw")
+        } else {
+            (&self.skinned, "skinned draw")
+        };
+        let in_draw = |i: usize, e| RenderError::World(format!("{what} {}: {e}", known + i));
+        let mut kind = |d: &SkinnedDraw| -> Result<(u32, Arc<kept::SharedLook>), RenderError> {
+            finite_draw(d)?;
+            let mesh = self.skinned_mesh_index(d.mesh)?;
+            Self::check_palette(&self.skinned_meshes[mesh as usize], &d.palette)?;
+            if let Some(look) = looks.find(d.into()) {
+                return Ok((mesh, look));
+            }
+            let look = self.build_look(device, d.into())?;
+            looks.hold(&look);
+            Ok((mesh, look))
+        };
+        let mut kinds = Vec::with_capacity(draws.len());
+        for (i, d) in draws.iter().enumerate() {
+            kinds.push(kind(d).map_err(|e| in_draw(i, e))?);
+        }
+        let held: Vec<Kind<'_>> = (list[known..].iter())
+            .map(|g| Kind {
+                mesh: g.mesh,
+                look: &g.look,
+                refraction: g.refraction.as_ref().map(|r| &r.source),
+                at: matrix_key(&g.transform),
+            })
+            .collect();
+        let next: Vec<Kind<'_>> = (draws.iter().zip(&kinds))
+            .map(|(d, (mesh, look))| Kind {
+                mesh: *mesh,
+                look,
+                refraction: d.refraction.as_ref(),
+                at: matrix_key(&d.transform),
+            })
+            .collect();
+        let kept = held_for(&held, &next);
+        let mut planned = Vec::with_capacity(draws.len());
+        for (i, ((d, (mesh, look)), kept)) in draws.iter().zip(kinds).zip(kept).enumerate() {
+            planned.push(match kept {
+                Some(j) => Planned::Held(j),
+                None => {
+                    let made = self.build_skinned_draw(device, mesh, d, look);
+                    Planned::New(Box::new(made.map_err(|e| in_draw(i, e))?))
+                }
+            });
+        }
+        Ok(planned)
     }
 
     /// Light the draws of `boxes`, which follow the first `known`, together with the known ones given with the same
@@ -2701,6 +2708,12 @@ impl WorldGpu {
                 shapes.show(device, pool, &mut d.shaped, &palette);
             }
         }
+    }
+
+    /// How many looks were made for skinned draws.
+    #[cfg(test)]
+    pub(crate) fn skinned_looks_built(&self) -> u64 {
+        self.skinned_looks.held
     }
 
     /// How many draws are drawn with vertices of their own, because a shape of their mesh shows.
@@ -2902,20 +2915,11 @@ impl WorldGpu {
         if !self.ensure_depth(device, size) {
             return;
         }
-        let batches = self.batches.iter().flat_map(|b| {
-            b.look
-                .animated
-                .iter()
-                .chain(b.look.passes.iter().filter_map(|p| p.animated.as_ref()))
-        });
-        let skinned = self.skinned.iter().flat_map(|d| {
-            d.animated
-                .iter()
-                .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
-        });
+        let batches = self.batches.iter().map(|b| &b.look);
+        let skinned = self.skinned.iter().map(|d| &d.look);
         let pool = self.pool.get_mut();
-        for animated in batches.chain(skinned) {
-            animated.update(pool, self.animation_time);
+        for look in batches.chain(skinned) {
+            look.animate(pool, self.animation_time);
         }
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
         self.water.update(queue, self.animation_time, self.srgb);
@@ -3173,7 +3177,8 @@ impl WorldGpu {
 
     /// [`WorldGpu::pipeline_of`] for a skinned draw.
     fn skinned_pipeline_of(&self, d: &GpuSkinnedDraw) -> &wgpu::RenderPipeline {
-        d.plain
+        d.look
+            .plain
             .filter(|_| d.faded == 0)
             .and_then(|p| self.pipelines.plain(p, Side::of(&d.transform), true))
             .unwrap_or(&self.skinned_pipeline)
@@ -3193,9 +3198,9 @@ impl WorldGpu {
             pass.set_bind_group(0, &self.camera_group, &[]);
             let mut set: Option<&wgpu::RenderPipeline> = None;
             let opaque = |d: &&GpuSkinnedDraw| {
-                d.blend.is_none()
+                d.look.blend.is_none()
                     && d.refraction.is_none()
-                    && passes::over_what_is_behind(&d.passes) == over
+                    && passes::over_what_is_behind(&d.look.passes) == over
             };
             let mut order = self.skinned_order.borrow_mut();
             order.clear();
@@ -3204,7 +3209,7 @@ impl WorldGpu {
                     && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
                     && d.opacity > 0.0
                 {
-                    let cut_out = !over && d.plain.is_some_and(|p| p.is_cut_out());
+                    let cut_out = !over && d.look.plain.is_some_and(|p| p.is_cut_out());
                     let far = if over {
                         0.0
                     } else {
@@ -3221,7 +3226,7 @@ impl WorldGpu {
                 let d = &self.skinned[i as usize];
                 let mesh = &self.skinned_meshes[d.mesh as usize];
                 self.bind_skinned(pass, d);
-                if !d.replaced {
+                if !d.look.replaced {
                     let pipeline = self.skinned_pipeline_of(d);
                     if set != Some(pipeline) {
                         pass.set_pipeline(pipeline);
@@ -3229,7 +3234,7 @@ impl WorldGpu {
                     }
                     pass.draw_indexed(mesh.place.range(), d.instance());
                 }
-                if !d.passes.is_empty() {
+                if !d.look.passes.is_empty() {
                     self.draw_skinned_passes(pass, d, None);
                     set = None;
                 }
@@ -3460,12 +3465,8 @@ impl WorldGpu {
         if self.viewmodel_draws.is_empty() {
             return;
         }
-        for animated in self.viewmodel_draws.iter().flat_map(|d| {
-            d.animated
-                .iter()
-                .chain(d.passes.iter().filter_map(|p| p.animated.as_ref()))
-        }) {
-            animated.update(self.pool.get_mut(), self.animation_time);
+        for d in &self.viewmodel_draws {
+            d.look.animate(self.pool.get_mut(), self.animation_time);
         }
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // Built fresh every frame: the widening (`ViewModel` module docs) depends on this frame's aspect
@@ -3564,14 +3565,14 @@ impl WorldGpu {
         // The opaque surfaces first, then the order-free blended ones over them (RFC 0013 amendment 17), then the
         // alpha-blended ones back to front (amendment 29).
         let draws = &self.viewmodel_draws;
-        let opaque = draws.iter().filter(|d| d.blend.is_none());
+        let opaque = draws.iter().filter(|d| d.look.blend.is_none());
         let blended = draws
             .iter()
-            .filter(|d| d.blend.is_some() && !order_dependent(d.blend));
+            .filter(|d| d.look.blend.is_some() && !order_dependent(d.look.blend));
         let sorted = blend_order(
             &draws
                 .iter()
-                .filter(|d| order_dependent(d.blend))
+                .filter(|d| order_dependent(d.look.blend))
                 .map(|d| {
                     let (distance, fade) = self.skinned_blend_key(d, camera.position);
                     (distance, fade, d)
@@ -3596,7 +3597,7 @@ impl WorldGpu {
     /// amendment 27).
     fn draw_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
         self.bind_skinned(pass, d);
-        if !d.replaced {
+        if !d.look.replaced {
             let mesh = &self.skinned_meshes[d.mesh as usize];
             pass.draw_indexed(mesh.place.range(), d.instance());
         }
@@ -3613,7 +3614,7 @@ impl WorldGpu {
     /// Bind what a skinned draw is drawn from.
     fn bind_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
-        pass.set_bind_group(1, &d.material, &[]);
+        pass.set_bind_group(1, &d.look.material, &[]);
         pass.set_bind_group(2, &d.palette_group, &[]);
         pass.set_vertex_buffer(0, d.vertices(mesh));
         pass.set_vertex_buffer(1, d.matrices());
@@ -3678,7 +3679,7 @@ impl WorldGpu {
                 }
             }
         }
-        for d in self.skinned.iter().filter(|d| !order_dependent(d.blend)) {
+        for d in (self.skinned.iter()).filter(|d| !order_dependent(d.look.blend)) {
             if visible(d) {
                 self.draw_blended_skinned(pass, d);
             }
@@ -3703,7 +3704,7 @@ impl WorldGpu {
             }
         }
         for (i, d) in self.skinned.iter().enumerate() {
-            if order_dependent(d.blend) && visible(d) {
+            if order_dependent(d.look.blend) && visible(d) {
                 let (distance, fade) = self.skinned_blend_key(d, eye);
                 sorted.push((distance, fade, Sorted::Skinned(i)));
             }
@@ -3765,13 +3766,14 @@ impl WorldGpu {
 
     /// A blended skinned draw and its later configs, with its blend mode's pipeline; nothing for an unblended one.
     fn draw_blended_skinned(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw) {
-        let Some((_, pipeline)) = d.blend.and_then(|i| self.blend_pipelines[i].as_ref()) else {
+        let Some((_, pipeline)) = (d.look.blend).and_then(|i| self.blend_pipelines[i].as_ref())
+        else {
             return;
         };
         self.bind_skinned(pass, d);
         let side = Side::of(&d.transform);
-        if !d.replaced {
-            let sides = self.surface_sides(d.blend, d.look.shade.as_ref(), side, true);
+        if !d.look.replaced {
+            let sides = self.surface_sides(d.look.blend, d.look.shade(), side, true);
             let mesh = &self.skinned_meshes[d.mesh as usize];
             pipelines::draw_sides(pass, pipeline, sides, |pass| {
                 pass.draw_indexed(mesh.place.range(), d.instance());
@@ -3817,7 +3819,7 @@ impl WorldGpu {
     /// pipeline set. `side` as for [`WorldGpu::draw_batch_passes`].
     fn draw_skinned_passes(&self, pass: &mut Drawing<'_>, d: &GpuSkinnedDraw, side: Option<Side>) {
         let mesh = &self.skinned_meshes[d.mesh as usize];
-        for p in &d.passes {
+        for p in &d.look.passes {
             let Some((_, pipeline)) = self.passes.built(p) else {
                 continue;
             };
@@ -3880,56 +3882,78 @@ fn finite_draw(d: &SkinnedDraw) -> Result<(), RenderError> {
     }
 }
 
-/// Whether `a` and `b` are made into the same GPU objects: all but where the draw stands, its box and its pose.
-fn same_look(a: &SkinnedDraw, b: &SkinnedDraw) -> bool {
-    // Every field is named, so that a new one is decided on here.
-    let SkinnedDraw {
-        mesh,
-        texture,
-        tint,
-        alpha_cutoff,
-        transform: _,
-        palette: _,
-        bounds: _,
-        lightmap,
-        shade,
-        passes,
-        refraction,
-    } = a;
-    *mesh == b.mesh
-        && *texture == b.texture
-        && *tint == b.tint
-        && *alpha_cutoff == b.alpha_cutoff
-        && *lightmap == b.lightmap
-        && *shade == b.shade
-        && *passes == b.passes
-        && *refraction == b.refraction
+/// What becomes of one draw of a new list ([`WorldGpu::replace_draws`]).
+enum Planned {
+    /// The held draw at this index, with the pose, place and box of the new one.
+    Held(usize),
+    New(Box<GpuSkinnedDraw>),
 }
 
-/// For each of `next`, the index of the draw of `held` (its look, and where it stands) whose objects it takes; each
-/// is given once. A draw of the same look in the same place is preferred, so that it need not be lit again.
-fn held_for(held: &[(&SkinnedDraw, Mat4)], next: &[SkinnedDraw]) -> Vec<Option<usize>> {
-    let mut here: BitsMap<(SkinnedMeshHandle, [u32; 16]), Vec<usize>> = BitsMap::default();
-    let mut anywhere: BitsMap<SkinnedMeshHandle, Vec<usize>> = BitsMap::default();
-    for (j, (look, at)) in held.iter().enumerate() {
-        here.entry((look.mesh, matrix_key(at))).or_default().push(j);
-        anywhere.entry(look.mesh).or_default().push(j);
+/// What a skinned draw's GPU objects depend on, and where it stands.
+struct Kind<'a> {
+    mesh: u32,
+    look: &'a Arc<kept::SharedLook>,
+    refraction: Option<&'a refraction::RefractionLook>,
+    at: [u32; 16],
+}
+
+impl Kind<'_> {
+    /// Draws whose keys differ do not share objects. Looks are held once ([`kept::KeptLooks`]), so their address will do.
+    fn key(&self) -> (u32, usize) {
+        (self.mesh, Arc::as_ptr(self.look) as usize)
     }
+}
+
+/// The numbers of what is held, by a key, each key's in order.
+struct ByKey<K> {
+    first: BitsMap<K, usize>,
+    /// The next one with the same key, by number.
+    next: Vec<Option<usize>>,
+}
+
+impl<K: Eq + std::hash::Hash> ByKey<K> {
+    fn new(keys: impl DoubleEndedIterator<Item = K> + ExactSizeIterator) -> Self {
+        let mut first = BitsMap::with_capacity_and_hasher(keys.len(), Default::default());
+        let mut next = vec![None; keys.len()];
+        for (j, key) in keys.enumerate().rev() {
+            next[j] = first.insert(key, j);
+        }
+        Self { first, next }
+    }
+
+    /// The first one of `key` that is not `taken` and `fits`, taken now.
+    fn take(&mut self, key: &K, taken: &mut [bool], fits: impl Fn(usize) -> bool) -> Option<usize> {
+        let first = self.first.get_mut(key)?;
+        // Those at the start need not be looked at again.
+        while taken[*first] {
+            *first = self.next[*first]?;
+        }
+        let mut at = Some(*first);
+        while let Some(j) = at {
+            if !taken[j] && fits(j) {
+                taken[j] = true;
+                return Some(j);
+            }
+            at = self.next[j];
+        }
+        None
+    }
+}
+
+/// For each of `next`, the index of the draw of `held` whose objects it takes; each is given once. A draw of the same
+/// kind in the same place is preferred, so that it need not be lit again.
+fn held_for(held: &[Kind<'_>], next: &[Kind<'_>]) -> Vec<Option<usize>> {
+    let mut here = ByKey::new(held.iter().map(|h| (h.key(), h.at)));
+    let mut anywhere = ByKey::new(held.iter().map(Kind::key));
     let mut taken = vec![false; held.len()];
-    let mut take = |among: Option<&Vec<usize>>, d: &SkinnedDraw| {
-        let j = *among?
-            .iter()
-            .find(|&&j| !taken[j] && same_look(held[j].0, d))?;
-        taken[j] = true;
-        Some(j)
-    };
+    let fits = |n: &Kind<'_>, j: usize| held[j].refraction == n.refraction;
     let mut kept: Vec<Option<usize>> = next
         .iter()
-        .map(|d| take(here.get(&(d.mesh, matrix_key(&d.transform))), d))
+        .map(|n| here.take(&(n.key(), n.at), &mut taken, |j| fits(n, j)))
         .collect();
-    for (d, kept) in next.iter().zip(&mut kept) {
+    for (n, kept) in next.iter().zip(&mut kept) {
         if kept.is_none() {
-            *kept = take(anywhere.get(&d.mesh), d);
+            *kept = anywhere.take(&n.key(), &mut taken, |j| fits(n, j));
         }
     }
     kept
