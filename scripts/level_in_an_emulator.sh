@@ -14,6 +14,14 @@ on_a_page() { ! in_the_room "$1"; }
 # as_before <name>: the room again, as in the picture `level-left`. A line of text may have come or gone.
 as_before() { in_the_room "$1" && python3 "${here}/pictures_alike.py" "${out}/level-left.png" "${out}/level-$1.png" 3; }
 entered() { logged "level on the GPU"; }
+# arrived <name>: the loading screen is done and waits for a tap ("Tap to continue"), and after it there is the room. The tap lands
+# where the room has no button.
+arrived() {
+  if in_the_room "$1"; then return 0; fi
+  if logged "level entered"; then tap_at 600 300; fi
+  sleep 2
+  in_the_room "$1"
+}
 # go_on <where from> <name>: the game waits in its pause menu, and "Resume" shows the room as it was left, nothing loaded anew.
 go_on() {
   within 20 on_a_page "$2-paused" || fail "the game does not wait after: $1"
@@ -37,7 +45,7 @@ sleep 3
 see level-settings
 tap_at 354 760
 within 120 entered || { see level-stuck; fail "the level does not load"; }
-within 60 in_the_room first || { see level-stuck; fail "no picture of the level"; }
+within 60 arrived first || { see level-stuck; fail "no picture of the level"; }
 sleep 5
 in_the_room first || { see level-stuck; fail "the picture of the level is gone again"; }
 adb logcat -d -s SS2RS:* | grep -E "level entered|level on the GPU| E " | cut -c1-240 || true
@@ -105,6 +113,7 @@ sleep 8
 within 20 on_a_page again || fail "a level shows before anyone asked for it"
 tap_at 500 331
 within 120 entered || { see level-stuck; fail "Continue does not load the level"; }
-within 60 as_before continued || { see level-stuck; fail "the player is not where the game was left"; }
+within 60 arrived continued || { see level-stuck; fail "no picture of the level after Continue"; }
+within 20 as_before continued || { see level-stuck; fail "the player is not where the game was left"; }
 adb logcat -d -s SS2RS:* | grep -E " [EW] " | cut -c1-200 | sort -u -k 8 | tail -12 || true
 echo "== a level can be left and entered again on Android API ${api}"
