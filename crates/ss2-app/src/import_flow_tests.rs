@@ -527,6 +527,19 @@ fn the_import_screens_render_offscreen() {
                 .unwrap();
         }
     }
+    // A phone's first screen (T03-080), before and after the permission.
+    let mut flow = phone_flow(phone(false, false), None);
+    for name in ["import-phone", "import-phone-not-found"] {
+        let image = renderer
+            .render_to_image(&flow.screen().draw(), ss2_ui::theme::BACKGROUND)
+            .unwrap();
+        if let Some(dir) = std::env::var_os("SS2_IMPORT_SHOT") {
+            crate::screenshot::save_png(&Path::new(&dir).join(format!("{name}.png")), &image)
+                .unwrap();
+        }
+        flow = phone_flow(phone(true, false), None);
+        tap(&mut flow, "Look for the folder again");
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -636,7 +649,8 @@ fn with_the_permission_and_no_folder_the_screen_says_what_to_copy() {
         .map(|t| t.text.to_string())
         .collect();
     assert!(text.contains("SeriousSam2"), "{text}");
-    assert!(text.contains("No Serious Sam 2 folder found"), "{text}");
+    assert!(text.contains("was not found on this phone"), "{text}");
+    assert!(!text.contains("Allow access"), "it is allowed: {text}");
 }
 
 #[test]

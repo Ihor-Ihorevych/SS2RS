@@ -500,12 +500,16 @@ impl ImportScreen {
                          nothing leaves the device. You can leave and come back: what is already copied is kept.",
                     )
                 } else {
+                    let then = if self.access == AccessState::Needed {
+                        "Allow access and switch it on"
+                    } else {
+                        "Look for the folder again"
+                    };
                     format!(
                         "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds \
-                         All_PC_01.gro) to this phone as {PHONE_FOLDER}, in the main storage next to DCIM and Download, then tap \
-                         Allow access and switch it on. The game is played from that folder, nothing is copied. \
-                         Folder names it looks for: SeriousSam2, Serious Sam 2, SS2RS, Games/Serious Sam 2. \
-                         Not on the phone yet? Choose game folder copies the archives (about 3 GB) into the app instead."
+                         All_PC_01.gro) to this phone or its memory card, for example as {PHONE_FOLDER} next to DCIM and Download, \
+                         then tap {then}. The game finds the folder and is played from there, nothing is copied. \
+                         Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app."
                     )
                 };
                 if let Some(name) = remembered {

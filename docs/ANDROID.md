@@ -103,9 +103,12 @@ Android hides `Android/data/<package>` from file managers and the folder picker 
 storage, so the plainest way for a player is a folder **in the root of the phone's storage, next to `DCIM` and `Download`**,
 read **in place** (no 3 GB copy):
 
-1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone as
+1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone, best as
    **`SeriousSam2`**. Looked for, in this order, in `/storage/emulated/0` and `/sdcard`: `SeriousSam2`, `Serious Sam 2`,
-   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`.
+   `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`; then
+   (T03-121, after 0.1.2) **any folder that holds `All_PC_01.gro`**, up to three folders deep, in the main storage and on the
+   memory cards (`/storage/<number>`, named by the listing of `/storage` or by the mounts). Not looked into: `Android`,
+   `DCIM`, hidden folders, and more than 800 folders of one storage. Of several finds the one with the most archives is used.
 2. **At the very first start the app asks for "all files access" first**, before it reads anything or shows any other
    screen: a screen with a big *Allow access to all files* button (it opens the system's page for the app,
    `ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION`, through the Java helper; switch it on and come back). The app checks the

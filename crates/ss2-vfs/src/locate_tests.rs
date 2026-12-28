@@ -1398,6 +1398,108 @@ fn the_two_spellings_of_the_main_storage_are_two_folders_not_a_merge() {
     assert_eq!(dirs_of(&discover(&env, None)).len(), 2);
 }
 
+/// A phone whose storage at `root` holds these folders, each path from the top with its files; the folders between are made.
+fn storage(mut env: FakeEnvironment, root: &str, folders: &[(&str, &[&str])]) -> FakeEnvironment {
+    let mut inside: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for (path, files) in folders {
+        let mut at = root.to_owned();
+        for part in path.split('/') {
+            let entries = inside.entry(at.clone()).or_default();
+            if !entries.iter().any(|e| e == part) {
+                entries.push(part.to_owned());
+            }
+            at = format!("{at}/{part}");
+        }
+        let entries = inside.entry(at).or_default();
+        entries.extend(files.iter().map(|f| (*f).to_owned()));
+    }
+    for (dir, entries) in &inside {
+        let entries: Vec<&str> = entries.iter().map(String::as_str).collect();
+        env = env.with_dir(dir, &entries);
+    }
+    env
+}
+
+/// T03-121: wherever a player put the folder, up to three folders deep, it is found.
+#[test]
+fn the_game_is_found_anywhere_in_the_main_storage() {
+    const MAIN: &str = "/storage/emulated/0";
+    for path in [
+        "Serious Sam 2 (GOG)",
+        "Download",
+        "Download/Serious Sam 2",
+        "SeriousSam2/Serious Sam 2",
+        "Documents/From my PC/Sam 2",
+    ] {
+        let env = storage(
+            android(),
+            MAIN,
+            &[
+                ("DCIM/Camera", &["a.jpg"]),
+                ("Music", &["All_PC_01.ogg"]),
+                (path, &["all_pc_01.GRO", "All_PC_02.gro"]),
+            ],
+        );
+        let d = discover(&env, None);
+        assert_eq!(dirs_of(&d), [format!("{MAIN}/{path}")], "{path}");
+        assert_eq!(d.candidates[0].sources, [CandidateSource::SharedStorage]);
+    }
+    // Four deep, another app's folder and a hidden one are not looked into.
+    for path in ["a/b/c/Sam", "Android/data/x", "DCIM/Sam", ".trash/Sam"] {
+        let env = storage(android(), MAIN, &[(path, &["All_PC_01.gro"])]);
+        assert!(discover(&env, None).candidates.is_empty(), "{path}");
+    }
+}
+
+/// A memory card is `/storage/<its number>`. Android may not let an app list `/storage`; the mounts name it as well.
+#[test]
+fn the_game_is_found_on_a_memory_card() {
+    let card = |env| {
+        storage(
+            env,
+            "/storage/1A2B-3C4D",
+            &[("Games/Sam", &["All_PC_01.gro"])],
+        )
+    };
+    let mounts = "/dev/block/dm-5 /data f2fs rw 0 0\n\
+        /dev/fuse /storage/emulated fuse rw,nosuid 0 0\n\
+        /dev/fuse /storage/1A2B-3C4D fuse rw,nosuid 0 0\n\
+        tmpfs /storage/self tmpfs rw 0 0\n";
+    let by_mounts = card(android()).with_file("/proc/self/mounts", mounts);
+    let by_list = card(android()).with_dir("/storage", &["emulated", "self", "1A2B-3C4D"]);
+    let by_both = card(android())
+        .with_file("/proc/self/mounts", mounts)
+        .with_dir("/storage", &["emulated", "self", "1A2B-3C4D"]);
+    for env in [by_mounts, by_list, by_both] {
+        let d = discover(&env, None);
+        assert_eq!(dirs_of(&d), ["/storage/1A2B-3C4D/Games/Sam"]);
+        assert_eq!(d.candidates[0].sources, [CandidateSource::SharedStorage]);
+    }
+}
+
+/// The known places come first, and a phone full of folders does not hold the search up.
+#[test]
+fn the_search_comes_after_the_known_places_and_ends() {
+    const MAIN: &str = "/storage/emulated/0";
+    let env = storage(
+        android(),
+        MAIN,
+        &[
+            ("Backup/Sam", &["All_PC_01.gro"]),
+            ("SS2RS", &["All_PC_01.gro"]),
+        ],
+    );
+    assert_eq!(
+        dirs_of(&discover(&env, None)),
+        [format!("{MAIN}/SS2RS"), format!("{MAIN}/Backup/Sam")]
+    );
+    let names: Vec<String> = (0..2000).map(|i| format!("folder{i}/sub")).collect();
+    let mut many: Vec<(&str, &[&str])> = names.iter().map(|n| (n.as_str(), &[][..])).collect();
+    many.push(("Zzz", &["All_PC_01.gro"]));
+    let env = storage(android(), MAIN, &many);
+    assert!(discover(&env, None).candidates.is_empty(), "too many");
+}
+
 #[test]
 fn a_phone_looks_nowhere_else() {
     // No Steam, GOG or Program Files guesses, and a PC's candidates are not offered on a phone.
