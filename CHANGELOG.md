@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
+- Klodovik the parrot beats his wings and looks about where he waits to be picked up, as in the original (before, he hung there stiff).
 - The cans a vending machine throws rattle as they fly, and go quiet where they land (also for a co-op guest).
 - The level list (Single Player, Custom Level) and the single player settings look like the game's other list pages, with the logo, the caption and the Back button, and the level list names the planets properly (M'Digbo, Chi Fang and so on) instead of folder names.
 - Android: the game finds your Serious Sam 2 folder wherever you put it: under any name, in Download, inside another folder or on a memory card. Before, it had to be called `SeriousSam2` and lie at the top of the phone's storage.

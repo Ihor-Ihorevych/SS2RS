@@ -2296,7 +2296,7 @@ pub(crate) use ghost::{GhostSlot, add_ghost, hide_ghost, place_ghost};
 /// What a puppet plays as long as it lives (T09-900).
 #[path = "puppet_life.rs"]
 mod life;
-use life::Life;
+pub(crate) use life::Life;
 #[path = "puppet_player.rs"]
 mod player;
 #[cfg(test)]

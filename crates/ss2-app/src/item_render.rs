@@ -28,6 +28,9 @@
 //! this module draws `StandaloneModel::model`'s plain triangles instead of
 //! [`crate::puppet_render`]'s skinned path.
 //!
+//! **The one exception** (T09-902): an item whose model plays a clip as long as it lies there (Klodovik) is drawn from the
+//! pool of animated meshes instead, see `item_alive.rs`; this module leaves its items out of the batches.
+//!
 //! **Turning and bobbing** (T09-273): the original plays `MediumOscilation` (`docs/re/item-classes.md`
 //! section 3) looped on the *wrapper*, from the item's creation: a clip of the wrapper's `ItemHolder`
 //! bone, which turns the prop once round and lets it sink and rise. A wrapper whose animation sets
@@ -70,6 +73,10 @@ use ss2_vfs::{Vfs, VfsPath};
 use ss2_world::load::{LoadOptions, StandaloneModel, load_model_parted_by_bone, load_world_models};
 use ss2_world::scene::{ModelData, ModelPart};
 
+#[path = "item_alive.rs"]
+mod alive;
+use alive::{AliveBuild, AliveItems};
+
 use crate::level_session::{
     GlassPart, alpha_cutoff, create_part_mesh, model_part_uvs, pass_looks, shade_look,
 };
@@ -92,6 +99,9 @@ struct ItemModel {
     motion: Option<SlotMotion>,
     /// The box of its meshes in the item's own space, `local_offset` applied (T05-101: what a blob shadow is sized by).
     bounds: Option<Aabb>,
+    /// Its animated build, when the model plays a clip as long as it lies in the world (T09-902): an item of it is drawn
+    /// from the pool of animated meshes, not as a still batch.
+    alive: Option<AliveBuild>,
 }
 
 /// The box of `model`'s meshes once `offset` has placed them.
@@ -243,7 +253,9 @@ fn load_and_upload(renderer: &mut Renderer, vfs: &dyn Vfs, model_path: &str) -> 
                     return None;
                 }
             };
-            let mut model = upload(renderer, model_path, built, prop.local_offset)?;
+            // T09-902: the clip of the term `Alive`, if the model has one.
+            let life = alive::life_of(vfs, &prop.path, &built);
+            let mut model = upload_with(renderer, model_path, built, prop.local_offset, life)?;
             model.motion = prop.motion;
             Some(model)
         })
@@ -257,6 +269,17 @@ fn upload(
     model_path: &str,
     built: StandaloneModel,
     local_offset: Mat4,
+) -> Option<ItemModel> {
+    upload_with(renderer, model_path, built, local_offset, None)
+}
+
+/// [`upload`], with the animated build of a model that plays `life` while it lies in the world (T09-902).
+fn upload_with(
+    renderer: &mut Renderer,
+    model_path: &str,
+    mut built: StandaloneModel,
+    local_offset: Mat4,
+    life: Option<crate::puppet_render::Life>,
 ) -> Option<ItemModel> {
     for line in &built.skipped {
         tracing::debug!(model = model_path, "skipped: {line}");
@@ -318,6 +341,17 @@ fn upload(
         );
     }
     let bounds = placed_bounds(&built.model, local_offset);
+    let alive = life.and_then(|life| {
+        let skinned = built.skinned.take()?;
+        AliveBuild::upload(
+            renderer,
+            model_path,
+            skinned,
+            life,
+            &built.materials,
+            &textures,
+        )
+    });
     Some(ItemModel {
         model: built.model,
         meshes,
@@ -327,6 +361,7 @@ fn upload(
         local_offset,
         motion: None,
         bounds,
+        alive,
     })
 }
 
@@ -454,6 +489,10 @@ pub(crate) struct ItemModelCache {
     parted: BTreeMap<(String, String), Option<[ItemModel; 2]>>,
     /// When each turning item was first drawn: its clip runs from then.
     born: BTreeMap<EntityId, f64>,
+    /// The wrapper models that show one with an animated build (T09-902): empty for nearly every level.
+    alive_paths: BTreeSet<String>,
+    /// The items that are drawn from the pool of animated meshes (T09-902).
+    alive: AliveItems,
 }
 
 impl ItemModelCache {
@@ -469,11 +508,15 @@ impl ItemModelCache {
             models,
             parted,
             born: _,
+            alive_paths,
+            alive: _,
         } = self;
         Self {
             models,
             parted,
             born: BTreeMap::new(),
+            alive_paths,
+            alive: AliveItems::default(),
         }
     }
 
@@ -521,6 +564,7 @@ impl ItemModelCache {
             let model = upload(renderer, name, built, Mat4::IDENTITY);
             self.models
                 .insert(name.clone(), model.into_iter().collect());
+            self.note_alive(name);
         }
     }
 
@@ -541,7 +585,8 @@ impl ItemModelCache {
         let mut batches = Vec::new();
         for (model_path, items) in &draws.turning {
             for model in self.models.get(model_path).into_iter().flatten() {
-                let Some(motion) = &model.motion else {
+                // T09-902: one that plays a clip is drawn from the pool.
+                let (Some(motion), None) = (&model.motion, &model.alive) else {
                     continue;
                 };
                 let placed: Vec<Mat4> = items
@@ -582,6 +627,7 @@ impl ItemModelCache {
         if !self.models.contains_key(model_path) {
             let models = load_and_upload(renderer, vfs, model_path);
             self.models.insert(model_path.to_string(), models);
+            self.note_alive(model_path);
         }
         self.models.get(model_path).map_or(&[], Vec::as_slice)
     }
@@ -801,7 +847,10 @@ pub(crate) fn rebuild_with(
                 .iter()
                 .zip(&instances[model_path])
                 .zip(&groups[model_path])
-                .filter(|((entity, _), _)| model.motion.is_none() || !items.contains(entity))
+                // T09-902: one that plays a clip is drawn from the pool, not here.
+                .filter(|((entity, _), _)| {
+                    (model.motion.is_none() && model.alive.is_none()) || !items.contains(entity)
+                })
                 .map(|((_, transform), group)| (*transform, *group))
                 .unzip();
             turns_any |= still.len() < instances[model_path].len();
@@ -1069,6 +1118,7 @@ mod tests {
             local_offset: Mat4::IDENTITY,
             motion: None,
             bounds,
+            alive: None,
         };
         let mut cache = ItemModelCache::new();
         cache.models.insert(
