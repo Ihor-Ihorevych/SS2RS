@@ -28,6 +28,8 @@ struct Node {
     fail_after: Option<u64>,
     /// Opening fails.
     fail_open: bool,
+    /// Opening anywhere but at the start fails.
+    fail_open_at: bool,
 }
 
 /// A fake source folder.
@@ -54,6 +56,7 @@ impl FakeSource {
                 announced: None,
                 fail_after: None,
                 fail_open: false,
+                fail_open_at: false,
             },
         );
         Self {
@@ -80,6 +83,7 @@ impl FakeSource {
                 announced: None,
                 fail_after: None,
                 fail_open: false,
+                fail_open_at: false,
             });
         }
         self
@@ -105,6 +109,14 @@ impl FakeSource {
     pub fn fail_opening(&mut self, path: &str) -> &mut Self {
         if let Some(n) = self.nodes.get_mut(path) {
             n.fail_open = true;
+        }
+        self
+    }
+
+    /// Make opening `path` anywhere but at its start fail.
+    pub fn fail_opening_inside(&mut self, path: &str) -> &mut Self {
+        if let Some(n) = self.nodes.get_mut(path) {
+            n.fail_open_at = true;
         }
         self
     }
@@ -135,7 +147,10 @@ impl Read for PatternReader {
             return Err(io::Error::other("the card was removed"));
         }
         let end = self.fail_after.map_or(self.size, |f| f.min(self.size));
-        let n = (end - self.at).min(buf.len() as u64).min(7 * 1024) as usize;
+        let n = end
+            .saturating_sub(self.at)
+            .min(buf.len() as u64)
+            .min(7 * 1024) as usize;
         for (k, b) in buf.iter_mut().take(n).enumerate() {
             *b = pattern_byte(&self.name, self.at + k as u64);
         }
@@ -218,6 +233,23 @@ impl SourceTree for FakeSource {
             fail_after: node.fail_after,
         }))
     }
+
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        let node = self.nodes.get(id);
+        if node.is_some_and(|n| n.fail_open_at) {
+            return Err(ImportError::Source {
+                file: leaf(id).into(),
+                reason: "this stream cannot jump".into(),
+            });
+        }
+        self.open(id)?;
+        Ok(Box::new(PatternReader {
+            name: leaf(id).into(),
+            at: offset,
+            size: node.map_or(0, |n| n.size),
+            fail_after: node.and_then(|n| n.fail_after),
+        }))
+    }
 }
 
 #[derive(Default)]
@@ -230,6 +262,8 @@ struct DestState {
     written: u64,
     /// Names that were created, in order (a resumed copy does not create the finished ones again).
     created: Vec<String>,
+    /// Names whose unfinished piece was gone on with, in order.
+    appended: Vec<String>,
     commit_fails: BTreeSet<String>,
 }
 
@@ -294,9 +328,19 @@ impl FakeDest {
         self.state.lock().unwrap().parts.keys().cloned().collect()
     }
 
+    /// What there is of the unfinished file `name`.
+    pub fn part(&self, name: &str) -> Option<Vec<u8>> {
+        self.state.lock().unwrap().parts.get(name).cloned()
+    }
+
     /// The names that were created, in order.
     pub fn created(&self) -> Vec<String> {
         self.state.lock().unwrap().created.clone()
+    }
+
+    /// The names whose unfinished piece was gone on with, in order.
+    pub fn appended(&self) -> Vec<String> {
+        self.state.lock().unwrap().appended.clone()
     }
 }
 
@@ -362,6 +406,31 @@ impl DestTree for FakeDest {
 
     fn abandon(&self, name: &str) {
         self.state.lock().unwrap().parts.remove(name);
+    }
+
+    fn part_len(&self, name: &str) -> Option<u64> {
+        self.part(name).map(|p| p.len() as u64)
+    }
+
+    fn read_part(&self, name: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+        let part = self
+            .part(name)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+        let from = (offset as usize).min(part.len());
+        Ok(Box::new(io::Cursor::new(part[from..].to_vec())))
+    }
+
+    fn append(&self, name: &str) -> io::Result<Box<dyn Write + Send>> {
+        let mut s = self.state.lock().unwrap();
+        if !s.parts.contains_key(name) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        s.appended.push(name.into());
+        drop(s);
+        Ok(Box::new(PartWriter {
+            state: self.state.clone(),
+            name: name.into(),
+        }))
     }
 
     fn free_space(&self) -> Option<u64> {

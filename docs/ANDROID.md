@@ -147,9 +147,12 @@ folder is one or two levels above the install (a `Games` folder holding `Serious
 
 **Resuming.** A file is written as `name.gro.part` and renamed when whole, so a stop at any moment (cancel, an error, a
 killed app, a full storage) leaves only whole files and at most one unfinished piece. The next import skips every finished
-file whose size equals the source's and writes the others again. It resumes **by file, not inside a file**: a half-copied
-650 MB archive starts over (T03-060). A file that fails is tried twice before the import stops with the reason and a *Try
-again* button.
+file whose size equals the source's and **goes on with the piece** where it ends (T03-060): the piece's first 1 MB and its
+last 40 MB are compared with the source first, which is more than a phone that lost its power can have failed to store (the
+copy has every 32 MB stored). A piece that differs, or a source that cannot be read from the middle, means that this one file starts
+over. When writing failed (a full storage) the piece is thrown away. A file that fails is tried twice, the second time from
+where the first stopped, before the import stops with the reason and a *Try again* button. *Untried on a device:* whether
+the providers' streams can jump to the middle of a file; one that cannot is read up to there instead.
 
 **The pure logic** is the crate `ss2-import` (no platform code, unit-tested on in-memory fake trees and temporary folders):
 the plan, the resume decision, the chunked copy with progress, cancel and the free-space check, the worker job, and the

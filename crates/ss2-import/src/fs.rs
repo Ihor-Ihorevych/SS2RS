@@ -2,7 +2,7 @@
 //! the game data folder as the destination.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::ImportError;
@@ -80,6 +80,23 @@ impl SourceTree for FsSource {
                 reason: e.to_string(),
             })
     }
+
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        let path = self.path(id);
+        read_from(&path, offset).map_err(|e| ImportError::Source {
+            file: path
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            reason: e.to_string(),
+        })
+    }
+}
+
+/// The file `path` from the byte `offset` on.
+fn read_from(path: &Path, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(offset))?;
+    Ok(Box::new(file))
 }
 
 /// The game data folder as a [`DestTree`]: files are written as `<name>.part` and renamed when whole.
@@ -93,6 +110,46 @@ pub type FreeSpace = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 /// The suffix of an unfinished file.
 pub const PART_SUFFIX: &str = ".part";
+
+/// How many bytes are written at most before the storage is asked to really have them (T03-060). What a device that lost
+/// its power had not stored yet can be missing or empty in a piece that has its full length; the next try compares more
+/// than this much of the piece's end with the source ([`crate::copy::CHECKED_TAIL`]).
+pub const SYNC_EVERY: u64 = 32 << 20;
+
+// The piece's end that is compared holds all that can be missing: what was not stored yet, and the write that crossed it.
+const _: () = assert!(crate::copy::CHECKED_TAIL >= SYNC_EVERY + 2 * crate::copy::CHUNK as u64);
+
+/// Writes an unfinished file, storing it every [`SYNC_EVERY`] bytes.
+struct PartWriter {
+    out: BufWriter<File>,
+    unsynced: u64,
+}
+
+impl PartWriter {
+    fn boxed(file: File) -> Box<dyn Write + Send> {
+        Box::new(Self {
+            out: BufWriter::with_capacity(1 << 20, file),
+            unsynced: 0,
+        })
+    }
+}
+
+impl Write for PartWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.out.write(buf)?;
+        self.unsynced += n as u64;
+        if self.unsynced >= SYNC_EVERY {
+            self.out.flush()?;
+            self.out.get_ref().sync_data()?;
+            self.unsynced = 0;
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
 
 impl FsDest {
     /// The folder `dir` (made when the first file is created).
@@ -135,7 +192,7 @@ impl DestTree for FsDest {
             .create(true)
             .truncate(true)
             .open(self.part(name))?;
-        Ok(Box::new(BufWriter::with_capacity(1 << 20, file)))
+        Ok(PartWriter::boxed(file))
     }
 
     fn commit(&self, name: &str) -> io::Result<()> {
@@ -153,6 +210,22 @@ impl DestTree for FsDest {
         let _ = fs::remove_file(self.part(name));
     }
 
+    fn part_len(&self, name: &str) -> Option<u64> {
+        fs::metadata(self.part(name))
+            .ok()
+            .filter(fs::Metadata::is_file)
+            .map(|m| m.len())
+    }
+
+    fn read_part(&self, name: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+        read_from(&self.part(name), offset)
+    }
+
+    fn append(&self, name: &str) -> io::Result<Box<dyn Write + Send>> {
+        let file = OpenOptions::new().append(true).open(self.part(name))?;
+        Ok(PartWriter::boxed(file))
+    }
+
     fn free_space(&self) -> Option<u64> {
         self.free.as_ref().and_then(|f| f())
     }
@@ -161,7 +234,7 @@ impl DestTree for FsDest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::copy::copy_all;
+    use crate::copy::{CHECKED_TAIL, copy_all};
     use crate::fake::pattern;
     use crate::plan::plan;
     use crate::progress::{Cancel, Progress};
@@ -221,6 +294,26 @@ mod tests {
             fs::read(to.path().join("All_PC_01.gro")).unwrap(),
             b"new content"
         );
+        assert!(!to.path().join("All_PC_01.gro.part").exists());
+    }
+
+    /// T03-060: a piece on the disk is gone on with, past the size after which it is stored, and ends as the source's file.
+    #[test]
+    fn a_piece_on_the_disk_is_gone_on_with() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let size = CHECKED_TAIL + SYNC_EVERY + 5_000_000;
+        let whole = pattern("All_PC_01.gro", size);
+        write(from.path(), "All_PC_01.gro", &whole);
+        let kept = (CHECKED_TAIL + 3_000_000) as usize;
+        write(to.path(), "All_PC_01.gro.part", &whole[..kept]);
+        let source = FsSource::new(from.path());
+        let dest = FsDest::new(to.path());
+        let p = plan(&source).unwrap();
+        let report = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+        assert_eq!((report.copied, report.continued), (1, 1));
+        assert_eq!(report.bytes_copied, size - kept as u64);
+        assert!(fs::read(to.path().join("All_PC_01.gro")).unwrap() == whole);
         assert!(!to.path().join("All_PC_01.gro.part").exists());
     }
 

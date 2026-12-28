@@ -495,7 +495,7 @@ impl ImportScreen {
                         "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
                          Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
                          then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
-                         nothing leaves the device. You can leave and come back: files that are already copied are kept.",
+                         nothing leaves the device. You can leave and come back: what is already copied is kept.",
                     )
                 } else {
                     format!(
@@ -597,7 +597,7 @@ impl ImportScreen {
             800.0,
             30.0,
             DIM,
-            "Keep the app open. Cancelling keeps the files already copied.",
+            "Keep the app open. If the copy is stopped, the next one goes on from there.",
         );
     }
 

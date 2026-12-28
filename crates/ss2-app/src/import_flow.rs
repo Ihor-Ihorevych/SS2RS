@@ -413,7 +413,7 @@ impl ImportFlow {
             Next::Cancelled => {
                 self.show_welcome();
                 self.screen.set_message(Some(
-                    "Cancelled. The files already copied are kept; choosing the folder again continues."
+                    "Cancelled. What is already copied is kept; choosing the folder again goes on from there."
                         .into(),
                 ));
             }
