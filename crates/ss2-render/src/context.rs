@@ -2695,6 +2695,12 @@ impl Renderer {
         self.world.skinned_built
     }
 
+    /// How many looks were made for them.
+    #[cfg(test)]
+    pub(crate) fn skinned_looks_built(&self) -> u64 {
+        self.world.skinned_looks_built()
+    }
+
     /// The number of skinned instances ([`Renderer::set_skinned`]).
     pub fn skinned_count(&self) -> usize {
         self.world.skinned_count()

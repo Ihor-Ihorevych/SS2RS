@@ -608,6 +608,94 @@ fn a_draw_held_from_the_last_set_is_not_built_again() {
     assert!(before.pixels == after.pixels && r.skinned_count() == 2);
 }
 
+/// T04-180: twenty enemies of a kind have one enemy's materials, and the kind that comes back finds them again, moved on
+/// with the clock.
+#[test]
+fn draws_that_look_alike_share_their_materials() {
+    use ss2_render_api::material_animation::{
+        MaterialCurve, ShadeAnimation, ShadeTarget, ShadeTrack,
+    };
+    let _gpu = gpu_test_guard();
+    let (Some(mut r), Some(mut fresh)) = (offscreen(), offscreen()) else {
+        return;
+    };
+    let s = skeleton();
+    let rest = s.model_transforms(&s.rest_pose()).unwrap();
+    let turning = ShadeAnimation {
+        tracks: vec![ShadeTrack {
+            target: ShadeTarget::Colour,
+            period: 2.0,
+            curve: MaterialCurve::Gradient(vec![
+                (0.0, 0xFF00_8000),
+                (0.5, 0xFF00_0080),
+                (1.0, 0xFF00_8000),
+            ]),
+        }],
+        base: ([1.0, 1.0], [0.0, 0.0], 0.0),
+    };
+    let look = crate::ShadeLook {
+        colour: [0.0, 0.0, 0.0, 1.0],
+        full_bright: true,
+        blend: ss2_render_api::particles::ParticleBlend::Opaque,
+        base_uv: ss2_render_api::scene_data::ShadeMaterial::IDENTITY_UV,
+        shades: [None; 3],
+        add: None,
+        second_uv: [false; 4],
+        third_uv: [false; 4],
+        one_sided: false,
+        layers: None,
+        animation: Some(std::sync::Arc::new(turning)),
+    };
+    let bar_at = |mesh, x: f32| SkinnedDraw {
+        transform: Mat4::from_translation(Vec3::new(x, 0.0, DEPTH)),
+        tint: [1.0; 4],
+        shade: Some(look.clone()),
+        ..draw(mesh, rest.clone())
+    };
+    let red_at = |mesh, x: f32| SkinnedDraw {
+        transform: Mat4::from_translation(Vec3::new(x, 0.0, DEPTH)),
+        ..draw(mesh, rest.clone())
+    };
+    let picture = |r: &mut Renderer, time: f64| {
+        r.set_animation_time(time);
+        r.render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap()
+    };
+
+    let mesh = r.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    let all = [bar_at(mesh, -0.7), red_at(mesh, 0.0), bar_at(mesh, 0.7)];
+    r.set_skinned(Vec::new()).unwrap();
+    r.set_skinned_after(0, &all).unwrap();
+    assert_eq!((r.skinned_built(), r.skinned_looks_built()), (3, 2));
+    for (time, colour) in [(0.0, 1), (1.0, 2)] {
+        let shown = picture(&mut r, time);
+        for x in [-0.7, 0.7] {
+            let px = at(&shown, point(x, -0.6));
+            assert!(
+                px[colour] > 200 && px[3 - colour] < 20,
+                "{x} at {time}: {px:?}"
+            );
+        }
+    }
+
+    // All of them go; time passes; some come again.
+    r.set_skinned_after(0, &[]).unwrap();
+    picture(&mut r, 1.2);
+    r.set_skinned_after(0, &all[1..]).unwrap();
+    assert_eq!((r.skinned_built(), r.skinned_looks_built()), (5, 2));
+    let again = picture(&mut r, 1.6);
+    let own = fresh.create_skinned_mesh(&skinned_bar(&s)).unwrap();
+    fresh
+        .set_skinned(vec![red_at(own, 0.0), bar_at(own, 0.7)])
+        .unwrap();
+    assert!(again.pixels == picture(&mut fresh, 1.6).pixels);
+
+    // The next level's list lets go of what it does not draw.
+    r.set_skinned(vec![red_at(mesh, 0.0)]).unwrap();
+    r.set_skinned_after(1, &all).unwrap();
+    assert_eq!(r.skinned_looks_built(), 3);
+}
+
 /// T03-104: the draws after the first few are given alone; the first ones stay where they were moved to, posed as they
 /// were, and the picture is the one of the whole list given anew, the light of parts that stand together included.
 #[test]
