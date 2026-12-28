@@ -165,10 +165,10 @@ fn the_first_back_points_at_quit_and_the_second_quits() {
 #[test]
 fn back_cancels_a_running_import_and_leaves_a_failure() {
     let mut s = ImportScreen::new(None, false);
+    // The picker and the first look at the folder lose nothing, so Back cancels them at once.
     for view in [
         ImportView::Picking,
         ImportView::Reading { folder: "x".into() },
-        ImportView::Copying(CopyView::default()),
     ] {
         s.show(view);
         assert_eq!(
@@ -188,6 +188,178 @@ fn back_cancels_a_running_import_and_leaves_a_failure() {
     s.show(ImportView::Verifying);
     assert_eq!(s.handle(UiInput::Nav(NavInput::Back)), None);
     assert_eq!(s.handle(UiInput::Nav(NavInput::Activate)), None);
+}
+
+fn copying(fraction: f32) -> ImportView {
+    ImportView::Copying(CopyView {
+        folder: "Serious Sam 2".into(),
+        fraction,
+        headline: "Copying file 2 of 5".into(),
+        detail: "2.4 GB of 3.1 GB".into(),
+        pace: "45 MB a second".into(),
+        current: "All_PC_02.gro".into(),
+        note: Some("Left behind: Bin".into()),
+    })
+}
+
+fn labels(s: &ImportScreen) -> Vec<&'static str> {
+    s.buttons().iter().map(|(l, _)| *l).collect()
+}
+
+fn drawn_text(s: &ImportScreen) -> String {
+    s.draw()
+        .texts
+        .iter()
+        .map(|t| format!("{}\n", t.text))
+        .collect()
+}
+
+#[test]
+fn the_first_back_during_a_copy_asks_and_only_stop_cancels() {
+    let mut s = ImportScreen::new(None, false);
+    s.show(copying(0.8));
+    assert_eq!(labels(&s), ["Cancel"]);
+    // A swipe at 80 percent: no command, a question.
+    assert_eq!(s.handle(UiInput::Nav(NavInput::Back)), None);
+    assert_eq!(labels(&s), ["Stop", "Go on"]);
+    let text = drawn_text(&s);
+    assert!(text.contains("Stop the copy?"), "{text}");
+    assert!(text.contains("It can be continued later."), "{text}");
+    // The bar and the copy stay; the numbers of the copy going on do not close the question.
+    s.show(copying(0.81));
+    assert_eq!(labels(&s), ["Stop", "Go on"]);
+    // Enter on the question is "go on", the safe answer.
+    assert_eq!(s.handle(UiInput::Nav(NavInput::Activate)), None);
+    assert_eq!(labels(&s), ["Cancel"]);
+    // Back on the question is "go on" too.
+    assert_eq!(s.handle(UiInput::Nav(NavInput::Back)), None);
+    assert_eq!(s.handle(UiInput::Nav(NavInput::Back)), None);
+    assert_eq!(labels(&s), ["Cancel"]);
+    // Only the Stop button cancels.
+    assert_eq!(s.handle(UiInput::Nav(NavInput::Back)), None);
+    let stop = button(&s, "Stop");
+    assert_eq!(tap(&mut s, center(stop)), Some(ImportCommand::Cancel));
+    assert_eq!(labels(&s), ["Cancel"]);
+}
+
+#[test]
+fn the_cancel_button_of_a_copy_asks_the_same_question() {
+    let mut s = ImportScreen::new(None, false);
+    s.show(copying(0.3));
+    let cancel = button(&s, "Cancel");
+    assert_eq!(tap(&mut s, center(cancel)), None);
+    assert_eq!(labels(&s), ["Stop", "Go on"]);
+    let go_on = button(&s, "Go on");
+    assert_eq!(tap(&mut s, center(go_on)), None);
+    assert_eq!(labels(&s), ["Cancel"]);
+    // Keyboard: Back, then Left to Stop, then Enter.
+    s.handle(UiInput::Nav(NavInput::Back));
+    s.handle(UiInput::Nav(NavInput::Left));
+    assert_eq!(
+        s.handle(UiInput::Nav(NavInput::Activate)),
+        Some(ImportCommand::Cancel)
+    );
+}
+
+#[test]
+fn the_question_goes_when_the_copy_ends_and_does_not_come_back() {
+    let mut s = ImportScreen::new(None, false);
+    s.show(copying(0.9));
+    s.handle(UiInput::Nav(NavInput::Back));
+    s.show(ImportView::Verifying);
+    assert!(s.buttons().is_empty());
+    s.show(copying(0.1));
+    assert_eq!(labels(&s), ["Cancel"]);
+    s.handle(UiInput::Nav(NavInput::Back));
+    s.show(ImportView::Failed {
+        message: "m".into(),
+        hint: "h".into(),
+        can_retry: true,
+    });
+    s.show(copying(0.1));
+    assert_eq!(labels(&s), ["Cancel"]);
+}
+
+#[test]
+fn the_question_fits_a_phone_screen_and_a_finger() {
+    for can_type in [false, true] {
+        let mut s = ImportScreen::new(None, can_type);
+        s.show(copying(0.8));
+        s.handle(UiInput::Nav(NavInput::Back));
+        let buttons = s.buttons();
+        assert_eq!(buttons.len(), 2);
+        // 120 canvas units are about a centimetre on a phone; the two answers sit side by side and do not touch.
+        for (label, r) in &buttons {
+            assert!(r.h >= 110.0 && r.w >= 400.0, "{label} {r:?}");
+            assert!(r.x >= 0.0 && r.x + r.w <= CANVAS_W, "{label} {r:?}");
+            assert!(r.y >= 0.0 && r.y + r.h <= CANVAS_H, "{label} {r:?}");
+        }
+        assert!(buttons[0].1.x + buttons[0].1.w < buttons[1].1.x);
+        let list = s.draw();
+        let top = buttons[0].1.y;
+        for run in &list.texts {
+            let own_button = buttons.iter().any(|(l, _)| *l == run.text);
+            if !own_button {
+                assert!(
+                    run.pos.y >= 0.0 && run.pos.y + run.size < top,
+                    "{:?} {}",
+                    run.text,
+                    run.pos.y
+                );
+            }
+        }
+        // The question stands apart from the bar.
+        let question = list
+            .texts
+            .iter()
+            .find(|t| t.text == "Stop the copy?")
+            .unwrap();
+        assert!(question.pos.y > 330.0 + 64.0, "{}", question.pos.y);
+    }
+}
+
+#[test]
+fn the_welcome_text_says_the_game_must_be_unpacked_and_stays_above_the_buttons() {
+    for access in [
+        AccessState::NotApplicable,
+        AccessState::Needed,
+        AccessState::Granted,
+    ] {
+        for (remembered, unfinished) in [
+            (None, false),
+            (Some("Serious Sam 2 (copy)".to_owned()), false),
+            (Some("Serious Sam 2 (copy)".to_owned()), true),
+        ] {
+            for message in [None, Some("m".repeat(500))] {
+                let mut s = ImportScreen::new(message, true);
+                s.set_access(access);
+                s.show(ImportView::Welcome {
+                    remembered: remembered.clone(),
+                    unfinished,
+                });
+                let list = s.draw();
+                let text: String = list.texts.iter().map(|t| format!("{} ", t.text)).collect();
+                assert!(text.contains("zip"), "{access:?} {text}");
+                assert!(text.contains("unpacked"), "{access:?} {text}");
+                // (The long made-up message at the top is cut on purpose; the explanation is not.)
+                assert!(
+                    list.texts
+                        .iter()
+                        .all(|t| t.text.starts_with('m') || !t.text.ends_with(" ...")),
+                    "cut off: {access:?} {text}"
+                );
+                let first = s
+                    .buttons()
+                    .iter()
+                    .map(|(_, r)| r.y)
+                    .fold(f32::MAX, f32::min);
+                assert!((first - 600.0).abs() < 0.5, "the buttons moved: {first}");
+                for run in list.texts.iter().filter(|t| t.size <= 40.0) {
+                    assert!(run.pos.y + run.size < first, "{:?} {}", run.text, run.pos.y);
+                }
+            }
+        }
+    }
 }
 
 #[test]

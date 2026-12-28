@@ -13,6 +13,9 @@
 //!      ^                               |                    |                  |                   |
 //!      +------------ Back ------------ Failed <------------ errors, Cancel -----+-------------------+
 //! ```
+//!
+//! A running copy is not stopped by a stray Back or Cancel (a swipe at 80 % of 3 GB would throw the minutes away): the first one asks
+//! "Stop the copy?" and only *Stop* cancels (T03-142). The picker and the first look at the folder lose nothing and cancel at once.
 
 use ss2_core::input::NavInput;
 
@@ -144,6 +147,10 @@ enum Row {
     Cancel,
     Retry,
     Back,
+    /// The answer "yes" to the question of a copy that runs.
+    Stop,
+    /// The answer "no".
+    GoOn,
 }
 
 impl Row {
@@ -168,21 +175,25 @@ impl Row {
             Row::Cancel => "Cancel",
             Row::Retry => "Try again",
             Row::Back => "Back",
+            Row::Stop => "Stop",
+            Row::GoOn => "Go on",
         }
     }
 
-    fn command(self) -> ImportCommand {
-        match self {
+    /// What the app is told; `None` for a button the screen answers itself.
+    fn command(self) -> Option<ImportCommand> {
+        Some(match self {
             Row::Allow => ImportCommand::AllowAccess,
             Row::Rescan => ImportCommand::Rescan,
             Row::Pick => ImportCommand::Pick,
             Row::Remembered | Row::Continue => ImportCommand::UseRemembered,
             Row::TypePath => ImportCommand::TypePath,
             Row::Quit => ImportCommand::Quit,
-            Row::Cancel => ImportCommand::Cancel,
+            Row::Cancel | Row::Stop => ImportCommand::Cancel,
             Row::Retry => ImportCommand::Retry,
             Row::Back => ImportCommand::Back,
-        }
+            Row::GoOn => return None,
+        })
     }
 }
 
@@ -196,6 +207,8 @@ pub struct ImportScreen {
     access: AccessState,
     focus: usize,
     pressed: Option<usize>,
+    /// The question "Stop the copy?" is up (only while a copy runs).
+    stop_asked: bool,
 }
 
 impl ImportScreen {
@@ -212,6 +225,7 @@ impl ImportScreen {
             access: AccessState::NotApplicable,
             focus: 0,
             pressed: None,
+            stop_asked: false,
         }
     }
 
@@ -247,6 +261,9 @@ impl ImportScreen {
     pub fn show(&mut self, view: ImportView) {
         let same_kind = std::mem::discriminant(&self.view) == std::mem::discriminant(&view);
         self.view = view;
+        if !same_kind || !matches!(self.view, ImportView::Copying(_)) {
+            self.stop_asked = false;
+        }
         if !same_kind
             || matches!(
                 self.view,
@@ -329,6 +346,12 @@ impl ImportScreen {
                 }
                 out
             }
+            ImportView::Copying(_) if self.stop_asked => {
+                vec![
+                    (Row::Stop, half(820.0, false)),
+                    (Row::GoOn, half(820.0, true)),
+                ]
+            }
             ImportView::Picking | ImportView::Reading { .. } | ImportView::Copying(_) => {
                 vec![(Row::Cancel, big(870.0, BIG_H))]
             }
@@ -365,8 +388,33 @@ impl ImportScreen {
         self.rows().iter().position(|(_, r)| r.contains(p))
     }
 
-    fn activate(&self, index: usize) -> Option<ImportCommand> {
-        self.rows().get(index).map(|(row, _)| row.command())
+    fn activate(&mut self, index: usize) -> Option<ImportCommand> {
+        let row = self.rows().get(index).map(|(row, _)| *row)?;
+        match row {
+            // A copy that runs is asked about first; the answer "go on" is the one the focus starts on.
+            Row::Cancel if matches!(self.view, ImportView::Copying(_)) => {
+                self.ask_to_stop();
+                None
+            }
+            Row::GoOn => {
+                self.stop_asked = false;
+                self.focus = 0;
+                None
+            }
+            Row::Stop => {
+                self.stop_asked = false;
+                self.focus = 0;
+                row.command()
+            }
+            _ => row.command(),
+        }
+    }
+
+    fn ask_to_stop(&mut self) {
+        self.stop_asked = true;
+        self.pressed = None;
+        // Go on is the safe answer, so a second stray tap or Enter does no harm.
+        self.focus = 1;
     }
 
     /// What Back (Escape, the phone's Back button) does here.
@@ -383,9 +431,17 @@ impl ImportScreen {
                     None
                 }
             }
-            ImportView::Picking | ImportView::Reading { .. } | ImportView::Copying(_) => {
-                Some(ImportCommand::Cancel)
+            ImportView::Copying(_) if self.stop_asked => {
+                // Back on the question is "no", like the button the focus stands on.
+                self.stop_asked = false;
+                self.focus = 0;
+                None
             }
+            ImportView::Copying(_) => {
+                self.ask_to_stop();
+                None
+            }
+            ImportView::Picking | ImportView::Reading { .. } => Some(ImportCommand::Cancel),
             ImportView::Failed { .. } => Some(ImportCommand::Back),
             ImportView::Verifying | ImportView::Done => None,
         }
@@ -531,7 +587,7 @@ impl ImportScreen {
                     String::from(
                         "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
                          Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
-                         then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
+                         unpacked: a zip, rar or 7z file cannot be read. Then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
                          nothing leaves the device. You can leave and come back: what is already copied is kept.",
                     )
                 } else {
@@ -542,7 +598,7 @@ impl ImportScreen {
                     };
                     format!(
                         "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds \
-                         All_PC_01.gro) to this phone or its memory card, for example as {PHONE_FOLDER} next to DCIM and Download, \
+                         All_PC_01.gro) to this phone or its memory card, unpacked (a zip file cannot be read), for example as {PHONE_FOLDER} next to DCIM and Download, \
                          then tap {then}. The game finds the folder and is played from there, nothing is copied. \
                          Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app."
                     )
@@ -606,34 +662,14 @@ impl ImportScreen {
     fn draw_copying(&self, list: &mut DrawList, copy: &CopyView) {
         Self::centered(list, 90.0, 68.0, theme::TEXT, "Copying your game");
         Self::centered(list, 190.0, 34.0, DIM, shorten_middle(&copy.folder, 70));
-        // The bar.
-        let track = Rect {
-            x: 260.0,
-            y: 330.0,
-            w: CANVAS_W - 520.0,
-            h: 64.0,
-        };
-        list.quads.push(Quad {
-            rect: track,
-            color: theme::TRACK,
-        });
-        let fraction = copy.fraction.clamp(0.0, 1.0);
-        if fraction > 0.0 {
-            list.quads.push(Quad {
-                rect: Rect {
-                    w: track.w * fraction,
-                    ..track
-                },
-                color: theme::FOCUSED,
-            });
+        if self.stop_asked {
+            // The numbers give way to the question; the bar stays, so the player sees what a stop would leave.
+            Self::bar(list, copy.fraction);
+            Self::centered(list, 470.0, 64.0, theme::TEXT, "Stop the copy?");
+            Self::centered(list, 570.0, 40.0, DIM, "It can be continued later.");
+            return;
         }
-        Self::centered(
-            list,
-            track.y + 8.0,
-            44.0,
-            theme::TEXT,
-            format!("{}%", (fraction * 100.0).floor() as u32),
-        );
+        Self::bar(list, copy.fraction);
         Self::centered(list, 440.0, 44.0, theme::TEXT, copy.headline.clone());
         Self::centered(list, 505.0, 38.0, DIM, copy.detail.clone());
         if !copy.pace.is_empty() {
@@ -651,6 +687,38 @@ impl ImportScreen {
             30.0,
             DIM,
             "Keep the app open. If the copy is stopped, the next one goes on from there.",
+        );
+    }
+
+    /// The progress bar with its percentage.
+    fn bar(list: &mut DrawList, fraction: f32) {
+        // The bar.
+        let track = Rect {
+            x: 260.0,
+            y: 330.0,
+            w: CANVAS_W - 520.0,
+            h: 64.0,
+        };
+        list.quads.push(Quad {
+            rect: track,
+            color: theme::TRACK,
+        });
+        let fraction = fraction.clamp(0.0, 1.0);
+        if fraction > 0.0 {
+            list.quads.push(Quad {
+                rect: Rect {
+                    w: track.w * fraction,
+                    ..track
+                },
+                color: theme::FOCUSED,
+            });
+        }
+        Self::centered(
+            list,
+            track.y + 8.0,
+            44.0,
+            theme::TEXT,
+            format!("{}%", (fraction * 100.0).floor() as u32),
         );
     }
 
