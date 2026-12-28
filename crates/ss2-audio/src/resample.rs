@@ -123,10 +123,16 @@ impl SourceKernel {
         let mu = (x - row as f64) as f32;
         let rows = &self.table[row * TAPS..(row + 2) * TAPS];
         let (k0, k1) = rows.split_at(TAPS);
-        let mut weights = [0.0f32; TAPS];
-        for ((w, a), b) in weights.iter_mut().zip(k0).zip(k1) {
-            *w = a + (b - a) * mu;
-        }
+        let mut between = [0.0f32; TAPS];
+        // On a row (every place of a sound at half or a quarter of the rate, at its own pitch) the row is the answer.
+        let weights: &[f32; TAPS] = if mu == 0.0 {
+            k0.try_into().expect("a row is the kernel's width")
+        } else {
+            for ((w, a), b) in between.iter_mut().zip(k0).zip(k1) {
+                *w = a + (b - a) * mu;
+            }
+            &between
+        };
         // The input frames the kernel reaches: `frame - HALF_TAPS + 1 ..= frame + HALF_TAPS`.
         let edge;
         let window = match (frame + 1).checked_sub(HALF_TAPS) {
@@ -140,7 +146,7 @@ impl SourceKernel {
         };
         if channels == 1 {
             let mono: &[f32; TAPS] = window.try_into().expect("the window is the kernel's width");
-            let v = dot(&weights, mono);
+            let v = dot(weights, mono);
             [v, v]
         } else {
             let (mut left, mut right) = ([0.0f32; TAPS], [0.0f32; TAPS]);
@@ -151,7 +157,7 @@ impl SourceKernel {
             {
                 [*l, *r] = *f;
             }
-            [dot(&weights, &left), dot(&weights, &right)]
+            [dot(weights, &left), dot(weights, &right)]
         }
     }
 }

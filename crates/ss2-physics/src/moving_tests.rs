@@ -201,6 +201,25 @@ fn only_what_has_moved_is_placed_again() {
     assert_eq!(give(&mut moving, &roster, &things), 11);
 }
 
+/// A save is loaded in which every gate and lift of the level is gone: nothing is left to run into where they stood.
+#[test]
+fn nothing_is_met_where_the_parts_of_another_roster_stood() {
+    let ray = Ray::new(Vec3::new(-10.0, 0.0, 0.0), Vec3::X).unwrap();
+    let gate = Thing {
+        index: 0,
+        boxes: vec![Vec3::ZERO],
+        at: Mat4::IDENTITY,
+        id: None,
+    };
+    let mut world = QueryWorld::new();
+    give(world.moving_mut(), &Roster::default(), &[gate]);
+    let filter = QueryFilter::default();
+    assert!(world.raycast(&ray, 100.0, &filter).is_some());
+    give(world.moving_mut(), &Roster::default(), &[]);
+    assert_eq!(world.moving_mut().check(), Ok(()));
+    assert_eq!(world.raycast(&ray, 100.0, &filter), None);
+}
+
 /// Of two at the same distance the lower id is met, whichever of the two kinds it is.
 #[test]
 fn a_tie_between_a_loose_one_and_an_assembly_goes_to_the_lower_id() {

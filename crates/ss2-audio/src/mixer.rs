@@ -42,6 +42,7 @@ use ss2_audio_api::{Bus, Listener, PlayParams, Priority, SoundId, VoiceId, Voice
 use ss2_core::math::Vec3;
 use ss2_core::{Error, Result};
 
+use crate::mix_block::{BlockCtx, Gains, add_frame, mix_buffer};
 use crate::resample::SourceKernel;
 use crate::reverb::{Reverb, ReverbParams, reverb_for_environment};
 use crate::stream::StreamReader;
@@ -186,7 +187,6 @@ pub struct VoiceState {
 }
 
 /// A voice's gains: left and right of the front pair, then of the rear and the side one ([`Speakers`]).
-type Gains = [f32; MAX_GAINS];
 const SILENT: Gains = [0.0; MAX_GAINS];
 
 /// Where a voice's samples come from.
@@ -1048,103 +1048,6 @@ impl Mixer {
     }
 }
 
-/// What one block of one voice needs to know.
-struct BlockCtx {
-    frames: usize,
-    mixer_rate: f64,
-    mixing: bool,
-    from: Gains,
-    target: Gains,
-    suspend_from: f32,
-    suspend_to: f32,
-}
-
-impl BlockCtx {
-    /// The gains of output frame `f`: the ramp across the block, the stop's fade and the suspend ramp. Advances the stop fade.
-    fn gains(&self, f: usize, stop: &mut Option<(u64, u64)>) -> Gains {
-        let t = (f + 1) as f32 / self.frames as f32;
-        let mut fade = 1.0;
-        if let Some((left, total)) = stop.as_mut() {
-            fade = *left as f32 / *total as f32;
-            *left = left.saturating_sub(1);
-        }
-        let suspend = self.suspend_from + (self.suspend_to - self.suspend_from) * t;
-        std::array::from_fn(|k| {
-            (self.from[k] + (self.target[k] - self.from[k]) * t) * fade * suspend
-        })
-    }
-}
-
-/// One block of a voice that plays a decoded buffer. Returns whether the voice has ended.
-fn mix_buffer(
-    buffer: &SampleBuffer,
-    kernel: &SourceKernel,
-    params: &PlayParams,
-    cursor: &mut f64,
-    stop: &mut Option<(u64, u64)>,
-    ctx: &BlockCtx,
-    (out, around): (&mut [f32], &mut [f32]),
-) -> bool {
-    let src_frames = buffer.frames();
-    let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
-    let channels = usize::from(buffer.channels);
-    // By the rates, not by the step: a change of pitch never switches the filter.
-    let band_limited = f64::from(buffer.rate) < ctx.mixer_rate;
-    for f in 0..ctx.frames {
-        if *cursor >= src_frames as f64 {
-            if params.looped && src_frames > 0 {
-                // By the length, not once: a loop shorter than the step (a few frames, played fast) is still past
-                // its end after one length. (For the usual overshoot below two lengths it is the same number.)
-                *cursor %= src_frames as f64;
-            } else {
-                return true;
-            }
-        }
-        if ctx.mixing {
-            let gains = ctx.gains(f, stop);
-            let i = *cursor as usize;
-            let frac = (*cursor - i as f64) as f32;
-            let [l, r] = if band_limited {
-                let frac = *cursor - i as f64;
-                kernel.read(&buffer.samples, channels, params.looped, i, frac)
-            } else {
-                let next = if i + 1 < src_frames {
-                    i + 1
-                } else if params.looped {
-                    0
-                } else {
-                    i
-                };
-                let sample = |frame: usize, ch: usize| {
-                    buffer.samples[frame * channels + ch.min(channels - 1)]
-                };
-                [
-                    sample(i, 0) * (1.0 - frac) + sample(next, 0) * frac,
-                    sample(i, 1) * (1.0 - frac) + sample(next, 1) * frac,
-                ]
-            };
-            add_frame(out, around, f, [l, r], &gains);
-        } else if let Some((left, _)) = stop.as_mut() {
-            *left = left.saturating_sub(1);
-        }
-        *cursor += step;
-    }
-    false
-}
-
-/// Put frame `f` of a voice into the front pair and, for surround speakers, the others: left to each left one.
-fn add_frame(out: &mut [f32], around: &mut [f32], f: usize, [l, r]: [f32; 2], gains: &Gains) {
-    out[2 * f] += l * gains[0];
-    out[2 * f + 1] += r * gains[1];
-    if around.is_empty() {
-        return;
-    }
-    for (pair, block) in around.chunks_exact_mut(out.len()).enumerate() {
-        block[2 * f] += l * gains[2 * pair + 2];
-        block[2 * f + 1] += r * gains[2 * pair + 3];
-    }
-}
-
 /// What a block of a streamed voice came to.
 #[derive(Default)]
 struct StreamBlock {
@@ -1200,7 +1103,7 @@ fn mix_stream(
             break;
         }
         if ctx.mixing {
-            let gains = ctx.gains(f, stop);
+            let gains: Gains = ctx.gains(f, stop);
             let frac = (*cursor - i as f64) as f32;
             let next = if i + 1 < have_end { i + 1 } else { i };
             let l = stream.sample(i, 0, channels) * (1.0 - frac)
