@@ -3809,7 +3809,7 @@ impl App {
                         {
                             playing
                                 .session
-                                .predict_hand_grenade(weapons.ammo(), vfs)
+                                .predict_hand_grenade(weapons.ammo(), false, vfs)
                                 .unwrap_or(None)
                         } else {
                             None
@@ -4246,7 +4246,10 @@ impl App {
                     && let Some(vfs) = self.levels.vfs()
                     && let Some(weapons) = playing.weapons.as_mut()
                 {
-                    match playing.session.throw_hand_grenade(weapons.ammo_mut(), vfs) {
+                    match playing
+                        .session
+                        .throw_hand_grenade(weapons.ammo_mut(), false, vfs)
+                    {
                         // Whoever throws is not bored.
                         Ok(Some(_)) => weapons.mark_busy(),
                         Ok(None) => {}

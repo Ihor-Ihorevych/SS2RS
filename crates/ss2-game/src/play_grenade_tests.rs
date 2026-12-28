@@ -24,9 +24,55 @@ fn armed(count: u32) -> (PlaySession, Inventory) {
 
 fn throw(session: &mut PlaySession, ammo: &mut Inventory) -> bool {
     session
-        .throw_hand_grenade(ammo, &MemoryVfs::new())
+        .throw_hand_grenade(ammo, false, &MemoryVfs::new())
         .unwrap()
         .is_some()
+}
+
+/// T09-820: with serious damage on, a deathmatch grenade carries the deathmatch's 2.5 and the others the 4.
+#[test]
+fn a_serious_damage_grenade_hurts_by_the_multiplier_of_the_kind_of_game() {
+    use crate::items::PowerUpIndex;
+    for (deathmatch, powered, want) in [
+        (false, true, 4.0),
+        (true, true, 2.5),
+        (true, false, 1.0),
+        (false, false, 1.0),
+    ] {
+        let (mut s, mut ammo) = armed(1);
+        if powered {
+            s.power_ups
+                .receive(PowerUpIndex::Damage, s.play_time, false);
+        }
+        let id = s
+            .throw_hand_grenade(&mut ammo, deathmatch, &MemoryVfs::new())
+            .unwrap()
+            .expect("thrown");
+        assert_eq!(s.projectiles().damage_multiplier_of(id), Some(want));
+    }
+}
+
+/// T09-820: a deathmatch reads the throw from the deathmatch player file, the others from the single-player one.
+#[test]
+fn a_deathmatch_reads_its_own_player_file_for_the_throw() {
+    let (mut s, mut ammo) = armed(1);
+    s.grenade.data = None;
+    let err = |deathmatch| {
+        crate::hand_grenade::HandGrenade::load_for(&MemoryVfs::new(), deathmatch)
+            .unwrap_err()
+            .to_lowercase()
+    };
+    assert!(err(true).contains("playerpuppet_dm.ep"), "{}", err(true));
+    assert!(!err(false).contains("_dm"), "{}", err(false));
+    // And the throw itself asks for it.
+    let said = s
+        .throw_hand_grenade(&mut ammo, true, &MemoryVfs::new())
+        .unwrap_err();
+    assert!(said.contains("playerpuppet_dm.ep"), "{said}");
+    let said = s
+        .throw_hand_grenade(&mut ammo, false, &MemoryVfs::new())
+        .unwrap_err();
+    assert!(!said.contains("_dm"), "{said}");
 }
 
 fn run(session: &mut PlaySession, seconds: f32) {

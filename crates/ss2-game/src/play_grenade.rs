@@ -32,11 +32,12 @@ impl Throwing {
 }
 
 impl PlaySession {
-    /// The numbers of a throw: those of an earlier one, those read with the level, or read now.
-    fn grenade_data(&mut self, vfs: &dyn Vfs) -> Result<HandGrenade, String> {
+    /// The numbers of a throw: those of an earlier one, those read with the level, or read now (a deathmatch's own
+    /// file, T09-820). The kind of game does not change within a session, so what was read stays right.
+    fn grenade_data(&mut self, deathmatch: bool, vfs: &dyn Vfs) -> Result<HandGrenade, String> {
         let data = match self.grenade.data.or(self.shot_files.grenade) {
             Some(data) => data,
-            None => HandGrenade::load(vfs)?,
+            None => HandGrenade::load_for(vfs, deathmatch)?,
         };
         self.grenade.data = Some(data);
         Ok(data)
@@ -44,13 +45,15 @@ impl PlaySession {
 
     /// The throw button was pressed: one grenade out of `ammo` leaves the eye. `Ok(None)` when
     /// nothing is thrown (dead, riding, carrying a prop, too soon after the last one, none left).
-    /// Like the original, a press with none left still starts the interval.
+    /// Like the original, a press with none left still starts the interval. In a `deathmatch` the grenade is the
+    /// deathmatch file's and the serious-damage multiplier is that of a deathmatch (T09-820).
     ///
     /// # Errors
     /// The throw's data cannot be read from `vfs`.
     pub fn throw_hand_grenade(
         &mut self,
         ammo: &mut Inventory,
+        deathmatch: bool,
         vfs: &dyn Vfs,
     ) -> Result<Option<ProjectileId>, String> {
         if !self.vitals.is_alive()
@@ -61,12 +64,12 @@ impl PlaySession {
         {
             return Ok(None);
         }
-        let data = self.grenade_data(vfs)?;
+        let data = self.grenade_data(deathmatch, vfs)?;
         self.grenade.wait = data.interval;
         if !ammo.take(AmmoKind::HandGrenades, 1) {
             return Ok(None);
         }
-        Ok(Some(self.launch_grenade(&data)))
+        Ok(Some(self.launch_grenade(&data, deathmatch)))
     }
 
     /// On a co-op client, its own throw key went down (T08-070): the grenade of this throw is spawned at once as a
@@ -80,6 +83,7 @@ impl PlaySession {
     pub fn predict_hand_grenade(
         &mut self,
         ammo: &Inventory,
+        deathmatch: bool,
         vfs: &dyn Vfs,
     ) -> Result<Option<u8>, String> {
         if self.replica.is_none()
@@ -90,7 +94,7 @@ impl PlaySession {
         {
             return Ok(None);
         }
-        let data = self.grenade_data(vfs)?;
+        let data = self.grenade_data(deathmatch, vfs)?;
         self.grenade.wait = data.interval;
         if ammo.count(AmmoKind::HandGrenades) == 0 {
             return Ok(None);
@@ -98,18 +102,18 @@ impl PlaySession {
         let Some(seq) = self.begin_predicted_shot() else {
             return Ok(None);
         };
-        self.launch_grenade(&data);
+        self.launch_grenade(&data, deathmatch);
         self.end_predicted_shot(true);
         Ok(Some(seq))
     }
 
     /// The grenade leaves the eye: behind the player, thrown at what the crosshair is on (T09-222).
-    fn launch_grenade(&mut self, data: &HandGrenade) -> ProjectileId {
+    fn launch_grenade(&mut self, data: &HandGrenade, deathmatch: bool) -> ProjectileId {
         let camera = self.aim_camera();
         let rotation: Quat = camera.rotation;
         let (direction, speed) = data.launch(rotation * Vec3::NEG_Z, rotation * Vec3::X);
         let damage_multiplier = if self.is_power_up_active(PowerUpIndex::Damage) {
-            power_ups::damage_multiplier(false)
+            power_ups::damage_multiplier(deathmatch)
         } else {
             1.0
         };

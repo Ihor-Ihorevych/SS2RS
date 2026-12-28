@@ -337,7 +337,7 @@ fn shoot(
         if how == Use::HandGrenade && alive && t >= 0.5 {
             grenade_wait -= DT;
             if grenade_wait <= 0.0 {
-                match s.throw_hand_grenade(weapons.ammo_mut(), vfs) {
+                match s.throw_hand_grenade(weapons.ammo_mut(), false, vfs) {
                     Ok(Some(_)) => {
                         grenade_wait = 0.1;
                         r.volleys += 1;
@@ -822,7 +822,7 @@ fn shoot_prop(
         if how == Use::HandGrenade && aim.is_some() && t >= 0.5 {
             grenade_wait -= DT;
             if grenade_wait <= 0.0
-                && s.throw_hand_grenade(weapons.ammo_mut(), vfs)
+                && s.throw_hand_grenade(weapons.ammo_mut(), false, vfs)
                     .ok()
                     .flatten()
                     .is_some()

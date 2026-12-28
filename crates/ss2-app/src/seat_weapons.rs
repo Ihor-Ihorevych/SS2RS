@@ -248,7 +248,9 @@ impl SeatWeapons {
             // T08-070: it carries the sequence of the client's predicted grenade, for that one to be replaced.
             let thrown = session.with_rewound_world(input.view_tick, |world| {
                 world.set_launch_shot(input.fire_seq);
-                let thrown = world.as_seat(slot, |s| s.throw_hand_grenade(weapons.ammo_mut(), vfs));
+                let thrown = world.as_seat(slot, |s| {
+                    s.throw_hand_grenade(weapons.ammo_mut(), false, vfs)
+                });
                 world.set_launch_shot(0);
                 thrown
             });

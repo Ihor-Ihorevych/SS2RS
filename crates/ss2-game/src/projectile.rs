@@ -1627,6 +1627,15 @@ impl ProjectileWorld {
         self.live.iter().map(|p| p.position)
     }
 
+    /// The factor `id`'s damage was launched with (the shooter's serious damage), for the tests.
+    #[cfg(test)]
+    pub(crate) fn damage_multiplier_of(&self, id: ProjectileId) -> Option<f32> {
+        self.live
+            .iter()
+            .find(|p| p.id == id)
+            .map(|p| p.damage_multiplier)
+    }
+
     /// `id`'s current velocity, or `None` once it has exploded (or never existed).
     pub fn velocity(&self, id: ProjectileId) -> Option<Vec3> {
         self.live.iter().find(|p| p.id == id).map(|p| p.velocity)
