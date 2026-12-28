@@ -313,6 +313,10 @@ the phone's). The cost is memory and upload time: on the desktop, `1_1_jungle` i
 (upload 68 ms against 958 ms in a release build); `1_2_ApproachingVillage` 43.2 MiB against 268.6 MiB. The log line `world textures: ...`
 after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a power of two, 64 or more; default 2048) drops the top mip levels of
 decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. 
+**Passes (T04-177).** A phone's chip draws in tiles: between two passes over one picture all of it goes to the phone's memory and back. So the
+depth is thrown away wherever nobody reads it, and the world at its smaller size is stretched over the screen in the pass of the interface, not in one
+of its own (21 MB less in a frame at 2400 by 1080; the gain is not measured on a phone).
+
 **Opaque textures as ASTC (T04-176).** Three quarters of the game's compressed bytes are BC1, and unpacked they make nearly nine tenths, for
 BC1 grows eightfold. No BC1 texture of the install has a transparent texel, and such a block is two colours and the steps between
 them, which an ASTC block of 4 x 4 texels can say as well. So where the device reads ASTC (nearly every phone does) the renderer rewrites those blocks
