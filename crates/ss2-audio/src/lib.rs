@@ -15,6 +15,7 @@ pub mod device;
 pub mod engine;
 pub mod game_audio;
 mod held;
+mod mix_block;
 pub mod mixer;
 pub mod music;
 mod priority;
