@@ -1325,6 +1325,28 @@ New:
   itself leaves out, asked before the frame.
 - `ss2_particles::ParticleSystem::set_hidden`: leaves an effect out of the frames built; it is stepped as ever.
 
+### Amendment 59: the pipeline cache kept on disk (T05-008)
+
+- `ss2_render::gpu::set_pipeline_cache_dir(Option<PathBuf>)` and the new field `GpuConfig::pipeline_cache_dir` (with
+  `GpuConfig::with_pipeline_cache_dir`): the folder where the renderer keeps a `wgpu::PipelineCache` between runs.
+  `GpuConfig::from_env` takes the folder from the first; `None` (the default) keeps no cache and changes nothing. The app
+  hands over `PlatformPaths::cache_dir/pipelines` once, before the window's renderer is made.
+- Vulkan only (wgpu keeps no pipeline cache on DX12, Metal or GL): `Features::PIPELINE_CACHE` is asked for only when a
+  folder is set and the adapter offers it. Everywhere else the renderer is as before.
+- Every pipeline of such a device is made with the cache, in the one place where pipelines are made (`guarded.rs`); one
+  that fails with it is made without. The cache is written when the renderer has started and when
+  `Renderer::prepare_pipelines` has nothing left to build, on a thread of its own (a temporary file, then a rename;
+  nothing is written when the cache holds what was loaded).
+- The file has our own header (magic, format version, `pipeline_cache_key`, our version with the driver's, length,
+  checksum) and is checked before a byte reaches wgpu, with a size limit of 64 MiB. A missing, damaged, foreign, old or
+  oversized file is ignored and written anew; it never stops the game or changes the picture.
+- A driver may crash over a file that passes every check. The file therefore has another name while pipelines are made with
+  it, and one that still has that name at the next start is thrown away.
+- `wgpu::Device::create_pipeline_cache` is `unsafe`: it requires that the data "must have previously been returned from
+  a call to `PipelineCache::get_data`". The call is the only `unsafe` in the renderer and sits in one small module
+  (`pipeline_cache_open`) that takes only bytes our check passed. The owner approved it on 2026-12-24, and on 2026-12-28
+  asked for the task to be finished without the second maintainer whom `docs/CODING_STANDARDS.md` ("Unsafe") names.
+
 ### Amendment 60: items, props and doors in a vis group (T04-145)
 
 - `ss2_format_wld::World::vis_things` and `ss2_world::scene::LevelScene::vis_things`: the box of each entity that is no

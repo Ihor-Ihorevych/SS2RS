@@ -68,7 +68,9 @@ tap() {
   if [ -z "${at}" ]; then return 1; fi
   # shellcheck disable=SC2086
   set -- ${at}
-  adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+  local x=$((($1 + $3) / 2)) y=$((($2 + $4) / 2))
+  # As long as a finger: Android 11's folder picker does not notice the tool's own `tap`.
+  adb shell input swipe "${x}" "${y}" "${x}" "${y}" 80
 }
 
 # What lies over the app at its first start on a newer Android: how to leave the full screen.
@@ -111,6 +113,76 @@ adb exec-out screencap -p > "${out}/first-start.png"
 adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU: |driver: |limits requested|audio device|first-run| E " | head -20 || true
 if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
 
+echo "== the phone's settings change while the app is open"
+# Android closes an app and makes it anew for a change it does not say it takes care of, and ours cannot be made twice (T03-126).
+opened=$(pid)
+# changed <what> <command...>: the app outlives the change.
+changed() {
+  local what="$1"
+  shift
+  adb logcat -c || true
+  adb shell "$@" > /dev/null 2>&1 || { echo "${what}: this Android cannot do it"; return; }
+  sleep 5
+  echo "${what}: $(adb logcat -d | grep -oE "onfig changes=[0-9a-f]+" | sort -u | tr '\n' ' ')"
+  if [ "$(pid)" != "${opened}" ]; then fail "the app closes at a change of: ${what}"; fi
+}
+changed "bigger letters" settings put system font_scale 1.3
+changed "everything bigger" wm density 360
+changed "the dark theme" cmd uimode night yes
+# Android 11 and older make every open app anew for this one, whatever it says; the image with pages of 16 KB may restart its system.
+if [ "${api}" -ge 34 ] && [ "${kind}" = default ]; then
+  changed "the system's look" cmd overlay enable com.android.internal.display.cutout.emulation.corner
+fi
+if [ "${api}" -ge 31 ]; then changed "bold text" settings put secure font_weight_adjustment 300; fi
+if [ "${api}" -ge 33 ]; then changed "another language" cmd locale set-app-locales "${package}" --locales de-DE; fi
+adb exec-out screencap -p > "${out}/settings.png"
+if ! python3 "${here}/picture_has_colours.py" "${out}/settings.png" 12; then fail "the screen is empty after the settings changed"; fi
+if [ "${api}" -ge 33 ]; then adb shell cmd locale set-app-locales "${package}" --locales en-US; fi
+if [ "${api}" -ge 31 ]; then adb shell settings put secure font_weight_adjustment 0; fi
+adb shell cmd overlay disable com.android.internal.display.cutout.emulation.corner > /dev/null 2>&1 || true
+adb shell cmd uimode night no > /dev/null || true
+adb shell wm density reset
+adb shell settings put system font_scale 1.0
+sleep 5
+if [ "$(pid)" != "${opened}" ]; then fail "the app closes when the settings change back"; fi
+
+echo "== away and back"
+# The app gives its window back when it goes, and draws into another one when it returns (T03-008).
+in_front() {
+  adb shell dumpsys window > "${out}/window.txt"
+  grep -E "mCurrentFocus|mFocusedApp" "${out}/window.txt" | grep -q "${package}"
+}
+# back_from <where>: the same app is in front again and draws.
+back_from() {
+  within 20 in_front || fail "the app does not come back from: $1"
+  sleep 5
+  if [ "$(pid)" != "${opened}" ]; then fail "the app closes on the way back from: $1"; fi
+  adb exec-out screencap -p > "${out}/back-$2.png"
+  if ! python3 "${here}/picture_has_colours.py" "${out}/back-$2.png" 12; then fail "the screen is empty on the way back from: $1"; fi
+}
+for round in 1 2 3; do
+  adb shell input keyevent KEYCODE_HOME
+  sleep 4
+  start
+  back_from "the home screen" "home-${round}"
+done
+adb shell input keyevent KEYCODE_SLEEP
+sleep 5
+adb shell input keyevent KEYCODE_WAKEUP
+adb shell wm dismiss-keyguard || true
+back_from "a dark screen" dark
+adb shell input keyevent KEYCODE_APP_SWITCH
+sleep 4
+start
+back_from "the list of apps" list
+# Upright, on the other side, upright again, and as it was.
+for round in 1 2 3 4; do
+  adb emu rotate > /dev/null
+  sleep 3
+  back_from "a turn of the phone" "turn-${round}"
+done
+adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
+
 echo "== a crash, and the start after it"
 adb root > /dev/null
 sleep 3
@@ -135,7 +207,7 @@ start
 within 60 offered || { screen > "${out}/screen.xml"; fail "nobody offers a report after the crash"; }
 adb exec-out screencap -p > "${out}/offer.png"
 screen | grep -oE 'text="[^"]+"' | head -8
-tap "Send report"
+within 20 tap "Send report" || fail "the button of the report is gone"
 sleep 6
 adb exec-out screencap -p > "${out}/share.png"
 adb shell dumpsys activity permissions > "${out}/permissions.txt" || true
@@ -162,6 +234,11 @@ sleep 5
 if offered; then fail "the same crash is told twice"; fi
 running || fail "the app closed by itself"
 adb logcat -d > "${out}/logcat.txt"
+# With Vulkan what the driver learned is kept from start to start (T05-008).
+if logged "(Vulkan"; then
+  adb logcat -d -s SS2RS:* | grep "pipeline cache" || true
+  logged "pipeline cache: [0-9]* KB read" || fail "nothing was kept of what the graphics driver prepared"
+fi
 echo "== it starts on Android API ${api}"
 
 # shellcheck source=scripts/import_in_an_emulator.sh
