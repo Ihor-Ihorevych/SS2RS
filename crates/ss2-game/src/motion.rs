@@ -368,6 +368,35 @@ impl Motion {
                 };
                 (Model::Aircraft, [None, Some(flight), None])
             }
+            // T09-858: a hover craft that steers itself (the enemy `Levitator`) walks on the land
+            // record the walkers' rules use: its top speed ahead, its front jets' acceleration, and
+            // its heading motor's rate (`hpp_fMaxHVelocity`) for turning. It stays the walker
+            // model so that a saved game keeps one set of model names.
+            "SHovercraftPuppetParams" => {
+                let front = float(root, "SHovercraftPuppetParams", "hpp_fMaxVelForward")?;
+                let turn = float(root, "SHovercraftPuppetParams", "hpp_fMaxHVelocity")?;
+                let jets = float(root, "SHovercraftPuppetParams", "hpp_fFrontAcceleration");
+                let hover = Environment {
+                    acceleration: jets.unwrap_or(1.0),
+                    deceleration: float(root, "SHovercraftPuppetParams", "hpp_fFrontDecceleration")
+                        .or(jets)
+                        .unwrap_or(1.0),
+                    speed: Range {
+                        min: front,
+                        max: front,
+                    },
+                    moving_rotation: Range {
+                        min: turn,
+                        max: turn,
+                    },
+                    standing_rotation: Range {
+                        min: turn,
+                        max: turn,
+                    },
+                    slow_limit: crate::moving_anim::DEFAULT_SLOW_LIMIT,
+                };
+                (Model::Legged, [Some(hover), None, None])
+            }
             _ => return None,
         };
         let body = root
@@ -408,7 +437,7 @@ impl Motion {
                 .to_radians()
         });
         // The original eases aircraft, hover craft and wheeled vehicles so, not walkers or turrets.
-        let turn_ease = if model == Model::Aircraft {
+        let turn_ease = if model == Model::Aircraft || class == "SHovercraftPuppetParams" {
             moving
                 .and_then(|m| float(m, "SMovingAbilities", "ma_fHorAngleForMaxSteering"))
                 .unwrap_or(0.0)

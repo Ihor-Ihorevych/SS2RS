@@ -50,6 +50,7 @@ mod author.
 - Big fights are smoother: the moment in which an enemy appears, falls or is cleared away costs the processor up to 30 % less, and every other moment up to 14 % less (measured on a PC). The picture is the same.
 - Co-op: hosting a game in a level with many lifts costs far less. In the last level every shot of a guest kept the host's computer busy for more than 3 thousandths of a second, enough to make the game stutter when several fire; now it is a fifth of one (measured on a PC).
 - Shots, enemies and shadows find the walls and floors of a level in 20 to 55 % less time, which makes a frame of a heavy fight up to 7 % cheaper for the processor (measured on a PC). Levels load as fast as before.
+- The hovering enemy (the `Levitator`, met in one level) now turns to face you at its own turn speed, easing as it comes round, and builds up and brakes its speed with its jets. Before, it kept the way it was placed and slid sideways at you.
 - Levels with many lifts and much scenery that can break run faster: in heavy fights the last level needs 29 % less of the processor and Branchester 10 % less (measured on a PC). Levels without them are as fast as before.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 - Two people in the town of Ellenier (level `5_3`), a woman and a man, look as they should. Before, two men of the jungle stood there.
