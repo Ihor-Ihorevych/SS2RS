@@ -85,7 +85,8 @@ if ! within 420 booted_or_dead || ! booted; then
   tail -30 "${out}/emulator.txt"
   fail "the emulator does not start"
 fi
-echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of $(adb shell getconf PAGE_SIZE | tr -d '\r') bytes"
+pages=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -cd '0-9' || true)
+echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of ${pages:-4096} bytes"
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
 
 echo "== the first start"
@@ -99,7 +100,7 @@ running || fail "the app closed by itself"
 if offered; then fail "the app stopped with an error"; fi
 sleep 1
 adb exec-out screencap -p > "${out}/first-start.png"
-adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU|audio|first-run|WARN|ERROR| W | E " | head -20 || true
+adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU: |driver: |limits requested|audio device|first-run| E " | head -20 || true
 if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
 
 echo "== a crash, and the start after it"
@@ -113,8 +114,12 @@ gone() { ! running; }
 within 30 gone || fail "the app outlived a crash"
 if [ "${api}" -lt 30 ]; then
   # A crash report of ours says it.
-  crashes="/data/data/${package}/files/state/SS2RS/logs/crashes"
+  files="/data/data/${package}/files"
+  crashes="${files}/state/SS2RS/logs/crashes"
   adb shell "mkdir -p ${crashes} && echo 'Panic: made by the test' > ${crashes}/crash-1.txt && chmod -R 777 ${crashes}"
+  # The app may only read what carries its own mark.
+  mark=$(adb shell ls -dZ "${files}" | tr -d '\r' | awk '{ print $1 }')
+  adb shell chcon -R "${mark}" "${crashes}"
 fi
 sleep 3
 adb logcat -c || true

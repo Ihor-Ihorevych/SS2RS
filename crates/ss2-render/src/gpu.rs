@@ -56,7 +56,9 @@ impl LimitsProfile {
     fn from_env() -> Self {
         match std::env::var(LIMITS_ENV) {
             Ok(word) => Self::parse(&word).unwrap_or_else(|| {
-                tracing::warn!("{LIMITS_ENV}={word:?} is not default, mali, downlevel or least; ignored");
+                tracing::warn!(
+                    "{LIMITS_ENV}={word:?} is not default, mali, downlevel or least; ignored"
+                );
                 Self::Native
             }),
             Err(_) => Self::Native,
@@ -379,8 +381,7 @@ pub enum LimitTier {
 
 impl LimitTier {
     /// The tiers to try, best first.
-    pub const ORDER: [LimitTier; 3] =
-        [LimitTier::Default, LimitTier::Downlevel, LimitTier::Least];
+    pub const ORDER: [LimitTier; 3] = [LimitTier::Default, LimitTier::Downlevel, LimitTier::Least];
 
     /// The limits to request from an adapter that offers `adapter`.
     pub fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {

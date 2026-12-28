@@ -63,7 +63,8 @@ CI builds the same APK in the `android` job of `ci.yml` and keeps it for 14 days
 ## Trying it in the emulator on a PC (T03-048)
 
 The x86_64 library in the APK runs in the Android Studio emulator at close to native speed, so the app can be tried
-without a phone. **Not run by anyone yet**: this is the recipe, and the first run may show what is wrong with it.
+without a phone. GitHub does it for every release and nightly build, without the game's data (next section); with the data **nobody has
+done it yet**: this is the recipe, and the first run may show what is wrong with it.
 
 1. **Make a virtual device.** Android Studio, Device Manager, *Create Virtual Device*: a phone (a Pixel 8 will do) with a recent
    **Google APIs x86_64** system image (Android 14, API 34, or 15, API 35; Android 8 is the oldest the app supports). Under
@@ -93,7 +94,29 @@ without a phone. **Not run by anyone yet**: this is the recipe, and the first ru
 The emulator's Vulkan is a translation layer over the host GPU; if the renderer does not start, the log shows the error
 `wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). Report it with the log.
 
-**Store release (a plan, nothing built).** `cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
+## What GitHub tries before a release (T03-124)
+
+`scripts/apk_in_an_emulator.sh` installs the finished APK in an emulator and does what a player does: opens it and looks for the
+first screen, kills it, opens it again, takes the offer to send a report, looks whether the report is there and names the phone,
+and opens it once more to see that nothing is asked twice. The job `start-android` of `release.yml` runs it on Android 8 (only
+OpenGL ES 3.0 there), Android 14 (Vulkan) and Android 15 with memory pages of 16 KB; a tagged release is not put together when it
+fails. The pictures and logs of a run are kept for a week (`seen-on-android-…`). There is no game data on GitHub, so **no level is drawn**
+and it says nothing about speed: the emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That
+is the emulator's own OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives
+as 127), and a PC's OpenGL draws the same page like Vulkan.
+
+Three faults came to light in its first runs, all of them in every version up to 0.1.2:
+
+- **Pages of 16 KB**: the library was laid out for 4 KB, and Android's loader crashed on it before any code of ours ran. The linker is
+  now told (`crates/ss2-android/build.rs`), and `scripts/android-apk.sh` refuses a library that is laid out otherwise.
+- **No Vulkan**: `wgpu` makes a surface for every backend it is given, and Android's Vulkan takes the window for itself even where
+  there is no Vulkan device, so OpenGL could not have it. On Android only one of the two is enabled now (`window_backends` in
+  `ss2-render/src/gpu.rs`).
+- **OpenGL ES 3.0**: the renderer asked for compute shaders and storage buffers, which it never uses (`LimitTier::Least`).
+
+## Store release (a plan, nothing built)
+
+`cargo apk` makes only an APK. A Play Store upload needs an `.aab` signed with an
 upload key (the release key above, or one of its own). The likely route is a second job that packs the same libraries with
 `bundletool` once the app has a `GameActivity` and Java parts (T03-021).
 

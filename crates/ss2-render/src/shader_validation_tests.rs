@@ -105,9 +105,13 @@ fn validated(name: &str, source: &str) -> Result<(naga::Module, ModuleInfo), Str
     Ok((module, info))
 }
 
-/// The OpenGL versions checked: the desktop one wgpu's own shaders ask for at least, and the GLES of old phones.
-const GLSL_VERSIONS: [glsl::Version; 2] = [
+/// The OpenGL versions checked: the desktop one wgpu's own shaders ask for at least, and the GLES 3.0 and 3.1 of old phones.
+const GLSL_VERSIONS: [glsl::Version; 3] = [
     glsl::Version::Desktop(330),
+    glsl::Version::Embedded {
+        version: 300,
+        is_webgl: false,
+    },
     glsl::Version::Embedded {
         version: 310,
         is_webgl: false,
