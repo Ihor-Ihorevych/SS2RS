@@ -166,6 +166,12 @@ impl Bench {
             return None;
         };
         renderer.set_offscreen_frames(true);
+        if let Some(quality) = crate::level_session::asked_quality("SS2_BUSY_QUALITY", &renderer)
+            && let Some(vfs) = app.levels.vfs()
+        {
+            crate::level_session::apply_shot_quality(&mut renderer, &quality, vfs);
+            app.quality = quality;
+        }
         app.renderer = Some(renderer);
         app.stats = Some(FrameStats::new());
         // It follows the graphics card's times, which differ from run to run.

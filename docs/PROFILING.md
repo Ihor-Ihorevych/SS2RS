@@ -232,6 +232,7 @@ cargo test --release -p ss2-app --lib the_busiest_moments -- --ignored --nocaptu
 | `SS2_BUSY_PART` | `1/4`: every fourth level from the second on (they count from 0), to split a run |
 | `SS2_BUSY_ENEMIES` | how many enemies the started spawners may keep alive between them (60) |
 | `SS2_BUSY_SECONDS` | how long the fight is measured (5) |
+| `SS2_BUSY_QUALITY` | the graphics settings, as `SS2_SHOT_QUALITY` takes them; `medium,render_scale=0.75` is what most phones start with. Without it: those of a strong graphics card |
 | `SS2_BUSY_OUT` | a folder for a table per chapter: a line per frame with what was there (enemies, corpses, pieces, particles, voices, files read) and the microseconds of every stage and named step |
 | `SS2_BUSY_PICTURES` | with `SS2_BUSY_OUT`: the last picture of each chapter too |
 

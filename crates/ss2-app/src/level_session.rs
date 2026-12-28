@@ -1134,8 +1134,16 @@ pub(crate) fn apply_anti_aliasing(renderer: &mut Renderer, vfs: &dyn Vfs, chosen
 /// gets at the start), then any `name=value` of the settings, comma between: `medium,render_scale=0.7,bloom=off`. Without the
 /// variable a still is drawn with the renderer's own values, as it always was.
 fn shot_quality(renderer: &Renderer) -> Option<ss2_render_api::quality::QualitySettings> {
+    asked_quality("SS2_SHOT_QUALITY", renderer)
+}
+
+/// The quality the environment variable `variable` names, written as [`shot_quality`] says.
+pub(crate) fn asked_quality(
+    variable: &str,
+    renderer: &Renderer,
+) -> Option<ss2_render_api::quality::QualitySettings> {
     use ss2_render_api::quality::QualitySettings;
-    let text = std::env::var("SS2_SHOT_QUALITY").ok()?;
+    let text = std::env::var(variable).ok()?;
     let mut parts = text.split(',').map(str::trim).filter(|p| !p.is_empty());
     let first = parts.next()?;
     let tier = if first.eq_ignore_ascii_case("auto") {
@@ -1146,19 +1154,19 @@ fn shot_quality(renderer: &Renderer) -> Option<ss2_render_api::quality::QualityS
     let mut quality = QualitySettings::preset(tier);
     for part in parts {
         let Some((name, value)) = part.split_once('=') else {
-            eprintln!("SS2_SHOT_QUALITY: {part:?} is not name=value");
+            eprintln!("{variable}: {part:?} is not name=value");
             continue;
         };
         if let Err(e) = quality.set(name.trim(), value) {
-            eprintln!("SS2_SHOT_QUALITY: {e}");
+            eprintln!("{variable}: {e}");
         }
     }
-    eprintln!("shot quality: {quality:?}");
+    eprintln!("{variable}: {quality:?}");
     Some(quality)
 }
 
 /// What of a quality the renderer holds (the rest, shadows and bloom, is the still's own): as `App` puts it to work.
-fn apply_shot_quality(
+pub(crate) fn apply_shot_quality(
     renderer: &mut Renderer,
     quality: &ss2_render_api::quality::QualitySettings,
     vfs: &dyn Vfs,
