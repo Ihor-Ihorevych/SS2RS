@@ -53,15 +53,19 @@ running() { [ -n "$(pid)" ]; }
 logged() { adb logcat -d -s SS2RS:* | grep -q "$1"; }
 start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr -d '\r' | grep -E "Status|Error" || true; }
 # What is on the screen, as Android's own test tool sees it.
+# Not into the phone's storage: the page that chooses a folder shows that, and begins anew with every file written there.
 screen() {
-  adb shell uiautomator dump /sdcard/ss2rs-ui.xml > /dev/null 2>&1 || true
-  adb shell cat /sdcard/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
+  # A dump that fails must not leave the one before it to be read.
+  adb shell rm -f /data/local/tmp/ss2rs-ui.xml
+  adb shell uiautomator dump /data/local/tmp/ss2rs-ui.xml > /dev/null 2>&1 || true
+  adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
 }
 shows() { screen | grep -qi "text=\"$1\""; }
-# tap <text>: the middle of the button that says so.
+# tap <text>: the middle of the first thing that says so. A hint of Android's can go by itself before it is tapped: false then.
 tap() {
   local at
-  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE "[0-9]+,[0-9]+" | tail -2 | tr ',\n' '  ')
+  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | head -1 | grep -oE "[0-9]+,[0-9]+" | tail -2 | tr ',\n' '  ' || true)
+  if [ -z "${at}" ]; then return 1; fi
   # shellcheck disable=SC2086
   set -- ${at}
   adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
@@ -69,7 +73,7 @@ tap() {
 
 # What lies over the app at its first start on a newer Android: how to leave the full screen.
 offered() {
-  if shows "Got it"; then tap "Got it"; fi
+  tap "Got it" || true
   shows "Send report"
 }
 
@@ -102,6 +106,36 @@ sleep 1
 adb exec-out screencap -p > "${out}/first-start.png"
 adb logcat -d -s SS2RS:* | tee "${out}/first-start.txt" | grep -E "GPU: |driver: |limits requested|audio device|first-run| E " | head -20 || true
 if ! python3 "${here}/picture_has_colours.py" "${out}/first-start.png" 12; then fail "the first screen is empty"; fi
+
+echo "== the phone's settings change while the app is open"
+# Android closes an app and makes it anew for a change it does not say it takes care of, and ours cannot be made twice (T03-126).
+opened=$(pid)
+# changed <what> <command...>: the app outlives the change.
+changed() {
+  local what="$1"
+  shift
+  adb logcat -c || true
+  adb shell "$@" > /dev/null 2>&1 || { echo "${what}: this Android cannot do it"; return; }
+  sleep 5
+  echo "${what}: $(adb logcat -d | grep -oE "onfig changes=[0-9a-f]+" | sort -u | tr '\n' ' ')"
+  if [ "$(pid)" != "${opened}" ]; then fail "the app closes at a change of: ${what}"; fi
+}
+changed "bigger letters" settings put system font_scale 1.3
+changed "everything bigger" wm density 360
+changed "the dark theme" cmd uimode night yes
+changed "the system's look" cmd overlay enable com.android.internal.display.cutout.emulation.corner
+if [ "${api}" -ge 31 ]; then changed "bold text" settings put secure font_weight_adjustment 300; fi
+if [ "${api}" -ge 33 ]; then changed "another language" cmd locale set-app-locales "${package}" --locales de-DE; fi
+adb exec-out screencap -p > "${out}/settings.png"
+if ! python3 "${here}/picture_has_colours.py" "${out}/settings.png" 12; then fail "the screen is empty after the settings changed"; fi
+if [ "${api}" -ge 33 ]; then adb shell cmd locale set-app-locales "${package}" --locales en-US; fi
+if [ "${api}" -ge 31 ]; then adb shell settings put secure font_weight_adjustment 0; fi
+adb shell cmd overlay disable com.android.internal.display.cutout.emulation.corner || true
+adb shell cmd uimode night no > /dev/null || true
+adb shell wm density reset
+adb shell settings put system font_scale 1.0
+sleep 5
+if [ "$(pid)" != "${opened}" ]; then fail "the app closes when the settings change back"; fi
 
 echo "== a crash, and the start after it"
 adb root > /dev/null

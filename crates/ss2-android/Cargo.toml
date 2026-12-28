@@ -51,7 +51,8 @@ theme = "@android:style/Theme.NoTitleBar.Fullscreen"
 
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
-config_changes = "orientation|keyboardHidden|screenSize|screenLayout|uiMode|smallestScreenSize|density|keyboard|navigation"
+# All of them: Android would close the activity and make it anew, which ends the game (T03-126, see the file with the number).
+config_changes = "@integer/handled_config_changes"
 
 # Co-op (T08-086): without it Android refuses every socket, on the local network too.
 [[package.metadata.android.uses_permission]]
