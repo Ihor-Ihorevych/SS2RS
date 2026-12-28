@@ -23,7 +23,8 @@ Items are `(Aabb, Layers, T)`. The BVH finds **candidates**; the caller's closur
 
 | Call | What it does |
 |---|---|
-| `Bvh::build(items)` | median split on the longest axis of the centres; leaves of up to 4; items with non-finite bounds are left out and counted (`dropped()`) |
+| `Bvh::build(items)` | median split on the longest axis of the centres; leaves of up to 4; items with non-finite bounds are left out and counted (`dropped()`). For what is built often (moving colliders) |
+| `Bvh::build_for_many_queries(items)` | split by the surface area heuristic over 8 slices per axis, for what is built once and asked all the time: `TriMesh`, a level's triangles (T07-102). Large nodes are built on several threads; the tree does not depend on which is done first |
 | `query_aabb(region, mask, visit)` | every item whose box overlaps the region and whose layers match, in tree order |
 | `query_ray(ray, max_t, mask, inflate, hit)` | the nearest hit: nodes are visited **nearest first**, items whose box (grown by `inflate`) the ray reaches before the best hit so far are offered to `hit(value, best_t)`, which does the exact test and returns the distance of its hit |
 | `len`, `bounds`, `depth`, `check` | the size, the box around everything, the number of levels, and a structure check for tests |
@@ -72,6 +73,8 @@ normal turned to the ray, the child visiting order. **Survivors, stated plainly:
 - ~~**Exact sweeps against triangles**~~: done. The sphere (T07-004), the capsule and the axis-aligned box (T07-004b:
   `Triangle::sweep_capsule`, `Triangle::sweep_aabb`, `TriMesh::sweep_capsule`, `TriMesh::sweep_aabb`, ties to the lower triangle index),
   the capsule and box overlaps (`TriMesh::query_capsule`, `TriMesh::query_box`) and `TriMesh::raycast_all`; see `docs/PHYSICS_QUERIES.md`.
-- **A better build** (surface area heuristic): not needed. The median split gives a ray through a full level's collision in 3.0 to 6.8 µs on average (the three levels measured, other builds running; `docs/VISIBILITY.md`). The tree over moving colliders is refitted while they stay the same ones (T07-093).
+- ~~**A better build** (surface area heuristic)~~: done for a level's triangles (T07-102). Seven levels, 4,000 places on their floors at most, before and after:
+  a ray down 0.4 to 2.0 and 0.2 to 1.0 µs, a ray of 200 m 0.3 to 2.0 and 0.15 to 1.1 µs, a capsule's step 0.3 to 1.5 and 0.15 to 1.1 µs. Building the collision
+  takes as long as before (30 to 70 ms on a PC with 12 threads; about 45 ms more on one). The tree over moving colliders is refitted while they stay the same ones (T07-093).
 - Loading the **world's triangles** from a `.wld` (T07-002) and the **frozen query contract** with materials and entities (T07-004).
 - ~~Box-against-triangle overlap~~: done (`Triangle::overlaps_aabb`, T07-004b).

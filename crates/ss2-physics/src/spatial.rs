@@ -65,9 +65,223 @@ const BOX_PADDING: f32 = 1e-4;
 /// How much larger the nodes of a tree may get before [`Bvh::refit`] asks for a new one. Our own choice.
 const REFIT_LIMIT: f32 = 1.5;
 
-/// More nodes than a walk ever has waiting: the build halves the items at every level, so a tree of
-/// `u32::MAX` of them is 31 levels deep, and a walk leaves at most one node behind per level.
-const STACK: usize = 40;
+/// More nodes than a walk ever has waiting: a walk leaves at most one node behind per level, and no tree is deeper
+/// than this. A build that halves the items at every level puts `u32::MAX` of them into 31 levels; one that splits
+/// them by [`surface_split`] goes over to halves in time ([`halves_fit_below`]).
+const STACK: usize = 48;
+
+/// How a build parts the items of a node.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Split {
+    /// Into halves at the middle one along the longest axis: quickly built, for what is built often.
+    Halves,
+    /// Where a ray has the least to do ([`surface_split`]): for what is built once and asked all the time.
+    Surface,
+}
+
+/// Whether `count` items below a node `depth` levels down can still be split into halves within [`STACK`] levels.
+fn halves_fit_below(depth: usize, count: usize) -> bool {
+    depth + 2 + (usize::BITS - count.leading_zeros()) as usize <= STACK
+}
+
+/// An item while its tree is built: its box and layers, and its place in the input.
+#[derive(Clone, Copy)]
+struct Entry {
+    bounds: Aabb,
+    layers: Layers,
+    index: u32,
+}
+
+/// Part `entries` in the middle along the longest axis of their centres' box, whose size is `extent`. Returns where the
+/// second half begins.
+fn halves_split(entries: &mut [Entry], extent: Vec3) -> usize {
+    let axis = if extent.x >= extent.y && extent.x >= extent.z {
+        0
+    } else if extent.y >= extent.z {
+        1
+    } else {
+        2
+    };
+    // No two items compare equal, so the halves are those of a full sort whatever the order inside
+    // them; only a leaf keeps the order it is given, so only a leaf's items are sorted.
+    let along = |a: &Entry, b: &Entry| {
+        (a.bounds.center()[axis])
+            .total_cmp(&b.bounds.center()[axis])
+            .then(a.index.cmp(&b.index))
+    };
+    let mid = entries.len() / 2;
+    entries.select_nth_unstable_by(mid, along);
+    let (left, right) = entries.split_at_mut(mid);
+    for half in [left, right] {
+        if half.len() <= LEAF_SIZE {
+            half.sort_unstable_by(along);
+        }
+    }
+    mid
+}
+
+/// Into how many slices [`surface_split`] cuts a node along each axis.
+const SLICES: usize = 8;
+
+/// From how many items on the two parts of a node are built side by side. Our own choice.
+const SIDE_BY_SIDE: usize = 1 << 15;
+
+/// The box around some entries, and how many they are.
+#[derive(Clone, Copy)]
+struct Heap {
+    min: Vec3,
+    max: Vec3,
+    count: u32,
+}
+
+impl Heap {
+    const EMPTY: Self = Self {
+        min: Vec3::INFINITY,
+        max: Vec3::NEG_INFINITY,
+        count: 0,
+    };
+
+    #[inline]
+    fn with(self, other: Self) -> Self {
+        Self {
+            min: self.min.min(other.min),
+            max: self.max.max(other.max),
+            count: self.count + other.count,
+        }
+    }
+
+    /// What a ray has to do with it by the surface area heuristic: its chance to go through the box, which grows with
+    /// the surface, times the entries it is then tested against. Not for an empty one.
+    #[inline]
+    fn cost(self) -> f32 {
+        let s = self.max - self.min;
+        (s.x * s.y + s.y * s.z + s.z * s.x) * self.count as f32
+    }
+}
+
+/// Part `entries` in two where a ray has the least to do ([`Heap::cost`]), over the borders between [`SLICES`] slices of
+/// the centres' box `lo` to `hi` on every axis. A few large triangles are parted from many small ones by it, which
+/// halves do not do. Returns where the second part begins; `None` when all centres are in one place.
+fn surface_split(entries: &mut [Entry], (lo, hi): (Vec3, Vec3)) -> Option<usize> {
+    let extent = hi - lo;
+    // An axis on which all centres are the same has all of them in its first slice.
+    let to_slice = Vec3::select(
+        extent.cmpgt(Vec3::ZERO),
+        Vec3::splat(SLICES as f32) / extent,
+        Vec3::ZERO,
+    );
+    let slices_of = |e: &Entry| {
+        let along = (e.bounds.center() - lo) * to_slice;
+        [along.x, along.y, along.z].map(|a| (a as usize).min(SLICES - 1))
+    };
+    let mut slices = [[Heap::EMPTY; SLICES]; 3];
+    for e in entries.iter() {
+        let one = Heap {
+            min: e.bounds.min,
+            max: e.bounds.max,
+            count: 1,
+        };
+        for (axis, k) in slices.iter_mut().zip(slices_of(e)) {
+            axis[k] = axis[k].with(one);
+        }
+    }
+    let mut best: Option<(f32, usize, usize)> = None;
+    for (axis, slices) in slices.iter().enumerate() {
+        // What lies above each border, then what lies below it.
+        let mut above = [Heap::EMPTY; SLICES];
+        let mut rest = Heap::EMPTY;
+        for k in (1..SLICES).rev() {
+            rest = rest.with(slices[k]);
+            above[k] = rest;
+        }
+        let mut below = Heap::EMPTY;
+        for k in 1..SLICES {
+            below = below.with(slices[k - 1]);
+            if below.count == 0 || above[k].count == 0 {
+                continue;
+            }
+            let cost = below.cost() + above[k].cost();
+            if best.is_none_or(|(least, ..)| cost < least) {
+                best = Some((cost, axis, k));
+            }
+        }
+    }
+    let (_, axis, border) = best?;
+    let mut first = 0;
+    for k in 0..entries.len() {
+        if slices_of(&entries[k])[axis] < border {
+            entries.swap(first, k);
+            first += 1;
+        }
+    }
+    Some(first)
+}
+
+/// Add the subtree over `entries` (which sit at `offset` in the final item order) to `nodes`, its root first; returns
+/// the root's index.
+fn build_nodes(
+    nodes: &mut Vec<Node>,
+    (split, depth): (Split, usize),
+    entries: &mut [Entry],
+    offset: usize,
+) -> u32 {
+    // The box around them and the one around their centres.
+    let first = entries[0];
+    let (mut bounds, mut layers) = (first.bounds, first.layers);
+    let (mut lo, mut hi) = (first.bounds.center(), first.bounds.center());
+    for e in &entries[1..] {
+        bounds = bounds.union(&e.bounds);
+        layers = layers.union(e.layers);
+        let c = e.bounds.center();
+        lo = lo.min(c);
+        hi = hi.max(c);
+    }
+    let count = entries.len();
+    let index = nodes.len() as u32;
+    let leaf = count <= LEAF_SIZE;
+    nodes.push(Node {
+        bounds,
+        layers,
+        kind: Kind::Leaf {
+            first: offset as u32,
+            count: if leaf { count as u32 } else { 0 },
+        },
+    });
+    if leaf {
+        return index;
+    }
+    // What fits into two leaves is not worth a closer look.
+    let by_surface =
+        split == Split::Surface && count > 2 * LEAF_SIZE && halves_fit_below(depth + 1, count);
+    let mid = by_surface
+        .then(|| surface_split(entries, (lo, hi)))
+        .flatten()
+        .unwrap_or_else(|| halves_split(entries, hi - lo));
+    let below = (split, depth + 1);
+    let (left, right) = entries.split_at_mut(mid);
+    let (left, right) = if split == Split::Surface && count >= SIDE_BY_SIDE {
+        let mut beside = Vec::with_capacity(right.len());
+        let left = std::thread::scope(|scope| {
+            scope.spawn(|| build_nodes(&mut beside, below, right, offset + mid));
+            build_nodes(nodes, below, left, offset)
+        });
+        // They were counted from 0 on.
+        let base = nodes.len() as u32;
+        nodes.extend(beside.into_iter().map(|mut node| {
+            if let Kind::Inner { left, right } = &mut node.kind {
+                *left += base;
+                *right += base;
+            }
+            node
+        }));
+        (left, base)
+    } else {
+        let left = build_nodes(nodes, below, left, offset);
+        (left, build_nodes(nodes, below, right, offset + mid))
+    };
+    nodes[index as usize].kind = Kind::Inner { left, right };
+    index
+}
 
 /// The nodes a walk has still to visit, without a heap allocation per query.
 struct Stack<N> {
@@ -171,12 +385,26 @@ impl<T> Bvh<T> {
     /// deterministic. Items whose bounds are not finite are left out and counted
     /// ([`Bvh::dropped`]).
     pub fn build(items: Vec<(Aabb, Layers, T)>) -> Self {
+        Self::build_by(items, Split::Halves)
+    }
+
+    /// [`Bvh::build`] for what is built once and asked all the time, as a level's triangles: it takes longer to build
+    /// and less time to ask. It splits by the surface area heuristic, which tells a few large items from many small ones.
+    pub fn build_for_many_queries(items: Vec<(Aabb, Layers, T)>) -> Self {
+        Self::build_by(items, Split::Surface)
+    }
+
+    fn build_by(items: Vec<(Aabb, Layers, T)>, split: Split) -> Self {
         let total = items.len();
         let mut slots: Vec<Option<Item<T>>> = Vec::with_capacity(total);
-        let mut order: Vec<usize> = Vec::with_capacity(total);
+        let mut entries: Vec<Entry> = Vec::with_capacity(total);
         for (bounds, layers, value) in items {
             if bounds.min.is_finite() && bounds.max.is_finite() {
-                order.push(slots.len());
+                entries.push(Entry {
+                    bounds,
+                    layers,
+                    index: slots.len() as u32,
+                });
                 slots.push(Some(Item {
                     bounds,
                     layers,
@@ -191,94 +419,17 @@ impl<T> Bvh<T> {
             dropped,
             built_surface: 0.0,
         };
-        if order.is_empty() {
+        if entries.is_empty() {
             return tree;
         }
-        let bounds: Vec<Aabb> = slots
-            .iter()
-            .map(|s| s.as_ref().expect("filled").bounds)
-            .collect();
-        let layers: Vec<Layers> = slots
-            .iter()
-            .map(|s| s.as_ref().expect("filled").layers)
-            .collect();
-        let centers: Vec<Vec3> = bounds.iter().map(Aabb::center).collect();
-        tree.nodes.reserve(order.len());
-        tree.build_node(&mut order, 0, &bounds, &centers, &layers);
-        for index in order {
-            tree.items
-                .push(slots[index].take().expect("each item once"));
+        tree.nodes.reserve(entries.len());
+        build_nodes(&mut tree.nodes, (split, 0), &mut entries, 0);
+        for entry in entries {
+            let slot = slots[entry.index as usize].take();
+            tree.items.push(slot.expect("each item once"));
         }
         tree.built_surface = tree.surface();
         tree
-    }
-
-    /// Build the subtree over `order[..]` (which sits at `offset` in the final item order) and
-    /// return its node index.
-    fn build_node(
-        &mut self,
-        order: &mut [usize],
-        offset: usize,
-        bounds: &[Aabb],
-        centers: &[Vec3],
-        layers: &[Layers],
-    ) -> u32 {
-        let node_bounds = order
-            .iter()
-            .skip(1)
-            .fold(bounds[order[0]], |u, i| u.union(&bounds[*i]));
-        let node_layers = order.iter().fold(Layers::NONE, |u, i| u.union(layers[*i]));
-        let index = self.nodes.len() as u32;
-        if order.len() <= LEAF_SIZE {
-            self.nodes.push(Node {
-                bounds: node_bounds,
-                layers: node_layers,
-                kind: Kind::Leaf {
-                    first: offset as u32,
-                    count: order.len() as u32,
-                },
-            });
-            return index;
-        }
-        self.nodes.push(Node {
-            bounds: node_bounds,
-            layers: node_layers,
-            kind: Kind::Leaf { first: 0, count: 0 },
-        });
-        // The longest axis of the centres.
-        let (mut lo, mut hi) = (centers[order[0]], centers[order[0]]);
-        for i in order.iter() {
-            let c = centers[*i];
-            lo = lo.min(c);
-            hi = hi.max(c);
-        }
-        let extent = hi - lo;
-        let axis = if extent.x >= extent.y && extent.x >= extent.z {
-            0
-        } else if extent.y >= extent.z {
-            1
-        } else {
-            2
-        };
-        // No two items compare equal, so the halves are those of a full sort whatever the order inside
-        // them; only a leaf keeps the order it is given, so only a leaf's items are sorted.
-        let along = |a: &usize, b: &usize| {
-            centers[*a][axis]
-                .total_cmp(&centers[*b][axis])
-                .then(a.cmp(b))
-        };
-        let mid = order.len() / 2;
-        order.select_nth_unstable_by(mid, along);
-        let (left_order, right_order) = order.split_at_mut(mid);
-        for half in [&mut *left_order, &mut *right_order] {
-            if half.len() <= LEAF_SIZE {
-                half.sort_unstable_by(along);
-            }
-        }
-        let left = self.build_node(left_order, offset, bounds, centers, layers);
-        let right = self.build_node(right_order, offset + mid, bounds, centers, layers);
-        self.nodes[index as usize].kind = Kind::Inner { left, right };
-        index
     }
 
     /// Give every item the box and layers `now` names for its value and fit the nodes around them,
@@ -1228,7 +1379,7 @@ impl TriMesh {
             .enumerate()
             .map(|(i, (t, l))| (t.aabb(), *l, i as u32))
             .collect();
-        self.bvh = Bvh::build(items);
+        self.bvh = Bvh::build_for_many_queries(items);
     }
 
     /// Take triangles out of every query, or put them back: `(range, solid)` in order, a later
@@ -1308,26 +1459,25 @@ impl TriMesh {
     }
 
     fn nearest_hit(&self, ray: &Ray, max_t: f32, mask: Layers, front: bool) -> Option<MeshHit> {
-        let mut found: Option<TriHit> = None;
-        let (t, triangle) = self.bvh.query_ray(ray, max_t, mask, 0.0, &mut |i, best| {
+        let mut found: Option<(TriHit, u32)> = None;
+        self.bvh.query_ray(ray, max_t, mask, 0.0, &mut |i, best| {
             let hit = self.triangles[*i as usize].raycast(ray, best)?;
             if front && self.back_faces(*i, ray.dir) {
                 return None;
             }
-            // The tree takes a hit only if it is nearer than the best so far (or the first): keep
-            // `found` in step with that rule, so a tie never replaces the winner's details.
-            if found.is_none() || hit.t < best {
-                found = Some(hit);
+            // The nearest wins, and a tie (a ray through the seam of two triangles) goes to the lower index, so the
+            // answer does not depend on the shape of the tree.
+            if (found.as_ref()).is_none_or(|(f, j)| hit.t < f.t || (hit.t == f.t && *i < *j)) {
+                found = Some((hit, *i));
             }
             Some(hit.t)
-        })?;
-        // `found` is the details of the hit the tree accepted: the winner.
-        let hit = found?;
+        });
+        let (hit, triangle) = found?;
         Some(MeshHit {
-            t,
+            t: hit.t,
             point: hit.point,
             normal: hit.normal,
-            triangle: *triangle,
+            triangle,
         })
     }
 
@@ -1762,6 +1912,138 @@ mod tests {
                 tree.depth(),
                 log
             );
+        }
+    }
+
+    /// T07-102: small boxes in clusters among a few that go through all of them, as a level's triangles are.
+    fn uneven_boxes(rng: &mut Lcg, count: usize) -> Vec<(Aabb, Layers, u32)> {
+        let mut items = random_boxes(rng, count);
+        for (i, (bounds, ..)) in items.iter_mut().enumerate() {
+            let half = match i % 40 {
+                0 => Vec3::new(30.0, 0.0, 30.0),
+                1 => Vec3::new(0.1, 8.0, 25.0),
+                _ => Vec3::splat(rng.range(0.01, 0.1)),
+            };
+            let near = if i % 40 < 2 { 1.0 } else { 0.1 };
+            let corner = (bounds.center() / 10.0).round() * 10.0;
+            let centre = corner + (bounds.center() - corner) * near;
+            *bounds = Aabb::from_center_half(centre, half);
+        }
+        items
+    }
+
+    #[test]
+    fn a_tree_split_by_surface_gives_the_answers_of_one_split_into_halves_for_less_work() {
+        let mut rng = Lcg(21);
+        let mut work = [0_usize; 2];
+        for count in [0_usize, 1, 4, 5, 6, 33, 700, 4000] {
+            let items = uneven_boxes(&mut rng, count);
+            let trees = [
+                Bvh::build(items.clone()),
+                Bvh::build_for_many_queries(items.clone()),
+            ];
+            for tree in &trees {
+                assert_eq!((tree.len(), tree.check()), (count, Ok(())));
+                assert!(tree.depth() < STACK);
+            }
+            for _ in 0..400 {
+                let (from, dir) = (rng.vec(30.0), rng.vec(1.0));
+                let ray = Ray::new(from, dir).unwrap();
+                let mask = Layers::bit(rng.below(4));
+                let region = Aabb::from_center_half(from, Vec3::splat(rng.range(0.1, 6.0)));
+                let mut answers = Vec::new();
+                for (tree, work) in trees.iter().zip(&mut work) {
+                    let hit = tree.query_ray(&ray, 60.0, mask, 0.0, &mut |i, best| {
+                        *work += 1;
+                        items[*i as usize].0.raycast(&ray, best).map(|h| h.t)
+                    });
+                    let mut within = Vec::new();
+                    tree.query_aabb(&region, mask, &mut |i| within.push(*i));
+                    within.sort_unstable();
+                    answers.push((hit.map(|(t, _)| t), within));
+                }
+                assert_eq!(answers[0], answers[1], "{count} items");
+            }
+        }
+        assert!(work[1] <= work[0], "{work:?}");
+    }
+
+    /// The parts of a large node are built side by side: the tree is the one that is built in one go.
+    #[test]
+    fn a_large_tree_is_the_same_every_time() {
+        let items = uneven_boxes(&mut Lcg(5), 3 * SIDE_BY_SIDE);
+        let order = |tree: &Bvh<u32>| {
+            assert_eq!((tree.len(), tree.check()), (items.len(), Ok(())));
+            let mut nodes = Vec::new();
+            tree.visit_nodes(&mut |depth, bounds, leaf| nodes.push((depth, *bounds, leaf)));
+            let values: Vec<_> = tree.items.iter().map(|i| i.value).collect();
+            (nodes, values)
+        };
+        let first = order(&Bvh::build_for_many_queries(items.clone()));
+        assert!(first == order(&Bvh::build_for_many_queries(items.clone())));
+        let mut entries: Vec<_> = (items.iter().zip(0..))
+            .map(|(&(bounds, layers, _), index)| Entry {
+                bounds,
+                layers,
+                index,
+            })
+            .collect();
+        let parts = entries.len() / SIDE_BY_SIDE;
+        assert_eq!(parts, 3);
+        assert!(first.0.len() > entries.len() / LEAF_SIZE);
+        let mid = {
+            let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+            for e in &entries {
+                lo = lo.min(e.bounds.center());
+                hi = hi.max(e.bounds.center());
+            }
+            surface_split(&mut entries, (lo, hi)).unwrap()
+        };
+        let mut left: Vec<_> = entries[..mid].iter().map(|e| e.index).collect();
+        let mut kept: Vec<_> = first.1[..mid].to_vec();
+        left.sort_unstable();
+        kept.sort_unstable();
+        assert!(left == kept, "the first part's items come first");
+    }
+
+    /// Centres that each lie at half the distance of the one before are parted one by one: the tree still has an end.
+    #[test]
+    fn a_tree_split_by_surface_is_never_deeper_than_a_walk_can_follow() {
+        for count in [100_i32, 5000] {
+            let items: Vec<_> = (0..count)
+                .map(|i| {
+                    let at = Vec3::splat(1.0e6 * 0.5_f32.powi(i % 120));
+                    (Aabb::from_center_half(at, at * 0.01), Layers::ALL, i as u32)
+                })
+                .collect();
+            let tree = Bvh::build_for_many_queries(items);
+            assert_eq!(tree.check(), Ok(()));
+            assert!(tree.depth() <= STACK, "{}", tree.depth());
+            let mut met = 0;
+            let ray = Ray::new(Vec3::ZERO, Vec3::ONE).unwrap();
+            tree.query_ray(&ray, f32::MAX, Layers::ALL, 0.0, &mut |_, _| {
+                met += 1;
+                None
+            });
+            assert_eq!(met, count);
+        }
+    }
+
+    /// T07-102: whichever of two triangles the tree offers first, a ray through their seam meets the lower one.
+    #[test]
+    fn a_ray_through_a_seam_meets_the_triangle_with_the_lower_index() {
+        let corners = [Vec3::ZERO, Vec3::X, Vec3::ONE - Vec3::Y, Vec3::Z];
+        let away = [Vec3::X * 90.0, Vec3::X * 91.0, Vec3::new(90.0, 0.0, 1.0)];
+        let vertices: Vec<_> = corners.into_iter().chain(away).collect();
+        let down = Ray::new(Vec3::new(0.5, 1.0, 0.5), Vec3::NEG_Y).unwrap();
+        for (indices, first) in [
+            ([0, 1, 2, 0, 2, 3, 4, 5, 6], 0),
+            ([0, 2, 3, 0, 1, 2, 4, 5, 6], 0),
+            ([4, 5, 6, 0, 2, 3, 0, 1, 2], 1),
+        ] {
+            let mesh = TriMesh::new(&vertices, &indices).unwrap();
+            let hit = mesh.raycast(&down, 5.0, Layers::ALL).unwrap();
+            assert_eq!((hit.t, hit.triangle), (1.0, first));
         }
     }
 

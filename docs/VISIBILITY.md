@@ -44,6 +44,8 @@ One look of the foe manager at a player is one `line_of_sight` ray (range and co
 
 Two earlier runs on other levels were slower: a mean of 6.8 µs on `1_7_city_metropolis` and 4.9 µs on `7_1_city_part_i`. At 6.8 µs, 500 enemies cost 3.4 ms on one tick and 0.57 ms a tick spread.
 
+Since T07-102 a ray through a level takes 20 to 55 % less time than one of these did (`docs/SPATIAL.md`).
+
 So sight needs no scheduling beyond what there is (the foe manager's sleep, `ThinkGate`). Not measured: moving colliders (doors, props) add to a ray's cost.
 
 ## Not covered
