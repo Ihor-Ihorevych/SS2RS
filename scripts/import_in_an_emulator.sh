@@ -117,6 +117,10 @@ adb logcat -d -s SS2RS:* | grep -E "import_flow|wizard_scene|import:" | cut -c1-
 adb shell "ls -la '${copy}'"
 same || fail "the copy is not the same as the player's files"
 
+# Now there is a menu, and with it the way into a level.
+# shellcheck source=scripts/level_in_an_emulator.sh
+. "${here}/level_in_an_emulator.sh"
+
 echo "== the app is closed in the middle of a copy, and goes on with it"
 fresh_start
 open_the_picker half
