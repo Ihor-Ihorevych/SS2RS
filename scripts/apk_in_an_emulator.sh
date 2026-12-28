@@ -317,8 +317,8 @@ if logged "(Vulkan"; then
     within 60 logged "first-run" || fail "the first screen did not come up after crash ${round} of the driver"
     if [ "${round}" -lt 3 ]; then within 30 logged "pipeline cache: [0-9]* KB written" || fail "nothing new was kept after crash ${round}"; fi
   done
-  adb logcat -d -s SS2RS:* | grep "pipeline cache" || true
-  logged "this version goes without" || fail "the game goes on with what the driver crashes over"
+  # The first screen says that it is there before the graphics are.
+  within 30 logged "this version goes without" || fail "the game goes on with what the driver crashes over"
   sleep 5
   running || fail "the app closed by itself"
   adb exec-out screencap -p > "${out}/without-cache.png"
