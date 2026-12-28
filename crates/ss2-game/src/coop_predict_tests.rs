@@ -449,14 +449,15 @@ fn a_rewound_shot_hits_where_the_target_was_not_where_it_will_be() {
 
     let mut lag = LagHistory::default();
     // 20 ticks, the target runs 0.1 m per tick along x.
+    let past = |tick: u32| Past::new(vec![collider(tick as f32 * 0.1)], &Default::default());
     for tick in 1..=20u32 {
-        lag.record(tick, vec![collider(tick as f32 * 0.1)]);
+        lag.record(tick, past(tick));
     }
     let now = 20;
     let hits_at = |view: u32, x: f32| {
         let colliders = lag
             .at(now, view)
-            .map_or_else(|| vec![collider(2.0)], <[_]>::to_vec);
+            .map_or_else(|| vec![collider(2.0)], |p| p.loose().to_vec());
         let mut w = QueryWorld::new();
         w.set_dynamic(colliders);
         let ray = Ray::new(Vec3::ZERO, Vec3::new(x, 0.0, -10.0)).unwrap();
@@ -473,9 +474,9 @@ fn a_rewound_shot_hits_where_the_target_was_not_where_it_will_be() {
     // Far back is limited: tick 2 is asked for, the oldest allowed one is answered.
     let now = 2 * MAX_REWIND_TICKS;
     for tick in 21..=now {
-        lag.record(tick, vec![collider(tick as f32 * 0.1)]);
+        lag.record(tick, past(tick));
     }
-    let colliders = lag.at(now, 2).unwrap();
+    let colliders = lag.at(now, 2).unwrap().loose();
     let oldest = (now - MAX_REWIND_TICKS) as f32 * 0.1;
     assert!((colliders[0].position.x - oldest).abs() < 1.0e-4);
 }

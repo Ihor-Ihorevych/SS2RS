@@ -44,7 +44,6 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
 use ss2_physics::controller::Walker;
 use ss2_physics::geometry::Ray;
-use ss2_physics::moving::Moving;
 use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, QueryWorld, SpatialQuery as _};
 use ss2_physics::spatial::Layers;
 use ss2_sim::EntityId;
@@ -52,6 +51,7 @@ use ss2_sim::EntityId;
 use super::PlaySession;
 use super::coop_replication::{POSITION_UNIT, PlayerNet};
 use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
+use crate::coop_past::Past;
 use crate::entities::replica::{BodyNet, WorldNet};
 use crate::projectile::ProjectileId;
 
@@ -1407,17 +1407,14 @@ impl Placement for BodyPose {
 /// The last [`LAG_HISTORY`] host ticks of the target colliders.
 #[derive(Debug, Default)]
 pub struct LagHistory {
-    ring: VecDeque<(u32, Vec<DynamicCollider>)>,
+    ring: VecDeque<(u32, Past)>,
     /// T09-786: where the solid projectiles in flight were at each of those ticks.
     missile_ring: VecDeque<(u32, Vec<(ProjectileId, Vec3)>)>,
     /// The projectiles as the shooter of the shot being judged saw them (inside
     /// [`PlaySession::with_rewound_world`]).
     view: Option<Vec<(ProjectileId, Vec3)>>,
-    /// T08-010b, inside the same: how far each moving collider is from where it is now.
+    /// T08-010b, inside the same: how far each character, door and prop is from where it is now.
     moved: BTreeMap<ColliderId, Vec3>,
-    /// The moving colliders of the last rewound world, kept for the next one, which has nearly the same; inside the
-    /// same, those of now.
-    world: Moving,
 }
 
 /// The entry of `ring` a shot that looked at host tick `view_tick` is judged against, seen from `now`
@@ -1437,7 +1434,7 @@ fn entry_for<T>(ring: &VecDeque<(u32, T)>, now: u32, view_tick: u32) -> Option<&
 }
 
 impl LagHistory {
-    fn record(&mut self, tick: u32, colliders: Vec<DynamicCollider>) {
+    fn record(&mut self, tick: u32, colliders: Past) {
         self.ring.push_back((tick, colliders));
         while self.ring.len() > LAG_HISTORY {
             self.ring.pop_front();
@@ -1448,8 +1445,8 @@ impl LagHistory {
     /// judged now (`view_tick` is `0`, in the future, or `now`). A tick further back than
     /// [`MAX_REWIND_TICKS`] is taken as that limit; one older than the history, as its oldest entry.
     #[must_use]
-    pub fn at(&self, now: u32, view_tick: u32) -> Option<&[DynamicCollider]> {
-        entry_for(&self.ring, now, view_tick).map(Vec::as_slice)
+    pub fn at(&self, now: u32, view_tick: u32) -> Option<&Past> {
+        entry_for(&self.ring, now, view_tick)
     }
 
     /// T09-786: keep where the solid projectiles in flight are at host tick `tick`.
@@ -1506,8 +1503,11 @@ impl PlaySession {
     pub(super) fn record_lag_tick(&mut self) {
         self.net_tick = self.net_tick.wrapping_add(1);
         if self.is_coop() {
-            let colliders = self.gameplay.colliders();
-            self.lag_history.record(self.net_tick, colliders);
+            // What the collision world holds of the lifts and the scenery is not placed again.
+            let mut parts = self.physics.moving().assemblies();
+            self.gameplay.place_parts(&mut parts);
+            let past = Past::new(self.gameplay.loose_colliders(), &parts);
+            self.lag_history.record(self.net_tick, past);
             let missiles = self
                 .projectiles
                 .solid_in_flight()
@@ -1524,7 +1524,7 @@ impl PlaySession {
     pub fn rewound_puppet_positions(&self, view_tick: u32) -> Option<Vec<DynamicCollider>> {
         self.lag_history
             .at(self.net_tick, view_tick)
-            .map(<[DynamicCollider]>::to_vec)
+            .map(|past| past.colliders().copied().collect())
     }
 
     /// Run `f` (a remote player's weapon firing: [`PlaySession::fire_weapon_shot_from`], a
@@ -1536,26 +1536,37 @@ impl PlaySession {
     /// pellet, the saw, the beam and the view ray ask it; the auto-aim, which goes by the puppets themselves,
     /// takes how far each has gone since from the lag history.
     pub fn with_rewound_world<R>(&mut self, view_tick: u32, f: impl FnOnce(&mut Self) -> R) -> R {
-        let live = self.gameplay.colliders();
-        self.rewound = self.rewound_puppet_positions(view_tick).map(|mut then| {
+        let then = self.lag_history.at(self.net_tick, view_tick).map(|then| {
             // The first collider of each: a body may have several.
             let mut now = BTreeMap::new();
-            for c in &live {
+            for c in self.gameplay.loose_colliders() {
                 now.entry(c.id).or_insert(c.position);
             }
-            then.retain(|c| now.contains_key(&c.id));
-            self.lag_history.moved.clear();
-            for c in &then {
+            // The scenery that is there now, in whatever phase, and the lifts.
+            let (mut ids, mut parts) = (BTreeSet::new(), BTreeSet::new());
+            for part in self.gameplay.part_assemblies() {
+                parts.insert(part.index);
+                ids.extend(part.id);
+            }
+            let there = |id| now.contains_key(&id) || ids.contains(&id);
+            let then = then.only(
+                |c| there(c.id),
+                |part| part.id.map_or(parts.contains(&part.index), there),
+            );
+            let mut moved = BTreeMap::new();
+            for c in then.loose() {
                 if let Some(at) = now.remove(&c.id) {
-                    self.lag_history.moved.insert(c.id, c.position - at);
+                    moved.insert(c.id, c.position - at);
                 }
             }
-            then
+            (then, moved)
         });
-        if let Some(then) = &self.rewound {
-            self.lag_history.world.set_all(then.clone());
-            std::mem::swap(&mut self.lag_history.world, self.physics.moving_mut());
-        }
+        let live = then.map(|(then, moved)| {
+            let live = std::mem::replace(self.physics.moving_mut(), then.moving());
+            self.rewound = Some(then);
+            self.lag_history.moved = moved;
+            live
+        });
         self.lag_history.view = self
             .lag_history
             .missiles_at(self.net_tick, view_tick)
@@ -1570,8 +1581,9 @@ impl PlaySession {
         self.projectiles.set_launch_lag(lag);
         let out = f(self);
         self.projectiles.set_launch_lag(0);
-        if self.rewound.take().is_some() {
-            std::mem::swap(&mut self.lag_history.world, self.physics.moving_mut());
+        self.rewound = None;
+        if let Some(live) = live {
+            *self.physics.moving_mut() = live;
             self.gameplay.place_colliders(&mut self.physics);
         }
         self.lag_history.view = None;
@@ -1586,19 +1598,16 @@ impl PlaySession {
         ids: &BTreeSet<ColliderId>,
         others: impl Iterator<Item = DynamicCollider>,
     ) -> QueryWorld {
-        let Some(then) = &self.rewound else {
-            return self.gameplay.world_of(ids, &self.physics, others);
-        };
-        let mut world = QueryWorld::new();
-        let targets = then.iter().filter(|c| ids.contains(&c.id)).copied();
-        world.set_dynamic(targets.chain(others).collect());
-        world
+        match &self.rewound {
+            Some(then) => then.world_of(ids, others),
+            None => self.gameplay.world_of(ids, &self.physics, others),
+        }
     }
 
     /// The characters a shot may meet, where [`Self::shot_world`] has them.
     pub(super) fn shot_characters(&self) -> Vec<DynamicCollider> {
         let mut all = match &self.rewound {
-            Some(then) => then.clone(),
+            Some(then) => then.loose().to_vec(),
             None => self.gameplay.loose_colliders(),
         };
         all.retain(|c| c.layers == crate::hull::PUPPET_LAYER);

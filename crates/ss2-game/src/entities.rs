@@ -61,6 +61,7 @@ use std::sync::Arc;
 
 use ss2_core::crew::{KEPT, has_helpers, in_order, once};
 use ss2_core::math::{Mat4, Quat, Vec3};
+use ss2_physics::moving::Moving;
 use ss2_physics::query::{ColliderId, DynamicCollider, PhysMaterialId, QueryWorld, SpatialQuery};
 use ss2_sim::wld_records::WldRecordError;
 use ss2_sim::{
@@ -4682,8 +4683,12 @@ impl GameplayWorld {
     /// that is set apart, thousands in some levels, are placed only for what has moved since `world` got them
     /// (T07-101).
     pub fn place_colliders(&self, world: &mut QueryWorld) {
-        let moving = world.moving_mut();
-        moving.set_loose(self.loose_colliders());
+        world.moving_mut().set_loose(self.loose_colliders());
+        self.place_parts(world.moving_mut());
+    }
+
+    /// Give `moving` the parts set apart, and leave its loose colliders.
+    pub(crate) fn place_parts(&self, moving: &mut Moving) {
         moving.set_assemblies(self.part_roster(), self.part_assemblies(), |part, all| {
             self.push_part_boxes(part, all);
         });

@@ -14,7 +14,7 @@ use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
 
 const DT: f32 = 1.0 / 60.0;
 /// The platform's serial in the level and the scene.
-const SERIAL: u32 = 700;
+pub(super) const SERIAL: u32 = 700;
 /// Ticks between the client's step and the snapshot that answers it.
 const TRIP: usize = 6;
 /// The host's tick runs this far ahead of the client's count.
@@ -64,7 +64,7 @@ fn lift_by(metres: f32) -> Animation {
 }
 
 /// The test room with a 4 x 0.4 x 4 platform on a mover, its top at 0.4.
-fn lift_session() -> (PlaySession, EntityId) {
+pub(super) fn lift_session() -> (PlaySession, EntityId) {
     let at = Vec3::new(0.0, 0.2, 0.0);
     let records = [
         Record {

@@ -29,6 +29,7 @@ pub mod circular_saw;
 pub mod combat_fx;
 pub mod combat_fx_data;
 pub mod coop;
+pub mod coop_past;
 pub mod coop_rules;
 pub mod damage;
 pub mod debris;

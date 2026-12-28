@@ -119,7 +119,8 @@ Some moving things are made of hundreds of boxes and stand still nearly all the 
 - **No answer depends on which kind a collider is given as**, nor on the shape of a tree. To keep that true, a ray that meets two boxes at
   exactly the same distance now meets the one with the lower id (it was the one the tree offered first; every other shape did this already), and
   a cast that meets two colliders of one id at the same distance answers for the one given first.
-- `Moving::assemblies()` starts another world from the assemblies of this one without placing them again.
+- `Moving::assemblies()` starts another world from the assemblies of this one without placing them again. It is cheap, for they are shared:
+  a co-op host keeps it for each of the last ticks to judge a guest's shot by (T08-144). `retain_assemblies` leaves some of them out.
 
 ## Alternatives considered
 
