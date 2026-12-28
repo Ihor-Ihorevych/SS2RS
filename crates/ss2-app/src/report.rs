@@ -106,8 +106,14 @@ pub fn log_dir() -> Option<PathBuf> {
 
 /// What went wrong the last time, unless the player has been told: by the system's record `end` and by the crash reports in
 /// `log_dir`. Call it **before** [`crate::run`], which begins a new log. `phone` names the phone and its Android.
+///
+/// The first start of a version that can tell only begins to watch (T03-132): what is there already is from the versions before
+/// it, weeks old perhaps, and the report would name this one.
 pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option<Trouble> {
-    let told = told_until(log_dir);
+    let Some(told) = told_until(log_dir) else {
+        let _ = set_told(log_dir);
+        return None;
+    };
     let end = end.filter(|e| e.at_ms > told);
     let crash = newest_crash(log_dir, told);
     if end.is_none() && crash.is_none() {
@@ -135,7 +141,7 @@ pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option
 
 /// What to say after a run that ended with an error or a panic: the run's own words, if it had some (`failure::said`).
 pub fn this_trouble(log_dir: &Path, phone: &str) -> Trouble {
-    let crash = newest_crash(log_dir, told_until(log_dir));
+    let crash = newest_crash(log_dir, told_until(log_dir).unwrap_or(0));
     let said = crate::failure::said();
     let said = said
         .as_deref()
@@ -228,16 +234,16 @@ fn millis(at: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
-/// Up to when faults have been told; 0 when none ever was.
-fn told_until(log_dir: &Path) -> u64 {
-    std::fs::read_to_string(log_dir.join(TOLD_FILE))
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .unwrap_or(0)
+/// Up to when faults have been told; `None` before the first start that could tell them.
+fn told_until(log_dir: &Path) -> Option<u64> {
+    let text = std::fs::read_to_string(log_dir.join(TOLD_FILE)).ok()?;
+    Some(text.trim().parse().unwrap_or(0))
 }
 
 /// Everything up to now has been told. `None` when that could not be written down.
 fn set_told(log_dir: &Path) -> Option<()> {
+    // The first start comes before the first log.
+    std::fs::create_dir_all(log_dir).ok()?;
     std::fs::write(
         log_dir.join(TOLD_FILE),
         millis(SystemTime::now()).to_string(),

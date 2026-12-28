@@ -1500,6 +1500,27 @@ fn the_search_comes_after_the_known_places_and_ends() {
     assert!(discover(&env, None).candidates.is_empty(), "too many");
 }
 
+/// T03-132: a slow memory card is given up after a while; what was found by then counts.
+#[test]
+fn the_search_ends_when_its_time_is_over() {
+    let games: [(&str, &[&str]); 3] = [
+        ("A", &["All_PC_01.gro"]),
+        ("B", &["All_PC_01.gro"]),
+        ("C/Sam", &["All_PC_01.gro"]),
+    ];
+    let env = storage(android(), "/storage/1A2B-3C4D", &games);
+    let found = |mut folders: usize| {
+        let mut out = Vec::new();
+        let time_left = || {
+            folders = folders.saturating_sub(1);
+            folders > 0
+        };
+        crate::locate::search_storage(&env, "/storage/1A2B-3C4D".into(), time_left, &mut out);
+        out.len()
+    };
+    assert_eq!([1, 2, 3, 4, 100].map(found), [0, 0, 1, 2, 3]);
+}
+
 #[test]
 fn a_phone_looks_nowhere_else() {
     // No Steam, GOG or Program Files guesses, and a PC's candidates are not offered on a phone.
