@@ -40,10 +40,10 @@ adb logcat -c || true
 tap_at 500 331
 sleep 3
 see level-list
-tap_at 500 379
+tap_at 500 428
 sleep 3
 see level-settings
-tap_at 354 760
+tap_at 290 657
 within 120 entered || { see level-stuck; fail "the level does not load"; }
 within 60 arrived first || { see level-stuck; fail "no picture of the level"; }
 sleep 5
