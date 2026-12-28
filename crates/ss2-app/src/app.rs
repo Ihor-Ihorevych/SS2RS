@@ -5625,6 +5625,9 @@ impl App {
                     events.extend(broke.into_iter().map(ss2_game::combat_fx::CombatFx::Broke));
                     let live: Vec<_> = playing.session.projectiles().views().collect();
                     self.sound.fight(&mut playing.sounds, vfs, &events, &live);
+                    // T09-908: a thrown piece whose model has a `Flying` sound sounds while it is in the air.
+                    self.sound
+                        .pieces(&mut playing.sounds, vfs, playing.debris.pieces());
                     let (draws, cache) = (&playing.puppet_draws, &playing.puppet_cache);
                     let at = playing.animation_time as f32;
                     let poses = |death: &ss2_game::combat_fx::DeathBurst, names: &[String]| {
@@ -6255,6 +6258,9 @@ impl AppHandler for App {
                 self.apply_focus();
                 if pauses_the_game(&event, cfg!(target_os = "android")) {
                     self.pause_if_playing();
+                    // T03-139: a phone may close an app that is not in front without another word, and Android 8 stops one
+                    // behind a dark screen without telling it at all (T03-135): what is played is kept here too.
+                    self.save_where_left_off();
                 } else if focused && self.is_playing() {
                     // T03-101: the platform let go of the mouse when the focus went (the system drops the grab with it): it is
                     // taken again as the focus comes back, and not only by the click that used to be the way (a click

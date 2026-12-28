@@ -1685,6 +1685,25 @@ impl AppAudio {
         }
     }
 
+    /// The thrown pieces in the air sound as they fly (T09-908).
+    pub(crate) fn pieces(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        pieces: &[ss2_game::debris::Piece],
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.follow_pieces(audio, vfs, pieces);
+        }
+    }
+
+    /// Ask for the flying sound of the piece model `model` (T09-908).
+    pub(crate) fn prepare_piece(&mut self, sounds: &mut LevelAudio, vfs: &dyn Vfs, model: &str) {
+        if let Some(audio) = &mut self.audio {
+            sounds.fight.prepare_piece(audio, vfs, model);
+        }
+    }
+
     /// The player has a life more, `by_score` or found (T06-069).
     pub(crate) fn extra_life(&mut self, sounds: &mut LevelAudio, by_score: bool) {
         if let Some(audio) = &mut self.audio {

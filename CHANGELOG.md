@@ -14,6 +14,7 @@ mod author.
 
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
 - Klodovik the parrot beats his wings and looks about where he waits to be picked up, as in the original (before, he hung there stiff).
+- The cans a vending machine throws rattle as they fly, and go quiet where they land (also for a co-op guest).
 - The level list (Single Player, Custom Level) and the single player settings look like the game's other list pages, with the logo, the caption and the Back button, and the level list names the planets properly (M'Digbo, Chi Fang and so on) instead of folder names.
 - Android: the game finds your Serious Sam 2 folder wherever you put it: under any name, in Download, inside another folder or on a memory card. Before, it had to be called `SeriousSam2` and lie at the top of the phone's storage.
 - Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
@@ -26,6 +27,7 @@ mod author.
 
 ### Fixed
 
+- Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
