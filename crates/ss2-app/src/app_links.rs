@@ -6,7 +6,7 @@ use std::time::Instant;
 use super::App;
 
 /// The project's Telegram group, the one README.md names.
-const TELEGRAM_GROUP: &str = "https://t.me/fd_rep";
+pub(crate) const TELEGRAM_GROUP: &str = "https://t.me/fd_rep";
 
 impl App {
     /// Put `text` up for a few seconds over whatever is on the screen: a line in big letters, and a second one in small ones.

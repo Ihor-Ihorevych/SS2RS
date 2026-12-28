@@ -23,6 +23,14 @@ static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Whether a player started this run and is there to read the text ([`a_player_is_there`]).
 static PLAYER: AtomicBool = AtomicBool::new(false);
 
+/// What the player was last told by [`tell_and_wait`], in the words for a phone.
+static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// What [`tell_and_wait`] had to say, for the dialog a phone shows ([`crate::report`]): `None` when nothing went wrong.
+pub(crate) fn said() -> Option<String> {
+    SAID.lock().ok().and_then(|said| said.clone())
+}
+
 /// Say whether a player started this run: a window with the game, and not a `dedicated` server.
 pub(crate) fn a_player_is_there(window: bool, dedicated: bool) {
     PLAYER.store(window && !dedicated, Ordering::Relaxed);
@@ -75,6 +83,12 @@ pub(crate) fn needs_a_window(player: bool, stderr_is_terminal: bool, opted_out: 
 /// Print `closing_text`; on Windows in a terminal wait for Enter so that the window can be read, and on a Linux desktop without a
 /// terminal show it in a window.
 pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
+    if let Ok(mut said) = SAID.lock() {
+        *said = Some(detail.map_or_else(
+            || headline.to_owned(),
+            |detail| format!("{headline} {detail}"),
+        ));
+    }
     let text = closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path));
     eprint!("{text}");
     let opted_out = pause_is_off(std::env::var(NO_PAUSE_ENV).ok().as_deref());
@@ -104,7 +118,23 @@ pub fn report_crash() {
 
 /// What the renderer's failure to start means for the player, and what to do about it.
 pub(crate) fn renderer_failure(error: &RenderError) -> String {
+    renderer_failure_on(error, cfg!(target_os = "android"))
+}
+
+/// [`renderer_failure`], in the words for a `phone` or for a PC.
+fn renderer_failure_on(error: &RenderError, phone: bool) -> String {
     let advice = match error {
+        // A phone's driver comes with its system; there is no graphics card and no maker to go to (T03-122).
+        RenderError::NoAdapter(_) | RenderError::Device(_) if phone => {
+            "SS2RS needs a graphics chip that draws with Vulkan or OpenGL ES 3.1. Look for a system update of the phone, which \
+             brings its graphics driver."
+        }
+        RenderError::OutOfMemory(_) if phone => {
+            "The phone has too little free memory for this. Close other apps and start SS2RS again."
+        }
+        _ if phone => {
+            "Start SS2RS again. If it stops again, look for a system update of the phone, which brings its graphics driver."
+        }
         RenderError::NoAdapter(_) | RenderError::Device(_) => {
             "SS2RS needs a graphics card that can draw with Vulkan or DirectX 12. Install the newest driver for your \
              graphics card from its maker (NVIDIA, AMD or Intel), restart the computer and start SS2RS again."
@@ -130,6 +160,11 @@ pub(crate) fn renderer_failure(error: &RenderError) -> String {
 /// ended, `Some(false)` when it could not be (the player is dead, or the disk will not take it), `None` when no level was
 /// being played. `error` is what the renderer said, for the report.
 pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>) -> String {
+    graphics_stopped_on(error, saved, cfg!(target_os = "android"))
+}
+
+/// [`graphics_stopped`], in the words for a `phone` or for a PC.
+fn graphics_stopped_on(error: &str, saved: Option<bool>, phone: bool) -> String {
     let saves = match saved {
         Some(true) => " Your game was saved just now: start SS2RS again and choose Continue.",
         Some(false) => {
@@ -137,6 +172,12 @@ pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>) -> String {
         }
         None => " Start SS2RS again.",
     };
+    if phone {
+        return format!(
+            "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back.{saves} If it \
+             happens again, lower the texture size and the render scale in the video options. ({error})"
+        );
+    }
     format!(
         "The graphics card stopped working while the game ran, and the picture could not be brought back. This happens after \
          a driver update or reset.{saves} If it happens again, install the newest driver for your graphics card from its maker \
@@ -267,7 +308,14 @@ mod tests {
             RenderError::OutOfMemory("x".into()),
         ] {
             assert!(renderer_failure(&error).contains("driver"), "{error}");
+            // T03-122: nobody updates the driver of a phone by hand, and it has no card.
+            let phone = renderer_failure_on(&error, true);
+            assert!(phone.contains("phone"), "{phone}");
+            assert!(!phone.contains("NVIDIA"), "{phone}");
         }
+        let phone = graphics_stopped_on("lost", Some(true), true);
+        assert!(phone.contains("Your game was saved"), "{phone}");
+        assert!(!phone.contains("NVIDIA"), "{phone}");
     }
 
     #[test]

@@ -101,7 +101,7 @@ use ss2_ui::statistics_screen::StatisticsSound;
 #[path = "app_again.rs"]
 pub(crate) mod again;
 #[path = "app_links.rs"]
-mod app_links;
+pub(crate) mod app_links;
 #[path = "app_updates.rs"]
 mod app_updates;
 #[path = "app_cheats.rs"]
@@ -137,7 +137,7 @@ mod saves;
 #[path = "app_setup.rs"]
 mod setup_screen;
 #[path = "app_slots.rs"]
-mod slots_screen;
+pub(crate) mod slots_screen;
 #[path = "app_touch.rs"]
 mod touch;
 #[path = "app_touch_edit.rs"]

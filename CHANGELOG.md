@@ -14,10 +14,12 @@ mod author.
 
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
 - Android: the game finds your Serious Sam 2 folder wherever you put it: under any name, in Download, inside another folder or on a memory card. Before, it had to be called `SeriousSam2` and lie at the top of the phone's storage.
+- Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
 - Android: the page that copies the game's files says how fast it goes and about how long it still takes.
 
 ### Fixed
 
+- Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 

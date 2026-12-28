@@ -464,9 +464,14 @@ pub fn end_process(app: &AndroidApp) {
     }
 }
 
+/// Whether the system has destroyed the activity.
+pub(crate) fn is_destroyed(app: &AndroidApp) -> bool {
+    with_activity(app, destroyed).unwrap_or(false)
+}
+
 impl SystemUi for AndroidSystemUi {
     fn is_gone(&self) -> bool {
-        with_activity(&self.app, destroyed).unwrap_or(false)
+        is_destroyed(&self.app)
     }
 
     fn enter_immersive(&self) {
