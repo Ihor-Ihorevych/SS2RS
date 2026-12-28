@@ -15,7 +15,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use ss2_platform_api::{
     AppControl, AppHandler, DisplayPlan, DisplayRequest, FrameInfo, InputEvent, LifecycleEvent,
@@ -57,14 +57,45 @@ const STOPPED: Duration = Duration::from_secs(2);
 /// other way out does.
 #[derive(Default)]
 struct Stall {
-    last: Option<Instant>,
+    last: Option<Moment>,
+}
+
+/// A moment by two clocks. T03-140: the steady one stands still while a phone sleeps (the very case a dark screen is), the
+/// wall clock goes on; either of them saying that the time went by is enough. The wall clock can be set, which at worst
+/// opens the pause menu once.
+#[derive(Clone, Copy)]
+struct Moment {
+    steady: Instant,
+    wall: SystemTime,
+}
+
+impl Moment {
+    fn now() -> Self {
+        Self {
+            steady: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+
+    /// The longer of the two clocks' times since `before` (a wall clock set back counts as none).
+    fn since(self, before: Self) -> Duration {
+        let steady = self.steady.saturating_duration_since(before.steady);
+        let wall = self.wall.duration_since(before.wall).unwrap_or_default();
+        steady.max(wall)
+    }
 }
 
 impl Stall {
-    /// Call once a frame. Whether none was asked for in a while since the last one.
-    fn noticed(&mut self, now: Instant) -> bool {
+    /// Call as a frame is asked for. Whether none was asked for in a while since the last one was done ([`Stall::done`]).
+    fn noticed(&mut self, now: Moment) -> bool {
         let before = self.last.replace(now);
-        before.is_some_and(|before| now.saturating_duration_since(before) >= STOPPED)
+        before.is_some_and(|before| now.since(before) >= STOPPED)
+    }
+
+    /// The frame is done. T03-140: the wait is counted from here, so that a frame that itself takes long (the one that takes a
+    /// loaded level, a driver building its shaders) is not taken for a stop and does not throw the player into the pause menu.
+    fn done(&mut self, now: Moment) {
+        self.last = Some(now);
     }
 
     /// The loop had a reason to stand still (no window): the next turn is no stall.
@@ -904,13 +935,14 @@ impl ApplicationHandler for Driver<'_> {
                 }
                 // Only a phone stops an app that has its window and the focus; a PC's loop stands while its window is dragged.
                 // The frames tell: a stopped app's loop turns on, and is asked for no picture.
-                let stalled = self.stall.noticed(Instant::now());
+                let stalled = self.stall.noticed(Moment::now());
                 if cfg!(target_os = "android") && stalled && self.focused {
                     tracing::info!("the system stopped the app for a while: the focus was away");
                     self.focus_changed(event_loop, false);
                     self.focus_changed(event_loop, true);
                 }
                 self.frame(event_loop);
+                self.stall.done(Moment::now());
                 return;
             }
             _ => return,
@@ -992,13 +1024,34 @@ mod tests {
 
     #[test]
     fn a_loop_that_stood_still_is_noticed_once() {
-        let (mut stall, start) = (Stall::default(), Instant::now());
-        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut stall, start) = (Stall::default(), Moment::now());
+        let at = |ms: u64| Moment {
+            steady: start.steady + Duration::from_millis(ms),
+            wall: start.wall + Duration::from_millis(ms),
+        };
         assert!(!stall.noticed(at(0)), "the first turn");
         assert!(!stall.noticed(at(16)));
         assert!(!stall.noticed(at(1500)), "a long frame is none");
         assert!(stall.noticed(at(6500)), "five seconds of a dark screen");
         assert!(!stall.noticed(at(6516)), "and it goes on");
+        // T03-140: a frame that takes three seconds itself is no stop; the wait after it counts.
+        stall.done(at(9516));
+        assert!(!stall.noticed(at(9530)), "a long frame");
+        stall.done(at(9540));
+        assert!(stall.noticed(at(12_000)), "a wait after a frame");
+        // A phone that slept: its steady clock stood still, the wall clock did not.
+        stall.done(at(12_010));
+        let slept = Moment {
+            steady: at(12_030).steady,
+            wall: at(17_030).wall,
+        };
+        assert!(stall.noticed(slept), "a sleeping phone");
+        // A wall clock that was set back is no stop.
+        let set_back = Moment {
+            steady: at(12_050).steady,
+            wall: start.wall,
+        };
+        assert!(!stall.noticed(set_back));
         // Without a window the loop may stand.
         stall.forget();
         assert!(!stall.noticed(at(60_000)));

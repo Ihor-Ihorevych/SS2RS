@@ -79,6 +79,8 @@ for round in 1 2; do
   go_on "the home screen" "home-${round}"
 done
 within 10 logged "left_off.*game saved\|game saved.*left_off" || fail "the game was not saved on the way out"
+# Android 8 without a lock screen stops the app here without a word: the game notices the frames that were not asked for
+# (T03-135, T03-140) and waits in its pause menu as after the other ways out.
 adb shell input keyevent KEYCODE_SLEEP
 sleep 5
 adb shell input keyevent KEYCODE_WAKEUP
