@@ -14,6 +14,7 @@ use crate::projectile_data::load_projectile_class;
 use crate::weapon_data::nth_member;
 
 const PLAYER_PARAMS: &str = "content/serioussam2/databases/entityparams/playerpuppet.ep";
+const PLAYER_PARAMS_DM: &str = "content/serioussam2/databases/entityparams/playerpuppet_dm.ep";
 const OWNER: &str = "SPlayerPuppetParams";
 
 /// What the player's parameter file says about throwing.
@@ -36,27 +37,47 @@ pub struct HandGrenade {
 }
 
 impl HandGrenade {
+    /// The player puppet's parameter file of a game: a deathmatch has its own, with its own grenade file
+    /// (`HandGrenadeDM.ep`, T09-820); single player and co-op use `playerpuppet.ep`.
+    #[must_use]
+    pub const fn params_path(deathmatch: bool) -> &'static str {
+        if deathmatch {
+            PLAYER_PARAMS_DM
+        } else {
+            PLAYER_PARAMS
+        }
+    }
+
     /// The single player's, from `playerpuppet.ep`.
     ///
     /// # Errors
     /// The file or the projectile file it names cannot be read, or a number is missing.
     pub fn load(vfs: &dyn Vfs) -> Result<Self, String> {
-        let path = VfsPath::new(PLAYER_PARAMS).map_err(|e| format!("{PLAYER_PARAMS}: {e}"))?;
+        Self::load_for(vfs, false)
+    }
+
+    /// The numbers of a throw in a game of this kind ([`Self::params_path`]).
+    ///
+    /// # Errors
+    /// As [`Self::load`].
+    pub fn load_for(vfs: &dyn Vfs, deathmatch: bool) -> Result<Self, String> {
+        let player_params = Self::params_path(deathmatch);
+        let path = VfsPath::new(player_params).map_err(|e| format!("{player_params}: {e}"))?;
         let bytes = vfs
             .read(&path)
-            .map_err(|e| format!("{PLAYER_PARAMS}: {e}"))?;
+            .map_err(|e| format!("{player_params}: {e}"))?;
         let params =
-            EntityParams::from_bytes(&bytes).map_err(|e| format!("{PLAYER_PARAMS}: {e}"))?;
+            EntityParams::from_bytes(&bytes).map_err(|e| format!("{player_params}: {e}"))?;
         let member = |pos| nth_member(&params.root, OWNER, pos);
         let number = |pos| {
             member(pos)
                 .and_then(ParamValue::as_f64)
                 .map(|v| v as f32)
-                .ok_or_else(|| format!("{PLAYER_PARAMS}: no throw number at {pos}"))
+                .ok_or_else(|| format!("{player_params}: no throw number at {pos}"))
         };
         let file = member(0)
             .and_then(ParamValue::as_file)
-            .ok_or_else(|| format!("{PLAYER_PARAMS}: no hand grenade"))?;
+            .ok_or_else(|| format!("{player_params}: no hand grenade"))?;
         let file = VfsPath::new(file).map_err(|e| format!("{file}: {e}"))?;
         Ok(Self {
             class: load_projectile_class(vfs, &file)?,

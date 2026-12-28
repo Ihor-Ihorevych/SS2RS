@@ -286,7 +286,7 @@ fn throw(s: &mut PlaySession) {
     ammo.set_cap(crate::weapon_data::AmmoKind::HandGrenades, 9);
     ammo.add(crate::weapon_data::AmmoKind::HandGrenades, 3);
     assert!(
-        s.throw_hand_grenade(&mut ammo, &ss2_vfs::MemoryVfs::new())
+        s.throw_hand_grenade(&mut ammo, false, &ss2_vfs::MemoryVfs::new())
             .unwrap()
             .is_some()
     );

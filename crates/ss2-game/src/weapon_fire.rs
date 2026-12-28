@@ -374,7 +374,7 @@ impl ShotFiles {
     /// What cannot be read is left to its first shot, which says so.
     pub fn read_all(vfs: &dyn Vfs, deathmatch: bool) -> Self {
         let mut files = Self {
-            grenade: HandGrenade::load(vfs).ok(),
+            grenade: HandGrenade::load_for(vfs, deathmatch).ok(),
             ..Self::default()
         };
         for weapon in crate::weapon_data::player_weapon_indices() {
