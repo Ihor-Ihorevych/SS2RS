@@ -691,6 +691,83 @@ fn the_app_going_to_the_background_pauses_the_game_and_the_return_leaves_it_paus
     assert!(!a.is_playing());
 }
 
+/// T03-127: a phone may close an app in the background at any moment, so the game is saved as it goes there, beside the
+/// automatic save of the level's start, and "Continue" goes on from it.
+#[test]
+fn the_app_going_to_the_background_saves_the_game() {
+    let (mut a, dir) = playing_with_saves("left-off");
+    crate::save_writer::flush();
+    let started = std::fs::read(dir.join(saves::AUTO_SAVE)).expect("saved as the level starts");
+    let left = dir.join(saves::LEFT_OFF_SAVE);
+    let _ = std::fs::remove_file(&left);
+    let leave = |a: &mut App| {
+        run_script(
+            a,
+            [
+                LifecycleEvent::SurfaceLost.into(),
+                LifecycleEvent::Suspended.into(),
+            ],
+        );
+        crate::save_writer::flush();
+    };
+    let come_back = |a: &mut App| {
+        run_script(
+            a,
+            [
+                LifecycleEvent::Resumed.into(),
+                LifecycleEvent::FocusChanged(true).into(),
+            ],
+        );
+    };
+    let health = |a: &mut App, health: f32| {
+        let Some(Phase::Playing(p)) = &mut a.phase else {
+            panic!("a level is played");
+        };
+        p.session.set_vitals(health, 0.0);
+    };
+
+    run_script(&mut a, std::iter::repeat_n(ScriptStep::Frame, 30));
+    health(&mut a, 73.0);
+    leave(&mut a);
+    let first = std::fs::read(&left).expect("the game is saved on the way out");
+    assert_eq!(
+        std::fs::read(dir.join(saves::AUTO_SAVE)).unwrap(),
+        started,
+        "the start of the level is still there"
+    );
+
+    // From the pause menu, where the way back leads, it is saved as well.
+    come_back(&mut a);
+    health(&mut a, 41.0);
+    leave(&mut a);
+    assert_ne!(std::fs::read(&left).unwrap(), first);
+    come_back(&mut a);
+
+    // With the player dead there is nothing to come back to: the save before that stays.
+    let alive = std::fs::read(&left).unwrap();
+    if let Some(Phase::Playing(p)) = &mut a.phase {
+        p.session.hurt_by_world(1.0e6);
+    }
+    assert!(!session(&a).vitals().is_alive());
+    leave(&mut a);
+    assert_eq!(std::fs::read(&left).unwrap(), alive);
+
+    // Android closed the app: a new one goes on where the player left.
+    let mut again = app();
+    again.save_dir = Some(dir.clone());
+    again.continue_game();
+    until_playing(&mut again);
+    assert_eq!(session(&again).health(), 41.0);
+
+    // T09-269: a finished campaign has nothing to continue.
+    again.finish_campaign();
+    assert!(!left.exists() && !dir.join(saves::AUTO_SAVE).exists());
+    // And on the main menu there is no game to save.
+    leave(&mut again);
+    assert!(!left.exists());
+    drop_saves(&dir);
+}
+
 #[test]
 fn only_the_background_and_on_a_phone_a_lost_focus_hold_the_game() {
     assert!(pauses_the_game(&LifecycleEvent::Suspended, false));

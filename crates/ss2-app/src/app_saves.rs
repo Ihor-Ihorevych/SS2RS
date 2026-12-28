@@ -23,6 +23,8 @@ pub(crate) const QUICK_SAVE: &str = "quicksave.ss2save";
 pub(crate) const SAVE_EXTENSION: &str = "ss2save";
 /// The file written as a level starts.
 pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
+/// The file written as the app goes to the background (T03-127).
+pub(crate) const LEFT_OFF_SAVE: &str = "left_off.ss2save";
 
 /// Seconds a "Game saved" line stays.
 const NOTE_SECONDS: f32 = 2.0;
@@ -141,9 +143,11 @@ impl App {
             .map(|(_, path)| path)
     }
 
-    /// The automatic save's file (T09-269: the campaign's end removes it).
-    pub(super) fn save_path_of_auto(&self) -> Option<PathBuf> {
-        self.save_path(AUTO_SAVE)
+    /// The saves nobody asked for: the campaign's end removes them (T09-269).
+    pub(super) fn automatic_saves(&self) -> impl Iterator<Item = PathBuf> {
+        [AUTO_SAVE, LEFT_OFF_SAVE]
+            .into_iter()
+            .filter_map(|file| self.save_path(file))
     }
 
     /// Offer "Continue" on the main menu if there is a save.
@@ -246,6 +250,24 @@ impl App {
             if e != NOT_NOW {
                 self.save_problem(&format!("The game was not saved: {e}"));
             }
+        }
+    }
+
+    /// As the app goes to the background, which only a phone does (T03-127): the system may close it there at any moment
+    /// for its memory, and the player would be back at the level's start. Not over the automatic save: the player may
+    /// have left at a hopeless moment. "Continue" finds it, as the save written last.
+    pub(super) fn save_where_left_off(&mut self) {
+        if self.save_dir.is_none()
+            || self.is_coop_client()
+            || self.level_end.is_some()
+            || !matches!(self.phase, Some(Phase::Playing(_)))
+        {
+            return;
+        }
+        match self.write_save_with(LEFT_OFF_SAVE, "", true) {
+            Ok(()) => {}
+            Err(e) if e == NOT_NOW => {}
+            Err(e) => self.save_problem(&format!("The game was not saved: {e}")),
         }
     }
 

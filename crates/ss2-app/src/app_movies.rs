@@ -166,7 +166,7 @@ impl App {
     }
 
     /// T09-269: the ending movie is over (or skipped, or there is none): the game is finished and the main menu is back.
-    /// "Continue" must not drop into the dead boss's arena, so the automatic save is removed (stand-in: the original's
+    /// "Continue" must not drop into the dead boss's arena, so the automatic saves are removed (stand-in: the original's
     /// exact handling of its chapter save at the end is unread; a finished game offers no automatic "Continue" here).
     /// A co-op host's leave drops the session; a client goes back to the Join form.
     pub(crate) fn finish_campaign(&mut self) {
@@ -176,7 +176,7 @@ impl App {
         self.campaign_ending = false;
         if !was_client {
             crate::save_writer::flush();
-            if let Some(path) = self.save_path_of_auto() {
+            for path in self.automatic_saves() {
                 let _ = std::fs::remove_file(ss2_game::save_game::backup_path(&path));
                 let _ = std::fs::remove_file(path);
             }

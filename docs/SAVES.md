@@ -2,7 +2,7 @@
 
 ## Saved games (T10-045)
 
-What the player saves (F6, F9, the menus, the autosave as a level starts; [Playing](PLAYING.md)) is `ss2_game::save_game`, not the `ss2_sim::save` below: much of a level's state is not in entity properties (puppet runtimes, scripts, doors, spawners, projectiles, the player), so it is the session's own types, serialized with serde.
+What the player saves (F6, F9, the menus, the autosave as a level starts, the save as a phone's app goes to the background; [Playing](PLAYING.md)) is `ss2_game::save_game`, not the `ss2_sim::save` below: much of a level's state is not in entity properties (puppet runtimes, scripts, doors, spawners, projectiles, the player), so it is the session's own types, serialized with serde.
 
 - A file is `SS2RSAVE`, then a gzip stream (its checksum catches damage) of MessagePack with field names: the level, the weapons and ammunition, and `PlaySession::save_state`.
 - A load starts the level as usual and lays the state over it (`PlaySession::load_state`). What the level and the game's data give (the scene, the difficulty table, the camera parameters, the class constructors) is not in the file. Every field of `PlaySession` is listed as saved or kept in `play_save.rs`; a new field does not compile until it is in one of the lists. **A new type in the state derives `Serialize` and `Deserialize`.**
