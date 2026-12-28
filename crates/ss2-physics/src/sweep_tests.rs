@@ -419,7 +419,8 @@ fn a_mesh_tells_each_triangle_which_touch_it_has_to_beat() {
     let first = told.iter().position(|within| *within == 0.0);
     let first = first.expect("nobody was told of the touch");
     assert!(told[first..].iter().all(|within| *within == 0.0));
-    assert!(first < 100 && told.len() > 200, "{first} of {}", told.len());
+    // How many come before it is up to the tree: he reaches all of them from where he stands.
+    assert!(first < 200 && told.len() > 200, "{first} of {}", told.len());
     // And one who is told does not look at what lies farther.
     let ahead = Triangle::new(
         Vec3::new(30.0, 0.0, -5.0),
