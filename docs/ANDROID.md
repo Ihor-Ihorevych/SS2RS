@@ -114,6 +114,10 @@ The buttons of our own pages are pictures to Android's test tool, so the script 
 anew, look at `tap_at` in `scripts/import_in_an_emulator.sh`. When Android's own system process dies (the image with pages of 16 KB
 loses it now and then), the script says so and starts over, three times at most.
 
+**A gamepad (T03-128).** On Android 12 and newer the script makes an Xbox pad with Android's own `uinput` tool, as one that is connected by
+Bluetooth describes itself, and goes through our first page with it: the cross, a tap of it that is shorter than a frame, the stick, and
+A, which opens Android's page for the permission. Then the pad goes, and the app has to stay.
+
 Three faults came to light in its first runs, all of them in every version up to 0.1.2:
 
 - **Pages of 16 KB**: the library was laid out for 4 KB, and Android's loader crashed on it before any code of ours ran. The linker is

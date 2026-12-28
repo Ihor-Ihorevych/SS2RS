@@ -172,7 +172,14 @@ fn take_motion(
     if source.is_joystick_class() {
         if is_pad_source(source.into()) && motion.action() == MotionAction::Move {
             let at = motion.pointer_at_index(0);
-            out.extend(pads.axes(motion.device_id(), &axes_of(&at)));
+            // One event tells all that moved since the last frame. A tap of the cross or a trigger that was shorter than that
+            // is only in what came before (T03-128).
+            for before in at.history() {
+                let axes = axes_of(|axis| before.axis_value(axis));
+                out.extend(pads.axes(motion.device_id(), &axes));
+            }
+            let axes = axes_of(|axis| at.axis_value(axis));
+            out.extend(pads.axes(motion.device_id(), &axes));
         }
         return InputStatus::Handled;
     }
@@ -197,8 +204,7 @@ fn take_motion(
     InputStatus::Handled
 }
 
-fn axes_of(at: &Pointer<'_>) -> RawAxes {
-    let value = |axis| at.axis_value(axis);
+fn axes_of(value: impl Fn(Axis) -> f32) -> RawAxes {
     RawAxes {
         left: (value(Axis::X), value(Axis::Y)),
         right: (value(Axis::Z), value(Axis::Rz)),

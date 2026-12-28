@@ -45,6 +45,13 @@ push 3,17,1 3,17,0
 [ "$(picture cross-down)" != "${first}" ] || no_pad "the pad's cross does nothing"
 push 3,17,-1 3,17,0
 [ "$(picture cross-up)" = "${first}" ] || no_pad "the pad's cross does not lead back"
+# Shorter than a frame: both ends of it reach the app at once.
+pad_says 3,17,1
+pad_says 3,17,0
+[ "$(picture tap-down)" != "${first}" ] || no_pad "a quick tap of the pad's cross is lost"
+pad_says 3,17,-1
+pad_says 3,17,0
+[ "$(picture tap-up)" = "${first}" ] || no_pad "a quick tap of the pad's cross does not lead back"
 push 3,1,65535 3,1,32768
 [ "$(picture stick-down)" != "${first}" ] || no_pad "the pad's stick does nothing"
 push 3,1,0 3,1,32768
