@@ -1,6 +1,7 @@
 //! Every way a block is mixed gives, to the last bit, what the plain loop below gives.
 
 use super::*;
+use crate::resample::lanes_in_pairs;
 
 /// The loop all the ways stand for: one frame after another, everything worked out anew at each.
 fn plain(
@@ -30,13 +31,7 @@ fn plain(
             let i = *cursor as usize;
             let frac = *cursor - i as f64;
             let frame = if f64::from(buffer.rate) < ctx.mixer_rate {
-                kernel.read(
-                    &samples,
-                    channels,
-                    params.looped,
-                    (i, frac),
-                    &mut Near::new(),
-                )
+                kernel.read_plain(&samples, channels, params.looped, (i, frac), lanes_in_pairs)
             } else {
                 let next = match i + 1 {
                     next if next < end => next,

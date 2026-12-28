@@ -1708,6 +1708,8 @@ fn cost_of_a_block_of_resampled_voices() {
         (44_100, 1.01, 32, "linear"),
         (22_050, 1.01, 16, "band-limited"),
         (22_050, 1.01, 32, "band-limited"),
+        (22_050, 1.0, 16, "band-limited, on a row of the kernel"),
+        (22_050, 1.0, 32, "band-limited, on a row of the kernel"),
     ] {
         for voices in [8, 32] {
             let mut m = Mixer::new(MixerConfig {
@@ -1731,7 +1733,7 @@ fn cost_of_a_block_of_resampled_voices() {
             let us = start.elapsed().as_secs_f64() * 1e6 / 2_000.0;
             assert_eq!(m.stats().audible, voices);
             println!(
-                "{what} ({rate} Hz, {bits} bits a sample), {voices} voices: {us:.1} us per 512-frame block"
+                "{what} ({rate} Hz, {bits} bits a sample, pitch {pitch}), {voices} voices: {us:.1} us per 512-frame block"
             );
         }
     }
