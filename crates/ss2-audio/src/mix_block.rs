@@ -86,26 +86,20 @@ impl<S: Sample, const C: usize> Read for Linear<'_, S, C> {
 }
 
 /// The band-limited read, for a buffer below the mixer's rate.
-struct BandLimited<'a, S> {
+struct BandLimited<'a, S, const C: usize> {
     kernel: &'a SourceKernel,
-    samples: &'a [S],
-    channels: usize,
+    frames: &'a [[S; C]],
     looped: bool,
     near: &'a mut Near,
 }
 
-impl<S: Sample> Read for BandLimited<'_, S> {
+impl<S: Sample, const C: usize> Read for BandLimited<'_, S, C> {
     #[inline]
     fn at(&mut self, cursor: f64) -> [f32; 2] {
         let i = cursor as usize;
         let frac = cursor - i as f64;
-        (self.kernel).read(
-            self.samples,
-            self.channels,
-            self.looped,
-            (i, frac),
-            self.near,
-        )
+        self.kernel
+            .read(self.frames, self.looped, (i, frac), self.near)
     }
 }
 
@@ -181,7 +175,7 @@ impl Place<'_> {
 enum Way<'a, S, const C: usize> {
     Copy(&'a [[S; C]]),
     Line(Linear<'a, S, C>),
-    Filter(BandLimited<'a, S>),
+    Filter(BandLimited<'a, S, C>),
 }
 
 /// One block of a voice that plays a decoded buffer. Returns whether the voice has ended.
@@ -222,8 +216,7 @@ fn mix_channels<S: Sample, const C: usize>(
     let mut way = if f64::from(rate) < ctx.mixer_rate {
         Way::Filter(BandLimited {
             kernel,
-            samples,
-            channels: C,
+            frames,
             looped,
             near: near.insert(Near::new()),
         })

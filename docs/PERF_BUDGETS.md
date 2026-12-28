@@ -694,6 +694,23 @@ hook nor the crash report sees, and a window has no console to print on). Nothin
 see it. A line that says so before a level was tried and left out: Windows tells how much memory is free only through `unsafe`, a new dependency
 or another program, and a game that starts PowerShell at every start is what virus scanners look for.
 
+### 5.14 The sound mixer's block (T06-074, T06-076)
+
+`cargo test --release -p ss2-audio --test mixer cost -- --ignored --nocapture` renders blocks of 512 frames at 44.1 kHz, looping mono sines, one
+thread, release, i5-12450HX (the owner's PC, other work running; three runs each, microseconds of one block, 32 voices). It prints a line for each
+kind of read; none is a game scene, and nothing was measured on a phone, where the mixer has a thread of its own and the saving is battery.
+
+| Read | Before T06-076 | After |
+|---|---|---|
+| copied (44.1 kHz at pitch 1) | 8 to 13 | 8 to 9 |
+| straight line (44.1 kHz at 1.01) | 53 to 54 | 55 to 65 (noise: the code is unchanged) |
+| filter, 22.05 kHz at 1.01 (a new place of the kernel each frame) | 475 to 487 | 262 to 302 |
+| filter, 22.05 kHz at 1 (two places, no blending) | 307 to 311 | 186 to 228 |
+
+The filter's sum is put together in another order (rounding only: the largest difference is 2.4e-7 on full-scale noise). It is still about five
+times the straight line, which is the 48 taps of each frame; what is left to try is fewer taps (a sound change) or a wider register (a
+target feature, which a build for all phones cannot assume).
+
 ## 6. Regression policy
 
 1. **Micro-benchmarks (in force):** a change making a tracked benchmark more than 10 % slower on one machine
