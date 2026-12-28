@@ -6229,6 +6229,7 @@ impl AppHandler for App {
                 if pauses_the_game(&event, cfg!(target_os = "android")) {
                     self.pause_if_playing();
                 }
+                self.save_where_left_off();
             }
             PlatformEvent::Lifecycle(LifecycleEvent::Resumed) => {
                 self.in_background = false;
