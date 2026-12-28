@@ -155,3 +155,6 @@ if offered; then fail "the same crash is told twice"; fi
 running || fail "the app closed by itself"
 adb logcat -d > "${out}/logcat.txt"
 echo "== it starts on Android API ${api}"
+
+# shellcheck source=scripts/import_in_an_emulator.sh
+. "${here}/import_in_an_emulator.sh"
