@@ -187,6 +187,13 @@ impl<'a> Host<'a> {
                 let save_error = save_choice(&self.store, &choice)
                     .err()
                     .map(|e| e.to_string());
+                // The wizard's notice is on a page a phone never shows (the import screens come first): the log has it too.
+                if let Some(e) = &save_error {
+                    tracing::warn!(
+                        "the game folder {} could not be remembered: {e}",
+                        dir.display()
+                    );
+                }
                 Answer::Chosen { dir, save_error }
             }
             WizardCommand::Quit => Answer::Quit,

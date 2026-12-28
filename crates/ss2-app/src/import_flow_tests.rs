@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ss2_import::fake::FakeSource;
+use ss2_import::fs::UNFINISHED_MARKER;
 use ss2_ui::geometry::{Rect, Vec2};
 
 use super::*;
@@ -69,6 +70,7 @@ fn accepting() -> Validator {
         usable: dir.join("All_PC_01.gro").is_file(),
         headline: "Serious Sam 2 found: the install looks complete".into(),
         lines: Vec::new(),
+        damaged: Vec::new(),
     })
 }
 
@@ -222,6 +224,7 @@ fn a_copy_that_fails_the_install_check_is_refused_with_the_reason() {
         usable: false,
         headline: "This folder cannot be used: 1 error".into(),
         lines: vec!["ERROR: All_PC_01.gro is damaged".into()],
+        damaged: Vec::new(),
     });
     let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), refuse);
     tap(&mut flow, "Choose game folder");
@@ -238,6 +241,224 @@ fn a_copy_that_fails_the_install_check_is_refused_with_the_reason() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+/// A check that reads the destination's `All_PC_01.gro` for real: damaged unless it holds what the source holds.
+fn reading() -> Validator {
+    Arc::new(|dir: &Path| {
+        let whole = ss2_import::fake::pattern("All_PC_01.gro", 1_500_000);
+        let ok = std::fs::read(dir.join("All_PC_01.gro")).is_ok_and(|b| b == whole);
+        Verdict {
+            usable: ok,
+            headline: if ok {
+                "Serious Sam 2 found: the install looks complete".into()
+            } else {
+                "This folder cannot be used: 1 error".into()
+            },
+            lines: Vec::new(),
+            damaged: if ok {
+                Vec::new()
+            } else {
+                vec!["All_PC_01.gro".into()]
+            },
+        }
+    })
+}
+
+/// T03-141: a damaged archive of the copy has the size of the source's file, so the copy skipped it for ever: the check's
+/// answer removes it and the page offers to try again, which writes it anew.
+#[test]
+fn a_damaged_archive_of_the_copy_is_copied_again_after_try_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    std::fs::create_dir_all(&copy).unwrap();
+    // Right size, wrong content: what a copy cut short by a storage that lost its last blocks can look like.
+    std::fs::write(copy.join("All_PC_01.gro"), vec![0u8; 1_500_000]).unwrap();
+    let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), reading());
+    tap(&mut flow, "Choose game folder");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    match flow.screen().view() {
+        ImportView::Failed {
+            message,
+            hint,
+            can_retry,
+        } => {
+            assert!(message.contains("cannot be used"), "{message}");
+            assert!(*can_retry, "the page offers to try again");
+            assert!(hint.contains("All_PC_01.gro"), "{hint}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(
+        !copy.join("All_PC_01.gro").exists(),
+        "the damaged copy is gone"
+    );
+    assert!(
+        copy.join("Patch_02_068.gro").is_file(),
+        "what is whole stays"
+    );
+    tap(&mut flow, "Try again");
+    assert_eq!(settle(&mut flow), FlowEvent::Accepted(copy.clone()));
+    assert_eq!(
+        std::fs::read(copy.join("All_PC_01.gro")).unwrap(),
+        ss2_import::fake::pattern("All_PC_01.gro", 1_500_000)
+    );
+}
+
+/// T03-141: the check of a folder used in place can name damaged files too; the player's own folder is never touched.
+#[test]
+fn a_damaged_archive_of_a_folder_used_in_place_is_not_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("All_PC_01.gro"), b"x").unwrap();
+    let backend = phone(true, false);
+    let setup = Setup {
+        backend,
+        dest: dir.path().join("elsewhere").join("game-data"),
+    };
+    let damaged: Validator = Arc::new(|_| Verdict {
+        usable: false,
+        headline: "This folder cannot be used: 1 error".into(),
+        lines: Vec::new(),
+        damaged: vec!["All_PC_01.gro".into()],
+    });
+    let mut flow = ImportFlow::new(&setup, None, false, damaged);
+    let found = dir.path().to_path_buf();
+    flow.set_finder(Arc::new(move || Some(found.clone())));
+    tap(&mut flow, "Look for the folder again");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    assert!(
+        matches!(
+            flow.screen().view(),
+            ImportView::Failed {
+                can_retry: false,
+                ..
+            }
+        ),
+        "{:?}",
+        flow.screen().view()
+    );
+    assert!(dir.path().join("All_PC_01.gro").is_file());
+}
+
+/// T03-141: a copy is "not finished" from its first file until it is whole and has passed the check.
+#[test]
+fn a_copy_is_marked_unfinished_until_it_passed_the_check() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("game-data").join(UNFINISHED_MARKER);
+    let refuse: Validator = Arc::new(|_| Verdict {
+        usable: false,
+        headline: "This folder cannot be used: 1 error".into(),
+        lines: Vec::new(),
+        damaged: Vec::new(),
+    });
+    let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), refuse);
+    tap(&mut flow, "Choose game folder");
+    settle(&mut flow);
+    assert!(marker.is_file(), "a copy the check refused is not finished");
+    // The next start of the flow offers to go on, though no piece is left.
+    let backend = Arc::new(TestBackend {
+        state: Mutex::new(PickState::Idle),
+        next: Mutex::new(None),
+        remembered: Some(Arc::new(install())),
+        picks: Mutex::new(0),
+        fail_to_open: false,
+    });
+    let mut again = flow_with(backend, dir.path(), accepting());
+    assert!(matches!(
+        again.screen().view(),
+        ImportView::Welcome {
+            unfinished: true,
+            ..
+        }
+    ));
+    tap(&mut again, "Continue copying");
+    assert_eq!(
+        settle(&mut again),
+        FlowEvent::Accepted(dir.path().join("game-data"))
+    );
+    assert!(!marker.exists(), "whole and checked: the mark is gone");
+    assert!(!is_unfinished_copy(
+        &dir.path().join("game-data"),
+        &dir.path().join("game-data")
+    ));
+}
+
+/// T03-141: nothing is written into a folder used in place, so it never gets the mark.
+#[test]
+fn a_folder_used_in_place_never_gets_the_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("SeriousSam2");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("All_PC_01.gro"), b"x").unwrap();
+    let setup = Setup {
+        backend: phone(true, false),
+        dest: dir.path().join("game-data"),
+    };
+    let mut flow = ImportFlow::new(&setup, None, false, accepting());
+    let found = source.clone();
+    flow.set_finder(Arc::new(move || Some(found.clone())));
+    tap(&mut flow, "Look for the folder again");
+    assert_eq!(settle(&mut flow), FlowEvent::Accepted(source.clone()));
+    assert!(!source.join(UNFINISHED_MARKER).exists());
+    assert!(!dir.path().join("game-data").exists());
+}
+
+/// T03-141: the app's own folder, found by the look in the storage, is not played while its copy is unfinished.
+#[test]
+fn the_apps_own_unfinished_folder_is_not_taken_as_an_install_found_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("All_PC_01.gro"), b"x").unwrap();
+    std::fs::write(copy.join(UNFINISHED_MARKER), b"m").unwrap();
+    let setup = Setup {
+        backend: phone(true, false),
+        dest: copy.clone(),
+    };
+    let mut flow = ImportFlow::new(&setup, None, false, accepting());
+    let found = copy.clone();
+    flow.set_finder(Arc::new(move || Some(found.clone())));
+    tap(&mut flow, "Look for the folder again");
+    assert_eq!(flow.poll(), FlowEvent::None);
+    assert!(matches!(
+        flow.screen().view(),
+        ImportView::Welcome {
+            unfinished: true,
+            ..
+        }
+    ));
+    let text: String = flow
+        .screen()
+        .draw()
+        .texts
+        .iter()
+        .map(|t| t.text.to_string())
+        .collect();
+    assert!(text.contains("was not finished"), "{text}");
+}
+
+/// T03-141: which folder a start must not play from.
+#[test]
+fn the_start_does_not_play_from_an_unfinished_copy_of_the_app() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    let other = dir.path().join("SeriousSam2");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    // An older version's copy (no mark, no piece) and a folder from adb push: complete as before.
+    std::fs::write(copy.join("All_PC_01.gro"), b"x").unwrap();
+    assert!(!is_unfinished_copy(&copy, &copy));
+    std::fs::write(copy.join(UNFINISHED_MARKER), b"m").unwrap();
+    assert!(is_unfinished_copy(&copy, &copy));
+    assert!(
+        is_unfinished_copy(&copy, &copy.join("..").join("game-data")),
+        "the same folder by another way"
+    );
+    // The player plays from a folder of their own: the leftover copy does not matter.
+    assert!(!is_unfinished_copy(&copy, &other));
+    std::fs::remove_file(copy.join(UNFINISHED_MARKER)).unwrap();
+    std::fs::write(copy.join("Patch_02_068.gro.part"), b"p").unwrap();
+    assert!(is_unfinished_copy(&copy, &copy), "a piece alone is enough");
 }
 
 #[test]
@@ -699,6 +920,39 @@ fn a_settings_page_that_does_not_open_is_a_sentence_not_an_error_screen() {
         .map(|t| t.text.to_string())
         .collect();
     assert!(text.contains("did not open"), "{text}");
+}
+
+/// T03-141: a copy goes into the app's own folder, which needs no permission: a copy that fails the check shows why, also
+/// on a phone whose player never allowed all files access.
+#[test]
+fn a_copy_that_fails_the_check_on_a_phone_without_the_permission_shows_the_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let backend = Arc::new(PhoneBackend {
+        inner: TestBackend::new(Some(install())),
+        access: Mutex::new(false),
+        asked: Mutex::new(0),
+        settings_fail: false,
+    });
+    let setup = Setup {
+        backend,
+        dest: dir.path().join("game-data"),
+    };
+    let refuse: Validator = Arc::new(|_| Verdict {
+        usable: false,
+        headline: "This folder cannot be used: 1 error".into(),
+        lines: vec!["ERROR: All_PC_02.gro is missing".into()],
+        damaged: Vec::new(),
+    });
+    let mut flow = ImportFlow::new(&setup, None, false, refuse);
+    flow.set_finder(Arc::new(|| None));
+    tap(&mut flow, "Choose game folder");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    match flow.screen().view() {
+        ImportView::Failed { message, .. } => {
+            assert!(message.contains("All_PC_02.gro is missing"), "{message}")
+        }
+        other => panic!("the failure must show, not {other:?}"),
+    }
 }
 
 #[test]

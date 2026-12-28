@@ -379,29 +379,62 @@ fn launch(
             .ok()
     };
     let (game, wizard) = match &store {
-        Some(store) => match data_location::startup(
-            &ss2_vfs::SystemEnvironment,
-            options.data_dir.as_deref(),
-            store,
-        ) {
-            ss2_vfs::Startup::Ready { dir, source, .. } => {
-                tracing::info!(?source, "the game data folder passed the check");
-                (open(&dir), None)
-            }
-            ss2_vfs::Startup::NeedsWizard(reason) => {
-                tracing::info!(?reason, "showing the first-run wizard");
-                // On a phone (or with `SS2_IMPORT_FROM`) the game-data import comes first (T03-007).
-                let offer = wizard_scene::ImportOffer::detect(Some(reason.message()), || {
+        Some(store) => {
+            let started = data_location::startup(
+                &ss2_vfs::SystemEnvironment,
+                options.data_dir.as_deref(),
+                store,
+            );
+            let import_offer = |message: String| {
+                wizard_scene::ImportOffer::detect(Some(message), || {
                     paths.map(import_flow::default_destination)
-                });
-                let wizard = wizard_scene::WizardScene::for_system(
-                    data_location::wizard_for(&reason),
-                    store.clone(),
-                    offer,
-                );
-                (None, Some(wizard))
+                })
+            };
+            // T03-141: the app's own copy of the game's files that was begun and not finished is no install to play from, whatever
+            // else the check says of it: the player gets the import screen to go on with it.
+            let unfinished = match &started {
+                ss2_vfs::Startup::Ready { dir, .. } => {
+                    import_offer(import_flow::UNFINISHED_MESSAGE.into())
+                        .filter(|o| import_flow::is_unfinished_copy(&o.setup.dest, dir))
+                }
+                ss2_vfs::Startup::NeedsWizard(
+                    ss2_vfs::WizardReason::FirstRun | ss2_vfs::WizardReason::ChoiceDamaged(_),
+                ) => import_offer(import_flow::UNFINISHED_MESSAGE.into())
+                    .filter(|o| ss2_import::fs::copy_unfinished(&o.setup.dest)),
+                ss2_vfs::Startup::NeedsWizard(_) => None,
+            };
+            match started {
+                ss2_vfs::Startup::Ready { dir, .. } if unfinished.is_some() => {
+                    tracing::warn!(
+                        "the copy of the game's files in {} was not finished: showing the first-run import",
+                        dir.display()
+                    );
+                    let wizard = wizard_scene::WizardScene::for_system(
+                        ss2_ui::data_wizard::DataWizard::new(Some(
+                            import_flow::UNFINISHED_MESSAGE.into(),
+                        )),
+                        store.clone(),
+                        unfinished,
+                    );
+                    (None, Some(wizard))
+                }
+                ss2_vfs::Startup::Ready { dir, source, .. } => {
+                    tracing::info!(?source, "the game data folder passed the check");
+                    (open(&dir), None)
+                }
+                ss2_vfs::Startup::NeedsWizard(reason) => {
+                    tracing::info!(?reason, "showing the first-run wizard");
+                    // On a phone (or with `SS2_IMPORT_FROM`) the game-data import comes first (T03-007).
+                    let offer = unfinished.or_else(|| import_offer(reason.message()));
+                    let wizard = wizard_scene::WizardScene::for_system(
+                        data_location::wizard_for(&reason),
+                        store.clone(),
+                        offer,
+                    );
+                    (None, Some(wizard))
+                }
             }
-        },
+        }
         None => (
             level_session::data_dir(options.data_dir.as_deref())
                 .inspect_err(|e| tracing::warn!("no game data: {e}"))

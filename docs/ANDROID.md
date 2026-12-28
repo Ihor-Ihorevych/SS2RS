@@ -199,6 +199,12 @@ over. When writing failed (a full storage) the piece is thrown away. A file that
 where the first stopped, before the import stops with the reason and a *Try again* button. The phone's own
 storage lets the copy begin in the middle of a file (tried in the emulator); a provider that does not is read up to there instead.
 After a start that finds such a piece, the first page says so and its button is *Continue copying*.
+A copy also carries a small mark, `.ss2rs-copy-unfinished` in the game-data folder (T03-141): written before the copy's first file,
+removed when the copy and the install check have both succeeded. A start that finds the mark (or a piece) in the app's own folder
+does not play from it: it shows the import page with "The copy of the game's files was not finished. Continue?". A folder with
+neither (a copy of 0.1.0 or 0.1.1, or `adb push`) counts as whole, and the mark is never written into a folder used in place.
+When the install check names damaged archives of the copy, those files (only those, only in the app's own folder) are removed and
+*Try again* copies them anew.
 
 **Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
 seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The
