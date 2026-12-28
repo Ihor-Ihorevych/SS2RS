@@ -579,6 +579,8 @@ impl Entry {
             }
             Step::Piece(model) => {
                 playing.debris.load_piece(renderer, vfs, &model);
+                // A piece that flew off a character is no piece of a model that broke: its sound is asked for here (T09-911).
+                sound.prepare_piece(&mut playing.sounds, vfs, &model);
                 // A piece breaks in its turn as it lands (T09-201).
                 self.breaks(&model, vfs, playing, sound);
                 "piece"

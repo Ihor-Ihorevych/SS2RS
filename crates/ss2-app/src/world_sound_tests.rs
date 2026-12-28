@@ -412,7 +412,7 @@ fn a_thrown_piece_sounds_while_it_is_in_the_air() {
     let mut debris = thrown("can.mdl", 20.0);
     fight.follow_pieces(&mut audio, &vfs, debris.pieces());
     assert_eq!(fight.pieces_playing(&audio), 1, "the can rattles");
-    let voice = fight.pieces.values().flatten().next().copied().unwrap();
+    let voice = fight.piece_voice(debris.pieces()[0].id).unwrap();
     assert!(audio.voice(voice).unwrap().1.looped);
 
     let mut last = debris.pieces()[0].position;
@@ -476,7 +476,7 @@ fn a_piece_that_is_taken_away_in_the_air_stops_sounding() {
     assert!(fight.pieces.is_empty());
 }
 
-/// T09-908: a hail of pieces cannot fill the mixer, and the ones that do not sound do not start later in the air.
+/// T09-908: a hail of pieces cannot fill the mixer. (T09-911: the ones that wait for a voice get one as it frees.)
 #[test]
 fn only_so_many_flying_pieces_sound() {
     let mut audio = NullAudio::new();
@@ -502,4 +502,142 @@ fn only_so_many_flying_pieces_sound() {
     assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
     fight.follow_pieces(&mut audio, &vfs, &[]);
     assert_eq!(audio.playing_count(), 0);
+}
+
+/// `count` cans, thrown together from a model that broke at the origin.
+fn cans(count: usize) -> ss2_game::debris::Debris {
+    let mut debris = ss2_game::debris::Debris::default();
+    let at = ss2_game::debris::ModelBreak::new(
+        "machine.mdl".into(),
+        Vec3::ZERO,
+        ss2_core::math::Quat::IDENTITY,
+        1.0,
+    );
+    for _ in 0..count {
+        debris.spawn(&throw_of("can.mdl", 20.0), &at);
+    }
+    debris
+}
+
+/// T09-911: a piece that came while every voice was taken sounds as soon as one is free, the oldest waiting first, and
+/// the cap holds.
+#[test]
+fn a_piece_that_waited_for_a_voice_gets_the_one_that_frees() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    let debris = cans(MAX_FLYING_PIECES + 6);
+    let all = debris.pieces();
+    fight.follow_pieces(&mut audio, &vfs, all);
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+    let late = &all[MAX_FLYING_PIECES..];
+    assert!(late.iter().all(|p| fight.piece_voice(p.id).is_none()));
+
+    // Nothing frees: the ones waiting go on waiting, and the cap holds.
+    fight.follow_pieces(&mut audio, &vfs, all);
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+
+    // Four land (or end): the four oldest of the waiting six sound, the last two still wait.
+    fight.follow_pieces(&mut audio, &vfs, &all[4..]);
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+    for (n, piece) in late.iter().enumerate() {
+        assert_eq!(fight.piece_voice(piece.id).is_some(), n < 4, "piece {n}");
+    }
+
+    // The others carry on sounding and are not started again.
+    fight.follow_pieces(&mut audio, &vfs, &all[4..]);
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+
+    // All but the two still waiting go: they sound now.
+    fight.follow_pieces(&mut audio, &vfs, &all[all.len() - 2..]);
+    assert_eq!(audio.playing_count(), 2);
+    assert!(
+        all[all.len() - 2..]
+            .iter()
+            .all(|p| fight.piece_voice(p.id).is_some())
+    );
+    fight.follow_pieces(&mut audio, &vfs, &[]);
+    assert_eq!(audio.playing_count(), 0);
+}
+
+/// T09-911: a piece whose model has no flying sound does not take a voice from one that has, and does not keep one
+/// waiting.
+#[test]
+fn a_quiet_piece_holds_no_voice_and_is_not_asked_again() {
+    let mut audio = NullAudio::new();
+    let vfs = ss2_vfs::MemoryVfs::new();
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    fight.book.teach(&mut audio, "plank.mdl", TRAIL_EVENT, &[]);
+    let mut debris = thrown("plank.mdl", 20.0);
+    let at = ss2_game::debris::ModelBreak::new(
+        "machine.mdl".into(),
+        Vec3::ZERO,
+        ss2_core::math::Quat::IDENTITY,
+        1.0,
+    );
+    for _ in 0..MAX_FLYING_PIECES {
+        debris.spawn(&throw_of("can.mdl", 20.0), &at);
+    }
+    fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    assert_eq!(audio.playing_count(), MAX_FLYING_PIECES);
+    assert!(fight.piece_voice(debris.pieces()[0].id).is_none());
+}
+
+/// A file system that counts the files opened.
+struct CountingVfs(ss2_vfs::MemoryVfs, std::sync::atomic::AtomicUsize);
+
+impl ss2_vfs::Vfs for CountingVfs {
+    fn stat(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<ss2_vfs::Stat> {
+        self.0.stat(path)
+    }
+
+    fn open(&self, path: &ss2_vfs::VfsPath) -> ss2_core::Result<Box<dyn ss2_vfs::ReadSeek>> {
+        self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.0.open(path)
+    }
+
+    fn list(&self, dir: &ss2_vfs::VfsPath) -> ss2_core::Result<Vec<ss2_vfs::DirEntry>> {
+        self.0.list(dir)
+    }
+}
+
+/// T09-911: a piece whose model was not asked for at the level's load stays quiet, and no file is read in play to find
+/// out.
+#[test]
+fn a_piece_that_was_not_prepared_reads_no_file_in_play() {
+    let mut audio = NullAudio::new();
+    let vfs = CountingVfs(ss2_vfs::MemoryVfs::new(), 0.into());
+    let mut fight = FightAudio::new(Vec::new());
+    fight.book.teach(
+        &mut audio,
+        "can.mdl",
+        TRAIL_EVENT,
+        &taught("rattle.wav", true),
+    );
+    let mut debris = thrown("tooth.mdl", 20.0);
+    let at = ss2_game::debris::ModelBreak::new(
+        "machine.mdl".into(),
+        Vec3::ZERO,
+        ss2_core::math::Quat::IDENTITY,
+        1.0,
+    );
+    debris.spawn(&throw_of("can.mdl", 20.0), &at);
+    for _ in 0..3 {
+        fight.follow_pieces(&mut audio, &vfs, debris.pieces());
+    }
+    let opened = vfs.1.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(opened, 0, "the tooth's file was opened in play");
+    assert_eq!(audio.playing_count(), 1, "the can still rattles");
 }

@@ -166,6 +166,12 @@ impl SchemeBook {
         self.events.insert(key, choices);
     }
 
+    /// Whether `event` of `model` was read already ([`Self::choices`]): [`Self::draw`] then opens no file.
+    pub(crate) fn is_ready(&self, model: &str, event: &str) -> bool {
+        self.events
+            .contains_key(&(model.to_ascii_lowercase(), event.to_owned()))
+    }
+
     /// Whether the model file `model` has a sound scheme that is there: one inside the file, or a file that
     /// exists (some of the players' models name one that was never shipped).
     pub(crate) fn speaks(&mut self, vfs: &dyn Vfs, model: &str) -> bool {
@@ -352,6 +358,17 @@ fn destruction_sounds(audio: &mut dyn Audio, sounds: Vec<DestructionSound>) -> D
         .collect()
 }
 
+/// What a thrown piece in the air sounds like (T09-908, T09-911).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PieceSound {
+    /// Its flying loop.
+    Voice(VoiceId),
+    /// Nothing, and it is not asked again: its model has no flying sound, or none was asked for ahead, or it did not start.
+    Quiet,
+    /// Every voice was taken when it came: it is tried again each frame, the oldest first, until one is free.
+    Waiting,
+}
+
 /// The sounds of the fights and the breakage of the level being played.
 pub(crate) struct FightAudio {
     book: SchemeBook,
@@ -361,8 +378,8 @@ pub(crate) struct FightAudio {
     carriers: BTreeMap<String, Option<ProjectileSounds>>,
     /// The flying loop of each live projectile (`None`: it has none).
     flying: BTreeMap<ProjectileId, Option<VoiceId>>,
-    /// The flying loop of each thrown piece that is in the air, by [`Piece::id`] (`None`: its model has none).
-    pieces: BTreeMap<u64, Option<VoiceId>>,
+    /// The flying loop of each thrown piece that is in the air, by [`Piece::id`].
+    pieces: BTreeMap<u64, PieceSound>,
     impacts: ContactAudio,
     bursts: Voices,
     breaks: Voices,
@@ -758,52 +775,69 @@ impl FightAudio {
     }
 
     /// Ask the bank for the `Flying` sound of the piece model `model`, so that it is there when the piece first flies.
+    /// A piece of a model that was not asked for here stays quiet: nothing is read in play (T09-911).
     pub(crate) fn prepare_piece(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, model: &str) {
         self.book.choices(audio, vfs, model, TRAIL_EVENT);
     }
 
     /// Start, move and stop the sounds of thrown pieces (T09-908): a piece whose model's sound scheme has a `Flying`
     /// event sounds, as a source that follows it (a loop when the scheme says so), for as long as it is in the air.
-    /// It ends where the piece lands or is gone (its time, the limit, a break, another game).
+    /// It ends where the piece lands or is gone (its time, the limit, a break, another game). At most
+    /// [`MAX_FLYING_PIECES`] sound at once; a piece that comes when they all do waits, and gets the voice that frees
+    /// as soon as it does, the oldest waiting first (`pieces` are oldest first, as the debris keeps them) (T09-911).
     pub(crate) fn follow_pieces(&mut self, audio: &mut dyn Audio, vfs: &dyn Vfs, pieces: &[Piece]) {
         let in_air: BTreeSet<u64> = pieces
             .iter()
             .filter(|p| p.flying().is_some())
             .map(|p| p.id)
             .collect();
-        self.pieces.retain(|id, voice| {
+        let mut voiced = 0;
+        self.pieces.retain(|id, sound| {
             let there = in_air.contains(id);
-            if !there && let Some(voice) = voice {
-                audio.stop(*voice, CUT);
+            match sound {
+                PieceSound::Voice(voice) if !there => audio.stop(*voice, CUT),
+                PieceSound::Voice(_) if there => voiced += 1,
+                _ => {}
             }
             there
         });
         for piece in pieces.iter().filter(|p| in_air.contains(&p.id)) {
-            if let Some(voice) = self.pieces.get(&piece.id) {
-                if let Some(voice) = voice {
+            match self.pieces.get(&piece.id) {
+                Some(PieceSound::Voice(voice)) => {
                     let update = VoiceUpdate {
                         position: Some(piece.position).filter(|p| p.is_finite()),
                         ..VoiceUpdate::default()
                     };
                     // A voice the mixer dropped is not an error worth a line.
                     let _ = audio.update_voice(*voice, &update);
+                    continue;
                 }
+                Some(PieceSound::Quiet) => continue,
+                Some(PieceSound::Waiting) | None => {}
+            }
+            if voiced >= MAX_FLYING_PIECES {
+                self.pieces.insert(piece.id, PieceSound::Waiting);
                 continue;
             }
-            let mut started = None;
-            if self.pieces.values().flatten().count() < MAX_FLYING_PIECES {
-                let drawn =
-                    self.book
-                        .draw_source(audio, vfs, &piece.model, TRAIL_EVENT, &mut self.rng);
-                if let Some((sound, params)) = drawn {
-                    let params = placed(params, piece.position, PIECE_RANGE);
-                    started = audio
-                        .play(sound, &params)
-                        .map_err(|why| tracing::warn!("flying piece sound not played: {why}"))
-                        .ok();
+            // Only what was read at the level's load: a file is not opened in play for a sound (T09-911).
+            let drawn = if self.book.is_ready(&piece.model, TRAIL_EVENT) {
+                self.book
+                    .draw_source(audio, vfs, &piece.model, TRAIL_EVENT, &mut self.rng)
+            } else {
+                None
+            };
+            let mut sound = PieceSound::Quiet;
+            if let Some((sound_id, params)) = drawn {
+                let params = placed(params, piece.position, PIECE_RANGE);
+                match audio.play(sound_id, &params) {
+                    Ok(voice) => {
+                        voiced += 1;
+                        sound = PieceSound::Voice(voice);
+                    }
+                    Err(why) => tracing::warn!("flying piece sound not played: {why}"),
                 }
             }
-            self.pieces.insert(piece.id, started);
+            self.pieces.insert(piece.id, sound);
         }
     }
 
@@ -868,13 +902,21 @@ impl FightAudio {
         self.spawns.playing(audio)
     }
 
+    /// The voice of the thrown piece `id`, if it has one.
+    #[cfg(test)]
+    pub(crate) fn piece_voice(&self, id: u64) -> Option<VoiceId> {
+        match self.pieces.get(&id) {
+            Some(PieceSound::Voice(voice)) => Some(*voice),
+            _ => None,
+        }
+    }
+
     /// Thrown pieces that sound as they fly, playing now.
     #[cfg(test)]
     pub(crate) fn pieces_playing(&self, audio: &dyn Audio) -> usize {
         self.pieces
             .values()
-            .flatten()
-            .filter(|v| audio.is_playing(**v))
+            .filter(|s| matches!(s, PieceSound::Voice(v) if audio.is_playing(*v)))
             .count()
     }
 
