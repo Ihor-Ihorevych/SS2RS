@@ -7,6 +7,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -78,12 +79,14 @@ public final class Importer {
                 public void run() {
                     try {
                         forgetFragments(activity);
+                        turnLikeThePicker(activity);
                         activity.getFragmentManager().beginTransaction()
                                 .add(new PickFragment(), FRAGMENT_TAG)
                                 .commitAllowingStateLoss();
                     } catch (Throwable t) {
                         Log.w(TAG, "the folder picker could not be started", t);
                         setPick("error\t" + describe(t));
+                        turnBack(activity);
                     }
                 }
             });
@@ -92,6 +95,27 @@ public final class Importer {
             Log.w(TAG, "the folder picker could not be started", t);
             setPick("idle");
             return describe(t);
+        }
+    }
+
+    private static int ownOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+
+    /**
+     * Lie as the picker will, before it opens. The game is always sideways and the picker mostly is not, so the screen turned
+     * while it was loading, and Android's picker then stays empty now and then: it knows the storage already, takes it for loaded
+     * and never asks for its folders (T03-125; seen on Android 15).
+     */
+    private static void turnLikeThePicker(Activity activity) {
+        int now = activity.getRequestedOrientation();
+        if (now != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            ownOrientation = now;
+        }
+        activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+    }
+
+    private static void turnBack(Activity activity) {
+        if (activity != null) {
+            activity.setRequestedOrientation(ownOrientation);
         }
     }
 
@@ -194,6 +218,7 @@ public final class Importer {
         }
 
         private void finish() {
+            turnBack(getActivity());
             try {
                 getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
             } catch (Throwable ignored) {
