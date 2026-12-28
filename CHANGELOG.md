@@ -25,6 +25,7 @@ mod author.
 
 ### Fixed
 
+- Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
