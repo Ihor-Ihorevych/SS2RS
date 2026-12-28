@@ -312,8 +312,22 @@ mip level, cube maps too) when the device lacks the feature, and `SS2_NO_BC=1` f
 the phone's). The cost is memory and upload time: on the desktop, `1_1_jungle` is 566 textures, 54.5 MiB native and 289.9 MiB decoded
 (upload 68 ms against 958 ms in a release build); `1_2_ApproachingVillage` 43.2 MiB against 268.6 MiB. The log line `world textures: ...`
 after each level upload says what it came to. `SS2_TEXTURE_MAX_SIDE=512` (a power of two, 64 or more; default 2048) drops the top mip levels of
-decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. A later step can transcode to ASTC or ETC2 instead (the phone has both), which would be
-as small as BC again.
+decoded textures (147.9 MiB in the jungle), and past a budget of decoded textures (`SS2_TEXTURE_BUDGET_MIB`, default 384) the cap falls to 512 and then 256 for the rest, so a big level degrades instead of exhausting memory. The first phone log showed `textures_replaced: 342` for `1_2_ApproachingVillage` (the replaced ones were white); that count is 0 now. 
+**Opaque textures as ASTC (T04-176).** Three quarters of the game's compressed bytes are BC1, and unpacked they make nearly nine tenths, for
+BC1 grows eightfold. No BC1 texture of the install has a transparent texel, and such a block is two colours and the steps between
+them, which an ASTC block of 4 x 4 texels can say as well. So where the device reads ASTC (nearly every phone does) the renderer rewrites those blocks
+(`ss2-render/src/astc.rs`): no search, no texel more than 2 of 255 off (checked on an Intel UHD 770, which reads ASTC), a quarter of the
+unpacked size. BC2 and BC3 have more steps of alpha than such a block has room for beside its colours, so they are still unpacked, and so is a mod's
+BC1 texture with a transparent texel. Measured over the 58 levels at their start, `SS2_GPU_LIMITS=mali` on that chip, with against
+without: 86 MiB of textures against 190 on average, 135 against 294 at most; 0.25 s to send them against 0.64 s. The pictures were compared
+pixel by pixel (no anti-aliasing): on average 99.7 % of a picture's pixels are within 1 of 255, 98 % in the worst level, and hardly any (under
+0.01 %) is off by more than 3. Two levels have more: in `dm_cliff` the unpacked textures ran over the budget, so the player's hands were
+blurred, and the new picture is the one that matches a PC's; in `6_5_bossarena` a bump map (a texture of directions) shifts a reflection in a wall by
+less than a pixel, some 30 pixels in all.
+**The speed on a phone is not measured.** On the Intel chip the pass that draws the world takes 7 to 14 % longer with ASTC than with
+unpacked textures (9.97 ms against 9.29 in the jungle). For the Mali, Arm's *GPU Best Practices* (revision 3.4, 8.4 "Texture sampling
+performance") does not have ASTC among the formats that take extra cycles and names it first for textures that do not change; it also says that
+filtering at a lower precision (`VK_EXT_astc_decode_mode`, which wgpu does not offer) would be faster still. `SS2_NO_ASTC=1` unpacks everything as before, to compare.
 
 **Colour space (T04-131, not a cause).** The surface rule takes the first non-sRGB format, which is `Rgba8Unorm` on the phone and `Bgra8Unorm`
 on a PC; on an sRGB target every pass draws into the stored (non-sRGB) view and the shaders convert themselves. `SS2_SURFACE_FORMAT=rgba8unorm|rgba8unormsrgb|bgra8unorm|bgra8unormsrgb`
@@ -324,7 +338,7 @@ give the same level screenshot on the desktop byte for byte, so the brightness w
 limit the renderer uses and a `GPU limits:` warning for anything below what it needs: nine sampled textures in one pass (the layered
 ground; the Mali has 16), 16 KiB of uniform binding (the 256 skin matrices; the Mali has 64 KiB, even the downlevel 16 KiB is enough),
 a 2048 texture side, and 2x multisampling (the Mali offers 4x and 8x only: a 2x option falls back to no multisampling, never an error).
-To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only), `downlevel` (OpenGL ES 3.1) or `least` (OpenGL ES 3.0);
+To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression but ASTC where the PC has it, 4x and 8x only), `downlevel` (OpenGL ES 3.1) or `least` (OpenGL ES 3.0);
 `SS2_NO_BC=1` and `SS2_SURFACE_FORMAT` combine with it. A whole run of `1_1_jungle` and `1_2_ApproachingVillage` under both profiles gives no
 validation error and the same picture.
 
