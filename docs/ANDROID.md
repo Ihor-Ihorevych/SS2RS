@@ -205,6 +205,27 @@ by unit tests on a PC and a compile for `aarch64-linux-android`.
 | Language and clock (T10-175) | `SystemUi::language` asks Java's default locale for its tag (`ru-RU`), once at the start, for the automatic choice of the game's language; `SystemUi::utc_offset_seconds` asks the default time zone for the dates of the save list. Without an answer: English, and dates in UTC. |
 | Landscape | The manifest locks `sensorLandscape` (unchanged). |
 
+## When the game fails (T03-122)
+
+A phone shows no text window, and the log lies in the app's private storage. So the entry point (`ss2-android/src/lib.rs`):
+
+- **looks back before the game starts.** On Android 11 and newer the system keeps how an app's last process ended
+  (`ActivityManager.getHistoricalProcessExitReasons`); a crash (ours, or inside the graphics driver, which leaves no other trace),
+  "isn't responding", or a process taken for its memory while it was in front is a fault. On every version a crash report of
+  ours (`logs/crashes/crash-*.txt`) newer than the last one told is one too. Each fault is told once (`logs/report-told` has the
+  time). Closing the game kills its process (T03-097), which the system records as a signal: signals are not counted.
+- **says what happened after a run that failed** (the renderer could not start, the picture was lost, a panic), and waits for
+  the answer. A panic used to leave the process behind, in which the game could not be opened again; it ends now as any other run.
+
+Both show the phone's own dialog, not ours, so they work without our graphics. **Send report** writes the report to
+`Download/SS2RS/ss2rs-report-<time>.txt` through the media store (Android 10 and newer, no permission needed) and opens the system's
+list of apps to share it; on Android 8 and 9 a shortened text goes out as a message. **Nothing is sent by itself.** The report has the
+version, the phone's model, the crash report, the text in the system's record of the crash, and the start and the end of the last
+log. IP addresses and `tcp://` addresses are blanked; the names co-op players chose for themselves are not.
+
+The words and the report are `ss2_app::report` (tested on a PC), the dialog and the sharing `Reports.java`, `src/report.rs` joins
+them. **Untried on a device**: the dialog over the starting game, the record's contents on real phones, the share list.
+
 ## Touch (T03-004, T03-009)
 
 Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `touch_controls`), the glue in `ss2-app`

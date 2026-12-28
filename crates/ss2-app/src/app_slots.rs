@@ -63,7 +63,7 @@ fn age(elapsed: Duration) -> String {
 
 /// "2026-12-15 15:03" in the player's time zone, `offset` seconds from UTC on that date
 /// (`ss2_platform::local_time`); where the platform does not say, "2026-12-15 14:03 UTC".
-fn date(written: SystemTime, offset: Option<i32>) -> String {
+pub(crate) fn date(written: SystemTime, offset: Option<i32>) -> String {
     let secs = written
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs()) as i64

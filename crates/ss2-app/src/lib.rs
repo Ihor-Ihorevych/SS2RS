@@ -137,6 +137,7 @@ mod write_trouble;
 use std::process::ExitCode;
 
 pub use failure::report_crash;
+pub mod report;
 
 /// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
 /// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is

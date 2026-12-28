@@ -39,6 +39,7 @@ macro_rules! helper {
         $env.call_static_method($class, jni_str!($name), jni_sig!($sig), $args)
     };
 }
+pub(crate) use helper;
 
 /// Call a static method of the helper that returns a `String` (or null) and read it.
 macro_rules! helper_text {
@@ -47,9 +48,10 @@ macro_rules! helper_text {
         string_of($env, value)
     }};
 }
+pub(crate) use helper_text;
 
 /// The string a method returned, `None` for null.
-fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
+pub(crate) fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
     let object = value.l()?;
     if object.is_null() {
         return Ok(None);
@@ -58,8 +60,12 @@ fn string_of(env: &mut Env, value: JValueOwned) -> JniResult<Option<String>> {
     Ok(Some(string.try_to_string(env)?))
 }
 
-/// Load the helper class from the embedded DEX.
-fn load_helper(env: &mut Env, activity: &JObject) -> JniResult<Global<JClass<'static>>> {
+/// Load the class `name` from the embedded DEX.
+pub(crate) fn load_helper(
+    env: &mut Env,
+    activity: &JObject,
+    name: &str,
+) -> JniResult<Global<JClass<'static>>> {
     let bytes = env.byte_array_from_slice(DEX)?;
     let buffer = env
         .call_static_method(
@@ -82,7 +88,7 @@ fn load_helper(env: &mut Env, activity: &JObject) -> JniResult<Global<JClass<'st
         jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
         &[JValue::Object(&buffer), JValue::Object(&parent)],
     )?;
-    let name = env.new_string(HELPER_CLASS)?;
+    let name = env.new_string(name)?;
     let class = env
         .call_method(
             &loader,
@@ -373,7 +379,10 @@ impl AndroidBackend {
                 "this build has no folder picker (it was built without the Java helper)".into(),
             );
         }
-        let class = with_activity(&self.app, load_helper).map_err(|e| {
+        let class = with_activity(&self.app, |env, activity| {
+            load_helper(env, activity, HELPER_CLASS)
+        })
+        .map_err(|e| {
             tracing::warn!("the folder helper could not be loaded: {e}");
             format!("the folder helper could not be loaded: {e}")
         })?;
