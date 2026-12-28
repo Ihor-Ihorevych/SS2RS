@@ -750,6 +750,9 @@ pub(crate) struct WorldGpu {
     /// The device samples block-compressed textures itself (and `SS2_NO_BC` does not forbid it); when not, they are
     /// decoded to RGBA8 on upload (T04-130).
     bc: bool,
+    /// The device samples ASTC (and `SS2_NO_ASTC` does not forbid it): where it has no block compression of the game's kind,
+    /// the opaque textures are repacked instead of decoded (T04-176).
+    astc: bool,
     /// The largest side kept of a texture decoded to RGBA8 (`SS2_TEXTURE_MAX_SIDE`).
     decoded_max_side: u32,
     /// Bytes of decoded textures after which their side cap falls (`SS2_TEXTURE_BUDGET_MIB`).
@@ -1215,6 +1218,12 @@ impl WorldGpu {
                     .contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
                 std::env::var(crate::bc::NO_BC_ENV).ok().as_deref(),
             ),
+            astc: crate::bc::use_native_bc(
+                device
+                    .features()
+                    .contains(wgpu::Features::TEXTURE_COMPRESSION_ASTC),
+                std::env::var(crate::astc::NO_ASTC_ENV).ok().as_deref(),
+            ),
             decoded_max_side: crate::bc::max_side_from(
                 std::env::var(crate::bc::MAX_SIDE_ENV).ok().as_deref(),
                 crate::bc::DECODED_MAX_SIDE,
@@ -1278,10 +1287,11 @@ impl WorldGpu {
         self.bc
     }
 
-    /// Act as a GPU without block compression (a test cannot set the environment safely).
+    /// Act as a GPU without any block compression (a test cannot set the environment safely).
     #[cfg(test)]
     pub(crate) fn force_decoded_textures(&mut self) {
         self.bc = false;
+        self.astc = false;
     }
 
     /// What the textures uploaded since the last [`Self::clear`] take.
@@ -1421,10 +1431,15 @@ impl WorldGpu {
                 generation: self.generation,
             });
         }
-        // A GPU without block compression (a phone's Mali) gets the decoded levels (T04-130).
+        let limit = device.limits().max_texture_dimension_2d;
+        // A GPU without block compression (a phone's Mali) gets the opaque textures as ASTC (T04-176), and the decoded levels
+        // of the others (T04-130).
+        let repacked = (!self.bc && self.astc && texture.width.max(texture.height) <= limit)
+            .then(|| crate::astc::from_bc1(texture))
+            .flatten();
         let decoded;
         let mut dropped_levels = 0;
-        let was_decoded = texture.format != TexelFormat::Rgba8 && !self.bc;
+        let was_decoded = texture.format != TexelFormat::Rgba8 && !self.bc && repacked.is_none();
         let texture = if was_decoded {
             let side = crate::bc::side_for_budget(
                 self.decoded_max_side,
@@ -1439,7 +1454,6 @@ impl WorldGpu {
             texture
         };
         let (w, h) = (texture.width, texture.height);
-        let limit = device.limits().max_texture_dimension_2d;
         if w > limit || h > limit {
             return Err(RenderError::World(format!(
                 "a {w}x{h} texture exceeds the limit of {limit}"
@@ -1452,6 +1466,14 @@ impl WorldGpu {
             )));
         }
         let format = match (texture.format, self.srgb) {
+            (TexelFormat::Bc1, srgb) if repacked.is_some() => wgpu::TextureFormat::Astc {
+                block: wgpu::AstcBlock::B4x4,
+                channel: if srgb {
+                    wgpu::AstcChannel::UnormSrgb
+                } else {
+                    wgpu::AstcChannel::Unorm
+                },
+            },
             (TexelFormat::Rgba8, false) => wgpu::TextureFormat::Rgba8Unorm,
             (TexelFormat::Rgba8, true) => wgpu::TextureFormat::Rgba8UnormSrgb,
             (TexelFormat::Bc1, false) => wgpu::TextureFormat::Bc1RgbaUnorm,
@@ -1467,7 +1489,10 @@ impl WorldGpu {
             && texture.mips.len() == 1
             && (w > 1 || h > 1))
             .then(|| crate::mips::rgba8_chain(w, h, &texture.mips[0]));
-        let mip_data: &[Vec<u8>] = generated.as_deref().unwrap_or(&texture.mips);
+        let mip_data: &[Vec<u8>] = generated
+            .as_deref()
+            .or(repacked.as_deref())
+            .unwrap_or(&texture.mips);
         u32::try_from(mip_data.len())
             .map_err(|_| RenderError::World("too many mip levels".into()))?;
         let layers = if texture.cube { 6 } else { 1 };
@@ -1534,6 +1559,7 @@ impl WorldGpu {
             0
         };
         self.texture_memory.add(sent, was_decoded, dropped_levels);
+        self.texture_memory.repacked += u32::from(repacked.is_some());
         self.texture_memory
             .left_out(trim.dropped, skip > asked && gpu.is_some());
         let index = u32::try_from(self.textures.len())
