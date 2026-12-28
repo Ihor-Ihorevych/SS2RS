@@ -26,6 +26,7 @@ mod author.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
 - Android: the game stays open when the phone changes its look while you play: the dark theme in the evening, another wallpaper, bigger or bold text, another language. Before, it closed.
+- Android: the game's textures take about half the memory on nearly every phone, and a level's are ready sooner. The picture stays the same.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
