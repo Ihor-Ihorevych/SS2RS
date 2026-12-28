@@ -101,8 +101,8 @@ first screen, looks that Android knows which refresh rate the game wants (T03-12
 to send a report, looks whether the report is there and names the phone, and opens it once more to see that nothing is asked
 twice. The job `start-android` of `release.yml` runs it on Android 8 (only OpenGL ES 3.0 there), Android 14 (Vulkan) and Android
 15 with memory pages of 16 KB; a tagged release is not put together when it fails. The pictures and logs of a run are kept for a
-week (`seen-on-android-…`). There is no game data on GitHub, so **no level is drawn** and it says nothing about speed: the
-emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That is the emulator's own
+week (`seen-on-android-…`). There is no game data on GitHub, so **no level of the game is drawn** (only the
+built-in test room, below) and it says nothing about speed: the emulator draws with the processor. On Android 8 and 11 its text is grey and its colours are coarse. That is the emulator's own
 OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives as 127), and a
 PC's OpenGL draws the same page like Vulkan.
 
@@ -113,6 +113,12 @@ the byte. It closes the app in the middle of the copy and looks that it goes on 
 The buttons of our own pages are pictures to Android's test tool, so the script taps them at fixed places: when a page is laid out
 anew, look at `tap_at` in `scripts/import_in_an_emulator.sh`. When Android's own system process dies (the image with pages of 16 KB
 loses it now and then), the script says so and starts over, three times at most.
+
+**A level in play (T03-135).** With the stand-in install in place there is a menu, and in it the test room that is built into the app.
+`scripts/level_in_an_emulator.sh` goes in by the menu, turns the view with one finger and walks with another, and leaves the level: by the
+back button, the home screen, a dark screen, the notifications, a turn of the phone. Each time the game has to wait in its pause
+menu, and "Resume" has to show the picture from before (nothing moves in that room) without loading it anew. Then it closes the app from
+the home screen: "Continue" has to bring the player back to the same place.
 
 **A gamepad (T03-128).** On Android 12 and newer the script makes an Xbox pad with Android's own `uinput` tool, as one that is connected by
 Bluetooth describes itself, and goes through our first page with it: the cross, a tap of it that is shorter than a frame, the stick, and

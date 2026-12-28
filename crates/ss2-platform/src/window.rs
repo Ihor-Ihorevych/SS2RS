@@ -48,6 +48,31 @@ const MAX_DIMENSION: u32 = 16_384;
 /// A cursor the system would not give is asked for again this often.
 const CURSOR_RETRY: Duration = Duration::from_millis(50);
 
+/// A loop that stood still for this long was stopped by the system ([`Stall`]).
+const STOPPED: Duration = Duration::from_secs(2);
+
+/// Notices that the system stopped the loop for a while and started it again without a word (T03-135). Android 8 does that when
+/// the screen goes dark on a phone without a lock screen: the window stays, the focus stays, and `winit` passes on neither the
+/// pause nor the stop of the activity. The app is told that the focus went and came back, which holds a game in play as any
+/// other way out does.
+#[derive(Default)]
+struct Stall {
+    last: Option<Instant>,
+}
+
+impl Stall {
+    /// Call once a frame. Whether none was asked for in a while since the last one.
+    fn noticed(&mut self, now: Instant) -> bool {
+        let before = self.last.replace(now);
+        before.is_some_and(|before| now.saturating_duration_since(before) >= STOPPED)
+    }
+
+    /// The loop had a reason to stand still (no window): the next turn is no stall.
+    fn forget(&mut self) {
+        self.last = None;
+    }
+}
+
 /// Why [`run`] stopped abnormally.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformError {
@@ -385,6 +410,7 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
         told_when_to_show: false,
         shown: Shown::default(),
         asked_for_cursor: Instant::now(),
+        stall: Stall::default(),
         frame_index: 0,
         last_frame: None,
         failure: None,
@@ -493,6 +519,7 @@ struct Driver<'a> {
     shown: Shown,
     /// When a cursor that was refused was last asked for again.
     asked_for_cursor: Instant,
+    stall: Stall,
     frame_index: u64,
     last_frame: Option<Instant>,
     failure: Option<PlatformError>,
@@ -754,6 +781,7 @@ impl ApplicationHandler for Driver<'_> {
         if let Some(ui) = system_ui::system_ui() {
             ui.enter_immersive();
         }
+        self.stall.forget();
         self.deliver(event_loop, vec![LifecycleEvent::Resumed]);
         let Some(window) = self.window.clone() else {
             return;
@@ -868,6 +896,14 @@ impl ApplicationHandler for Driver<'_> {
                     self.app.show_picture();
                     self.seen(event_loop, true);
                 }
+                // Only a phone stops an app that has its window and the focus; a PC's loop stands while its window is dragged.
+                // The frames tell: a stopped app's loop turns on, and is asked for no picture.
+                let stalled = self.stall.noticed(Instant::now());
+                if cfg!(target_os = "android") && stalled && self.focused {
+                    tracing::info!("the system stopped the app for a while: the focus was away");
+                    self.focus_changed(event_loop, false);
+                    self.focus_changed(event_loop, true);
+                }
                 self.frame(event_loop);
                 return;
             }
@@ -946,6 +982,20 @@ mod tests {
         );
         assert!(server.unwrap().contains("ss2-server"));
         assert_eq!(said("anything else"), None);
+    }
+
+    #[test]
+    fn a_loop_that_stood_still_is_noticed_once() {
+        let (mut stall, start) = (Stall::default(), Instant::now());
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        assert!(!stall.noticed(at(0)), "the first turn");
+        assert!(!stall.noticed(at(16)));
+        assert!(!stall.noticed(at(1500)), "a long frame is none");
+        assert!(stall.noticed(at(6500)), "five seconds of a dark screen");
+        assert!(!stall.noticed(at(6516)), "and it goes on");
+        // Without a window the loop may stand.
+        stall.forget();
+        assert!(!stall.noticed(at(60_000)));
     }
 
     #[test]
