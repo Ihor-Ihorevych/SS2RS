@@ -645,16 +645,27 @@ const SEARCH_DEPTH: usize = 3;
 /// How many folders of one storage are looked into at most, the ones nearest to its top first: the start must not wait for a full
 /// phone.
 const SEARCH_FOLDERS: usize = 800;
+/// How long it looks through one storage at most (T03-132): a slow memory card takes many times as long for a folder, and the
+/// search runs before the first picture. Android calls an app that does not answer for five seconds hung.
+const SEARCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Folders at the top of a storage that hold many files and never the game: other apps' and the camera's.
 const NOT_SEARCHED: [&str; 2] = ["Android", "DCIM"];
 
-/// Every folder below `root` that holds the anchor archive (T03-121).
-fn search_storage(env: &dyn Environment, root: PathBuf, out: &mut Vec<(CandidateSource, PathBuf)>) {
+/// Every folder below `root` that holds the anchor archive (T03-121), as far as one gets while there is `time_left`.
+pub(crate) fn search_storage(
+    env: &dyn Environment,
+    root: PathBuf,
+    mut time_left: impl FnMut() -> bool,
+    out: &mut Vec<(CandidateSource, PathBuf)>,
+) {
     let mut next = std::collections::VecDeque::from([(root, 0)]);
     for _ in 0..SEARCH_FOLDERS {
         let Some((dir, depth)) = next.pop_front() else {
             return;
         };
+        if !time_left() {
+            return;
+        }
         let Some(entries) = env.list_entries(&dir) else {
             continue;
         };
@@ -678,6 +689,12 @@ fn search_storage(env: &dyn Environment, root: PathBuf, out: &mut Vec<(Candidate
                 .map(|(name, _)| (dir.join(name), depth + 1)),
         );
     }
+}
+
+/// Whether [`SEARCH_TIME`] is not over yet, from now on.
+fn for_a_while() -> impl FnMut() -> bool {
+    let started = std::time::Instant::now();
+    move || started.elapsed() < SEARCH_TIME
 }
 
 /// The tops of the memory cards (and USB sticks) of a phone: `/storage/<number>`, by the listing of `/storage` and by the mounts,
@@ -721,10 +738,10 @@ fn android_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, Pat
     // One of the two spellings is enough.
     let main = ANDROID_STORAGE_ROOTS.iter().map(PathBuf::from);
     if let Some(root) = main.into_iter().find(|root| env.list_dir(root).is_some()) {
-        search_storage(env, root, out);
+        search_storage(env, root, for_a_while(), out);
     }
     for card in memory_cards(env) {
-        search_storage(env, card, out);
+        search_storage(env, card, for_a_while(), out);
     }
 }
 
