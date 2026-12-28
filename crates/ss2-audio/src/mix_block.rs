@@ -8,8 +8,8 @@
 
 use ss2_audio_api::PlayParams;
 
-use crate::mixer::SampleBuffer;
-use crate::resample::SourceKernel;
+use crate::mixer::{Sample, SampleBuffer, Samples};
+use crate::resample::{Near, SourceKernel};
 use crate::speakers::MAX_GAINS;
 
 /// The gains of a voice: left and right of every pair of speakers.
@@ -60,18 +60,18 @@ impl BlockCtx {
 /// How the frames of a buffer are read.
 trait Read {
     /// The left and right values at `cursor`, which is inside the buffer.
-    fn at(&self, cursor: f64) -> [f32; 2];
+    fn at(&mut self, cursor: f64) -> [f32; 2];
 }
 
 /// A straight line between two neighbouring frames of `C` channels (1 or 2).
-struct Linear<'a, const C: usize> {
-    frames: &'a [[f32; C]],
+struct Linear<'a, S, const C: usize> {
+    frames: &'a [[S; C]],
     looped: bool,
 }
 
-impl<const C: usize> Read for Linear<'_, C> {
+impl<S: Sample, const C: usize> Read for Linear<'_, S, C> {
     #[inline]
-    fn at(&self, cursor: f64) -> [f32; 2] {
+    fn at(&mut self, cursor: f64) -> [f32; 2] {
         let i = cursor as usize;
         let frac = (cursor - i as f64) as f32;
         let a = &self.frames[i];
@@ -81,24 +81,31 @@ impl<const C: usize> Read for Linear<'_, C> {
             None if self.looped => &self.frames[0],
             None => a,
         };
-        [0, C - 1].map(|side| a[side] * (1.0 - frac) + b[side] * frac)
+        [0, C - 1].map(|side| (a[side].held() * (1.0 - frac) + b[side].held() * frac) * S::SCALE)
     }
 }
 
 /// The band-limited read, for a buffer below the mixer's rate.
-struct BandLimited<'a> {
+struct BandLimited<'a, S> {
     kernel: &'a SourceKernel,
-    samples: &'a [f32],
+    samples: &'a [S],
     channels: usize,
     looped: bool,
+    near: &'a mut Near,
 }
 
-impl Read for BandLimited<'_> {
+impl<S: Sample> Read for BandLimited<'_, S> {
     #[inline]
-    fn at(&self, cursor: f64) -> [f32; 2] {
+    fn at(&mut self, cursor: f64) -> [f32; 2] {
         let i = cursor as usize;
         let frac = cursor - i as f64;
-        (self.kernel).read(self.samples, self.channels, self.looped, i, frac)
+        (self.kernel).read(
+            self.samples,
+            self.channels,
+            self.looped,
+            (i, frac),
+            self.near,
+        )
     }
 }
 
@@ -131,7 +138,7 @@ impl Place<'_> {
     #[inline]
     fn play(
         &mut self,
-        read: &impl Read,
+        read: &mut impl Read,
         frames: usize,
         mut put: impl FnMut(usize, [f32; 2]),
     ) -> bool {
@@ -147,9 +154,9 @@ impl Place<'_> {
 
     /// [`play`](Self::play) of a voice that stands on a whole frame and goes one on at a time: the frames as they are.
     #[inline]
-    fn copy<const C: usize>(
+    fn copy<S: Sample, const C: usize>(
         &mut self,
-        source: &[[f32; C]],
+        source: &[[S; C]],
         frames: usize,
         mut put: impl FnMut(usize, [f32; 2]),
     ) -> bool {
@@ -161,7 +168,7 @@ impl Place<'_> {
             let from = *self.cursor as usize;
             let run = (frames - done).min(self.end - from);
             for (f, frame) in (done..).zip(&source[from..from + run]) {
-                put(f, [frame[0], frame[C - 1]]);
+                put(f, [frame[0].value(), frame[C - 1].value()]);
             }
             *self.cursor += run as f64;
             done += run;
@@ -171,10 +178,10 @@ impl Place<'_> {
 }
 
 /// Which way to read a buffer.
-enum Way<'a, const C: usize> {
-    Copy(&'a [[f32; C]]),
-    Line(Linear<'a, C>),
-    Filter(BandLimited<'a>),
+enum Way<'a, S, const C: usize> {
+    Copy(&'a [[S; C]]),
+    Line(Linear<'a, S, C>),
+    Filter(BandLimited<'a, S>),
 }
 
 /// One block of a voice that plays a decoded buffer. Returns whether the voice has ended.
@@ -187,33 +194,38 @@ pub(crate) fn mix_buffer(
     ctx: &BlockCtx,
     sinks: (&mut [f32], &mut [f32]),
 ) -> bool {
-    match buffer.channels {
-        1 => mix_channels::<1>(buffer, kernel, params, cursor, stop, ctx, sinks),
-        2 => mix_channels::<2>(buffer, kernel, params, cursor, stop, ctx, sinks),
+    let voice = (buffer.rate, params);
+    match (buffer.channels, &buffer.samples) {
+        (1, Samples::Steps(s)) => mix_channels::<_, 1>(s, voice, kernel, cursor, stop, ctx, sinks),
+        (2, Samples::Steps(s)) => mix_channels::<_, 2>(s, voice, kernel, cursor, stop, ctx, sinks),
+        (1, Samples::Floats(s)) => mix_channels::<_, 1>(s, voice, kernel, cursor, stop, ctx, sinks),
+        (2, Samples::Floats(s)) => mix_channels::<_, 2>(s, voice, kernel, cursor, stop, ctx, sinks),
         // `SampleBuffer::new` lets no other through; the mixer drops the voice and says why.
-        n => panic!("a sound of {n} channels"),
+        (n, _) => panic!("a sound of {n} channels"),
     }
 }
 
-fn mix_channels<const C: usize>(
-    buffer: &SampleBuffer,
+fn mix_channels<S: Sample, const C: usize>(
+    samples: &[S],
+    (rate, params): (u32, &PlayParams),
     kernel: &SourceKernel,
-    params: &PlayParams,
     cursor: &mut f64,
     stop: &mut Stop,
     ctx: &BlockCtx,
     (out, around): (&mut [f32], &mut [f32]),
 ) -> bool {
-    let frames = buffer.samples.as_chunks::<C>().0;
-    let step = f64::from(params.pitch) * f64::from(buffer.rate) / ctx.mixer_rate;
+    let frames = samples.as_chunks::<C>().0;
+    let step = f64::from(params.pitch) * f64::from(rate) / ctx.mixer_rate;
     let looped = params.looped;
     // By the rates, not by the step: a change of pitch never switches the filter.
-    let way = if f64::from(buffer.rate) < ctx.mixer_rate {
+    let mut near = None;
+    let mut way = if f64::from(rate) < ctx.mixer_rate {
         Way::Filter(BandLimited {
             kernel,
-            samples: &buffer.samples,
+            samples,
             channels: C,
             looped,
+            near: near.insert(Near::new()),
         })
     } else if step == 1.0 && cursor.fract() == 0.0 {
         Way::Copy(frames)
@@ -260,9 +272,14 @@ fn mix_channels<const C: usize>(
     }
 }
 
-impl<const C: usize> Way<'_, C> {
+impl<S: Sample, const C: usize> Way<'_, S, C> {
     #[inline]
-    fn play(&self, place: &mut Place<'_>, frames: usize, put: impl FnMut(usize, [f32; 2])) -> bool {
+    fn play(
+        &mut self,
+        place: &mut Place<'_>,
+        frames: usize,
+        put: impl FnMut(usize, [f32; 2]),
+    ) -> bool {
         match self {
             Self::Copy(source) => place.copy(source, frames, put),
             Self::Line(line) => place.play(line, frames, put),

@@ -64,6 +64,21 @@ fn loaded(r: &Renderer) -> bool {
     r.pipeline_store().expect("the cache").was_loaded()
 }
 
+/// A Vulkan renderer that starts from a file in `dir`, as a second game does, and the path of that file. `None` without such an
+/// adapter.
+fn second_game(dir: &std::path::Path) -> Option<(Renderer, std::path::PathBuf)> {
+    let mut first = renderer_in(dir)?;
+    let Some(path) = first.pipeline_store().map(|s| s.path().to_path_buf()) else {
+        eprintln!("SKIPPED (this adapter has no pipeline cache: not Vulkan)");
+        return None;
+    };
+    run(&mut first);
+    end(first);
+    let second = renderer_in(dir).expect("the adapter is there");
+    assert!(loaded(&second));
+    Some((second, path))
+}
+
 /// The end of a game: `r` is gone, and so is what it still wrote.
 fn end(r: Renderer) {
     let gone = r.pipeline_store().expect("the cache").watch();
@@ -180,6 +195,67 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
         let fresh = std::fs::read(&path).expect("written");
         assert!(decode(&identity, &fresh).is_ok(), "written anew");
     }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// T03-136: a phone closes an app that is put aside without a word. The driver has nothing to do with that, also when it was in the
+/// middle of the first loading screen.
+#[test]
+fn a_game_that_is_put_aside_behind_its_loading_screen_is_not_on_trial() {
+    let _gpu = gpu_test_guard();
+    let dir = std::env::temp_dir().join(format!("ss2-plc-aside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some((mut game, path)) = second_game(&dir) else {
+        return;
+    };
+    behind_the_loading_screen(&game, &path);
+    let on_trial = path.with_extension("trying");
+    assert!(on_trial.exists());
+    game.release_surface();
+    assert!(path.exists() && !on_trial.exists(), "the file has its name");
+    // Back again, the next step puts it on trial.
+    assert!(game.prepare_pipelines());
+    assert!(!path.exists() && on_trial.exists());
+    while game.prepare_pipelines() {}
+    end(game);
+    assert!(path.exists() && !on_trial.exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// T03-136: what ended the game twice behind a loading screen was not the driver when it gets through one with the same kind of
+/// file; without that, three unlucky evenings in months would cost the cache.
+#[test]
+fn failures_are_forgotten_once_a_kept_file_has_proved_itself() {
+    let _gpu = gpu_test_guard();
+    let dir = std::env::temp_dir().join(format!("ss2-plc-forget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let Some((game, path)) = second_game(&dir) else {
+        return;
+    };
+    let failed = path.with_extension("failed");
+    let driver = game.pipeline_store().unwrap().identity().driver.clone();
+    end(game);
+    std::fs::write(&failed, format!("2\n{driver}")).unwrap();
+    // The menu alone tries little.
+    let menu = renderer_in(&dir).expect("the adapter is there");
+    assert!(loaded(&menu));
+    end(menu);
+    assert!(failed.exists());
+    // A game without a file says nothing about a driver that crashes over every new one.
+    let kept = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let mut without = renderer_in(&dir).expect("the adapter is there");
+    assert!(!loaded(&without));
+    run(&mut without);
+    end(without);
+    assert!(failed.exists());
+    std::fs::write(&path, kept).unwrap();
+    let mut game = renderer_in(&dir).expect("the adapter is there");
+    assert!(loaded(&game));
+    run(&mut game);
+    end(game);
+    assert!(!failed.exists(), "it went through a level with a file");
+    assert!(path.exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

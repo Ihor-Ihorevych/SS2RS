@@ -42,7 +42,7 @@ pub use game_audio::{
     DEFAULT_EFFECTS_VOLUME, DEFAULT_MASTER_VOLUME, DEFAULT_MUSIC_VOLUME, GameAudio, Sounding,
 };
 pub use mixer::{
-    Ducking, Mixer, MixerConfig, MixerStats, SampleBuffer, VoiceState, render_offline,
+    Ducking, Mixer, MixerConfig, MixerStats, SampleBuffer, Samples, VoiceState, render_offline,
 };
 pub use music::{MusicPlayer, MusicSlot, MusicStats};
 pub use resample::Resampler;
