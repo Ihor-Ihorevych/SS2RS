@@ -26,6 +26,7 @@ mod author.
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
+- Android: the page where you choose the game's folder is no longer empty now and then (seen on Android 15).
 - Android: the game stays open when the phone changes its look while you play: the dark theme in the evening, another wallpaper, bigger or bold text, another language. Before, it closed.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
