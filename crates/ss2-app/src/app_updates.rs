@@ -102,7 +102,12 @@ impl Updates {
         match self.stage {
             Stage::Found(version) => {
                 self.stage = Stage::Asked(version);
-                Some(Question::UpdateGame)
+                // Without a program of its own to replace (a phone) the answer only opens the download: say what is left to do.
+                Some(if self.program.is_none() {
+                    Question::UpdateGameOnPhone
+                } else {
+                    Question::UpdateGame
+                })
             }
             Stage::InPlace => {
                 self.stage = Stage::Idle;

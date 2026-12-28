@@ -98,3 +98,28 @@ fn a_finished_download_offers_the_restart_and_yes_ends_the_program() {
     );
     assert!(!a.exit);
 }
+
+#[test]
+fn on_a_phone_the_question_says_the_downloaded_file_must_be_opened() {
+    // No program of its own to replace: the answer only opens the download, and the question says what is left to do.
+    let mut a = at_the_title(Some(new_version()));
+    assert!(a.updates.program.is_none());
+    a.step_updates();
+    let lines = a.menu.question().expect("a question").lines;
+    let text = lines.join(" ");
+    assert!(text.contains("open the downloaded file"), "{text}");
+    assert!(text.contains("saves and settings are kept"), "{text}");
+    assert_eq!(lines.last(), Some(&"Download it now?"));
+    assert_eq!(answer(&mut a, true), vec![ss2_ui::MenuCommand::UpdateGame]);
+}
+
+#[test]
+fn on_a_pc_the_question_stays_the_short_one() {
+    let mut a = at_the_title(Some(new_version()));
+    a.updates.program = Some("no such folder/ss2-app".into());
+    a.step_updates();
+    assert_eq!(
+        a.menu.question().expect("a question").lines,
+        ["A new version of SS2RS is out.", "Download it now?"]
+    );
+}

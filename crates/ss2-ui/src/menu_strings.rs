@@ -616,6 +616,11 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Popup",
+        "A new version of SS2RS is out.\nTo install it, open the downloaded file; your saves and settings are kept.\nDownload it now?",
+        "SS2RSMenu.UpdateGameOnPhone",
+    ),
+    (
+        "Popup",
         "The new version is ready.\nRestart the game now?",
         "SS2RSMenu.RestartProgram",
     ),

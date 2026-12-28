@@ -30,6 +30,9 @@ mod author.
 - Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
+- Android 8 to 10: "Allow access to all files" opens the app's page in the phone's settings when the phone no longer shows its own question (you had chosen "Don't ask again"). Before, the button seemed to do nothing.
+- Android: the question that offers a new version says that you then open the downloaded file to install it over the game, and that your saves and settings are kept.
+- Android: the Back button at the main menu goes to "Quit", and from there asks "Are you serious?". Before, it did nothing.
 - The warning on the single player settings page stays between the buttons and the line under it on a phone or a high-resolution screen, where its letters cannot get smaller: a long text now ends in an ellipsis instead of running over that line.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.

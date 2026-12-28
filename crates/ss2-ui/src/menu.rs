@@ -1071,7 +1071,9 @@ impl Menu {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::RestartChapter => vec![MenuCommand::RestartChapter],
                         Question::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
-                        Question::UpdateGame => vec![MenuCommand::UpdateGame],
+                        Question::UpdateGame | Question::UpdateGameOnPhone => {
+                            vec![MenuCommand::UpdateGame]
+                        }
                         Question::RestartProgram => vec![MenuCommand::RestartProgram],
                         Question::LeaveGame
                         | Question::LeaveCoopClient
@@ -1315,7 +1317,42 @@ impl Menu {
         } else if is_pause(self.screen()) {
             vec![MenuCommand::Resume]
         } else {
+            if crate::finger::on() {
+                self.back_at_the_main_menu();
+            }
             Vec::new()
+        }
+    }
+
+    /// T03-143: the system's Back button is the phone's only way out of a game that has no Back of its own at the main menu. Where
+    /// the original's Escape does nothing, a finger's Back walks to "Quit" (in view, so the player sees it), and from there asks
+    /// the question the Quit row asks. So Back twice and a "yes" leave the game, and nothing quits without a visible step.
+    fn back_at_the_main_menu(&mut self) {
+        let screen = self.screen();
+        if !matches!(
+            screen,
+            ScreenId::Main | ScreenId::MainContinue | ScreenId::Title
+        ) {
+            return;
+        }
+        let quit = items(screen).iter().position(|item| {
+            matches!(
+                item,
+                Item::Button {
+                    action: Action::Quit | Action::Ask(Question::QuitProgram),
+                    ..
+                }
+            )
+        });
+        let Some(quit) = quit else {
+            return;
+        };
+        self.pressed = None;
+        if self.focus == quit {
+            self.question = Some(Asked::new(Question::QuitProgram));
+        } else {
+            self.focus = quit;
+            self.follow_focus();
         }
     }
 }
@@ -1888,5 +1925,54 @@ mod tests {
         let mut client = restart_chapter_focused(CoopRole::Client);
         assert!(nav(&mut client, NavInput::Activate).is_empty());
         assert!(client.question().is_none(), "nothing is asked");
+    }
+
+    /// T03-143: the system's Back on a phone at the main menu used to do nothing; now it walks to Quit, and from there asks
+    /// the question the Quit row asks, so that Back twice and a "yes" leave the game, never without a visible step.
+    #[test]
+    fn with_a_finger_back_at_the_main_menu_leads_to_quit_and_asks() {
+        crate::finger::with_press(Some(116.6), || {
+            let mut m = Menu::new(Settings::default());
+            m.set_original(true);
+            assert_eq!(m.screen(), ScreenId::Title);
+            assert_eq!(m.focused(), Some(0));
+            assert!(nav(&mut m, NavInput::Back).is_empty());
+            assert_eq!(m.focused(), Some(10), "QUIT is focused");
+            assert!(m.item_rects()[10].h > 1.0, "and in view");
+            assert!(m.question().is_none(), "nothing is asked yet");
+            assert!(nav(&mut m, NavInput::Back).is_empty());
+            assert_eq!(
+                m.question().map(|q| q.lines),
+                Some(Question::QuitProgram.lines())
+            );
+            // The question swallows Back; only its "yes" quits.
+            assert!(nav(&mut m, NavInput::Back).is_empty());
+            nav(&mut m, NavInput::Left);
+            assert_eq!(nav(&mut m, NavInput::Activate), vec![MenuCommand::Quit]);
+        });
+    }
+
+    #[test]
+    fn with_a_finger_back_at_the_placeholder_main_menu_also_asks_before_it_quits() {
+        crate::finger::with_press(Some(116.6), || {
+            let mut m = Menu::new(Settings::default());
+            assert_eq!(m.screen(), ScreenId::Main);
+            assert!(nav(&mut m, NavInput::Back).is_empty());
+            assert_eq!(m.focused(), Some(4), "Quit");
+            assert!(nav(&mut m, NavInput::Back).is_empty());
+            assert!(m.question().is_some());
+        });
+    }
+
+    /// The PC's Escape at the main menu stays what it was: nothing.
+    #[test]
+    fn without_a_finger_back_at_the_main_menu_still_does_nothing() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        assert!(nav(&mut m, NavInput::Back).is_empty());
+        assert_eq!(m.focused(), Some(0));
+        assert!(nav(&mut m, NavInput::Back).is_empty());
+        assert_eq!(m.focused(), Some(0));
+        assert!(m.question().is_none());
     }
 }
