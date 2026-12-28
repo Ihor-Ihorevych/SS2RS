@@ -142,10 +142,36 @@ pub trait SystemUi: Send + Sync {
         None
     }
 
+    /// Ask for the refresh rate of the screen that suits `limit` frames a second ([`refresh_for`]); 0: the system's own choice.
+    /// The system may not follow: [`SystemUi::refresh_rate`] says what came of it (T03-129).
+    fn prefer_frame_rate(&self, _limit: u32) {}
+
+    /// How many times a second the screen shows a new picture now; `None` when the platform says it otherwise.
+    fn refresh_rate(&self) -> Option<f32> {
+        None
+    }
+
     /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
     fn answer_input(&self) -> usize {
         0
     }
+}
+
+/// Of the refresh rates a screen has (`offered`), the lowest that shows every one of `limit` frames a second for equally long:
+/// `limit` itself or a multiple of it. `None` without a limit, or when no rate fits (T03-129).
+pub fn refresh_for(limit: u32, offered: &[f32]) -> Option<f32> {
+    if limit == 0 {
+        return None;
+    }
+    offered
+        .iter()
+        .copied()
+        .filter(|rate| {
+            // Screens say 59.94 or 60.000004 for 60.
+            let times = rate / limit as f32;
+            times > 0.98 && (times - times.round()).abs() < 0.02
+        })
+        .min_by(f32::total_cmp)
 }
 
 static SYSTEM_UI: OnceLock<Box<dyn SystemUi>> = OnceLock::new();
@@ -247,6 +273,30 @@ mod tests {
             sane,
             "a real notch passes untouched"
         );
+    }
+
+    #[test]
+    fn the_screens_rate_shows_every_frame_for_equally_long() {
+        let phone = [60.000_004, 90.0, 120.000_01];
+        assert_eq!(refresh_for(60, &phone), Some(60.000_004));
+        assert_eq!(refresh_for(30, &phone), Some(60.000_004));
+        assert_eq!(refresh_for(90, &phone), Some(90.0));
+        assert_eq!(refresh_for(120, &phone), Some(120.000_01));
+        assert_eq!(refresh_for(60, &[59.94, 143.9]), Some(59.94));
+        assert_eq!(
+            refresh_for(60, &[120.0]),
+            Some(120.0),
+            "two of its own each"
+        );
+        // Nothing fits: 144 is not on the screen, and 90 is one and a half times 60.
+        assert_eq!(refresh_for(144, &phone), None);
+        assert_eq!(refresh_for(60, &[90.0]), None);
+        assert_eq!(
+            refresh_for(0, &phone),
+            None,
+            "no limit, the system's choice"
+        );
+        assert_eq!(refresh_for(60, &[]), None);
     }
 
     #[test]

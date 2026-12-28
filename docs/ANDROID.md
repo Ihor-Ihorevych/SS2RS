@@ -97,7 +97,7 @@ The emulator's Vulkan is a translation layer over the host GPU; if the renderer 
 ## What GitHub tries before a release (T03-124)
 
 `scripts/apk_in_an_emulator.sh` installs the finished APK in an emulator and does what a player does: opens it and looks for the
-first screen, changes the phone's settings under it, leaves it and comes back (T03-126), kills it, opens it again, takes the offer
+first screen, looks that Android knows which refresh rate the game wants (T03-129), changes the phone's settings under it, leaves it and comes back (T03-126), kills it, opens it again, takes the offer
 to send a report, looks whether the report is there and names the phone, and opens it once more to see that nothing is asked
 twice. The job `start-android` of `release.yml` runs it on Android 8 (only OpenGL ES 3.0 there), Android 14 (Vulkan) and Android
 15 with memory pages of 16 KB; a tagged release is not put together when it fails. The pictures and logs of a run are kept for a
@@ -359,6 +359,15 @@ textures that block compression decoding made 168 MiB); a second 78 ms frame fol
 obvious cost, so a phone now starts with **no MSAA** (`ANDROID_DEFAULT_LEVEL`, the install's PC value is not followed; the player's choice on
 the options screen is) and a **render scale ceiling of 0.75** (`phone_default_quality`; dynamic resolution may go lower). **These two defaults were
 written and unit tested but not run on the phone**: there are no after numbers yet (T03-091).
+
+**Even frames (T03-129).** About 70 frames a second on a screen that shows 120 pictures means that some frames stay for one of them and some for
+two, which looks uneven however high the number is, and warms the phone. So a phone starts with a **limit of 60 frames a second** (it had none; a
+"no limit" in an options file of an older version was never chosen and becomes 60, one that is chosen from now on stays), and the window asks
+Android for the lowest refresh rate that shows each of the limit's frames for equally long (`refresh_for`: 60 for 60 and for 30, 90 for 90, the
+system's own choice without a limit). Where the screen then shows no more than the limit, its own sync paces the game and the game does not
+wait beside it (`frame_limit::ScreenRate`); where Android does not follow (its battery saver, the player's own setting), the game's own limit
+holds as on a PC. The render scale does not take a frame that is on time for a slow one (`gpu_scale::ScaleInput`). **Not seen on a phone:** the
+emulator's screen has 60 only.
 
 **Touch (T03-092, partly).** Seen on the screen: the controls are drawn inside the cut-out insets (stick, RUN, JUMP, DUCK, FIRE, ALT, NADE, USE,
 weapon arrows, NET, pause), a swipe on the right half turned the camera, a tap on FIRE fired (`weapon fired` in the log). `adb input` is

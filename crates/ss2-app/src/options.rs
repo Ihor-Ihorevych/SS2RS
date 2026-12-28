@@ -57,6 +57,24 @@ pub(crate) struct Loaded {
     pub(crate) display_chosen: bool,
 }
 
+/// The most frames a second a phone starts with (T03-129): what the render scale aims at there (`gpu_scale`). Without a limit a
+/// phone whose screen shows 120 pictures a second got 70 or so, each of them for one or for two of the screen's, which looks
+/// uneven and only warms the phone.
+const PHONE_MAX_FPS: u32 = 60;
+
+/// A line of a phone's options file: its frame limit was written by a version that starts with [`PHONE_MAX_FPS`]. Before,
+/// "no limit" was what every phone started with, and it was written down with the first change of any option.
+const PHONE_LIMIT_KNOWN: &str = "# max_fps is this player's own choice";
+
+/// The frame limit of a phone's player whose options file is `text`: `limit`, the file's, if they chose it, else a phone's.
+fn phone_limit(text: &str, limit: u32) -> u32 {
+    if limit == 0 && !text.contains(PHONE_LIMIT_KNOWN) {
+        PHONE_MAX_FPS
+    } else {
+        limit
+    }
+}
+
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
 pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     let text = options_path
@@ -69,8 +87,12 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
             }
         })
         .unwrap_or_default();
+    let mut game = GameSettings::from_core(core).with_options_text(&text);
+    if cfg!(target_os = "android") {
+        game.video.max_fps = phone_limit(&text, game.video.max_fps);
+    }
     Loaded {
-        game: GameSettings::from_core(core).with_options_text(&text),
+        game,
         quality_chosen: options_text_has_quality(&text),
         resolution_chosen: options_text_has_row(&text, "resolution"),
         mouse_chosen: options_text_has_row(&text, "mouse_sensitivity"),
@@ -86,7 +108,11 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
 /// # Errors
 /// The reason, with the path, if the folder or file cannot be written.
 pub(crate) fn save(path: &Path, game: &GameSettings) -> Result<(), String> {
-    crate::write_trouble::write_replacing(path, game.options_text().as_bytes())
+    let mut text = game.options_text();
+    if cfg!(target_os = "android") {
+        text = format!("{PHONE_LIMIT_KNOWN}\n{text}");
+    }
+    crate::write_trouble::write_replacing(path, text.as_bytes())
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
@@ -173,6 +199,7 @@ pub(crate) fn panel(
         // A phone starts below the full render scale, and choosing a quality preset there keeps to it.
         if cfg!(target_os = "android") {
             screen.cap_presets("render_scale", crate::app::PHONE_RENDER_SCALE);
+            screen.set_default("max_fps", &PHONE_MAX_FPS.to_string());
         }
         Ok(screen)
     }) {

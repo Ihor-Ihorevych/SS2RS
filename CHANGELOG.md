@@ -32,6 +32,8 @@ mod author.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
 - Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
 - Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
+- Android: the picture moves evenly. The game starts with 60 frames a second and asks the phone to show 60 pictures too; before, it drew as many as it could, which looked uneven on screens with 90 or 120 and warmed the phone. Options, Video, "Maximum FPS" has 30, 90, 120 and no limit.
+- With "Maximum FPS" at 30 the picture stays sharp. Before, the game took the wait between two frames for a slow graphics chip and drew a coarser picture.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
 ## [0.1.2] - 2026-12-28
