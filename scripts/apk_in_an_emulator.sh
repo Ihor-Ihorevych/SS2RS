@@ -54,14 +54,17 @@ logged() { adb logcat -d -s SS2RS:* | grep -q "$1"; }
 start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr -d '\r' | grep -E "Status|Error" || true; }
 # What is on the screen, as Android's own test tool sees it.
 screen() {
+  # A dump that fails must not leave the one before it to be read.
+  adb shell rm -f /sdcard/ss2rs-ui.xml
   adb shell uiautomator dump /sdcard/ss2rs-ui.xml > /dev/null 2>&1 || true
   adb shell cat /sdcard/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
 }
 shows() { screen | grep -qi "text=\"$1\""; }
-# tap <text>: the middle of the button that says so.
+# tap <text>: the middle of the first thing that says so. A hint of Android's can go by itself before it is tapped: false then.
 tap() {
   local at
-  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | grep -oE "[0-9]+,[0-9]+" | tail -2 | tr ',\n' '  ')
+  at=$(screen | grep -oiE "text=\"$1\"[^>]*bounds=\"\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]\"" | head -1 | grep -oE "[0-9]+,[0-9]+" | tail -2 | tr ',\n' '  ' || true)
+  if [ -z "${at}" ]; then return 1; fi
   # shellcheck disable=SC2086
   set -- ${at}
   adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
@@ -69,7 +72,7 @@ tap() {
 
 # What lies over the app at its first start on a newer Android: how to leave the full screen.
 offered() {
-  if shows "Got it"; then tap "Got it"; fi
+  tap "Got it" || true
   shows "Send report"
 }
 
