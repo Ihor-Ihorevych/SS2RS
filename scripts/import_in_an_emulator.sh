@@ -78,20 +78,29 @@ within 60 logged "chosen in the wizard" || fail "the folder was not opened"
 sleep 5
 see found
 
+# The system's folder picker, from our button to the folder.
+open_the_picker() {
+  tap_at 500 755
+  sleep 6
+  see "$1-picker"
+  adb shell dumpsys activity activities | tr -d '\r' | grep -m 1 -iE "documentsui" || fail "the folder picker did not open"
+}
+pick_the_folder() {
+  into "Download"
+  into "My games"
+  into "Serious Sam 2"
+  see "$1-picked"
+  tap "Use this folder" || tap "Select" || fail "the picker has no button to take the folder"
+  sleep 3
+  see "$1-allow"
+  tap "Allow" || true
+}
+same() { [ "$(adb shell "cd '${game}' && sha1sum *.gro")" = "$(adb shell "cd '${copy}' && sha1sum *.gro")" ]; }
+
 echo "== choose the folder, and it is copied"
 fresh_start
-tap_at 500 755
-sleep 6
-see picker
-adb shell dumpsys activity activities | tr -d '\r' | grep -m 1 -iE "documentsui" || fail "the folder picker did not open"
-into "Download"
-into "My games"
-into "Serious Sam 2"
-see picked
-tap "Use this folder" || tap "Select" || fail "the picker has no button to take the folder"
-sleep 3
-see allow
-tap "Allow" || true
+open_the_picker copy
+pick_the_folder copy
 within 30 logged "copying the game's files" || fail "the copy did not begin"
 see copying
 within 300 logged "the game's files are copied" || { see stuck; fail "the copy did not end"; }
@@ -99,7 +108,40 @@ within 60 logged "chosen in the wizard" || fail "the copy was not opened"
 sleep 5
 see copied
 adb logcat -d -s SS2RS:* | grep -E "import_flow|wizard_scene|import:" | cut -c1-240
-same() { [ "$(adb shell "cd '${game}' && sha1sum *.gro")" = "$(adb shell "cd '${copy}' && sha1sum *.gro")" ]; }
 adb shell "ls -la '${copy}'"
 same || fail "the copy is not the same as the player's files"
+
+echo "== the app is closed in the middle of a copy, and goes on with it"
+fresh_start
+open_the_picker half
+app=$(pid)
+pick_the_folder half &
+picking=$!
+# On the phone itself: over the cable the copy would be done before the answer is here.
+adb shell "while [ \"\$(stat -c %s '${copy}/All_PC_01.gro.part' 2>/dev/null || echo 0)\" -lt 80000000 ]; do sleep 0.05; done; kill -9 ${app}"
+wait "${picking}" || true
+adb shell "ls -la '${copy}'"
+sleep 2
+adb logcat -c || true
+start
+within 60 logged "first-run" || fail "the first screen did not come up after the copy was cut off"
+sleep 6
+see half-again
+tap_at 646 755
+within 300 logged "the game's files are copied" || { see stuck; fail "the copy did not go on"; }
+adb logcat -d -s SS2RS:* | grep "the game's files are copied" | cut -c1-240
+logged " 1 of them went on where they had stopped" || fail "the copy began again from the start"
+same || fail "the copy that went on is not the same as the player's files"
+
+echo "== Android closes the app while the picker is open"
+fresh_start
+open_the_picker closed
+adb shell am kill "${package}"
+sleep 2
+if running; then echo "(Android did not close it)"; fi
+pick_the_folder closed
+sleep 10
+see closed
+adb logcat -d | grep -E "SS2RS|AndroidRuntime" | grep -vE "limits|flags|GPU" | cut -c1-240 | tail -40 || true
+running || echo "(the app is not there afterwards)"
 echo "== the import works on Android API ${api}"

@@ -294,11 +294,30 @@ fn the_remembered_folder_is_offered_and_used() {
     let mut flow = flow_with(backend.clone(), dir.path(), accepting());
     assert!(matches!(
         flow.screen().view(),
-        ImportView::Welcome { remembered: Some(name) } if name == "Serious Sam 2"
+        ImportView::Welcome { remembered: Some(name), unfinished: false } if name == "Serious Sam 2"
     ));
     tap(&mut flow, "Import again");
     assert_eq!(*backend.picks.lock().unwrap(), 0, "the picker did not open");
     assert!(matches!(settle(&mut flow), FlowEvent::Accepted(_)));
+}
+
+#[test]
+fn after_a_copy_was_cut_off_the_page_offers_to_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("All_PC_01.gro.part"), b"a piece").unwrap();
+    let backend = Arc::new(TestBackend {
+        state: Mutex::new(PickState::Idle),
+        next: Mutex::new(None),
+        remembered: Some(Arc::new(install())),
+        picks: Mutex::new(0),
+        fail_to_open: false,
+    });
+    let mut flow = flow_with(backend, dir.path(), accepting());
+    tap(&mut flow, "Continue copying");
+    assert!(matches!(settle(&mut flow), FlowEvent::Accepted(_)));
+    assert!(!copy.join("All_PC_01.gro.part").exists());
 }
 
 #[test]
@@ -479,7 +498,7 @@ fn the_import_screens_render_offscreen() {
         false,
     );
     let views = [
-        ("import-welcome", ImportView::Welcome { remembered: None }),
+        ("import-welcome", ImportView::Welcome { remembered: None, unfinished: false }),
         ("import-picking", ImportView::Picking),
         (
             "import-copying",
@@ -526,6 +545,19 @@ fn the_import_screens_render_offscreen() {
             crate::screenshot::save_png(&Path::new(&dir).join(format!("{name}.png")), &image)
                 .unwrap();
         }
+    }
+    // A phone after a copy that was cut off, with the longest text.
+    screen.set_access(AccessState::Needed);
+    screen.show(ImportView::Welcome {
+        remembered: Some("Serious Sam 2".into()),
+        unfinished: true,
+    });
+    let image = renderer
+        .render_to_image(&screen.draw(), ss2_ui::theme::BACKGROUND)
+        .unwrap();
+    if let Some(dir) = std::env::var_os("SS2_IMPORT_SHOT") {
+        crate::screenshot::save_png(&Path::new(&dir).join("import-unfinished.png"), &image)
+            .unwrap();
     }
     // A phone's first screen (T03-080), before and after the permission.
     let mut flow = phone_flow(phone(false, false), None);

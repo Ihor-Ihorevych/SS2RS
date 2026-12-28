@@ -233,7 +233,11 @@ impl ImportFlow {
             // The permission comes first: no other sentence (an old error about a folder that cannot be read, say) above it.
             self.screen.set_message(None);
         }
-        self.screen.show(ImportView::Welcome { remembered });
+        let unfinished = FsDest::new(&self.dest_dir).has_unfinished();
+        self.screen.show(ImportView::Welcome {
+            remembered,
+            unfinished,
+        });
     }
 
     /// Look in the main storage for the install and, when there is one, check it where it is (T03-080).
