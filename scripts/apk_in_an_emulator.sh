@@ -17,11 +17,16 @@ out="$3"
 here="$(cd "$(dirname "$0")" && pwd)"
 package="io.github.ihorihorevych.ss2rs"
 tools="${ANDROID_HOME}/cmdline-tools/latest/bin"
-adb() { "${ANDROID_HOME}/platform-tools/adb" "$@"; }
+# Without a limit `adb` waits for ever for a phone that is not there.
+adb() { timeout 120 "${ANDROID_HOME}/platform-tools/adb" "$@"; }
 mkdir -p "${out}"
+# `avdmanager` and the emulator do not agree on where the virtual devices are kept unless they are told.
+export ANDROID_AVD_HOME="${HOME}/.android/avd"
+mkdir -p "${ANDROID_AVD_HOME}"
 
 fail() {
   echo "::error::Android API ${api}: $1"
+  if ! booted; then exit 1; fi
   adb exec-out screencap -p > "${out}/failed.png" || true
   adb logcat -d > "${out}/logcat.txt" || true
   grep -E "SS2RS|RustPanic|RustStdoutStderr|AndroidRuntime|DEBUG  |ActivityManager.*ss2rs" "${out}/logcat.txt" | tail -80 || true
@@ -39,6 +44,7 @@ within() {
 }
 
 booted() { [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; }
+booted_or_dead() { booted || ! kill -0 "${emulator}" 2>/dev/null; }
 installed() { adb install -r "${apk}" > /dev/null 2>&1; }
 pid() { adb shell pidof "${package}" | tr -d '\r'; }
 running() { [ -n "$(pid)" ]; }
@@ -67,7 +73,10 @@ echo no | "${tools}/avdmanager" create avd --force --name ss2rs --package "${ima
   -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
 emulator=$!
 trap 'adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true' EXIT
-within 420 booted || { tail -30 "${out}/emulator.txt"; fail "the emulator does not start"; }
+if ! within 420 booted_or_dead || ! booted; then
+  tail -30 "${out}/emulator.txt"
+  fail "the emulator does not start"
+fi
 adb shell getprop ro.build.version.release
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
 
