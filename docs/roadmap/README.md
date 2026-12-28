@@ -14,7 +14,7 @@ Design: [`../superpowers/specs/2026-11-21-ss2rs-design.md`](../superpowers/specs
 single player must keep working at every merge, and agents do not run long in-game tests (`AGENTS.md` section 0, at most
 four agents at once).
 
-**Where it stands (from the code and the roadmap on 2026-12-27; "played" means by the owner or a bot, not by every tester):**
+**Where it stands (from the code and the roadmap on 2026-12-28; "played" means by the owner or a bot, not by every tester):**
 
 - **Single player:** the campaign runs from the first level on, with enemies, bosses, weapons, pickups, secrets, scoring,
   lives, saves, story movies, music, the HUD, Netricsa and the options screens. The audits of the scripts' vocabulary,
@@ -23,11 +23,12 @@ four agents at once).
   reconnect to the same seat and a join into a running level (lanes `T08-034` to `T08-046` and their follow-ups, up to
   `T08-078`; the guide is [`docs/COOP.md`](../COOP.md)).
 - **Android:** started on the owner's decision of 2026-12-19 (the core lines of `T03-platform.md`); releases and nightly
-  builds hold an APK signed with the project's key (`T03-103`), tried on one phone only
-  ([`docs/ANDROID.md`](../ANDROID.md)). PC stays the main target.
-- **Builds:** [0.1.0](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/v0.1.0), the first release (a beta), is out since
-  2026-12-27. Fixes go into 0.1.1 ([`docs/RELEASING.md`](../RELEASING.md)). The `nightly` pre-release holds builds of
-  `main`; they can be broken.
+  builds hold an APK signed with the project's key (`T03-103`). Levels were played on one phone only; the start, the way to
+  the game's files and a gamepad are tried on emulated phones with Android 8 to 16 (`T03-121`, `T03-125`, `T03-128`;
+  [`docs/ANDROID.md`](../ANDROID.md)). PC stays the main target.
+- **Builds:** the first releases (betas), 0.1.0 and [0.1.1](https://github.com/Ihor-Ihorevych/SS2RS/releases/tag/v0.1.1), are
+  out since 2026-12-27. Fixes go into the next version ([`docs/RELEASING.md`](../RELEASING.md)). The `nightly` pre-release
+  holds builds of `main`; they can be broken.
 
 **What is open and matters for play**
 
@@ -36,7 +37,9 @@ four agents at once).
   refills. A human has to try all three, and to look at `1_3` and `1_4` (`T09-792`).
 - Co-op: play over the internet without a forwarded port (`T08-019b`: relay, NAT traversal), encryption (`T08-027`), and
   remote administration of the dedicated server (`T08-020b`, the owner decides).
-- Updating from one release to the next inside the game (`T12-029`): it can be tried for real only once 0.1.1 is out.
+- Updating from one release to the next inside the game (`T12-029`): tried on Windows from 0.1.0 to the published 0.1.1; not on
+  Linux, macOS or a phone.
+- Phones: nobody has seen a level on another phone than the one of the owner; no real gamepad was tried on one.
 - Mods with program code (`T13`), and everything marked `PHASE 2` (iOS, other platforms, mobile performance).
 - The original's shaders are not translated: the renderer's shaders are written by hand, and a few surfaces look
   different (`T05-006` records the choice; `T05-001` to `T05-004` are `P3`).
