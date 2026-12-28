@@ -112,6 +112,8 @@ screen | grep -oE 'text="[^"]+"' | head -8
 tap "Send report"
 sleep 6
 adb exec-out screencap -p > "${out}/share.png"
+adb shell dumpsys activity permissions > "${out}/permissions.txt" || true
+adb logcat -d > "${out}/share-logcat.txt" || true
 running || fail "the app closed over the report"
 if [ "${api}" -ge 29 ]; then
   adb shell "cat /sdcard/Download/SS2RS/ss2rs-report-*.txt" > "${out}/report.txt" || fail "the report was not saved"
@@ -122,6 +124,9 @@ fi
 adb shell dumpsys activity activities | tr -d '\r' | grep -iE "chooser|resolver" | head -3 || fail "no list of apps to send it to"
 
 echo "== and once more: nothing is asked twice"
+# The list of apps to send it to belongs to our task: with it open, a start would only bring it to the front.
+adb shell input keyevent KEYCODE_BACK
+sleep 1
 adb shell am force-stop "${package}"
 sleep 2
 adb logcat -c || true

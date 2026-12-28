@@ -286,7 +286,7 @@ give the same level screenshot on the desktop byte for byte, so the brightness w
 limit the renderer uses and a `GPU limits:` warning for anything below what it needs: nine sampled textures in one pass (the layered
 ground; the Mali has 16), 16 KiB of uniform binding (the 256 skin matrices; the Mali has 64 KiB, even the downlevel 16 KiB is enough),
 a 2048 texture side, and 2x multisampling (the Mali offers 4x and 8x only: a 2x option falls back to no multisampling, never an error).
-To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only) or `downlevel`;
+To hold a PC to a phone's numbers set `SS2_GPU_LIMITS=mali` (the phone's limits, no block compression, 4x and 8x only), `downlevel` (OpenGL ES 3.1) or `least` (OpenGL ES 3.0);
 `SS2_NO_BC=1` and `SS2_SURFACE_FORMAT` combine with it. A whole run of `1_1_jungle` and `1_2_ApproachingVillage` under both profiles gives no
 validation error and the same picture.
 

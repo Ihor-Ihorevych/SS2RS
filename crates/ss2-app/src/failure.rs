@@ -126,7 +126,7 @@ fn renderer_failure_on(error: &RenderError, phone: bool) -> String {
     let advice = match error {
         // A phone's driver comes with its system; there is no graphics card and no maker to go to (T03-122).
         RenderError::NoAdapter(_) | RenderError::Device(_) if phone => {
-            "SS2RS needs a graphics chip that draws with Vulkan or OpenGL ES 3.1. Look for a system update of the phone, which \
+            "SS2RS needs a graphics chip that draws with Vulkan or OpenGL ES 3. Look for a system update of the phone, which \
              brings its graphics driver."
         }
         RenderError::OutOfMemory(_) if phone => {
