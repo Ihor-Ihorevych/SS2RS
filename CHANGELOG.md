@@ -17,6 +17,7 @@ mod author.
 - Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
 - Android: "Telegram Group" in the main menu can also send such a report at any time, for a picture that is black, wrong or slow.
 - Android: the page that copies the game's files says how fast it goes and about how long it still takes.
+- Android: when copying the game's files was cut off (the phone closed the app, say), the first page says so and offers "Continue copying".
 - With Vulkan (nearly every phone): what the graphics driver prepares for the game is kept, so that it need not be done again after every start. Meant to shorten the first loading screen on a phone; on a PC most drivers do this themselves, so expect no difference there.
 - Android: the game is saved when you leave it for another app or the screen goes dark, and "Continue" goes on from there. Before, a phone that closed the game meanwhile put you back to the start of the level. The save list shows this save as "Where you left off".
 
@@ -25,9 +26,12 @@ mod author.
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
+- Android: the page where you choose the game's folder is no longer empty now and then (seen on Android 15).
 - Android: the game stays open when the phone changes its look while you play: the dark theme in the evening, another wallpaper, bigger or bold text, another language. Before, it closed.
 - Android: the game's textures take about half the memory on nearly every phone, and a level's are ready sooner. The picture stays the same, and in the biggest levels your hands and weapons are no longer made blurry to save memory.
 - Android: copying the game's files goes on in the middle of a file when it was stopped (cancelled, the phone closed the app, a read error). Before, a half-copied file of up to 650 MB started over.
+- Android 8 and 9: the page on which you choose the game's folder begins with the phone's storage. Before, it was an empty page, and the storage was hidden in its menu.
+- Android: when the phone closes the game for its memory while you choose the folder, it comes back on its first page. Before, it crashed.
 - The pages for saving and loading say which mods a game was played with, before you load it. In German, the lines under the picture are German too.
 
 ## [0.1.2] - 2026-12-28

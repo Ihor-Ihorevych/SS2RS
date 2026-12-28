@@ -1,11 +1,13 @@
 package io.github.ihorihorevych.ss2rs;
 
 import android.app.Activity;
+import android.app.Application;
 import android.app.Fragment;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
+import android.content.pm.ActivityInfo;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
@@ -76,12 +78,15 @@ public final class Importer {
                 @Override
                 public void run() {
                     try {
+                        forgetFragments(activity);
+                        turnLikeThePicker(activity);
                         activity.getFragmentManager().beginTransaction()
                                 .add(new PickFragment(), FRAGMENT_TAG)
                                 .commitAllowingStateLoss();
                     } catch (Throwable t) {
                         Log.w(TAG, "the folder picker could not be started", t);
                         setPick("error\t" + describe(t));
+                        turnBack(activity);
                     }
                 }
             });
@@ -93,10 +98,75 @@ public final class Importer {
         }
     }
 
+    private static int ownOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+
     /**
-     * An invisible fragment: it starts the picker and receives its result, which NativeActivity cannot. Fragments of a
-     * dead activity are not restored from our DEX, so the rare case (the system killed the app while the picker was open)
-     * costs a restart of the app and nothing else.
+     * Lie as the picker will, before it opens. The game is always sideways and the picker mostly is not, so the screen turned
+     * while it was loading, and Android's picker then stays empty now and then: it knows the storage already, takes it for loaded
+     * and never asks for its folders (T03-125; seen on Android 15).
+     */
+    private static void turnLikeThePicker(Activity activity) {
+        int now = activity.getRequestedOrientation();
+        if (now != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+            ownOrientation = now;
+        }
+        activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+    }
+
+    private static void turnBack(Activity activity) {
+        if (activity != null) {
+            activity.setRequestedOrientation(ownOrientation);
+        }
+    }
+
+    private static boolean forgetting = false;
+
+    /**
+     * Keep our fragment out of what Android saves of the activity. When it closes the app for its memory while the picker is
+     * open, it makes the activity again from that, looks for the fragment's class in the APK, where there is no Java, and the
+     * app crashes (T03-125). Without it the app comes back on its first page.
+     */
+    private static void forgetFragments(Activity activity) {
+        if (forgetting) {
+            return;
+        }
+        activity.getApplication().registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
+            @Override
+            public void onActivitySaveInstanceState(Activity saved, Bundle state) {
+                // The activity has put its fragments in before it calls this; the name is the platform's.
+                state.remove("android:fragments");
+            }
+
+            @Override
+            public void onActivityCreated(Activity a, Bundle state) {
+            }
+
+            @Override
+            public void onActivityStarted(Activity a) {
+            }
+
+            @Override
+            public void onActivityResumed(Activity a) {
+            }
+
+            @Override
+            public void onActivityPaused(Activity a) {
+            }
+
+            @Override
+            public void onActivityStopped(Activity a) {
+            }
+
+            @Override
+            public void onActivityDestroyed(Activity a) {
+            }
+        });
+        forgetting = true;
+    }
+
+    /**
+     * An invisible fragment: it starts the picker and receives its result, which NativeActivity cannot. When the system closed
+     * the app while the picker was open, the answer is lost and the folder has to be picked again (see forgetFragments).
      */
     public static final class PickFragment extends Fragment {
         @Override
@@ -107,6 +177,13 @@ public final class Importer {
                 intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                         | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
                         | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                if (android.os.Build.VERSION.SDK_INT < 29) {
+                    // Android 8 and 9 begin with an empty page "Recent" and hide the phone's storage behind a menu: show it,
+                    // and begin there.
+                    intent.putExtra("android.content.extra.SHOW_ADVANCED", true);
+                    intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, DocumentsContract.buildDocumentUri(
+                            "com.android.externalstorage.documents", "primary:"));
+                }
                 startActivityForResult(intent, REQUEST_TREE);
             } catch (Throwable t) {
                 Log.w(TAG, "the folder picker did not open", t);
@@ -141,6 +218,7 @@ public final class Importer {
         }
 
         private void finish() {
+            turnBack(getActivity());
             try {
                 getFragmentManager().beginTransaction().remove(this).commitAllowingStateLoss();
             } catch (Throwable ignored) {

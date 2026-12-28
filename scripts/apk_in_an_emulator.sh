@@ -11,6 +11,7 @@
 # image (about 1 GB). Made for a throwaway machine: it makes a virtual device named `ss2rs` and replaces an old one.
 set -euo pipefail
 
+arguments=("$@")
 apk="$1"
 api="$2"
 out="$3"
@@ -46,6 +47,14 @@ within() {
 }
 
 booted() { [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; }
+answers() { [ "$(adb shell echo here 2>/dev/null | tr -d '\r')" = here ]; }
+# The connection is made anew for it, and now and then the first try finds it closed.
+rooted() {
+  adb root > /dev/null 2>&1 || true
+  sleep 3
+  adb wait-for-device
+  [ "$(adb shell id -u 2>/dev/null | tr -d '\r')" = 0 ]
+}
 booted_or_dead() { booted || ! kill -0 "${emulator}" 2>/dev/null; }
 installed() { adb install -r "${apk}" > /dev/null 2>&1; }
 pid() { adb shell pidof "${package}" | tr -d '\r'; }
@@ -61,6 +70,18 @@ screen() {
   adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
 }
 shows() { screen | grep -qi "text=\"$1\""; }
+# press <x> <y>: as long as a finger. With `by_hand` the emulator itself is touched (from the upright phone's corner), not Android's
+# tool used: before Android 12 that one does not say that it is a finger, and the folder picker of Android 11 leaves it alone.
+by_hand=""
+press() {
+  if [ -n "${by_hand}" ]; then
+    adb emu event mouse "$1" "$2" 0 1 > /dev/null
+    sleep 0.1
+    adb emu event mouse "$1" "$2" 0 0 > /dev/null
+  else
+    adb shell input swipe "$1" "$2" "$1" "$2" 80
+  fi
+}
 # tap <text>: the middle of the first thing that says so. A hint of Android's can go by itself before it is tapped: false then.
 tap() {
   local at
@@ -68,7 +89,7 @@ tap() {
   if [ -z "${at}" ]; then return 1; fi
   # shellcheck disable=SC2086
   set -- ${at}
-  adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
+  press $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
 
 # What lies over the app at its first start on a newer Android: how to leave the full screen.
@@ -81,16 +102,46 @@ echo "== a phone with Android API ${api} (${kind})"
 image="system-images;android-${api};${kind};x86_64"
 (yes || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" > /dev/null
 echo no | "${tools}/avdmanager" create avd --force --name ss2rs --package "${image}" > /dev/null
+# A common screen, and no keys below it: without its own ones on the screen the system bar of Android 8 crashes.
+printf 'hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.mainKeys=no\n' >> "${ANDROID_AVD_HOME}/ss2rs.avd/config.ini"
 "${ANDROID_HOME}/emulator/emulator" -avd ss2rs -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
 emulator=$!
-trap 'adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true' EXIT
+system=""
+# The image with pages of 16 KB loses its own system process now and then, each time in another place of it (T03-125), and every
+# app with it. That says nothing about ours: once more from the start, three times at most.
+finish() {
+  local code=$? now="" why=""
+  trap - EXIT
+  if [ "${code}" != 0 ] && [ -n "${system}" ]; then
+    # The connection has pauses of its own: only an answer counts.
+    if within 60 answers; then
+      # A system that is only just coming up again has no such process yet.
+      now=$(adb shell pidof system_server | tr -d '\r' || true)
+      if [ "${now}" != "${system}" ]; then why="Android's own system process died"; fi
+    else
+      why="the emulator does not answer any more"
+    fi
+  fi
+  if [ -n "${why}" ]; then timeout 30 "${ANDROID_HOME}/platform-tools/adb" logcat -d -b crash 2>/dev/null | head -20 || true; fi
+  adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true
+  if [ -n "${why}" ] && [ "${SS2_EMULATOR_TRY:-1}" -lt 3 ]; then
+    echo "::warning::Android API ${api}: ${why} (${system}, now ${now:-none}); once more from the start"
+    wait "${emulator}" 2>/dev/null || true
+    SS2_EMULATOR_TRY=$((${SS2_EMULATOR_TRY:-1} + 1)) exec "$0" "${arguments[@]}"
+  fi
+  exit "${code}"
+}
+trap finish EXIT
 if ! within 420 booted_or_dead || ! booted; then
   tail -30 "${out}/emulator.txt"
   fail "the emulator does not start"
 fi
 pages=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -cd '0-9' || true)
 echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of ${pages:-4096} bytes"
+system=$(adb shell pidof system_server | tr -d '\r')
+# Off the lock screen: on Android 8 the system bar crashes over anything shown there.
+adb shell wm dismiss-keyguard || true
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
 
 echo "== the first start"
@@ -178,9 +229,7 @@ done
 adb logcat -d -s SS2RS:* | grep -E " [EW] " | grep -v "TODO" | cut -c1-200 | sort -u -k 8 | tail -12 || true
 
 echo "== a crash, and the start after it"
-adb root > /dev/null
-sleep 3
-adb wait-for-device
+within 60 rooted || fail "the emulator gives no root"
 # Android 10 and older show a dialog of their own over ours, and keep no record that could be read: there the app just goes.
 if [ "${api}" -ge 30 ]; then signal=SEGV; else signal=KILL; fi
 adb shell kill "-${signal}" "$(pid)"
@@ -234,3 +283,6 @@ if logged "(Vulkan"; then
   logged "pipeline cache: [0-9]* KB read" || fail "nothing was kept of what the graphics driver prepared"
 fi
 echo "== it starts on Android API ${api}"
+
+# shellcheck source=scripts/import_in_an_emulator.sh
+. "${here}/import_in_an_emulator.sh"
