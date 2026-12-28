@@ -31,7 +31,8 @@ fresh_start() {
 into() {
   for _ in 1 2 3 4 5 6 7 8; do
     if tap "$1"; then sleep 3; return; fi
-    adb shell input swipe $((wide / 2)) $((high * 7 / 10)) $((wide / 2)) $((high * 4 / 10)) 400
+    # The picker stands upright.
+    adb shell input swipe $((high / 2)) $((wide * 7 / 10)) $((high / 2)) $((wide * 4 / 10)) 400
     sleep 2
   done
   see lost
@@ -78,7 +79,9 @@ open_the_picker() {
   tap_at 500 755
   sleep 6
   see "$1-picker"
-  adb shell dumpsys activity activities | tr -d '\r' | grep -m 1 -iE "documentsui" || fail "the folder picker did not open"
+  # Read to its end: a reader that stops early makes the whole line fail.
+  adb shell dumpsys activity activities > "${out}/activities.txt"
+  grep -q "documentsui" "${out}/activities.txt" || fail "the folder picker did not open"
 }
 pick_the_folder() {
   into "Download"

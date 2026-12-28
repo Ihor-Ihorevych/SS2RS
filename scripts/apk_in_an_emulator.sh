@@ -80,6 +80,8 @@ echo "== a phone with Android API ${api} (${kind})"
 image="system-images;android-${api};${kind};x86_64"
 (yes || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" > /dev/null
 echo no | "${tools}/avdmanager" create avd --force --name ss2rs --package "${image}" > /dev/null
+# A common screen, and no keys below it: without its own ones on the screen the system bar of Android 8 crashes.
+printf 'hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.mainKeys=no\n' >> "${ANDROID_AVD_HOME}/ss2rs.avd/config.ini"
 "${ANDROID_HOME}/emulator/emulator" -avd ss2rs -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
 emulator=$!

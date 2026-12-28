@@ -17,6 +17,7 @@ mod author.
 - Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
 - Android: "Telegram Group" in the main menu can also send such a report at any time, for a picture that is black, wrong or slow.
 - Android: the page that copies the game's files says how fast it goes and about how long it still takes.
+- Android: when copying the game's files was cut off (the phone closed the app, say), the first page says so and offers "Continue copying".
 
 ### Fixed
 
