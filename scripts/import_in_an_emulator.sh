@@ -90,6 +90,7 @@ open_the_picker() {
   grep -q "documentsui" "${out}/activities.txt" || fail "the folder picker did not open"
 }
 pick_the_folder() {
+  if [ "${api}" = 30 ]; then by_hand=yes; fi
   into "Download"
   into "My games"
   into "Serious Sam 2"
@@ -98,6 +99,7 @@ pick_the_folder() {
   sleep 3
   see "$1-allow"
   tap "Allow" || true
+  by_hand=""
 }
 same() { [ "$(adb shell "cd '${game}' && sha1sum *.gro")" = "$(adb shell "cd '${copy}' && sha1sum *.gro")" ]; }
 

@@ -11,6 +11,7 @@
 # image (about 1 GB). Made for a throwaway machine: it makes a virtual device named `ss2rs` and replaces an old one.
 set -euo pipefail
 
+arguments=("$@")
 apk="$1"
 api="$2"
 out="$3"
@@ -61,6 +62,18 @@ screen() {
   adb shell cat /data/local/tmp/ss2rs-ui.xml 2>/dev/null | tr -d '\r'
 }
 shows() { screen | grep -qi "text=\"$1\""; }
+# press <x> <y>: as long as a finger. With `by_hand` the emulator itself is touched (from the upright phone's corner), not Android's
+# tool used: before Android 12 that one does not say that it is a finger, and the folder picker of Android 11 leaves it alone.
+by_hand=""
+press() {
+  if [ -n "${by_hand}" ]; then
+    adb emu event mouse "$1" "$2" 0 1 > /dev/null
+    sleep 0.1
+    adb emu event mouse "$1" "$2" 0 0 > /dev/null
+  else
+    adb shell input swipe "$1" "$2" "$1" "$2" 80
+  fi
+}
 # tap <text>: the middle of the first thing that says so. A hint of Android's can go by itself before it is tapped: false then.
 tap() {
   local at
@@ -68,9 +81,7 @@ tap() {
   if [ -z "${at}" ]; then return 1; fi
   # shellcheck disable=SC2086
   set -- ${at}
-  local x=$((($1 + $3) / 2)) y=$((($2 + $4) / 2))
-  # As long as a finger: Android 11's folder picker does not notice the tool's own `tap`.
-  adb shell input swipe "${x}" "${y}" "${x}" "${y}" 80
+  press $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
 
 # What lies over the app at its first start on a newer Android: how to leave the full screen.
@@ -88,13 +99,30 @@ printf 'hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.mainKeys=no
 "${ANDROID_HOME}/emulator/emulator" -avd ss2rs -no-window -no-audio -no-boot-anim -no-snapshot \
   -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
 emulator=$!
-trap 'adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true' EXIT
+system=""
+# The image with pages of 16 KB loses its own system process now and then, each time in another place of it (T03-125), and every
+# app with it. That says nothing about ours: once more from the start, three times at most.
+finish() {
+  local code=$? now
+  trap - EXIT
+  now=$(adb shell pidof system_server 2>/dev/null | tr -d '\r' || true)
+  adb emu kill > /dev/null 2>&1 || kill "${emulator}" 2>/dev/null || true
+  if [ "${code}" != 0 ] && [ -n "${system}" ] && [ "${now}" != "${system}" ] && [ "${SS2_EMULATOR_TRY:-1}" -lt 3 ]; then
+    echo "::warning::Android API ${api}: Android's own system process died; once more from the start"
+    adb logcat -d -b crash 2>/dev/null | head -20 || true
+    wait "${emulator}" 2>/dev/null || true
+    SS2_EMULATOR_TRY=$((${SS2_EMULATOR_TRY:-1} + 1)) exec "$0" "${arguments[@]}"
+  fi
+  exit "${code}"
+}
+trap finish EXIT
 if ! within 420 booted_or_dead || ! booted; then
   tail -30 "${out}/emulator.txt"
   fail "the emulator does not start"
 fi
 pages=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -cd '0-9' || true)
 echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of ${pages:-4096} bytes"
+system=$(adb shell pidof system_server | tr -d '\r')
 # Off the lock screen: on Android 8 the system bar crashes over anything shown there.
 adb shell wm dismiss-keyguard || true
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }

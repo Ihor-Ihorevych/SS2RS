@@ -244,7 +244,8 @@ jobs:
     needs: [package-android, sign-android]
     if: ${{ !cancelled() && needs.package-android.result == 'success' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # With the way to the game's files about ten, and up to three tries when Android itself dies.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

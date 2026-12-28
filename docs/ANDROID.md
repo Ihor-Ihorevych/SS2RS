@@ -106,6 +106,13 @@ emulator draws with the processor. On Android 8 and 11 its text is grey and its 
 OpenGL: a colour that comes to the shader as one 32-bit number loses its top bit there (a full alpha of 255 arrives as 127), and a
 PC's OpenGL draws the same page like Vulkan.
 
+**The way to the game's files (T03-125).** The same script then puts a stand-in install (`scripts/made_up_install.py`: made-up
+archives of 300 MB that pass the install check) into a folder inside Download, and gives it to the app in both ways a player has:
+it allows the access and the game is found where it lies; and it goes through Android's folder picker, and the copy must be the same to
+the byte. It closes the app in the middle of the copy and looks that it goes on where it stopped, and closes it while the picker is open.
+The buttons of our own pages are pictures to Android's test tool, so the script taps them at fixed places: when a page is laid out
+anew, look at `tap_at` in `scripts/import_in_an_emulator.sh`.
+
 Three faults came to light in its first runs, all of them in every version up to 0.1.2:
 
 - **Pages of 16 KB**: the library was laid out for 4 KB, and Android's loader crashed on it before any code of ours ran. The linker is
@@ -178,8 +185,9 @@ file whose size equals the source's and **goes on with the piece** where it ends
 last 40 MB are compared with the source first, which is more than a phone that lost its power can have failed to store (the
 copy has every 32 MB stored). A piece that differs, or a source that cannot be read from the middle, means that this one file starts
 over. When writing failed (a full storage) the piece is thrown away. A file that fails is tried twice, the second time from
-where the first stopped, before the import stops with the reason and a *Try again* button. *Untried on a device:* whether
-the providers' streams can jump to the middle of a file; one that cannot is read up to there instead.
+where the first stopped, before the import stops with the reason and a *Try again* button. The phone's own
+storage lets the copy begin in the middle of a file (tried in the emulator); a provider that does not is read up to there instead.
+After a start that finds such a piece, the first page says so and its button is *Continue copying*.
 
 **Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
 seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The
@@ -191,7 +199,7 @@ the plan, the resume decision, the chunked copy with progress, cancel and the fr
 `Backend` trait that the platform implements to show a picker. The screens are `ss2_ui::import_screen` (buttons 110 to 140
 canvas units tall, about a centimetre on a phone; a tap is a click) and `ss2-app`'s `import_flow.rs` joins them.
 
-**The picker (untried on a device).** `NativeActivity` cannot receive the result of `ACTION_OPEN_DOCUMENT_TREE`, and the app
+**The picker (tried in an emulator, T03-125, not on a phone).** `NativeActivity` cannot receive the result of `ACTION_OPEN_DOCUMENT_TREE`, and the app
 has no Java code of its own, so `crates/ss2-android/java/.../Importer.java` is a small helper class that `build.rs` compiles
 with `javac` (against the SDK's `android.jar`) and `d8` into a DEX; the DEX is embedded in `libss2_android.so` and loaded at run
 time with `InMemoryDexClassLoader` (Android 8, our minimum), so the APK stays free of Java build steps. The class shows the
@@ -202,10 +210,12 @@ JNI (`ss2_import::saf` parses it; the format is documented and tested there). A 
 line in `adb logcat -s SS2RS`, never a crash. `build.rs` needs a JDK (11 or newer) and the SDK (`ANDROID_HOME`, a platform
 and build-tools), as `scripts/android-apk.sh` does; it checks with `javap` that the compiled class has every method the Rust side
 calls. `SS2_NO_JAVA=1` builds without the picker (a compile check on a machine with no SDK). No permission is needed: the
-picker grants access to the one folder.
+picker grants access to the one folder. On Android 8 and 9 the picker is told to show the phone's storage and to begin there;
+by itself it shows an empty page *Recent* and hides the storage in a menu.
 Known limits: Android 11 and newer refuse the top of the storage and `Download` in the picker (the screen says to put the install in a
-folder of its own); the picker fragment is not restored if the system kills the app while the picker is open (a restart);
-a copy runs on a worker thread and continues while the app is in the background but is not protected from the system
+folder of its own); when the system closes the app while the picker is open, the answer is lost: the app comes back on its first
+page and the folder is picked again (the fragment is kept out of what Android saves of the activity, because it would look for
+the fragment's class in the APK, where there is no Java, and crash the app); a copy runs on a worker thread and continues while the app is in the background but is not protected from the system
 killing the process (T03-064).
 
 **Trying it on a PC.** `SS2_IMPORT_FROM=<a folder holding an install>` makes the first-run screen (and *Choose Game Folder...*)
