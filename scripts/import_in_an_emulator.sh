@@ -30,13 +30,19 @@ fresh_start() {
 # into <folder>: opens it in the system's picker, scrolling down to it.
 into() {
   for _ in 1 2 3 4 5 6 7 8; do
-    if tap "$1"; then sleep 3; return; fi
+    before=$(screen)
+    if tap "$1"; then
+      sleep 3
+      # A tap while the list is still being filled does nothing.
+      if [ "$(screen)" != "${before}" ]; then return; fi
+      continue
+    fi
     # The picker stands upright.
     adb shell input swipe $((high / 2)) $((wide * 7 / 10)) $((high / 2)) $((wide * 4 / 10)) 400
     sleep 2
   done
   see lost
-  screen | grep -oE 'text="[^"]+"' | head -30
+  screen | grep -oE 'text="[^"]+"' || true
   fail "the folder picker does not show \"$1\""
 }
 size=$(adb shell wm size | tr -d '\r' | grep -oE "[0-9]+x[0-9]+" | tail -1)
@@ -136,10 +142,11 @@ fresh_start
 open_the_picker closed
 adb shell am kill "${package}"
 sleep 2
-if running; then echo "(Android did not close it)"; fi
+if running; then fail "Android did not close the app"; fi
+adb logcat -c || true
 pick_the_folder closed
-sleep 10
+within 60 logged "first-run" || { see closed; fail "the app does not come back after Android closed it"; }
+sleep 5
 see closed
-adb logcat -d | grep -E "SS2RS|AndroidRuntime" | grep -vE "limits|flags|GPU" | cut -c1-240 | tail -40 || true
-running || echo "(the app is not there afterwards)"
+running || fail "the app closed by itself after it came back"
 echo "== the import works on Android API ${api}"
