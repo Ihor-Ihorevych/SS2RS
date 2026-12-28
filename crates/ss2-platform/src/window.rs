@@ -61,10 +61,16 @@ struct Stall {
 }
 
 impl Stall {
-    /// Call once a frame. Whether none was asked for in a while since the last one.
+    /// Call as a frame is asked for. Whether none was asked for in a while since the last one was done ([`Stall::done`]).
     fn noticed(&mut self, now: Instant) -> bool {
         let before = self.last.replace(now);
         before.is_some_and(|before| now.saturating_duration_since(before) >= STOPPED)
+    }
+
+    /// The frame is done. T03-140: the wait is counted from here, so that a frame that itself takes long (the one that takes a
+    /// loaded level, a driver building its shaders) is not taken for a stop and does not throw the player into the pause menu.
+    fn done(&mut self, now: Instant) {
+        self.last = Some(now);
     }
 
     /// The loop had a reason to stand still (no window): the next turn is no stall.
@@ -911,6 +917,7 @@ impl ApplicationHandler for Driver<'_> {
                     self.focus_changed(event_loop, true);
                 }
                 self.frame(event_loop);
+                self.stall.done(Instant::now());
                 return;
             }
             _ => return,
@@ -999,6 +1006,11 @@ mod tests {
         assert!(!stall.noticed(at(1500)), "a long frame is none");
         assert!(stall.noticed(at(6500)), "five seconds of a dark screen");
         assert!(!stall.noticed(at(6516)), "and it goes on");
+        // T03-140: a frame that takes three seconds itself is no stop; the wait after it counts.
+        stall.done(at(9516));
+        assert!(!stall.noticed(at(9530)), "a long frame");
+        stall.done(at(9540));
+        assert!(stall.noticed(at(12_000)), "a wait after a frame");
         // Without a window the loop may stand.
         stall.forget();
         assert!(!stall.noticed(at(60_000)));
