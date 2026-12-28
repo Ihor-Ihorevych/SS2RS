@@ -90,6 +90,8 @@ if ! within 420 booted_or_dead || ! booted; then
 fi
 pages=$(adb shell getconf PAGE_SIZE 2>/dev/null | tr -cd '0-9' || true)
 echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of ${pages:-4096} bytes"
+# Off the lock screen: on Android 8 the system bar crashes over anything shown there.
+adb shell wm dismiss-keyguard || true
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
 
 echo "== the first start"

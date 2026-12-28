@@ -16,15 +16,10 @@ clear_the_way() {
     sleep 3
   fi
 }
+# As a new player: the app has nothing and may do nothing (clearing its data would take no permission away).
 fresh_start() {
-  adb shell am force-stop "${package}"
-  adb shell pm clear "${package}" > /dev/null
-  # Clearing its data takes no permission away.
-  if [ "${api}" -ge 30 ]; then
-    adb shell appops set "${package}" MANAGE_EXTERNAL_STORAGE default
-  else
-    adb shell pm revoke "${package}" android.permission.READ_EXTERNAL_STORAGE || true
-  fi
+  adb uninstall "${package}" > /dev/null
+  within 60 installed || fail "the APK does not install again"
   sleep 2
   adb logcat -c || true
   start
@@ -71,7 +66,7 @@ if [ "${api}" -ge 30 ]; then
   sleep 2
   adb shell input keyevent KEYCODE_BACK
 else
-  tap "Allow" || fail "Android did not ask for the permission"
+  tap "Allow" || { tap_at 500 620; sleep 4; tap "Allow"; } || fail "Android did not ask for the permission"
 fi
 if ! within 40 logged "an install was found in place"; then see not-found; fail "the game's folder was not found"; fi
 within 60 logged "chosen in the wizard" || fail "the folder was not opened"
