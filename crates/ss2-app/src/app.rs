@@ -4643,9 +4643,12 @@ impl App {
             _ if self.setup.is_some() => {
                 self.draw_list.clear();
                 if let Some(setup) = &self.setup {
-                    setup.screen.draw(&mut self.draw_list);
-                    ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
-                    skinned = self.menu_view.build_list(&self.draw_list);
+                    // T10-190: the original's look draws the page itself; without it the list does.
+                    skinned = self.menu_view.build_setup(&setup.screen.view(), menu_time);
+                    if !skinned {
+                        setup.screen.draw(&mut self.draw_list);
+                        ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
+                    }
                 }
                 theme::BACKGROUND
             }
@@ -4681,9 +4684,11 @@ impl App {
             }
             (Scene::Playing, Some(Phase::Picking(picker))) => {
                 self.draw_list.clear();
-                picker.draw(&mut self.draw_list);
-                ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
-                skinned = self.menu_view.build_list(&self.draw_list);
+                skinned = self.menu_view.build_levels(&picker.view(), menu_time);
+                if !skinned {
+                    picker.draw(&mut self.draw_list);
+                    ss2_ui::own_text::say_list(self.hud.strings(), &mut self.draw_list);
+                }
                 theme::BACKGROUND
             }
             (Scene::Playing, Some(Phase::Loading(loading))) => {

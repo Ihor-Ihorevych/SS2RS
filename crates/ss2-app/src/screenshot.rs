@@ -113,10 +113,11 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     }
     let Some(screen) = screen else {
         let mut list = DrawList::default();
-        LevelPicker::new(Levels::new(game).entries()).draw(&mut list);
-        let image = if view.build_list(&list) {
+        let picker = LevelPicker::new(Levels::new(game).entries());
+        let image = if view.build_levels(&picker.view(), 0.0) {
             renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
         } else {
+            picker.draw(&mut list);
             renderer.render_to_image(&list, theme::BACKGROUND)
         };
         return save_png(out, &image.map_err(|e| e.to_string())?);
@@ -633,11 +634,12 @@ fn setup_shot(
         use_lives: true,
     };
     let mut list = DrawList::default();
-    SetupScreen::new(options, "Approaching the Village").draw(&mut list);
-    ss2_ui::own_text::say_list(strings, &mut list);
-    let image = if view.build_list(&list) {
+    let screen = SetupScreen::new(options, "Approaching the Village");
+    let image = if view.build_setup(&screen.view(), 0.0) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
+        screen.draw(&mut list);
+        ss2_ui::own_text::say_list(strings, &mut list);
         renderer.render_to_image(&list, theme::BACKGROUND)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)

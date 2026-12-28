@@ -1088,3 +1088,42 @@ fn the_mouse_presses_the_side_action_and_the_pause_menus_back() {
     );
     assert!(menu.side(Side::First).is_empty());
 }
+
+/// T10-190: the level list and the single player settings have the other list pages' frame: the logo, the caption, and the bar's
+/// "back" (the key for a keyboard, the plate a finger presses, which is what `finger_back` hears).
+#[test]
+fn the_level_list_and_the_settings_have_the_list_pages_frame() {
+    use crate::level_select::{LevelPicker, PickerEntry};
+    use crate::single_setup::SetupScreen;
+    let picker = LevelPicker::new(vec![PickerEntry::new("a", "01_mdigbo", "Jungle")]);
+    let setup = SetupScreen::new(Default::default(), "Jungle");
+    for press in [None, Some(117.0)] {
+        crate::finger::with_press(press, || {
+            let skin = skin();
+            let (mut levels, mut settings) = (HudFrame::default(), HudFrame::default());
+            skin.draw_levels(&picker.view(), 0.0, &mut levels);
+            skin.draw_setup(&setup.view(), 0.0, &mut settings);
+            for frame in [&levels, &settings] {
+                assert!(draws(frame, MenuImage::Logo), "{press:?}");
+                assert!(
+                    draws(frame, MenuImage::ZurichFont),
+                    "{press:?}: the caption"
+                );
+                assert_eq!(draws(frame, MenuImage::Esc), press.is_none(), "{press:?}");
+                // The plate lies inside the area `finger_back` hears.
+                let area = crate::side_actions::finger_back();
+                let plates = frame
+                    .cmds
+                    .iter()
+                    .filter(|c| {
+                        matches!(c, HudCmd::Quad { rect, .. } if area.is_some_and(|a| {
+                            rect.x >= a.x && rect.x + rect.w <= a.x + a.w
+                                && rect.y >= a.y && rect.y + rect.h <= a.y + a.h
+                        }))
+                    })
+                    .count();
+                assert_eq!(plates, if press.is_some() { 2 } else { 0 }, "{press:?}");
+            }
+        });
+    }
+}
