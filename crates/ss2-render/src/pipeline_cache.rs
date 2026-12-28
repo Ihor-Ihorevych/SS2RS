@@ -27,7 +27,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 
 /// The first bytes of the file.
 const MAGIC: [u8; 8] = *b"SS2PLCH\0";
@@ -36,6 +36,9 @@ const FORMAT_VERSION: u32 = 1;
 /// The most a cache file may hold, header included. A driver's cache of this game is well under a few MiB; a file
 /// larger than this is not ours and is not read.
 pub(crate) const MAX_FILE_BYTES: usize = 64 << 20;
+/// How often the game may end while the driver works with the cache before this version does without one on this driver.
+/// More than once, since a player who closes the app behind its first loading screen looks the same.
+const MOST_FAILURES: u32 = 3;
 /// The longest key or driver string a header may name.
 const MAX_TEXT: usize = 256;
 
@@ -245,8 +248,10 @@ fn read_limited(path: &Path) -> Option<Vec<u8>> {
 ///
 /// A driver may crash over a cache that is whole in every way we can check. The game would then crash at every start, and
 /// nothing a player does in it could mend that. So a file is renamed while pipelines are made with it, at the start and
-/// behind the first loading screen, and has its name back when they are: after a crash there is no file under that name,
-/// and the next start begins without one. In the menu it has its name, for that is where an app is closed.
+/// behind the first loading screen, and has its name back when they are and the driver has given back what it learned:
+/// after a crash there is no file under that name, and the next start begins without one. In the menu it has its name, for
+/// that is where an app is closed. A driver that crashes without a file as well, or over every new one, would still end the
+/// game at every start or every other one: after [`MOST_FAILURES`] this version goes without a cache (T03-133).
 struct Shelf {
     path: PathBuf,
 }
@@ -256,17 +261,48 @@ impl Shelf {
         self.path.with_extension("trying")
     }
 
-    /// Whether the last run ended while its file was on trial; that file is thrown away.
-    fn throw_away_what_failed(&self) -> bool {
-        std::fs::remove_file(self.on_trial()).is_ok()
+    fn failures(&self) -> PathBuf {
+        self.path.with_extension("failed")
     }
 
+    /// When the last run ended while its file was on trial, that file is thrown away and the failure is noted. How many
+    /// there were for `driver`.
+    fn count_failures(&self, driver: &str) -> u32 {
+        let noted = std::fs::read_to_string(self.failures()).unwrap_or_default();
+        let before = (noted.split_once('\n'))
+            .filter(|(_, whose)| *whose == driver)
+            .and_then(|(count, _)| count.parse::<u32>().ok())
+            .unwrap_or(0);
+        if std::fs::remove_file(self.on_trial()).is_err() {
+            return before;
+        }
+        let now = before.saturating_add(1);
+        if let Err(e) = std::fs::write(self.failures(), format!("{now}\n{driver}")) {
+            tracing::debug!("the failure of the pipeline cache is not noted: {e}");
+        }
+        now
+    }
+
+    /// Whatever ends the game from now on is noticed by the next start: the file has another name, and without one there
+    /// is an empty file of that name.
     fn begin_trial(&self) -> std::io::Result<()> {
-        std::fs::rename(&self.path, self.on_trial())
+        match std::fs::rename(&self.path, self.on_trial()) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if let Some(dir) = self.path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
+                std::fs::write(self.on_trial(), [])
+            }
+            done => done,
+        }
     }
 
     fn end_trial(&self) -> std::io::Result<()> {
-        std::fs::rename(self.on_trial(), &self.path)
+        let tried = self.on_trial();
+        if std::fs::metadata(&tried)?.len() == 0 {
+            return std::fs::remove_file(&tried);
+        }
+        std::fs::rename(tried, &self.path)
     }
 
     /// `file` is the newest: it replaces the one on trial.
@@ -311,14 +347,20 @@ struct Inner {
     /// Whether the cache was started from a file.
     #[cfg(test)]
     loaded: bool,
-    /// Whether the file it was started from is on trial now.
+    /// Whether the file is on trial now.
     on_trial: AtomicBool,
+    /// Whether pipelines are being made behind a loading screen: the trial goes on until they are all made.
+    loading: AtomicBool,
     /// Whether every pipeline was made with it once: there is nothing left to try.
     proven: AtomicBool,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        // The game was closed, or the driver's device is made anew: neither is a crash of the driver.
+        if !std::thread::panicking() {
+            self.end_trial();
+        }
         let gone: Vec<_> = {
             let mut all = in_use();
             let (gone, kept) = all.drain(..).partition(|(_, i)| i.strong_count() == 0);
@@ -346,10 +388,12 @@ impl PipelineStore {
         let shelf = Shelf {
             path: dir.join(identity.file_name()),
         };
-        if shelf.throw_away_what_failed() {
+        let failures = shelf.count_failures(&identity.driver);
+        if failures >= MOST_FAILURES {
             tracing::warn!(
-                "the game ended while the driver worked with its pipeline cache; it begins without one this time"
+                "the game ended {failures} times while the driver worked with its pipeline cache; this version goes without"
             );
+            return None;
         }
         let file = read_limited(&shelf.path);
         let checked = file.as_deref().and_then(|bytes| {
@@ -359,17 +403,19 @@ impl PipelineStore {
                 })
                 .ok()
         });
-        let checked = checked.filter(|_| {
-            shelf
-                .begin_trial()
-                .inspect_err(|e| tracing::warn!("the pipeline cache is not used: {e}"))
-                .is_ok()
-        });
+        shelf
+            .begin_trial()
+            .inspect_err(|e| tracing::warn!("the pipeline cache is not used: {e}"))
+            .ok()?;
         let started = std::time::Instant::now();
         let cache = crate::guarded::attempt(device, || {
             crate::pipeline_cache_open::create(device, checked)
         })
-        .inspect_err(|e| tracing::warn!("there is no pipeline cache: {e}"))
+        .inspect_err(|e| {
+            tracing::warn!("there is no pipeline cache: {e}");
+            // The driver said no and did not crash.
+            let _ = shelf.end_trial();
+        })
         .ok()?;
         match checked {
             Some(c) => tracing::info!(
@@ -387,7 +433,8 @@ impl PipelineStore {
             on_disk: Mutex::new(checked.map(|c| checksum(c.bytes()))),
             #[cfg(test)]
             loaded: checked.is_some(),
-            on_trial: AtomicBool::new(checked.is_some()),
+            on_trial: AtomicBool::new(true),
+            loading: AtomicBool::new(false),
             proven: AtomicBool::new(checked.is_none()),
         });
         in_use().push((device.clone(), Arc::downgrade(&inner)));
@@ -400,46 +447,55 @@ impl PipelineStore {
         &self.inner.cache
     }
 
-    /// The pipelines of the start are made, and nobody knows when the next ones are: the file has its name back, and what
-    /// is new is written.
+    /// The pipelines of the start are made, and nobody knows when the next ones are: what is new is written, and the file
+    /// has its name back.
     pub(crate) fn started(&self) {
-        self.inner.end_trial();
-        self.save_in_background(false);
+        self.save_in_background();
     }
 
     /// More pipelines are about to be made: the file is on trial until [`Self::all_made`]. For every step of a loading
-    /// screen; it does something once.
+    /// screen.
     pub(crate) fn go_on(&self) {
         let inner = &self.inner;
-        if inner.proven.load(Ordering::Relaxed) || inner.on_trial.load(Ordering::Relaxed) {
+        if inner.proven.load(Ordering::SeqCst) {
             return;
         }
-        // Not while it is written.
-        let _writing = inner.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.on_trial.store(true, Ordering::Relaxed);
-        if let Err(e) = inner.shelf.begin_trial() {
-            tracing::debug!("the pipeline cache is not put on trial: {e}");
+        inner.loading.store(true, Ordering::SeqCst);
+        // A frame does not wait for a phone's storage: while the file is written, its writer sees that there is more to
+        // come, or the next step does this.
+        if !matches!(inner.on_disk.try_lock(), Err(TryLockError::WouldBlock)) {
+            inner.begin_trial();
         }
     }
 
-    /// All pipelines are made: the file has proved itself, and what is new is written.
+    /// All pipelines are made: when the driver has given back what it learned, the file has proved itself, and what is new
+    /// is written.
     pub(crate) fn all_made(&self) {
-        self.save_in_background(true);
+        self.inner.proven.store(true, Ordering::SeqCst);
+        self.inner.loading.store(false, Ordering::SeqCst);
+        self.save_in_background();
     }
 
-    /// Write what the driver learned, on a thread of its own. Nothing happens when no pipeline was made since the last time.
-    fn save_in_background(&self, all_made: bool) {
+    /// Write what the driver learned, on a thread of its own. Nothing happens when no pipeline was made since the last time
+    /// and nothing is on trial.
+    fn save_in_background(&self) {
         let made = self.inner.made.swap(0, Ordering::Relaxed);
-        if made == 0 && self.inner.proven.load(Ordering::Relaxed) {
+        if made == 0 && !self.inner.on_trial.load(Ordering::SeqCst) {
             return;
         }
         let inner = Arc::clone(&self.inner);
         let thread = std::thread::Builder::new()
             .name("ss2-pipeline-cache".into())
-            .spawn(move || inner.save(all_made));
+            .spawn(move || inner.save());
         if let Err(e) = thread {
             tracing::warn!("the pipeline cache is not written: {e}");
         }
+    }
+
+    /// The driver ends the game here (tests): nothing tidies up.
+    #[cfg(test)]
+    pub(crate) fn crash(&self) {
+        assert!(self.inner.on_trial.swap(false, Ordering::SeqCst));
     }
 
     /// Whether the cache was started from a file (tests).
@@ -469,23 +525,40 @@ impl PipelineStore {
 }
 
 impl Inner {
+    fn begin_trial(&self) {
+        if !self.on_trial.swap(true, Ordering::SeqCst)
+            && let Err(e) = self.shelf.begin_trial()
+        {
+            tracing::debug!("the pipeline cache is not put on trial: {e}");
+        }
+    }
+
     fn end_trial(&self) {
-        if self.on_trial.swap(false, Ordering::Relaxed)
+        if self.on_trial.swap(false, Ordering::SeqCst)
             && let Err(e) = self.shelf.end_trial()
         {
             tracing::debug!("the pipeline cache is not put back: {e}");
         }
     }
 
-    fn save(&self, all_made: bool) {
+    fn save(&self) {
         let mut on_disk = self.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
-        if all_made {
-            self.proven.store(true, Ordering::Relaxed);
-        } else if self.on_trial.load(Ordering::Relaxed) {
+        // The driver may end the game here as well as in making a pipeline.
+        self.begin_trial();
+        self.write(&mut on_disk);
+        if self.loading.load(Ordering::SeqCst) {
+            self.begin_trial();
+        }
+    }
+
+    /// What [`Self::save`] does while the file is on trial. The trial is over after it, unless there are more pipelines to
+    /// come.
+    fn write(&self, on_disk: &mut Option<u64>) {
+        let data = self.cache.get_data().unwrap_or_default();
+        if self.loading.load(Ordering::SeqCst) {
             // The next pipelines are being made already; what they and the start brought is written after them.
             return;
         }
-        let data = self.cache.get_data().unwrap_or_default();
         let now = checksum(&data);
         if data.is_empty() || Some(now) == *on_disk {
             // What was read is all there is, and it has proved itself.
@@ -495,7 +568,7 @@ impl Inner {
         match self.shelf.put(&encode(&self.identity, &data)) {
             Ok(()) => {
                 *on_disk = Some(now);
-                self.on_trial.store(false, Ordering::Relaxed);
+                self.on_trial.store(false, Ordering::SeqCst);
                 tracing::info!("pipeline cache: {} KB written", data.len() / 1024);
             }
             Err(e) => {
@@ -726,23 +799,41 @@ mod tests {
         let shelf = Shelf {
             path: dir.join("cache.bin"),
         };
-        assert!(!shelf.throw_away_what_failed(), "nothing was tried yet");
+        let failures = |driver| shelf.count_failures(driver);
+        assert_eq!(failures("Mali|1"), 0, "nothing was tried yet");
+        // A trial without a file that ends well.
+        shelf.begin_trial().unwrap();
+        shelf.end_trial().unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         shelf.put(b"first").unwrap();
-        // A trial that ends well.
+        // One with a file.
         shelf.begin_trial().unwrap();
         assert!(!shelf.path.exists(), "it has another name for so long");
         shelf.end_trial().unwrap();
-        assert!(!shelf.throw_away_what_failed());
+        assert_eq!(failures("Mali|1"), 0);
         assert_eq!(std::fs::read(&shelf.path).unwrap(), b"first");
         // One that ends with something newer.
         shelf.begin_trial().unwrap();
         shelf.put(b"second").unwrap();
-        assert!(!shelf.throw_away_what_failed());
+        assert_eq!(failures("Mali|1"), 0);
         assert_eq!(std::fs::read(&shelf.path).unwrap(), b"second");
         // One in which the game crashed: the next start finds nothing.
         shelf.begin_trial().unwrap();
-        assert!(shelf.throw_away_what_failed());
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        assert_eq!(failures("Mali|1"), 1);
+        assert!(!shelf.path.exists() && !shelf.on_trial().exists());
+        // One without a file counts as well, and a good one in between does not make up for them.
+        shelf.begin_trial().unwrap();
+        assert_eq!(failures("Mali|1"), 2);
+        shelf.begin_trial().unwrap();
+        shelf.put(b"third").unwrap();
+        assert_eq!(failures("Mali|1"), 2);
+        shelf.begin_trial().unwrap();
+        assert_eq!(failures("Mali|1"), 3);
+        assert_eq!(failures("Mali|1"), 3, "it stays so");
+        // Another driver or another version of the game begins anew.
+        assert_eq!(failures("Mali|2"), 0);
+        shelf.begin_trial().unwrap();
+        assert_eq!(failures("Mali|2"), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

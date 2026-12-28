@@ -77,6 +77,21 @@ fn end(r: Renderer) {
     panic!("the cache is still written after ten seconds");
 }
 
+/// One step of a loading screen, some time after the start: the file at `path` is on trial from then on.
+fn behind_the_loading_screen(r: &Renderer, path: &std::path::Path) {
+    for _ in 0..200 {
+        if path.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(path.exists(), "the start is over");
+    // The writer of the start may hold the file for a moment longer.
+    while path.exists() {
+        assert!(r.prepare_pipelines(), "all of them are made already");
+    }
+}
+
 #[test]
 fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     let _gpu = gpu_test_guard();
@@ -114,21 +129,38 @@ fn the_cache_is_written_read_back_and_a_damaged_file_is_replaced() {
     end(menu);
     assert!(path.exists(), "in the menu the file has its name");
 
-    // One that ends behind the loading screen, as in a crash of the driver, does not: the next start does without the file,
-    // and the one after that has a new one.
-    let crashed = renderer_in(&dir).expect("the adapter is there");
-    assert!(loaded(&crashed));
-    crashed.prepare_pipelines();
-    end(crashed);
-    assert!(!path.exists(), "it was on trial");
-    let mut careful = renderer_in(&dir).expect("the adapter is there");
-    assert!(
-        !loaded(&careful),
-        "what may have crashed the game is not tried again"
-    );
-    run(&mut careful);
-    end(careful);
-    assert!(path.exists());
+    // So does one that is closed behind the loading screen.
+    let closed = renderer_in(&dir).expect("the adapter is there");
+    behind_the_loading_screen(&closed, &path);
+    end(closed);
+    assert!(path.exists(), "closing it is no crash");
+
+    // One that the driver ends there does not: the next start does without the file, and the one after that has a new one.
+    // The third time it is given up.
+    for _ in 0..3 {
+        let crashed = renderer_in(&dir).expect("the adapter is there");
+        assert!(loaded(&crashed));
+        behind_the_loading_screen(&crashed, &path);
+        crashed.pipeline_store().expect("the cache").crash();
+        end(crashed);
+        assert!(!path.exists(), "it was on trial");
+        let mut careful = renderer_in(&dir).expect("the adapter is there");
+        let Some(store) = careful.pipeline_store() else {
+            break;
+        };
+        assert!(
+            !store.was_loaded(),
+            "what may have crashed the game is not tried again"
+        );
+        run(&mut careful);
+        end(careful);
+        assert!(path.exists());
+    }
+    let mut without = renderer_in(&dir).expect("the adapter is there");
+    assert!(without.pipeline_store().is_none(), "three times are enough");
+    assert_eq!(first.pixels, run(&mut without).pixels);
+    drop(without);
+    std::fs::remove_file(path.with_extension("failed")).unwrap();
 
     // A damaged file and a foreign one are ignored, and written anew.
     let mut flipped = written.clone();
