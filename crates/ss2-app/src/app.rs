@@ -6548,6 +6548,8 @@ impl PlatformApp for App {
     }
 
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
+        // Frames without a window are not the screen's; and it is asked for its rate again.
+        self.screen_rate = ScreenRate::default();
         // T03-008: back from the background (Android makes a new window) the renderer is still here, with its device,
         // images and world: it only needs a surface on the new window.
         if let Some(renderer) = self.renderer.as_mut()

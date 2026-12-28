@@ -37,41 +37,79 @@ pub(crate) fn in_force(max_fps: u32, focused: bool, keeps_rate: bool, hidden: bo
 /// How often the screen's refresh rate is read again: the system changes it by itself (its battery saver, another app).
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// So many times the limit in frames within that time, and the screen does not hold the game. Well over what a second that
+/// begins between two pictures, or one with the frames of a late one, can have more.
+const TOO_FAST: f32 = 1.25;
+
 /// The screen's part in the limit, where the system can be asked for one (a phone, T03-129): pictures come evenly only when
 /// each is shown for as many of the screen's refreshes as the next. So the screen is asked for a rate that fits the limit, and
 /// where it then shows no more than that by itself, its own sync is the limit: a wait beside it would drift against it and now
-/// and then miss one.
+/// and then miss one. The frames are counted all the same (T03-137): where they come faster than the screen is said to be, its
+/// sync holds nothing, and the game waits by itself, or a phone would draw as fast as it can and get hot.
 #[derive(Default)]
 pub(crate) struct ScreenRate {
     asked: Option<u32>,
     /// The rate, and when it was read.
     seen: Option<(Instant, Option<f32>)>,
+    /// The frames since then.
+    frames: u32,
+    /// They came faster than the screen is said to be.
+    holds_nothing: bool,
 }
 
 impl ScreenRate {
     /// Call once a frame: asks for a rate when `limit` (0: none) is another one than before. Whether the screen itself holds
     /// the game to `limit`, which takes its sync (`vsync`).
     pub(crate) fn holds(&mut self, limit: u32, vsync: bool, ui: Option<&dyn SystemUi>) -> bool {
+        self.holds_at(Instant::now(), limit, vsync, ui)
+    }
+
+    fn holds_at(
+        &mut self,
+        now: Instant,
+        limit: u32,
+        vsync: bool,
+        ui: Option<&dyn SystemUi>,
+    ) -> bool {
         let Some(ui) = ui else {
             return false;
         };
         if self.asked != Some(limit) {
-            self.asked = Some(limit);
-            self.seen = None;
+            *self = Self {
+                asked: Some(limit),
+                ..Self::default()
+            };
             ui.prefer_frame_rate(limit);
         }
+        self.frames += 1;
         if limit == 0 || !vsync {
             return false;
         }
+        let fits =
+            |rate: Option<f32>| rate.is_some_and(|rate| rate > 0.0 && rate < limit as f32 * 1.02);
+        let since = |at: Instant| now.saturating_duration_since(at);
         let rate = match self.seen {
-            Some((at, rate)) if at.elapsed() < LOOK_EVERY => rate,
-            _ => {
+            Some((at, rate)) if since(at) < LOOK_EVERY => rate,
+            before => {
                 let rate = ui.refresh_rate();
-                self.seen = Some((Instant::now(), rate));
+                if let Some((at, before)) = before
+                    && fits(before)
+                    && fits(rate)
+                    && self.frames as f32 > limit as f32 * TOO_FAST * since(at).as_secs_f32()
+                    && !self.holds_nothing
+                {
+                    tracing::info!(
+                        "the screen lets {} frames through where it says {rate:?} a second: the game waits by itself",
+                        self.frames
+                    );
+                    self.holds_nothing = true;
+                }
+                self.frames = 0;
+                self.seen = Some((now, rate));
                 rate
             }
         };
-        rate.is_some_and(|rate| rate > 0.0 && rate < limit as f32 * 1.02)
+        fits(rate) && !self.holds_nothing
     }
 }
 
@@ -209,6 +247,33 @@ mod tests {
         assert_eq!(ui.refresh_rate(), Some(120.0), "the system's own again");
         assert!(screen.holds(120, true, Some(&ui)));
         assert!(!screen.holds(120, false, Some(&ui)), "without its sync");
+    }
+
+    /// T03-137: a driver that shows pictures as fast as they come leaves the limit to the game.
+    #[test]
+    fn a_screen_that_holds_nothing_does_not_cost_the_limit() {
+        let start = Instant::now();
+        // What `holds_at` said in the last second of three with `fps` frames each.
+        let play = |screen: &mut ScreenRate, ui: &Phone, from: Instant, fps: u32| {
+            let at = |i: u32| from + Duration::from_secs(1) * i / fps;
+            let said: Vec<bool> = (0..3 * fps)
+                .map(|i| screen.holds_at(at(i), 60, true, Some(ui)))
+                .collect();
+            assert!(
+                said[2 * fps as usize..]
+                    .iter()
+                    .all(|s| *s == said[2 * fps as usize])
+            );
+            said[2 * fps as usize]
+        };
+        let (ui, mut screen) = (phone(true), ScreenRate::default());
+        assert!(play(&mut screen, &ui, start, 60), "the screen's sync does");
+        let later = |s: u64| start + Duration::from_secs(s);
+        assert!(play(&mut screen, &ui, later(10), 40), "a slow game");
+        assert!(!play(&mut screen, &ui, later(20), 300), "none at all");
+        assert!(!play(&mut screen, &ui, later(30), 60), "and so it stays");
+        // Another limit is asked for anew.
+        assert!(screen.holds_at(later(40), 120, true, Some(&ui)));
     }
 
     /// A game on a screen that shows a picture every `period` ms and has three of them: one shown, one that waits, one to draw

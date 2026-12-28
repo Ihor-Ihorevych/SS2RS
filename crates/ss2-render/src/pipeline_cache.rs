@@ -478,13 +478,7 @@ impl PipelineStore {
     /// phone does end it. The next step of a loading screen puts the file on trial again.
     pub(crate) fn put_aside(&self) {
         self.inner.loading.store(false, Ordering::SeqCst);
-        // Its writer goes first: it may have seen that there is more to come.
-        let _writer = self
-            .inner
-            .on_disk
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        self.inner.end_trial();
+        self.inner.rest();
     }
 
     /// All pipelines are made: when the driver has given back what it learned, the file has proved itself, and what is new
@@ -515,6 +509,20 @@ impl PipelineStore {
     #[cfg(test)]
     pub(crate) fn crash(&self) {
         assert!(self.inner.on_trial.swap(false, Ordering::SeqCst));
+    }
+
+    /// A writer that is at work for `time`, from before this returns (tests).
+    #[cfg(test)]
+    pub(crate) fn write_slowly(&self, time: std::time::Duration) -> std::thread::JoinHandle<()> {
+        let (inner, (tell, told)) = (Arc::clone(&self.inner), std::sync::mpsc::channel());
+        let writer = std::thread::spawn(move || {
+            inner.save_with(|| {
+                tell.send(()).unwrap();
+                std::thread::sleep(time);
+            });
+        });
+        told.recv().unwrap();
+        writer
     }
 
     /// Whether the cache was started from a file (tests).
@@ -561,12 +569,33 @@ impl Inner {
     }
 
     fn save(&self) {
+        self.save_with(|| ());
+    }
+
+    /// [`Self::save`], with `first` done once the file is the writer's.
+    fn save_with(&self, first: impl FnOnce()) {
         let mut on_disk = self.on_disk.lock().unwrap_or_else(PoisonError::into_inner);
         // The driver may end the game here as well as in making a pipeline.
         self.begin_trial();
+        first();
         self.write(&mut on_disk);
         if self.loading.load(Ordering::SeqCst) {
             self.begin_trial();
+        }
+        drop(on_disk);
+        // Whoever put the game aside meanwhile did not wait for this.
+        self.rest();
+    }
+
+    /// The trial is over when nobody makes pipelines. Without a wait (T03-137): while the file is written its writer does this
+    /// after it, for Android says that an app does not answer when it keeps its window for some seconds.
+    fn rest(&self) {
+        if self.loading.load(Ordering::SeqCst) {
+            return;
+        }
+        match self.on_disk.try_lock() {
+            Err(TryLockError::WouldBlock) => {}
+            _writer => self.end_trial(),
         }
     }
 
