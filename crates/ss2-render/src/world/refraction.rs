@@ -106,6 +106,8 @@ impl GpuLook {
 
 /// What a refracting skinned draw keeps.
 pub(super) struct GpuSkinnedRefraction {
+    /// What it was made from.
+    pub(super) source: RefractionLook,
     look: GpuLook,
     /// Its matrix and its screen numbers, rewritten every frame.
     instance: wgpu::Buffer,
@@ -1116,6 +1118,7 @@ impl WorldGpu {
             ));
         }
         Ok(GpuSkinnedRefraction {
+            source: look.clone(),
             look: self.refraction_look(device, look)?,
             instance: device.noted_buffer(&wgpu::BufferDescriptor {
                 label: Some("skinned refraction instance"),
