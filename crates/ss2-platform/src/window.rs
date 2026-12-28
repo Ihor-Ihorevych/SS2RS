@@ -61,7 +61,7 @@ struct Stall {
 }
 
 impl Stall {
-    /// Call once a turn of the loop. Whether it stood still since the last call.
+    /// Call once a frame. Whether none was asked for in a while since the last one.
     fn noticed(&mut self, now: Instant) -> bool {
         let before = self.last.replace(now);
         before.is_some_and(|before| now.saturating_duration_since(before) >= STOPPED)
@@ -896,6 +896,14 @@ impl ApplicationHandler for Driver<'_> {
                     self.app.show_picture();
                     self.seen(event_loop, true);
                 }
+                // Only a phone stops an app that has its window and the focus; a PC's loop stands while its window is dragged.
+                // The frames tell: a stopped app's loop turns on, and is asked for no picture.
+                let stalled = self.stall.noticed(Instant::now());
+                if cfg!(target_os = "android") && stalled && self.focused {
+                    tracing::info!("the system stopped the app for a while: the focus was away");
+                    self.focus_changed(event_loop, false);
+                    self.focus_changed(event_loop, true);
+                }
                 self.frame(event_loop);
                 return;
             }
@@ -925,13 +933,6 @@ impl ApplicationHandler for Driver<'_> {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if cfg!(not(target_os = "android")) {
             self.poll_pads(event_loop);
-        }
-        // Only a phone stops an app that has its window and the focus; a PC's loop stands while its window is dragged.
-        let stalled = self.stall.noticed(Instant::now());
-        if cfg!(target_os = "android") && stalled && self.window.is_some() && self.focused {
-            tracing::info!("the system stopped the app for a while: the focus was away");
-            self.focus_changed(event_loop, false);
-            self.focus_changed(event_loop, true);
         }
         if let Some(window) = &self.window {
             if window.cursor_is_due() && self.asked_for_cursor.elapsed() > CURSOR_RETRY {
