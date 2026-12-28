@@ -42,4 +42,16 @@ if command -v unzip >/dev/null 2>&1; then
     unzip -l "${apk}" | grep -q "lib/${abi}/libss2_android.so" || { echo "the APK has no ${abi} library" >&2; exit 1; }
   done
   echo "ABIs in the APK: arm64-v8a x86_64"
+  # Laid out for memory pages of 16 KB, or a newer phone that has them does not load it (T03-124).
+  readelf=$(find "${ANDROID_NDK_ROOT}/toolchains/llvm/prebuilt" -name 'llvm-readelf*' | head -1)
+  library="$(mktemp)"
+  for abi in arm64-v8a x86_64; do
+    unzip -p "${apk}" "lib/${abi}/libss2_android.so" > "${library}"
+    if "${readelf}" -lW "${library}" | awk '$1 == "LOAD" && $NF != "0x4000" { bad = 1 } END { exit !bad }'; then
+      echo "the ${abi} library is not laid out for pages of 16 KB" >&2
+      exit 1
+    fi
+  done
+  rm -f "${library}"
+  echo "both are laid out for pages of 16 KB"
 fi

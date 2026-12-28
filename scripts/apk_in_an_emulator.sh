@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# apk_in_an_emulator.sh <apk> <API level> <folder for its pictures and logs>: starts the APK in an Android emulator, as a
-# player does who has just installed it (T03-124).
+# apk_in_an_emulator.sh <apk> <API level> <folder for its pictures and logs> [kind of image]: starts the APK in an Android
+# emulator, as a player does who has just installed it (T03-124). The kind is `default` (Android without Google's apps), or
+# `google_apis_ps16k` for a phone with memory pages of 16 KB (API 35 and newer).
 #
 # Only one model of phone was ever tried by us, and the app says it runs from Android 8 on. There is no game data here, so this
 # covers the way to the first screen (the library loads, the renderer comes up, the Java helper is found) and what happens after a
@@ -13,6 +14,7 @@ set -euo pipefail
 apk="$1"
 api="$2"
 out="$3"
+kind="${4:-default}"
 : "${ANDROID_HOME:?set ANDROID_HOME to the Android SDK folder}"
 here="$(cd "$(dirname "$0")" && pwd)"
 package="io.github.ihorihorevych.ss2rs"
@@ -65,8 +67,8 @@ tap() {
   adb shell input tap $((($1 + $3) / 2)) $((($2 + $4) / 2))
 }
 
-echo "== a phone with Android API ${api}"
-image="system-images;android-${api};default;x86_64"
+echo "== a phone with Android API ${api} (${kind})"
+image="system-images;android-${api};${kind};x86_64"
 (yes || true) | "${tools}/sdkmanager" --install emulator platform-tools "${image}" > /dev/null
 echo no | "${tools}/avdmanager" create avd --force --name ss2rs --package "${image}" > /dev/null
 "${ANDROID_HOME}/emulator/emulator" -avd ss2rs -no-window -no-audio -no-boot-anim -no-snapshot \
@@ -77,7 +79,7 @@ if ! within 420 booted_or_dead || ! booted; then
   tail -30 "${out}/emulator.txt"
   fail "the emulator does not start"
 fi
-adb shell getprop ro.build.version.release
+echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), pages of $(adb shell getconf PAGE_SIZE | tr -d '\r') bytes"
 within 60 installed || { adb install -r "${apk}" || true; fail "the APK does not install"; }
 
 echo "== the first start"
