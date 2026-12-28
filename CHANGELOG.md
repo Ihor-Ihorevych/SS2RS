@@ -17,6 +17,7 @@ mod author.
 - Android: after a crash the game offers, the next time you open it, to send a report. You choose who gets it (our Telegram group, for example); it is also saved in Download, in the folder SS2RS. Nothing is ever sent by itself, and IP addresses are left out.
 - Android: "Telegram Group" in the main menu can also send such a report at any time, for a picture that is black, wrong or slow.
 - Android: the page that copies the game's files says how fast it goes and about how long it still takes.
+- Android: when the phone says it is running short of memory, the game gives back what it can do without (for now the loading screen's pictures, a few megabytes at most), and logs how much, so that the phone has a little less reason to close the game in the middle of play.
 - Android: when copying the game's files was cut off (the phone closed the app, say), the first page says so and offers "Continue copying".
 - With Vulkan (nearly every phone): what the graphics driver prepares for the game is kept, so that it need not be done again after every start. Meant to shorten the first loading screen on a phone; on a PC most drivers do this themselves, so expect no difference there.
 - Android: the game is saved when you leave it for another app or the screen goes dark, and "Continue" goes on from there. Before, a phone that closed the game meanwhile put you back to the start of the level. The save list shows this save as "Where you left off".

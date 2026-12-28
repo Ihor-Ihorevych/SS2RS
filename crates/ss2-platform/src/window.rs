@@ -781,6 +781,12 @@ impl ApplicationHandler for Driver<'_> {
         self.main_window = None;
     }
 
+    /// T03-138: Android says beforehand that the phone is running short of memory (`onLowMemory`); the app is told, and
+    /// gives back what it can do without.
+    fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+        self.deliver(event_loop, vec![LifecycleEvent::LowMemory]);
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         if self.main_window != Some(id) {
             return;
