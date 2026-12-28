@@ -3069,17 +3069,18 @@ impl WorldGpu {
                 occlusion_query_set: None,
                 multiview_mask: None,
             };
-            self.refraction.encode(
+            let geometry = refraction::Geometry {
+                meshes: &self.meshes,
+                skinned_meshes: &self.skinned_meshes,
+                skinned: &self.skinned,
+            };
+            let last = self.refraction.encode(
                 device,
                 encoder,
                 target,
                 &refraction_pass,
                 &self.camera_group,
-                refraction::Geometry {
-                    meshes: &self.meshes,
-                    skinned_meshes: &self.skinned_meshes,
-                    skinned: &self.skinned,
-                },
+                geometry,
             );
             let stamp = crate::gpu_timer::stamp("world");
             let mut pass = Drawing::new(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3101,6 +3102,8 @@ impl WorldGpu {
                 ..refraction_pass
             }));
             pass.set_bind_group(0, &self.camera_group, &[]);
+            self.refraction
+                .encode_last(&mut pass, target, last, geometry);
             if self.draw_static {
                 self.water.encode(&mut pass, &self.meshes);
             }
