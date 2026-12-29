@@ -20,7 +20,6 @@ use std::sync::Arc;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::flares::Flare;
 use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
-use ss2_render_api::model_cull::shortening_share;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     BlendLayers, CubeFace, Fog, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
@@ -737,7 +736,7 @@ pub(crate) struct WorldGpu {
     depth: Option<(wgpu::TextureView, (u32, u32))>,
     generation: u64,
     srgb: bool,
-    /// The view-distance option, a scale (1.0 = today's picture): see [`within_view_distance`].
+    /// The view-distance option, a scale (1.0 = today's picture): see [`ss2_render_api::model_cull`]. It never cuts a skinned draw (T04-184).
     view_distance: f32,
     /// The models' levels of detail by distance (RFC 0013 amendment 51, T04-024b).
     lod: model_lod::LodState,
@@ -2671,20 +2670,14 @@ impl WorldGpu {
 
     /// Write the palettes given with [`Self::set_bone_palette_shared`] of the draws that are drawn in a view from
     /// `frustum` (every draw that [`WorldGpu::encode`] draws in it, and the ones the refraction pass draws).
-    fn write_pending_palettes(
-        &mut self,
-        device: &wgpu::Device,
-        frustum: &Frustum,
-        view_limit: (Vec3, f32),
-    ) {
+    fn write_pending_palettes(&mut self, device: &wgpu::Device, frustum: &Frustum) {
         let pool = self.pool.get_mut();
         for d in &mut self.skinned {
             if d.pending.is_none() && !d.instance_stale {
                 continue;
             }
             if d.refraction.is_none()
-                && !(skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
-                    && d.opacity > 0.0)
+                && !(skinned_draw_visible(frustum, d.bounds, d.transform) && d.opacity > 0.0)
             {
                 continue;
             }
@@ -2940,10 +2933,9 @@ impl WorldGpu {
         let clipped = camera.view_projection_clipped(aspect, self.fog.and_then(|f| f.clip));
         // Culls the static instances (T03-046) and the skinned draws below (T04-048).
         let frustum = Frustum::from_camera_clipped(camera, aspect, self.fog.and_then(|f| f.clip));
-        let view_limit = (camera.position, self.view_distance);
         self.lod.begin_frame(camera, aspect, self.view_distance);
         self.update_levels(queue);
-        self.write_pending_palettes(device, &frustum, view_limit);
+        self.write_pending_palettes(device, &frustum);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&clipped.to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
@@ -3044,11 +3036,11 @@ impl WorldGpu {
             self.layered
                 .encode(&mut pass, &self.meshes, &self.blank_uvs);
         }
-        self.encode_opaque_skinned(&mut pass, &frustum, view_limit, false);
+        self.encode_opaque_skinned(&mut pass, &frustum, camera.position, false);
         self.encode_sky(&mut pass);
         // Where their own depth is cut out, their later configs lie on the sky (T03-046).
         self.encode_opaque_static(&mut pass, &frustum, true);
-        self.encode_opaque_skinned(&mut pass, &frustum, view_limit, true);
+        self.encode_opaque_skinned(&mut pass, &frustum, camera.position, true);
         // Water after the opaque geometry, which shows through it (T04-066); after the refraction when something
         // refracts (a river's refraction is drawn under its surface, T04-078).
         pass.set_bind_group(0, &self.camera_group, &[]);
@@ -3121,7 +3113,7 @@ impl WorldGpu {
             pass
         };
         // Blended surfaces of the world and its models after everything opaque (RFC 0013 amendment 17).
-        self.encode_blended(&mut pass, &frustum, view_limit);
+        self.encode_blended(&mut pass, &frustum, camera.position);
         // The blended particles after the opaque geometry, depth-tested against it (T04-013).
         self.particles.encode(&mut pass);
         // After the world's own geometry (static and skinned), so depth-tested debug lines are hidden
@@ -3194,7 +3186,7 @@ impl WorldGpu {
         &self,
         pass: &mut Drawing<'_>,
         frustum: &Frustum,
-        view_limit: (Vec3, f32),
+        eye: Vec3,
         over: bool,
     ) {
         if !self.skinned.is_empty() {
@@ -3209,14 +3201,14 @@ impl WorldGpu {
             order.clear();
             for (i, d) in (0u32..).zip(&self.skinned) {
                 if opaque(&d)
-                    && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                    && skinned_draw_visible(frustum, d.bounds, d.transform)
                     && d.opacity > 0.0
                 {
                     let cut_out = !over && d.look.plain.is_some_and(|p| p.is_cut_out());
                     let far = if over {
                         0.0
                     } else {
-                        (d.transform.w_axis.truncate() - view_limit.0).length_squared()
+                        (d.transform.w_axis.truncate() - eye).length_squared()
                     };
                     order.push((cut_out, far, i));
                 }
@@ -3661,12 +3653,11 @@ impl WorldGpu {
     /// each static instance and skinned draw by the distance from `eye` to its placement's box: nearest first below
     /// its model's fade distance, else back to front after those (RFC 0013 amendment 29 and T04-085; the original
     /// sorts its objects so, [`crate::blend_order`]).
-    fn encode_blended(&self, pass: &mut Drawing<'_>, frustum: &Frustum, view_limit: (Vec3, f32)) {
-        let eye = view_limit.0;
+    fn encode_blended(&self, pass: &mut Drawing<'_>, frustum: &Frustum, eye: Vec3) {
         pass.set_bind_group(0, &self.camera_group, &[]);
         let visible = |d: &GpuSkinnedDraw| {
             d.refraction.is_none()
-                && skinned_draw_drawn(frustum, view_limit, d.bounds, d.transform)
+                && skinned_draw_visible(frustum, d.bounds, d.transform)
                 && d.opacity > 0.0
         };
         if let Some(instances) = &self.instances
@@ -3838,43 +3829,10 @@ impl WorldGpu {
 /// Whether a skinned draw whose own-space box is `bounds` and whose model-to-world matrix is `transform` should be
 /// drawn against `frustum` (T04-048): `false` only when [`Frustum::test_aabb`] of the box in world space says
 /// [`Visibility::Outside`], so a box the frustum test cannot rule out is still drawn (the frustum's own contract:
-/// never `Outside` for something a pixel could show).
+/// never `Outside` for something a pixel could show). How far away it is plays no part here: its model's own cull distance
+/// does that (`LodState::opacity_of_skinned`), the same on every quality level (T04-184).
 fn skinned_draw_visible(frustum: &Frustum, bounds: Aabb, transform: Mat4) -> bool {
     frustum.test_aabb(bounds.transformed(transform)) != Visibility::Outside
-}
-
-/// How far, in metres, a skinned draw (a monster, a pickup, a prop with a skeleton) is drawn at the default view distance. The original has no
-/// such global number (it gives each model its own cull distance, "none" for most), so this is a stand-in that is only used when the player lowers
-/// the view-distance option: at 1.0 or more nothing is culled by distance, which is today's picture.
-const SKINNED_DRAW_DISTANCE: f32 = 200.0;
-
-/// Whether something whose world-space box is `bounds` is drawn at the option `view_distance` from `eye`: always at 1.0 or more, else only when
-/// the nearest point of the box is within [`SKINNED_DRAW_DISTANCE`] times the option, a limit that grows with the size of the box until a
-/// big thing (a boss, a machine: [`shortening_share`] of its diagonal is 0) is never cut by the option (T04-183).
-fn within_view_distance(eye: Vec3, bounds: Aabb, view_distance: f32) -> bool {
-    if view_distance.is_nan() || view_distance >= 1.0 {
-        return true;
-    }
-    // A big one (a boss, a machine) is not cut by a lowered option: the default culls nothing, and the lowered option
-    // takes only its `share` of that (T04-183). The limit runs from `200 m * option` for a small thing up to no limit
-    // for a big one, with the size in between.
-    let share = shortening_share((bounds.max - bounds.min).length());
-    if share <= 0.0 {
-        return true;
-    }
-    let limit = SKINNED_DRAW_DISTANCE * view_distance.max(0.0) / share;
-    eye.clamp(bounds.min, bounds.max).distance_squared(eye) <= limit * limit
-}
-
-/// [`skinned_draw_visible`] and the view-distance rule (`view_limit` is the eye and the option).
-fn skinned_draw_drawn(
-    frustum: &Frustum,
-    view_limit: (Vec3, f32),
-    bounds: Aabb,
-    transform: Mat4,
-) -> bool {
-    within_view_distance(view_limit.0, bounds.transformed(transform), view_limit.1)
-        && skinned_draw_visible(frustum, bounds, transform)
 }
 
 /// An error unless every number of `d` but its palette can be drawn with.
@@ -4141,64 +4099,6 @@ mod skinned_culling_tests {
         assert!(skinned_draw_visible(&f, unit_box(), ahead));
         let far_aside = Mat4::from_translation(Vec3::new(40.0, 0.0, -5.0));
         assert!(!skinned_draw_visible(&f, unit_box(), far_aside));
-    }
-
-    #[test]
-    fn the_view_distance_culls_only_when_lowered() {
-        let eye = Vec3::ZERO;
-        let at = |z: f32| Aabb {
-            min: Vec3::new(-1.0, -1.0, z),
-            max: Vec3::new(1.0, 1.0, z + 2.0),
-        };
-        // The default and anything above it: never culled by distance, however far.
-        assert!(within_view_distance(eye, at(-5000.0), 1.0));
-        assert!(within_view_distance(eye, at(-5000.0), 2.0));
-        // Half: the limit is half the base distance, measured to the nearest point of the box.
-        let half = SKINNED_DRAW_DISTANCE * 0.5;
-        assert!(within_view_distance(eye, at(-half + 1.0), 0.5));
-        assert!(!within_view_distance(eye, at(-half - 3.0), 0.5));
-        // A box that contains the eye is always drawn; a NaN option falls back to the default.
-        assert!(within_view_distance(eye, at(-1.0), 0.5));
-        assert!(within_view_distance(eye, at(-5000.0), f32::NAN));
-        // Lower means sooner.
-        let b = at(-150.0);
-        assert!(within_view_distance(eye, b, 0.9));
-        assert!(!within_view_distance(eye, b, 0.7));
-    }
-
-    #[test]
-    fn a_big_thing_keeps_the_default_distance_at_a_lowered_view_distance() {
-        let eye = Vec3::ZERO;
-        let sized = |edge: f32, z: f32| Aabb {
-            min: Vec3::new(-edge * 0.5, 0.0, z),
-            max: Vec3::new(edge * 0.5, edge, z + edge),
-        };
-        // 160 m out (past 200 m * 0.6, inside 200 m * 0.8 and 200 m): a boss of 20 m is drawn at every setting, a
-        // Kleer of 2 m only where the option allows; a thing of 6 m (diagonal 10 m) in between.
-        let boss = sized(20.0, -160.0);
-        let kleer = sized(2.0, -160.0);
-        for view in [0.5, 0.6, 0.8, 1.0, 2.0] {
-            assert!(within_view_distance(eye, boss, view), "{view}");
-        }
-        assert!(!within_view_distance(eye, kleer, 0.6));
-        assert!(within_view_distance(eye, kleer, 0.85));
-        // The default culls nothing, so a big thing is drawn at any distance at any option.
-        assert!(within_view_distance(eye, sized(20.0, -5000.0), 0.6));
-        // The distance a thing is cut at never shrinks as it grows.
-        let mut last = false;
-        for i in 0..200 {
-            let edge = 0.1 + i as f32 * 0.1;
-            let drawn = within_view_distance(eye, sized(edge, -170.0), 0.6);
-            assert!(drawn || !last, "{edge}");
-            last = drawn;
-        }
-        assert!(last);
-        // A big one that is not a number or endless is safe.
-        let odd = Aabb {
-            min: Vec3::splat(f32::NAN),
-            max: Vec3::splat(f32::NAN),
-        };
-        let _ = within_view_distance(eye, odd, 0.6);
     }
 
     #[test]

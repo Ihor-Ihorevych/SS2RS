@@ -349,6 +349,17 @@ pub(super) struct MeshTag {
     cull: Option<MeshCull>,
 }
 
+/// What the quality settings make of the distances a placement is judged by.
+#[derive(Clone, Copy)]
+struct Judged {
+    /// The bias its level of detail is chosen with.
+    level_bias: f32,
+    /// What the bias makes of its cull distance ([`cull_factor`]).
+    cull_factor: f32,
+    /// The view distance option, which its cull distance is multiplied by.
+    view_distance: f32,
+}
+
 /// The levels of detail and cull distances the world is drawn with.
 pub(super) struct LodState {
     /// The quality bias ([`ss2_render_api::quality::QualitySettings::lod_bias`]): 2 to this multiplies every level
@@ -578,7 +589,8 @@ impl LodState {
     }
 
     /// How opaque a placement of a mesh with `tag` is drawn: 0 where the level of detail is another or the model is
-    /// past its cull distance, 1 whole, between while it fades out.
+    /// past its cull distance, 1 whole, between while it fades out. `quality` is what the quality settings make
+    /// of the distances for it.
     fn opacity(
         &self,
         tag: &MeshTag,
@@ -586,14 +598,19 @@ impl LodState {
         inverse: &Mat4,
         stretch: f32,
         own: PlacementCull,
-        level_bias: f32,
+        quality: Judged,
     ) -> f32 {
         let distance = match &tag.cull {
             Some(c) => box_distance(self.eye, matrix, inverse, &c.bounds),
             None => self.eye.distance(matrix.w_axis.truncate()),
         };
         if let Some(lod) = &tag.lod
-            && !lod.is_drawn_at(lod_distance(distance, self.zoom, level_bias, stretch))
+            && !lod.is_drawn_at(lod_distance(
+                distance,
+                self.zoom,
+                quality.level_bias,
+                stretch,
+            ))
         {
             return 0.0;
         }
@@ -602,10 +619,32 @@ impl LodState {
                 distance * self.zoom,
                 stretch,
                 own,
-                cull_factor(self.bias),
-                self.view_distance,
+                quality.cull_factor,
+                quality.view_distance,
             ),
             None => 1.0,
+        }
+    }
+
+    /// What the quality settings make of the distances of scenery.
+    fn judged(&self) -> Judged {
+        Judged {
+            level_bias: self.bias,
+            cull_factor: cull_factor(self.bias),
+            view_distance: self.view_distance,
+        }
+    }
+
+    /// What they make of those of a skinned model, whose level of detail is chosen with `level_bias`: it is never cut nearer than
+    /// the original's distance, whatever the quality level. What has a skeleton is mostly somebody who shoots or is shot at, and
+    /// a player on Low has to see them where a player on High does (T04-184). The coarser levels of detail still make a far one
+    /// cheap.
+    fn judged_skinned(&self, level_bias: f32) -> Judged {
+        let scenery = self.judged();
+        Judged {
+            level_bias,
+            cull_factor: scenery.cull_factor.min(1.0),
+            view_distance: scenery.view_distance.max(1.0),
         }
     }
 
@@ -655,7 +694,7 @@ impl LodState {
                     &place.inverse,
                     place.stretch,
                     place.own,
-                    self.bias,
+                    self.judged(),
                 )
             } else {
                 0.0
@@ -708,7 +747,7 @@ impl LodState {
                 &transform.inverse(),
                 stretch_of(transform),
                 PlacementCull::default(),
-                level_bias,
+                self.judged_skinned(level_bias),
             ),
             None => 1.0,
         }
@@ -941,6 +980,37 @@ mod tests {
         s.view_distance = 1.0;
         s.zoom = 0.5;
         assert!(drawn(&s, 198.0));
+    }
+
+    /// T04-184: a lower quality level never hides an enemy sooner than High does; Ultra's finer bias still keeps it longer.
+    #[test]
+    fn a_skinned_model_is_seen_as_far_on_the_lower_quality_levels_as_on_high() {
+        let mut s = state_at(Vec3::ZERO);
+        s.tag_skinned(0).cull = Some(model(150.0));
+        s.tag_mesh(0).cull = Some(model(150.0));
+        // High, Medium and Low as the presets are, and the worst a player can choose.
+        for (bias, view) in [(0.0, 1.0), (1.0, 0.8), (2.0, 0.6), (3.0, 0.25)] {
+            s.bias = bias;
+            s.view_distance = view;
+            // The box reaches 1 m nearer than its middle; the last 10 m fade.
+            assert_eq!(drawn(&s, 0, at(140.0)), 1.0, "{bias} {view}");
+            let fading = drawn(&s, 0, at(146.0));
+            assert!((fading - 0.5).abs() < 1e-3, "{bias} {view}: {fading}");
+            assert_eq!(drawn(&s, 0, at(152.0)), 0.0, "{bias} {view}");
+        }
+        // A prop of that size on the same level is still cut sooner: that is the saving.
+        assert!(runs(&s, 0, &[at(100.0)], 0).is_empty());
+        // One without a cull distance of its own is never hidden for its distance.
+        assert_eq!(drawn(&s, 1, at(5000.0)), 1.0);
+        // The settings that see farther still do.
+        s.bias = -0.5;
+        s.view_distance = 1.0;
+        assert!(drawn(&s, 0, at(170.0)) > 0.0);
+        s.bias = 0.0;
+        s.view_distance = 2.0;
+        assert_eq!(drawn(&s, 0, at(280.0)), 1.0);
+        s.view_distance = f32::NAN;
+        assert_eq!(drawn(&s, 0, at(140.0)), 1.0);
     }
 
     #[test]
