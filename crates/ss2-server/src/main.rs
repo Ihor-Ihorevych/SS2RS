@@ -27,6 +27,9 @@ the same folder, and it needs the files of your own Serious Sam 2 install. Playe
   --password WORD        what players have to type to get in
   --max-players N        how many can play at once, 1 to 7 (4)
   --level NAME           the level to start in (1_1_jungle); last: go on where the game was when the server ended
+  --mod NAME[,NAME]...   the mods to play, as their .mod names; --mod none: no mod. Without it the server plays what the account
+                         running it chose in the game's MODS page (mods.toml), else the install's Content/CurrentMod.txt.
+                         Players need the same mods or they are refused.
   --set KEY=VALUE        the difficulty or a rule of the game (repeatable), e.g. --set difficulty=hard --set friendly_fire=on
   --log-level LEVEL      off, error, warn, info (default), debug, trace
   --config FILE          read these from a file; an option on the command line wins
@@ -195,6 +198,15 @@ mod tests {
     }
 
     #[test]
+    fn a_mod_option_goes_to_the_game_as_it_is() {
+        assert_eq!(
+            started(&["--mod", "Sam2Renovation.mod,Other"], None),
+            "--dedicated --mod Sam2Renovation.mod,Other"
+        );
+        assert_eq!(started(&["--mod=none"], None), "--dedicated --mod=none");
+    }
+
+    #[test]
     fn a_settings_file_is_read_and_the_command_line_wins() {
         let file = Some("port = 27000\nmax_players = 6");
         for named in [&["--config", "s.toml"][..], &["--config=s.toml"]] {
@@ -231,6 +243,12 @@ mod tests {
         );
         assert_eq!(printed("--print-config"), ServerSettings::example_toml());
         let help = printed("--help");
+        // T13-041: the mods a server plays are the operator's to know about.
+        assert!(help.contains("  --mod NAME"), "{help}");
+        assert!(
+            help.contains("--mod none") && help.contains("CurrentMod.txt"),
+            "{help}"
+        );
         // Every option a settings file stands for is told.
         let all = "name = \"a\"\nport = 1\nmax_players = 1\npassword = \"a\"\nlevel = \"a\"\ndata_dir = \"a\"\nlog_level = \"off\"";
         for option in started(&["--config", "s"], Some(all))

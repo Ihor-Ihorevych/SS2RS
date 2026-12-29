@@ -112,7 +112,9 @@ impl GameData {
     ) -> Result<Self, String> {
         let start = ss2_vfs::start_mods(dir, choice.command_line.as_deref(), &choice.saved)
             .map_err(|e| format!("cannot mount the game data in {}: {e}", dir.display()))?;
-        let mods = crate::mod_choice::ModsInUse::of(dir, &start);
+        let mut mods = crate::mod_choice::ModsInUse::of(dir, &start);
+        // T13-041: the player's choice file could not be read; said first, since it is why these mods run.
+        mods.notices.splice(0..0, choice.notices.iter().cloned());
         Self::open_mounted(dir, start.vfs, mods)
     }
 
@@ -2457,6 +2459,7 @@ pub(crate) fn take_level_screenshot(
     let choice = crate::mod_choice::ModChoiceInput {
         command_line: Some(mods.unwrap_or_default().to_vec()),
         saved: Vec::new(),
+        notices: Vec::new(),
     };
     let game = GameData::open_with_mods(&dir, &choice)?;
     for notice in &game.mods().notices {

@@ -216,15 +216,51 @@ impl Default for AppClock {
 // The host adapter.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// How many refusals for other mods the log tells of (T13-041); the next one says that the rest is not told.
+const MAX_MOD_REFUSALS_LOGGED: u32 = 5;
+
+/// The log lines for `refused` more addresses that were refused because their mods are not `ours`, after `logged` were told: none
+/// once the limit is reached, and the line that says so when it is. No address, no name: the log says no more of a guest than it
+/// does elsewhere.
+fn mod_refusal_lines(logged: &mut u32, refused: u32, ours: &[String]) -> Vec<String> {
+    let mut lines = Vec::new();
+    let playing = if ours.is_empty() {
+        "no mod".to_owned()
+    } else {
+        ours.join(", ")
+    };
+    for _ in 0..refused {
+        if *logged >= MAX_MOD_REFUSALS_LOGGED {
+            break;
+        }
+        *logged += 1;
+        lines.push(format!(
+            "co-op: a guest was refused: its mods are not the ones this game plays with ({playing})"
+        ));
+        if *logged == MAX_MOD_REFUSALS_LOGGED {
+            lines.push(
+                "co-op: more guests with other mods will be refused; they are not logged further"
+                    .to_owned(),
+            );
+        }
+    }
+    lines
+}
+
 /// A [`HostEndpoint`] as a [`HostLink`].
 pub struct NetHostLink<T: Transport> {
     ep: HostEndpoint<T>,
+    /// How many refusals for other mods were told in the log ([`MAX_MOD_REFUSALS_LOGGED`]).
+    mod_refusals_logged: u32,
 }
 
 impl<T: Transport> NetHostLink<T> {
     /// Wraps an endpoint.
     pub fn new(ep: HostEndpoint<T>) -> Self {
-        Self { ep }
+        Self {
+            ep,
+            mod_refusals_logged: 0,
+        }
     }
 
     /// The endpoint.
@@ -235,8 +271,14 @@ impl<T: Transport> NetHostLink<T> {
 
 impl<T: Transport> HostLink for NetHostLink<T> {
     fn poll(&mut self, now_us: u64) -> Vec<HostLinkEvent> {
-        self.ep
-            .poll(now_us)
+        let events = self.ep.poll(now_us);
+        let refused = self.ep.take_mod_refusals();
+        if refused > 0 {
+            for line in mod_refusal_lines(&mut self.mod_refusals_logged, refused, &mod_names()) {
+                tracing::warn!("{line}");
+            }
+        }
+        events
             .into_iter()
             .map(|e| match e {
                 HostEvent::Joined { slot, name } => HostLinkEvent::Joined { slot, name },

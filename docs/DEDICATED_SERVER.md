@@ -45,6 +45,17 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   password too; limit who reaches the port with a firewall where that matters.
 - Tried by unit tests, among them a client joining over a local socket, and for real on Windows and on Linux (below). **No level was run on macOS yet.**
 
+### Mods (T13-041)
+
+A server plays mods like any host: the first of these that has an answer decides. **`--mod NAME[,NAME]...`** on the command line (`--mod none` is the plain
+game); else the choice the account that runs the server saved with the MODS page of the game (`mods.toml`, beside its options files); else the install's
+own `Content/CurrentMod.txt` (or `DefaultMod.txt`). A server that was never set up with `--mod` can therefore still play a mod, one that somebody chose on that
+account or that the install's launcher selected, and every guest without the same mods is refused ("your mods do not match the server's"). So the server says
+it at its start, in the log at the `info` level: `dedicated server: plays with the mods ... (chosen by ...)` or `plays the plain game, no mod (...)`. Give
+`--mod none` or the mods you want to be sure; the settings file has no key for it. A mod that is gone from the disk is left out alone, and the log says which
+(`warn`); the others start. A guest refused because its mods differ is logged without its name or address, for the first five, and then once more that the
+rest are not logged. Guests need the same mods in the same order and the same files, which they get from you, the server does not send them.
+
 ### The small build for a Linux server (T08-020b)
 
 ```

@@ -73,10 +73,10 @@ same version.
 ## Mods
 
 **Can I use mods?**
-Yes, data-only mods such as Sam 2 Renovation. Choose them on the MODS page of the main menu (the choice takes effect when the
-game is started again) or start the game with `--mod sam2renovation` (`--mod none` is the plain game). A mod that cannot be started
+Yes, data-only mods such as Sam 2 Renovation. Choose them on the MODS page of the main menu (the choice takes effect when you leave the page) or start the game with `--mod sam2renovation` (`--mod none` is the plain game). A mod that cannot be started
 is named on screen and the game runs without it. A save remembers the mods it was made with, and the game says so when it is loaded
-with other ones; players in a co-op game need the same mods. The mod format is documented in [docs/re/mods.md](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mods.md):
+with other ones; players in a co-op game need the same mods. If a mod you chose is no longer there, the others still start and the game names the one that is missing.
+On a phone, put the mod in the game's folder, then choose the game folder again in the menu: the game copies mods that need no program code of their own along with its files. The mod format is documented in [docs/re/mods.md](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mods.md):
 a mod has a `.mod` descriptor and `.nfo` file, and overlay `.gro` archives that replace or add files.
 How mods are mounted is in `docs/MOD_LOADING.md`.
 
