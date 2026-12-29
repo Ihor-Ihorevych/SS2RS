@@ -26,10 +26,9 @@ use crate::props::{self, Accumulator, Custom, Substitute};
 use crate::spawn_shapes::Placement;
 use crate::weights::Slider;
 
-/// The layers of a hull the original can move on a joint or a hinge: shots and blasts meet it.
-const MOVABLE_LAYERS: Layers = Layers::BODY;
-/// The layers of a hull of a fixed part, and of a free prop's (T07-068): the walking player is
-/// stopped by it too and stands on it; a free prop he pushes ([`crate::prop_push`]).
+/// The layers of a prop's hulls: shots and blasts meet them, the walking player is stopped by them and
+/// stands on them, whether the prop is fixed, hangs on a joint or a hinge (T09-914), slides (T09-158) or
+/// is free (T07-068); a free one the player pushes ([`crate::prop_push`]).
 pub(super) const FIXED_LAYERS: Layers = Layers(Layers::BODY.0 | Layers::PLATFORM.0);
 
 /// A tie of the level between two things, one of them a prop.
@@ -1471,16 +1470,9 @@ impl GameplayWorld {
             .values()
             .filter(|p| p.present() && !p.carried && !p.held_elsewhere);
         there.flat_map(|p| {
-            // T07-068: a free prop stops the player and is stood on (he pushes it).
-            let free = self.prop_is_free(p);
             p.hulls.iter().map(move |h| DynamicCollider {
                 id: p.collider_id,
-                // A weight plate is stood on (T09-158).
-                layers: if h.body && p.slider.is_none() && !free {
-                    MOVABLE_LAYERS
-                } else {
-                    FIXED_LAYERS
-                },
+                layers: FIXED_LAYERS,
                 shape: h.shape(),
                 position: h.position,
                 material: PhysMaterialId::default(),

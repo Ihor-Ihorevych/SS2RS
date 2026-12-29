@@ -690,8 +690,8 @@ fn a_hit_on_the_slab_lets_a_hanging_platform_go_and_one_on_the_bracket_does_not(
             .iter()
             .filter(|l| l.0 & Layers::PLATFORM.0 != 0)
             .count(),
-        1,
-        "the fixed bracket stops the walker; the slab and the stick, which have bodies, do not"
+        3,
+        "the bracket, the slab and the stick stop the walker, whatever holds them (T09-914)"
     );
     for _ in 0..60 {
         world.think_mechanisms(1.0 / 60.0);
@@ -728,6 +728,50 @@ fn a_hit_on_the_slab_lets_a_hanging_platform_go_and_one_on_the_bracket_does_not(
     // The stick hangs from that end.
     let hanging = world.prop(stick).unwrap().hulls()[0];
     assert!((hanging.rotation * Vec3::Y).y.abs() > 0.99, "{hanging:?}");
+}
+
+/// Where a player dropped at `from` comes to rest among the colliders of `world`.
+fn dropped(world: &GameplayWorld, from: Vec3) -> Vec3 {
+    use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+    let mut physics = QueryWorld::new();
+    physics.set_dynamic(world.colliders());
+    let mut walker = Walker::new(from);
+    for _ in 0..90 {
+        walker.step(
+            &physics,
+            &WalkConfig::default(),
+            Vec3::new(0.0, -30.0, 0.0),
+            &WalkInput::default(),
+            1.0 / 60.0,
+        );
+    }
+    walker.position
+}
+
+/// T09-914: the swing over the pit of `1_6_inside_temple` hangs on a joint of the level, and the player fell through it.
+#[test]
+fn the_player_stands_on_what_hangs_on_a_joint_or_a_hinge() {
+    let joint = Record {
+        placement: Some(Transform::from_translation([0.0, 12.0, 0.0])),
+        ..Record::new(50, "CTestJointEntity")
+    }
+    .member("CTestJointEntity", "3", RecordValue::Ref(Some(1)))
+    .member("CTestJointEntity", "5", RecordValue::Ref(None));
+    let (mut world, ids) = world_with(
+        &[prop(1, [0.0, 0.0, 0.0]), joint],
+        &[(CRATE, data(100, 0, Substitute::None))],
+    );
+    world.props.get_mut(&ids[0]).unwrap().mass = 625.0;
+    world.hang_weights();
+    let swing = world.prop(ids[0]).unwrap();
+    assert!(swing.pendulum.is_some() && !world.prop_is_free(swing));
+    let at = dropped(&world, Vec3::new(0.3, 3.0, 0.3));
+    assert!((at.y - 2.0).abs() < 0.05, "on the hung prop: {at}");
+
+    // The slab of a hanging platform, level at 10, with its half thickness over that.
+    let (world, _, _) = hanging_world(&[tie(Some(2), Some(1))]);
+    let at = dropped(&world, Vec3::new(-2.5, 11.5, 0.0));
+    assert!((at.y - 10.15).abs() < 0.05, "on the slab: {at}");
 }
 
 #[test]

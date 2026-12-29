@@ -19,6 +19,7 @@ mod author.
 
 ### Fixed
 
+- `1_6 Inside Temple`: the wooden swing that hangs over the pit holds you when you jump on it; you fell through it before. The same goes for everything else that hangs on ropes or hinges: the hanging ledges of `1_1`, `1_5`, `2_3` and `2_4`, the raft of `1_2`, the training bags and spiked posts of `3_4`.
 - On the Medium and Low graphics levels enemies and other characters no longer vanish long before they do on High (a Kleer at about 85 m on Medium and 45 m on Low instead of 150 m, a small one at under 20 m on Low), so nobody invisible shoots at a player any more. High and Ultra draw as before.
 - Mods: a mod that only the game's own patches describe, with none of its files in your folder (a patched game without InSamnity! 2 or Renovation listed both, "off", and could switch them on), is no longer listed on the MODS page, so the empty page now says how a mod gets in. It can no longer be started, count as a mod in co-op (where a host or guest with it switched on was refused for "other mods") or make a loaded save complain about other mods. A choice saved by an older version that holds one is quietly left out.
 - Mods: when one mod a player chose is no longer in the game's folder, the others they chose still start (before, none did) and the game names the missing one. A damaged `mods.toml` is now said on screen instead of being skipped quietly, and a server says in its log which mods it plays and where that choice came from (`--mod` is in its `--help`).
