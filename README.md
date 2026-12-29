@@ -7,7 +7,7 @@ An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious 
   <img src="docs/images/screenshots/village-approach.jpg" alt="Approaching the village" width="48%">
 </p>
 
-> **Status: beta (0.1.3).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md)).
+> **Status: beta (0.1.4).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md)).
 
 ## Screenshots
 
