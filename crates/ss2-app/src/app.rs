@@ -870,6 +870,15 @@ fn reboot_player(
 /// T08-045: seconds with no fire key down after which a co-op client takes the host's ammunition count.
 const AMMO_QUIET: f32 = 0.5;
 
+/// T08-145: a join whose host's name is being looked up (the address is known when the thread answers).
+struct PendingJoin {
+    args: crate::coop_runtime::CoopArgs,
+    lookup: crate::coop_resolve::Lookup,
+}
+
+/// What the player leaves the co-op wait with (the title shows it, the Join form takes it for a game the player gave up).
+const LEFT_COOP: &str = "Left the co-op game";
+
 /// Whether `input` is the press that leaves the co-op waiting screen (Escape, B or Start on a pad, or what is Back on a
 /// mouse).
 fn wait_leave_pressed(input: &InputEvent) -> bool {
@@ -1041,6 +1050,9 @@ struct App {
     coop_from_menu: bool,
     /// T08-049: a co-op client is connected (or connecting) and waits for the host to name the level; nothing is loaded yet.
     coop_wait: bool,
+    /// T08-145: a join whose host is a name that is being looked up on a thread (the wait is `coop_wait`, the connection starts when
+    /// the address is known).
+    coop_lookup: Option<PendingJoin>,
     /// T08-044: the other players' names on the screen this frame.
     name_tags: Vec<crate::name_tags::NameTag>,
     /// T08-048: the co-op scoreboard's rows while its key is held (else empty).
@@ -1523,6 +1535,7 @@ impl App {
             coop_ux, // T08-062
             coop_from_menu: false,
             coop_wait: false,
+            coop_lookup: None,
             name_tags: Vec::new(),
             spectating: None,
             scoreboard: Vec::new(),
@@ -1800,15 +1813,25 @@ impl App {
 
     /// T08-049: a co-op client connects before it has a level; the screen says so until the host announces its level.
     pub(crate) fn begin_coop_wait(&mut self, args: &crate::coop_runtime::CoopArgs) {
+        // T08-145: the name of a host is looked up on a thread, so that a slow resolver does not stop the window. The screen says
+        // "Connecting to ..." and can be cancelled meanwhile; the connection starts when the address is known.
+        if let crate::coop_runtime::CoopRole::Client { addr } = &args.role
+            && crate::coop_resolve::needs_lookup(addr)
+        {
+            self.entry_movies = false;
+            self.stop_movies();
+            self.coop = None;
+            self.coop_lookup = Some(PendingJoin {
+                args: args.clone(),
+                lookup: crate::coop_resolve::Lookup::start(addr),
+            });
+            self.coop_wait = true;
+            self.phase = None;
+            self.state.scene = Scene::Playing;
+            return;
+        }
         match crate::coop_app::CoopApp::start(args, "") {
-            Ok(coop) => {
-                self.entry_movies = false;
-                self.stop_movies();
-                self.enter_coop(coop);
-                self.coop_wait = true;
-                self.phase = None;
-                self.state.scene = Scene::Playing;
-            }
+            Ok(coop) => self.enter_waiting(coop),
             // T08-062: a join typed in the menu goes back to the form with the reason in words.
             Err(e) => {
                 if !self.join_ended(&e) {
@@ -1818,8 +1841,77 @@ impl App {
         }
     }
 
+    /// A co-op client's connection is open: the screen waits for the host's level.
+    fn enter_waiting(&mut self, coop: crate::coop_app::CoopApp) {
+        self.entry_movies = false;
+        self.stop_movies();
+        self.enter_coop(coop);
+        self.coop_wait = true;
+        self.phase = None;
+        self.state.scene = Scene::Playing;
+    }
+
+    /// T08-145: the lookup of the host's name has an answer, or has not: the connection starts with the address, or the player goes
+    /// back to the Join form with a sentence that says what is wrong.
+    fn coop_lookup_step(&mut self) {
+        let Some(pending) = &self.coop_lookup else {
+            return;
+        };
+        let Some(answer) = pending.lookup.poll() else {
+            return;
+        };
+        let Some(PendingJoin { args, .. }) = self.coop_lookup.take() else {
+            return;
+        };
+        let failed = match answer {
+            Ok(remote) => match crate::coop_app::CoopApp::start_at(&args, "", Some(remote)) {
+                Ok(coop) => {
+                    tracing::info!(%remote, "co-op: the host's name is found, connecting");
+                    self.enter_waiting(coop);
+                    return;
+                }
+                Err(e) => e,
+            },
+            Err(text) => text,
+        };
+        // A join from the form goes back to it with the reason; one the flags asked for ends the program with it.
+        if !self.coop_ux.joined {
+            self.failure = Some(failed.clone());
+        }
+        self.coop_leave = Some(failed);
+    }
+
+    /// What the co-op connection has to say on the screen: while a host's name is looked up, that; else the connection's own banner.
+    fn coop_banner(&self) -> Option<(String, bool)> {
+        if let Some(pending) = &self.coop_lookup {
+            return Some((format!("Connecting to {}...", pending.lookup.addr()), true));
+        }
+        self.coop
+            .as_ref()
+            .and_then(crate::coop_app::CoopApp::banner)
+    }
+
+    /// T08-145: the banner for a game that is up behind a menu (the pause menu, which a phone opens by itself when it loses the
+    /// focus): said in the player's language; `None` when no game is, or nothing is wrong.
+    fn menu_banner(&self) -> Option<String> {
+        if !matches!(self.phase, Some(Phase::Playing(_)))
+            || !self
+                .coop
+                .as_ref()
+                .is_some_and(crate::coop_app::CoopApp::is_client)
+        {
+            return None;
+        }
+        let (text, _) = self.coop_banner()?;
+        Some(ss2_ui::own_text::say(self.hud.strings(), &text).into_owned())
+    }
+
     /// T08-049: one frame of waiting for the host's level (the connection is kept up; the level loads when named).
     fn coop_wait_step(&mut self) {
+        if self.coop_lookup.is_some() {
+            self.coop_lookup_step();
+            return;
+        }
         let Some(coop) = &mut self.coop else {
             self.coop_wait = false;
             return;
@@ -2281,7 +2373,7 @@ impl App {
             && let Some(end) = self.level_end.as_mut().filter(|end| end.next.is_some())
         {
             if end.screen.waiting() {
-                self.coop_leave = Some("Left the co-op game".to_owned());
+                self.coop_leave = Some(LEFT_COOP.to_owned());
             } else {
                 end.screen.wait_for_host();
             }
@@ -2410,6 +2502,8 @@ impl App {
             self.coop_wait = false;
             self.coop_status.clear();
         }
+        // T08-145: a name that is still being looked up is not looked for any more (its answer is dropped).
+        self.coop_lookup = None;
         // T08-114: a game to host whose first level was backed out of or could not be read: the next game is not it.
         self.coop_menu_args = None;
         self.plain_title();
@@ -2568,6 +2662,15 @@ impl App {
             self.coop_ui_input(input);
             return;
         }
+        // T08-145: a finger has no Escape: the wait for the host has a Cancel button.
+        if self.coop_wait
+            && self.state.scene == Scene::Playing
+            && let UiInput::PointerReleased(p) = input
+            && crate::coop_app::cancel_rect().contains(p)
+        {
+            self.coop_leave = Some(LEFT_COOP.to_owned());
+            return;
+        }
         if self.profile_screen.is_some() {
             self.profiles_input(input);
             return;
@@ -2597,7 +2700,7 @@ impl App {
                 Some(Phase::Loading(_)) if input == UiInput::Nav(NavInput::Back) => {
                     self.drop_pending_carry();
                     if self.coop.as_ref().is_some_and(|c| c.is_client()) {
-                        self.coop_leave = Some("Left the co-op game".to_owned());
+                        self.coop_leave = Some(LEFT_COOP.to_owned());
                     } else {
                         self.phase = Some(Phase::Picking(self.new_picker()));
                     }
@@ -3521,6 +3624,7 @@ impl App {
             }
             tracing::warn!("co-op: leaving the game: {reason}");
             self.coop_wait = false;
+            self.coop_lookup = None;
             self.coop = None;
             self.coop_done = true;
             self.leave_game();
@@ -4679,6 +4783,20 @@ impl App {
                 skinned = self
                     .menu_view
                     .build_menu(&self.menu, &self.draw_list, menu_time);
+                // T08-145: the pause menu hides the picture of the game, and the state of the connection with it ("Reconnecting
+                // to the host...", "Lost the host"). Said over the menu, on a strip.
+                if let Some(text) = self.menu_banner() {
+                    let mut list = DrawList::default();
+                    crate::coop_app::draw_banner(&mut list, &text, false);
+                    if skinned {
+                        self.menu_view.draw_over(|_, frame| {
+                            frame.push_draw_list(&list);
+                        });
+                    } else {
+                        self.draw_list.quads.append(&mut list.quads);
+                        self.draw_list.texts.append(&mut list.texts);
+                    }
+                }
                 theme::BACKGROUND
             }
             (Scene::Playing, _) if self.level_end.is_some() => {
@@ -5918,14 +6036,18 @@ impl App {
         }
         self.draw_update_line();
         // T08-043: what a co-op client waits for (the connection, the first snapshot) or lost.
-        if let Some((text, cover)) = self
-            .coop
-            .as_ref()
-            .and_then(crate::coop_app::CoopApp::banner)
+        if let Some((text, cover)) = self.coop_banner()
             && self.state.scene == Scene::Playing
         {
             let text = ss2_ui::own_text::say(self.hud.strings(), &text);
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
+        }
+        // T08-145: the way out of the wait, for a finger as for a key.
+        if self.coop_wait && self.state.scene == Scene::Playing {
+            let strings = self.hud.strings();
+            let label = ss2_ui::own_text::say(strings, "Cancel");
+            let hint = ss2_ui::own_text::say(strings, "Esc or Back also cancels");
+            crate::coop_app::draw_cancel(&mut self.draw_list, &label, &hint);
         }
         // T09-775: the team's deaths.
         if self.state.scene == Scene::Playing
@@ -6234,7 +6356,7 @@ impl AppHandler for App {
             && let PlatformEvent::Input(input) = &event
             && wait_leave_pressed(input)
         {
-            self.coop_leave = Some("Left the co-op game".to_owned());
+            self.coop_leave = Some(LEFT_COOP.to_owned());
             return self.control();
         }
         // T10-014b: while the chat's line is open the keyboard types; the mouse still looks.

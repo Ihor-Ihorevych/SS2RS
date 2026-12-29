@@ -148,6 +148,25 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Waiting for the host's first snapshot...",
     ),
     ("SS2RSMsg.WaitHost", "Waiting for the host..."),
+    // T08-145: hosting or joining that cannot go on, and the way out of the wait.
+    (
+        "SS2RSMsg.CannotHost",
+        "Cannot host on port {port}: it is in use or not allowed. Choose another port.",
+    ),
+    (
+        "SS2RSMsg.CannotFind",
+        "Cannot find {name}. Check the address.",
+    ),
+    (
+        "SS2RSMsg.Locked",
+        "Too many wrong passwords. Try again in {seconds} seconds.",
+    ),
+    (
+        "SS2RSMsg.LockedOne",
+        "Too many wrong passwords. Try again in 1 second.",
+    ),
+    ("SS2RSMsg.CancelJoin", "Cancel"),
+    ("SS2RSMsg.CancelHint", "Esc or Back also cancels"),
     ("SS2RSMsg.CannotLoadLevel", "Cannot load {name}: {why}"),
     // The list of found games: what is wrong with a game's build.
     (
@@ -676,6 +695,14 @@ mod tests {
         ] {
             texts.push(refused_text(reason, "10.0.0.5:25600"));
         }
+        texts.push(host_port_problem(25601));
+        texts.push(lookup_failed_text("friend.example:25600"));
+        texts.push(locked_out_text(30));
+        texts.push(locked_out_text(1));
+        texts.push(refused_text(
+            "too many wrong passwords: try again in 30 seconds",
+            "10.0.0.5:25600",
+        ));
         for own in [&[][..], &["Renovation".to_owned(), "Extra".to_owned()]] {
             texts.push(mods_differ_text(own));
         }

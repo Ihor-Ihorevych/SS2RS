@@ -291,6 +291,41 @@ fn a_failed_join_opens_with_its_reason() {
     assert!(m.typing(), "the focus is on SPECIFY SERVER");
 }
 
+/// T08-145: a game that cannot be hosted leaves the player on the settings, at the port, with what was chosen kept.
+#[test]
+fn a_host_that_cannot_open_its_port_says_so_on_the_settings_page() {
+    let mut m = menu();
+    m.set_port(25601);
+    m.show_host_problem(
+        "Cannot host on port 25601: it is in use or not allowed. Choose another port.",
+    );
+    assert!(m.hosting_page());
+    assert_eq!(m.view().notice.unwrap().lines.len(), 2);
+    nav(&mut m, NavInput::Activate);
+    nav(&mut m, NavInput::Activate);
+    assert!(
+        m.typing(),
+        "the focus is on the port, which asks for a new one"
+    );
+    assert_eq!(typed(&mut m, "25602"), None);
+    assert!(
+        m.view().rows.iter().any(|r| r.value == "25602"),
+        "the new port is shown"
+    );
+}
+
+/// T08-145: the Join form again, with no message and the address that was typed.
+#[test]
+fn the_join_form_comes_back_with_its_address() {
+    let mut m = menu();
+    m.set_remembered_address("friend.example:25600");
+    m.show_join_form();
+    assert!(m.view().notice.is_none());
+    assert!(!m.hosting_page());
+    nav(&mut m, NavInput::Activate);
+    assert!(m.typing(), "the focus is on SPECIFY SERVER");
+}
+
 #[test]
 fn the_settings_name_the_addresses_and_ports_are_checked() {
     let mut m = menu();

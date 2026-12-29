@@ -174,6 +174,46 @@ pub fn parse_address(text: &str, default_port: u16) -> Result<(String, u16), Add
     }
 }
 
+/// T08-145: the port of a game to host could not be opened (another program has it, or the system does not allow it).
+pub fn host_port_problem(port: u16) -> String {
+    format!("Cannot host on port {port}: it is in use or not allowed. Choose another port.")
+}
+
+/// T08-145: the name of a host that was typed could not be found (`addr` as typed, with or without a port).
+pub fn lookup_failed_text(addr: &str) -> String {
+    let host = parse_address(addr, 0).map_or_else(|_| addr.trim().to_owned(), |(host, _)| host);
+    format!("Cannot find {host}. Check the address.")
+}
+
+/// T08-145: whether the host's refusal `reason` is a plain wrong password. The lockout after too many of them ("too many
+/// wrong passwords: try again in 30 seconds") mentions the same words and is not one: asking for the password again would only
+/// be refused again.
+pub fn is_wrong_password(reason: &str) -> bool {
+    let r = reason.to_ascii_lowercase();
+    r.contains("wrong password") && lockout_seconds(&r).is_none() && !r.contains("too many")
+}
+
+/// T08-145: the seconds a host's lockout of a client that guessed too many passwords asks it to wait, when `reason` is that
+/// refusal. The words are the client's own (`ss2_net`'s `refusal_text`); the host sends only the number of milliseconds.
+pub fn lockout_seconds(reason: &str) -> Option<u64> {
+    let r = reason.to_ascii_lowercase();
+    if !r.contains("too many wrong passwords") {
+        return None;
+    }
+    let (_, tail) = r.split_once("try again in ")?;
+    let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// T08-145: what the player reads when the host will not take passwords from this machine for `seconds` more.
+pub fn locked_out_text(seconds: u64) -> String {
+    if seconds == 1 {
+        "Too many wrong passwords. Try again in 1 second.".to_owned()
+    } else {
+        format!("Too many wrong passwords. Try again in {seconds} seconds.")
+    }
+}
+
 /// A failed or ended connection in words: "could not resolve", "refused: REASON", "different version".
 pub fn explain_end(raw: &str) -> String {
     explain_end_with_mods(raw, &[])
@@ -222,6 +262,9 @@ pub fn mods_differ_text(own_mods: &[String]) -> String {
 /// [`refused_text`] for a game that has `own_mods` (display names, in load order) on.
 pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> String {
     let r = reason.to_ascii_lowercase();
+    if let Some(seconds) = lockout_seconds(reason) {
+        return locked_out_text(seconds);
+    }
     let side = |what: &str, fix: &str| {
         let numbers = reason
             .split_once('(')
@@ -464,6 +507,50 @@ mod tests {
         assert_eq!(
             explain_end("Connection lost: timed out"),
             "Connection lost: timed out"
+        );
+    }
+
+    /// T08-145: the lockout is not a plain wrong password, whatever words they share.
+    #[test]
+    fn the_lockout_is_told_apart_from_a_wrong_password() {
+        let plain = refused_text("wrong password", "10.0.0.5:25600");
+        assert!(is_wrong_password(&plain), "{plain}");
+        assert!(is_wrong_password("wrong password"));
+        // The words the client makes of the host's refusal (`refusal_text`), and what the banner makes of them.
+        let locked = "too many wrong passwords: try again in 30 seconds";
+        assert!(!is_wrong_password(locked));
+        assert_eq!(lockout_seconds(locked), Some(30));
+        assert_eq!(lockout_seconds("wrong password"), None);
+        let shown = refused_text(locked, "10.0.0.5:25600");
+        assert_eq!(shown, "Too many wrong passwords. Try again in 30 seconds.");
+        assert!(!is_wrong_password(&shown), "{shown}");
+        assert_eq!(lockout_seconds(&shown), Some(30));
+        assert!(!is_wrong_password(
+            "Refused: too many wrong passwords: try again in 5 seconds"
+        ));
+        assert_eq!(
+            lockout_seconds("Refused: too many wrong passwords: try again in 5 seconds"),
+            Some(5)
+        );
+        assert_eq!(
+            locked_out_text(1),
+            "Too many wrong passwords. Try again in 1 second."
+        );
+    }
+
+    #[test]
+    fn a_port_that_cannot_be_opened_and_a_name_that_is_not_found_say_what_to_do() {
+        assert_eq!(
+            host_port_problem(25601),
+            "Cannot host on port 25601: it is in use or not allowed. Choose another port."
+        );
+        assert_eq!(
+            lookup_failed_text("friend.example:25600"),
+            "Cannot find friend.example. Check the address."
+        );
+        assert_eq!(
+            lookup_failed_text("friend.example"),
+            "Cannot find friend.example. Check the address."
         );
     }
 }

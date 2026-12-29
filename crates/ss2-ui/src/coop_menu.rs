@@ -498,6 +498,34 @@ impl CoopMenu {
         self.tell(text, None);
     }
 
+    /// Opens on the hub with the focus on the server address and no message: where a player who gave up a join is put back, with
+    /// the address they typed still there (T08-145).
+    pub fn show_join_form(&mut self) {
+        self.open(Page::Hub);
+        self.focus = self
+            .entries()
+            .iter()
+            .position(|e| *e == Entry::SpecifyServer)
+            .unwrap_or(0);
+    }
+
+    /// Opens on the settings of the game to host with a message and the focus on the port: why the game could not be hosted
+    /// (T08-145). Everything the player chose stays.
+    pub fn show_host_problem(&mut self, text: &str) {
+        self.open(Page::Session);
+        self.focus = self
+            .entries()
+            .iter()
+            .position(|e| *e == Entry::Port)
+            .unwrap_or(0);
+        self.tell(text, None);
+    }
+
+    /// Whether the settings of a game to host are what shows.
+    pub fn hosting_page(&self) -> bool {
+        self.page == Page::Session
+    }
+
     /// Whether text is being typed (the keyboard types then).
     pub fn typing(&self) -> bool {
         matches!(self.popup, Some(Popup::Typing(..)))

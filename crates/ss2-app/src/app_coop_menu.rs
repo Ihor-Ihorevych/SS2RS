@@ -40,7 +40,7 @@ pub(super) struct CoopUx {
     path: Option<std::path::PathBuf>,
     pub(super) prefs: CoopPrefs,
     /// The connection in progress was started from the Join form (a failure returns to it).
-    joined: bool,
+    pub(super) joined: bool,
     /// T08-019b: the LAN search of the Join form.
     search: Option<crate::coop_discovery::LanSearch>,
     /// T09-009: the choices behind the rows of the character setting.
@@ -185,7 +185,8 @@ impl App {
         self.coop_ux.joined = false;
         self.open_coop_menu();
         if let Some(screen) = &mut self.coop_screen {
-            if raw_reason.contains("wrong password") {
+            // T08-145: the lockout after too many wrong passwords says "wrong passwords" too: it is not asked again.
+            if ss2_ui::coop_addr::is_wrong_password(raw_reason) {
                 screen.ask_join_password(&self.coop_ux.join_password);
             } else {
                 screen.show_join_problem(&ss2_ui::coop_addr::explain_end_with_mods(
@@ -199,9 +200,17 @@ impl App {
     /// T08-062: the connection that came from the Join form ended or could not start: back to the form with the reason. `false`
     /// when it did not come from there.
     pub(super) fn join_ended(&mut self, raw_reason: &str) -> bool {
-        if !self.coop_ux.joined || raw_reason == "Left the co-op game" {
-            self.coop_ux.joined = false;
+        if !self.coop_ux.joined {
             return false;
+        }
+        // T08-145: a player who gave the join up (Cancel, Back) is back on the Join form with the address typed, and no complaint.
+        if raw_reason == super::LEFT_COOP {
+            self.coop_ux.joined = false;
+            self.open_coop_menu();
+            if let Some(screen) = &mut self.coop_screen {
+                screen.show_join_form();
+            }
+            return true;
         }
         self.reopen_coop_join(raw_reason);
         true
@@ -329,8 +338,30 @@ impl App {
     }
 
     /// Begin the game the screen asked for: the settings are those the flags would have made, then the level loads.
-    fn coop_start(&mut self, request: &CoopRequest) {
+    pub(super) fn coop_start(&mut self, request: &CoopRequest) {
         let args = args_of(request);
+        // T08-145: the port is opened now, before anything else changes, not when the level has loaded: a port that cannot be had
+        // keeps the player on the settings with a sentence that says so, and not in a game that looks hosted and is not.
+        let hosted = if request.host {
+            // A game of this process on the same port goes first (it may be the one this player just left).
+            self.coop = None;
+            // The seats of the game are made now.
+            self.coop_ux.prefs.max_players = Some(request.max_players);
+            crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
+            match crate::coop_app::CoopApp::start(&args, &request.level) {
+                Ok(coop) => Some(coop),
+                Err(e) => {
+                    tracing::warn!("co-op: not hosted: {e}");
+                    if let Some(screen) = &mut self.coop_screen {
+                        screen
+                            .show_host_problem(&ss2_ui::coop_addr::host_port_problem(request.port));
+                    }
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         tracing::info!(host = request.host, level = %request.level, "co-op: started from the menu");
         self.coop_name = Some(request.name.clone());
         // T08-062: remember what was typed for the next time.
@@ -342,8 +373,6 @@ impl App {
         if request.host {
             self.coop_ux.host_password.clone_from(&request.password);
             self.coop_ux.prefs.port = Some(request.port);
-            self.coop_ux.prefs.max_players = Some(request.max_players);
-            crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
             if let Some(chosen) = Difficulty::ALL.get(usize::from(request.difficulty)) {
                 self.game.gameplay.difficulty = *chosen;
             }
@@ -370,7 +399,9 @@ impl App {
         self.coop_screen = None;
         self.coop_ux.search = None;
         self.pending_carry = None;
-        if request.host {
+        if let Some(coop) = hosted {
+            // The connection is open while the level loads: it is kept up as it is between two levels of a hosted game.
+            self.enter_coop(coop);
             self.start_loading(&request.level);
         } else {
             // T08-049: a joining player's level is the host's: connect first, the level loads when it is announced.
@@ -461,3 +492,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "app_coop_join_tests.rs"]
+mod join_tests;
