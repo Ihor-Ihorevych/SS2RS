@@ -17,6 +17,7 @@ mod author.
 
 ### Fixed
 
+- Mods: a mod that only the game's own patches describe, with none of its files in your folder (a patched game without InSamnity! 2 or Renovation listed both, "off", and could switch them on), is no longer listed on the MODS page, so the empty page now says how a mod gets in. It can no longer be started, count as a mod in co-op (where a host or guest with it switched on was refused for "other mods") or make a loaded save complain about other mods. A choice saved by an older version that holds one is quietly left out.
 - Mods: when one mod a player chose is no longer in the game's folder, the others they chose still start (before, none did) and the game names the missing one. A damaged `mods.toml` is now said on screen instead of being skipped quietly, and a server says in its log which mods it plays and where that choice came from (`--mod` is in its `--help`).
 - On the Medium and Low graphics levels (the automatic ones for built-in graphics and most phones) whole buildings, big trees and tower blocks no longer vanish far too near, leaving holes to the sky (the back of the hall in the temple, the palace roofs, the city's building ring, the swamp's tree trunks): only small things are still dropped sooner, and big ones keep the distance the level gives them. The High and Ultra levels draw as before.
 

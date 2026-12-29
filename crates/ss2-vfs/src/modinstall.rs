@@ -79,6 +79,8 @@ pub struct InstalledMod {
     pub unreadable: Vec<String>,
     /// Where the descriptor came from.
     pub descriptor: DescriptorSource,
+    /// Whether a `ReplaceHistory.txt` of the mod is there outside its archives: loose in its folder, or in the game's own archives.
+    pub has_replace_history: bool,
 }
 
 impl InstalledMod {
@@ -102,6 +104,19 @@ impl InstalledMod {
             .collect()
     }
 
+    /// Whether the mod has anything to put on the game (T13-042): an archive of its own that carries content (one that cannot be opened
+    /// counts, so that the mod is listed as damaged), a mod it needs, or a `ReplaceHistory.txt` of its own. A descriptor that only lies
+    /// in the game's patches (they carry those of mods that are not in the folder) has none of these: such a mod would be switched on,
+    /// would count as one of the active mods and would keep a co-op guest out, and nothing of it would run. The base game is the
+    /// exception: it is the game, with nothing on top.
+    pub fn has_files(&self) -> bool {
+        self.is_base()
+            || !self.archives.is_empty()
+            || !self.unreadable.is_empty()
+            || !self.requires.is_empty()
+            || self.has_replace_history
+    }
+
     /// `true` if the mod needs no module of its own.
     pub fn is_data_only(&self) -> bool {
         self.native_modules().is_empty()
@@ -117,6 +132,9 @@ pub struct InstalledMods {
     pub problems: Vec<ModProblem>,
     /// The id named by `Content/CurrentMod.txt`, or by `Content/DefaultMod.txt` without it.
     pub selected: Option<String>,
+    /// The ids (lower case, sorted) of mods that have a descriptor and nothing to mount (T13-042): see [`InstalledMod::has_files`].
+    /// They are not in `mods`, so no page lists them and no choice can start them.
+    pub without_files: Vec<String>,
 }
 
 impl InstalledMods {
@@ -134,11 +152,11 @@ impl InstalledMods {
             .collect()
     }
 
-    /// What the install starts with: the selected mod, or nothing when that is the base game
-    /// (or when no file selects one).
+    /// What the install starts with: the selected mod, or nothing when that is the base game, a mod with no files
+    /// ([`InstalledMods::without_files`]) or when no file selects one.
     pub fn default_request(&self) -> Vec<String> {
         match &self.selected {
-            Some(id) if id != BASE_MOD_ID => vec![id.clone()],
+            Some(id) if id != BASE_MOD_ID && !self.without_files.contains(id) => vec![id.clone()],
             _ => Vec::new(),
         }
     }
@@ -191,6 +209,13 @@ impl InstalledMods {
                 ascii(&m.info.name)
             );
         }
+        if !self.without_files.is_empty() {
+            let _ = writeln!(
+                out,
+                "  no files of their own, so not offered: {}",
+                ascii(&self.without_files.join(", "))
+            );
+        }
         for p in &self.problems {
             let _ = writeln!(out, "  PROBLEM {}: {}", ascii(&p.id), ascii(&p.message));
         }
@@ -238,9 +263,15 @@ pub fn scan_installed_mods(dir: impl AsRef<Path>) -> Result<InstalledMods> {
     ids.extend(installed_mod_names(dir).iter().map(|n| n.to_lowercase()));
 
     let mut mods = Vec::new();
+    let mut without_files = Vec::new();
     for id in ids {
         if let Some(found) = scan_one(dir, &id, &base, loose.as_ref(), &mut problems) {
-            mods.push(found);
+            // T13-042: a mod with nothing to mount is not one of the install's mods.
+            if found.has_files() {
+                mods.push(found);
+            } else {
+                without_files.push(found.info.id);
+            }
         }
     }
     problems.sort_by(|a, b| (&a.id, a.kind, &a.message).cmp(&(&b.id, b.kind, &b.message)));
@@ -253,6 +284,7 @@ pub fn scan_installed_mods(dir: impl AsRef<Path>) -> Result<InstalledMods> {
         mods,
         problems,
         selected: selected_mod(&stack).ok(),
+        without_files,
     })
 }
 /// Read `path` from the first of `sources` that has it. `None`: nowhere; `Some(Err(..))`: found
@@ -369,6 +401,16 @@ fn scan_one(
         }
     };
 
+    // Loose in the mod's folder (a name in any case), or in the game's own archives.
+    let history = "ReplaceHistory.txt";
+    let has_replace_history = VfsPath::new(&format!("content/{id}/{history}"))
+        .is_ok_and(|path| base.exists(&path))
+        || folder
+            .as_ref()
+            .and_then(|f| DirectoryVfs::new(f).ok())
+            .zip(VfsPath::new(history).ok())
+            .is_some_and(|(loose, path)| loose.exists(&path));
+
     let nfo = VfsPath::new(&format!("content/{id}.nfo"))
         .ok()
         .and_then(|path| read_first(&sources, &path))
@@ -402,6 +444,7 @@ fn scan_one(
         placeholders,
         unreadable,
         descriptor,
+        has_replace_history,
     })
 }
 
@@ -661,6 +704,79 @@ mod tests {
         assert!(found.get("nope").is_none());
     }
 
+    /// A descriptor that only lies in the game's own patches: the patches say there is a mod, the install has none of it.
+    fn add_patch_only(root: &std::path::Path, id: &str) {
+        write_gro(
+            root,
+            &format!("Patch_02_070_{id}.gro"),
+            &[
+                (&format!("Content/{id}.mod"), "MODULES = Sam2Game ;"),
+                (&format!("Content/{id}.nfo"), &format!("NAME = \"{id}\" ;")),
+            ],
+        );
+    }
+
+    /// T13-042: a mod with no archive of its own and nothing else to mount is not one of the install's mods.
+    #[test]
+    fn a_descriptor_that_only_lies_in_a_patch_is_not_a_mod() {
+        let dir = install();
+        add_patch_only(dir.path(), "PatchOnly");
+        let found = scan_installed_mods(dir.path()).unwrap();
+        let ids: Vec<_> = found.mods.iter().map(InstalledMod::id).collect();
+        assert_eq!(ids, ["alpha", "beta", "serioussam2"]);
+        assert!(found.get("patchonly").is_none());
+        assert_eq!(found.without_files, ["patchonly"]);
+        assert!(found.problems.is_empty(), "{:?}", found.problems);
+        assert!(found.plan(&["patchonly".to_owned()]).is_err());
+        // The install's own selection of it starts nothing.
+        std::fs::write(
+            dir.path().join("Content/CurrentMod.txt"),
+            "CURRENTMOD = PatchOnly.mod ;",
+        )
+        .unwrap();
+        let selected = scan_installed_mods(dir.path()).unwrap();
+        assert_eq!(selected.selected.as_deref(), Some("patchonly"));
+        assert!(selected.default_request().is_empty());
+        assert!(found.render().contains("patchonly"), "{}", found.render());
+    }
+
+    /// T13-042: the base game has no archive of its own and stays; a pack that only needs others, and a mod whose only part is a loose
+    /// `ReplaceHistory.txt`, have something to do and stay; a folder of nothing but placeholders has not.
+    #[test]
+    fn what_has_something_to_mount_stays() {
+        let dir = install();
+        let content = dir.path().join("Content");
+        std::fs::write(content.join("Pack.mod"), "MODULES = Sam2Game ;").unwrap();
+        std::fs::write(
+            content.join("Pack.nfo"),
+            "NAME = \"Pack\" ;\nREQUIRES_MOD = \"Alpha.mod; \" ;",
+        )
+        .unwrap();
+        std::fs::write(content.join("Redirect.mod"), "MODULES = Sam2Game ;").unwrap();
+        std::fs::create_dir_all(content.join("Redirect")).unwrap();
+        std::fs::write(
+            content.join("Redirect/replacehistory.txt"),
+            "\"Content/a.txt\" \"Content/b.txt\"\n",
+        )
+        .unwrap();
+        std::fs::write(content.join("Marker.mod"), "MODULES = Sam2Game ;").unwrap();
+        write_gro(&content.join("Marker"), "Marker.gro", &[("dummy.txt", "")]);
+        std::fs::write(content.join("Bare.mod"), "MODULES = Sam2Game ;").unwrap();
+        std::fs::create_dir_all(content.join("Bare")).unwrap();
+        std::fs::write(content.join("Bare/ReadMe.txt"), "loose").unwrap();
+        let found = scan_installed_mods(dir.path()).unwrap();
+        let ids: Vec<_> = found.mods.iter().map(InstalledMod::id).collect();
+        assert_eq!(
+            ids,
+            ["alpha", "beta", "pack", "redirect", "serioussam2"],
+            "{:?}",
+            found.without_files
+        );
+        assert_eq!(found.without_files, ["bare", "marker"]);
+        assert!(found.get("pack").unwrap().has_files());
+        assert!(found.get(BASE_MOD_ID).unwrap().has_files());
+    }
+
     #[test]
     fn the_listing_is_plain_ascii_and_complete() {
         let dir = install();
@@ -821,6 +937,11 @@ mod tests {
         text.push_str(&" ".repeat((1 << 20) - text.len()));
         assert_eq!(text.len(), 1 << 20);
         std::fs::write(dir.path().join("Content/Edge.mod"), text).unwrap();
+        write_gro(
+            &dir.path().join("Content/Edge"),
+            "Edge.gro",
+            &[("Content/e.txt", "e")],
+        );
         let found = scan_installed_mods(dir.path()).unwrap();
         assert!(
             found.problems.iter().all(|p| p.id != "edge"),

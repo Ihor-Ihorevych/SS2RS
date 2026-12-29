@@ -177,6 +177,20 @@ fn mount_requested(
     let mut kept: Vec<String> = Vec::new();
     let mut left_out = Vec::new();
     for id in request {
+        // T13-042: a mod that has only a descriptor in the game's patches has nothing to start. `--mod` says so; a saved or installed
+        // choice (0.1.3 let the player switch such a mod on, and the player can no longer switch it off) leaves it out with a line in
+        // the log only, so that nobody is told at every start about a mod the page does not show.
+        if installed.without_files.contains(id) {
+            if whole {
+                return Err(format!(
+                    "`{id}` has no files of its own in this install (the game's patches only describe it), so there is nothing to start."
+                ));
+            }
+            ss2_core::logging::note(&format!(
+                "mods: {id} has no files of its own in this install, so it is left out of the saved choice"
+            ));
+            continue;
+        }
         match can_start(dir, &installed, id, &mut opened) {
             Ok(()) => kept.push(id.clone()),
             Err(why) if whole => return Err(why),
@@ -604,6 +618,101 @@ mod tests {
         assert_eq!(start.ids(), ["gamma"]);
         assert!(start.notices[0].contains("alpha"), "{:?}", start.notices);
         assert!(!start.vfs.exists(&VfsPath::new("Content/a.txt").unwrap()));
+    }
+
+    /// A mod of the game's patches that has no files in the folder: only its descriptor lies in a patch (`Patchonly`). Beside it a pack
+    /// that only needs `alpha`, which has nothing of its own to mount.
+    fn add_patch_only(dir: &Path) {
+        crate::modinstall::fixture::write_gro(
+            dir,
+            "Patch_02_070.gro",
+            &[
+                ("Content/Patchonly.mod", "MODULES = Sam2Game ;"),
+                ("Content/Patchonly.nfo", "NAME = \"Patch Only\" ;"),
+            ],
+        );
+        let content = dir.join("Content");
+        std::fs::write(content.join("Pack.mod"), "MODULES = Sam2Game ;").unwrap();
+        std::fs::write(
+            content.join("Pack.nfo"),
+            "NAME = \"Pack\" ;\nREQUIRES_MOD = \"Alpha.mod; \" ;",
+        )
+        .unwrap();
+    }
+
+    /// T13-042: a mod that has only a descriptor in the game's patches is not started from the player's saved choice (0.1.3 let it be
+    /// switched on), without a notice, the others run as they did, and what co-op compares is the same as without it. A mod that was
+    /// really removed is still named.
+    #[test]
+    fn a_saved_mod_with_no_files_is_left_out_without_a_word() {
+        let dir = install();
+        add_patch_only(dir.path());
+        let alone = start_mods(dir.path(), None, &names(&["alpha"])).unwrap();
+        let with = start_mods(dir.path(), None, &names(&["patchonly", "alpha"])).unwrap();
+        assert_eq!(with.ids(), ["alpha"]);
+        assert!(with.notices.is_empty(), "{:?}", with.notices);
+        assert_eq!(alone.active, with.active);
+        assert_eq!(alone.vfs.layer_names(), with.vfs.layer_names());
+        // Only that one saved: the plain game, and nothing to say about it.
+        let only = start_mods(dir.path(), None, &names(&["patchonly"])).unwrap();
+        assert!(
+            only.active.is_empty() && only.notices.is_empty(),
+            "{:?}",
+            only.notices
+        );
+        assert_eq!(text(&only.vfs, "Content/x.txt"), "patch");
+        // A mod that is gone is named, the one with no files is not.
+        let gone =
+            start_mods(dir.path(), None, &names(&["patchonly", "removed", "alpha"])).unwrap();
+        assert_eq!(gone.ids(), ["alpha"]);
+        assert_eq!(gone.notices.len(), 1, "{:?}", gone.notices);
+        assert!(gone.notices[0].contains("removed"), "{:?}", gone.notices);
+    }
+
+    /// T13-042: the install's own `CurrentMod.txt` that names such a mod starts the plain game, quietly.
+    #[test]
+    fn an_install_selection_of_a_mod_with_no_files_is_the_plain_game() {
+        let dir = install();
+        add_patch_only(dir.path());
+        std::fs::write(
+            dir.path().join("Content/CurrentMod.txt"),
+            "CURRENTMOD = Patchonly.mod ;",
+        )
+        .unwrap();
+        let start = start_mods(dir.path(), None, &[]).unwrap();
+        assert_eq!(start.choice, ModChoice::Install);
+        assert!(
+            start.active.is_empty() && start.notices.is_empty(),
+            "{:?}",
+            start.notices
+        );
+    }
+
+    /// T13-042: `--mod` of such a mod is refused with a sentence that says why; the plain game runs.
+    #[test]
+    fn the_command_line_refuses_a_mod_with_no_files() {
+        let dir = install();
+        add_patch_only(dir.path());
+        let start = start_mods(dir.path(), Some(&names(&["alpha", "patchonly"])), &[]).unwrap();
+        assert!(start.active.is_empty());
+        assert_eq!(start.notices.len(), 1, "{:?}", start.notices);
+        assert!(
+            start.notices[0].contains("patchonly") && start.notices[0].contains("no files"),
+            "{:?}",
+            start.notices
+        );
+        assert_eq!(text(&start.vfs, "Content/x.txt"), "patch");
+    }
+
+    /// T13-042: a pack that only needs other mods has something to do and starts them.
+    #[test]
+    fn a_pack_that_only_needs_other_mods_still_starts() {
+        let dir = install();
+        add_patch_only(dir.path());
+        let start = start_mods(dir.path(), Some(&names(&["pack"])), &[]).unwrap();
+        assert!(start.notices.is_empty(), "{:?}", start.notices);
+        assert_eq!(start.ids(), ["alpha", "pack"]);
+        assert_eq!(text(&start.vfs, "Content/x.txt"), "alpha");
     }
 
     /// T13-041: `--mod` is a whole request typed by a person or a script: one name that cannot start still leaves the plain game.

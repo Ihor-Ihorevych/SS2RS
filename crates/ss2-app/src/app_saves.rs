@@ -178,6 +178,23 @@ fn tell_of_backup(path: &Path) {
 
 impl App {
     /// The ids of the mods this run plays with, in load order: what a save is stamped with (T13-001b).
+    /// The mods of a save's stamp that count when it is compared with this run's mods (T13-042): 0.1.3 could play with a mod that has
+    /// no files in the install (only a descriptor in the game's patches) and stamped its saves with it, which is not a mod anybody
+    /// can run now, so it is left out of the list. A mod that is gone stays in it.
+    pub(crate) fn saved_mods_that_count(&self, saved: &[String]) -> Vec<String> {
+        let Some(dir) = self.levels.mods().map(|m| m.dir.clone()) else {
+            return saved.to_vec();
+        };
+        let empty = ss2_vfs::scan_installed_mods(&dir)
+            .map(|found| found.without_files)
+            .unwrap_or_default();
+        saved
+            .iter()
+            .filter(|id| !empty.contains(id))
+            .cloned()
+            .collect()
+    }
+
     fn mod_ids(&self) -> Vec<String> {
         self.levels
             .mods()
@@ -465,7 +482,14 @@ impl App {
             ));
         }
         // T13-001b: a game played with other mods than this run's is not mixed up silently.
-        if let Some(text) = other_mods_text(&save.info.mods, &self.mod_ids()) {
+        let now = self.mod_ids();
+        // Read the install again only when the two differ.
+        let stamped = if save.info.mods == now {
+            now.clone()
+        } else {
+            self.saved_mods_that_count(&save.info.mods)
+        };
+        if let Some(text) = other_mods_text(&stamped, &now) {
             crate::save_writer::report(&path, text);
         }
         let custom_run =
