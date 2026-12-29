@@ -26,6 +26,9 @@
 //! - A stick that is still whole swings with the slab's end to hang straight down from it
 //!   ([`Brace`]). Whether the original's stick would in fact hold the slab up after a hit on the
 //!   slab alone depends on how its foot rests against the level and **was not established**.
+//! - The player is stopped by the slab, the stick and a hung prop and stands on them, as on any prop
+//!   (T09-914). Their weight and their jumps do not set it swinging and it does not carry them along when it
+//!   moves: **stand-ins** (T09-915).
 //! - What lay on the slab keeps lying while the slope holds it: the free bodies of the items
 //!   ([`crate::free_body`]) slide off once it is too steep for their friction, or fall when it
 //!   turns away from under them.
