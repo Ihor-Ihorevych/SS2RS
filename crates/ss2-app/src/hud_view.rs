@@ -579,6 +579,12 @@ impl HudView {
         self.hud.messages.clear();
     }
 
+    /// Whether a line is on show (T09-913, for tests).
+    #[cfg(test)]
+    pub(crate) fn has_a_line(&self) -> bool {
+        self.hud.messages.shown().is_some() || self.hud.messages.waiting() > 0
+    }
+
     /// The player picked something up.
     /// `full` says the player can take no more of it now (T09-491): the line then reads the name and "full" in place of
     /// the amount, and nothing at all for an item that has no amount.

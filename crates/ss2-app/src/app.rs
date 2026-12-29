@@ -801,6 +801,67 @@ fn scope_of(
     })
 }
 
+/// How a level ended (T09-913): the exit its chapters name, or the scripts' end of the campaign.
+struct LevelOver {
+    /// The level the exit leads to; `None` at the campaign's end and where the exit names a level this game lacks.
+    next: Option<String>,
+    /// The exit names a level the game does not have (mods, a partial install): its name.
+    missing: Option<String>,
+    /// The ending movie of the campaign's end sequence.
+    end_movie: Option<String>,
+}
+
+/// The level's end, if it came this frame: the level-change exit (`PlaySession::level_exit`, the chapter's own
+/// `en_strNextLevel`), taken once (T09-025b; T10-020b: its statistics come first), and the campaign's end sequence
+/// (T09-020g, `chapter-restore-players.md` section 6: the level's outro movies, the statistics, then the ending movie
+/// with the credits; no movie is played here, and the world goes on once the sequence is over). One path for the frame
+/// that plays and, in a co-op game, for the one under a menu or Netricsa's page (T09-913).
+fn take_level_end(playing: &mut Playing, levels: &Levels, dt: f32) -> Option<LevelOver> {
+    let mut over = None;
+    if !playing.exit_taken
+        && let Some(path) = playing.session.level_exit()
+    {
+        let named = level_id_from_next_level_path(path);
+        let next = named
+            .clone()
+            .filter(|id| levels.entries().iter().any(|e| e.id == *id));
+        let missing = next
+            .is_none()
+            .then(|| levels.shown_name(named.as_deref().unwrap_or(path)));
+        let stats = playing.session.stats();
+        tracing::info!(
+            level = %playing.name,
+            next_level = ?next,
+            score = stats.score,
+            kills = stats.kills,
+            time = stats.time,
+            "level complete"
+        );
+        playing.exit_taken = true;
+        over = Some(LevelOver {
+            next,
+            missing,
+            end_movie: None,
+        });
+    }
+    for movie in playing.session.gameplay_mut().take_end_sequence() {
+        tracing::info!(
+            level = %playing.name,
+            movie = %movie,
+            "the end sequence: the outro, the statistics, then the ending movie"
+        );
+        playing.the_end = THE_END_SECONDS;
+        over.get_or_insert(LevelOver {
+            next: None,
+            missing: None,
+            end_movie: None,
+        })
+        .end_movie = Some(movie);
+    }
+    playing.the_end = (playing.the_end - dt).max(0.0);
+    over
+}
+
 /// `playing`'s own state as a [`PlayerCarry`], for the level it is leaving to (T09-025b).
 fn carry_from_playing(playing: &Playing) -> PlayerCarry {
     let vitals = playing.session.vitals();
@@ -808,10 +869,14 @@ fn carry_from_playing(playing: &Playing) -> PlayerCarry {
 }
 
 /// T09-209: after the level went back to the chapter's start, what the app keeps of the old one is
-/// dropped; what is keyed on the world's own counters follows by itself.
-fn drop_what_was_restored(playing: &mut Playing) -> bool {
+/// dropped; what is keyed on the world's own counters follows by itself. T09-913: and so is a conversation that was
+/// going on: its lines (the ones a save would say again), the HUD's queue and the voice, the way a death ends it.
+fn drop_what_was_restored(playing: &mut Playing, hud: &mut HudView, sound: &mut AppAudio) -> bool {
     let restored = playing.session.take_restored();
     if restored {
+        playing.said.clear();
+        hud.clear_conversation();
+        sound.clear_speech(&mut playing.sounds);
         playing.script_draw = Default::default();
         playing.pose_memo.clear();
         playing.sniper_zoom = None;
@@ -1118,6 +1183,8 @@ struct App {
     /// level's chapter start by [`App::enter_play`]. `None` for every load that is not a level
     /// change (a fresh pick, "Restart Level").
     pending_carry: Option<PlayerCarry>,
+    /// T09-913: the level's exit names a level this game does not have (its name), until the statistics are left.
+    next_missing: Option<String>,
     /// T08-004: this is a server (`dedicated`).
     dedicated: Option<dedicated::Dedicated>,
     /// T08-022c: what the other players of a co-op game bring into the level being loaded, by name.
@@ -1570,6 +1637,7 @@ impl App {
             dynres: DynamicResolution::new(crate::gpu_scale::config(), 1.0)
                 .expect("the default dynamic-resolution config and ceiling are valid"),
             pending_carry: None,
+            next_missing: None,
             pending_team: Vec::new(),
             autosave_due: false,
             custom_run: false,
@@ -2391,8 +2459,58 @@ impl App {
                 self.entry_movies = true;
             }
             // T09-269: the campaign's end: the ending movie, then the main menu.
-            None if self.campaign_ending => self.play_pending_end_movie(),
-            None => self.capture_cursor(true),
+            None if self.campaign_ending => {
+                self.next_missing = None;
+                self.play_pending_end_movie();
+            }
+            // T09-913: the exit leads to a level this game does not have: the game does not stand in the exit's room, with
+            // no way on. A game of one's own goes back to the main menu (where "Continue" has the automatic save of this
+            // level's start), a co-op host's players keep to their world and are told.
+            None => match self.next_missing.take() {
+                Some(name) => {
+                    let note = format!("The next level ({name}) is not installed.");
+                    if self.coop.is_none() {
+                        self.back_to_the_main_menu(Some(&note));
+                    } else {
+                        self.note(&note);
+                        self.capture_cursor(true);
+                    }
+                }
+                None => self.capture_cursor(true),
+            },
+        }
+    }
+
+    /// The level is over (T09-025b): its record, what the player carries on, then the outro movie and the statistics.
+    fn finish_level(&mut self, over: LevelOver) {
+        let LevelOver {
+            next,
+            missing,
+            end_movie,
+        } = over;
+        self.leave_level(next.as_deref());
+        self.next_missing = missing;
+        // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
+        self.level_over(next, end_movie);
+    }
+
+    /// Whether the level being loaded is one a campaign goes on to, with what the player carries and an automatic save of
+    /// its start (T09-912): a level of the campaign's own, played alone.
+    fn loads_the_campaigns_next_level(&self) -> bool {
+        self.pending_carry.is_some() && !self.custom_run && self.coop.is_none()
+    }
+
+    /// Leave for the main menu, where "Continue" offers the automatic save; `note` goes over the list of saves there, as the
+    /// reason of "Continue" does when it fails (T09-913).
+    fn back_to_the_main_menu(&mut self, note: Option<&str>) {
+        self.leave_game();
+        self.state.scene = Scene::Menu;
+        self.menu.open_main();
+        if let Some(note) = note {
+            self.open_slots(SlotMode::Load);
+            if let Some(screen) = &mut self.slots {
+                screen.set_message(note);
+            }
         }
     }
 
@@ -2519,6 +2637,7 @@ impl App {
         self.level_end = None;
         self.pending_load = None;
         self.pending_carry = None;
+        self.next_missing = None;
         self.pending_team.clear();
         self.autosave_due = false;
         self.custom_run = false;
@@ -2689,6 +2808,7 @@ impl App {
             self.setup_input(input);
             return;
         }
+        let next_level_loads = self.loads_the_campaigns_next_level();
         match self.state.scene {
             Scene::Playing => match &mut self.phase {
                 Some(Phase::Picking(picker)) => match picker.handle(input) {
@@ -2703,6 +2823,12 @@ impl App {
                 },
                 // The worker finishes on its own; its result is dropped.
                 // T09-855: a joined player has no level list to go back to: it leaves the game.
+                // T09-913: the campaign's next level is not given up for a list that has no way back to what the player carries.
+                Some(Phase::Loading(_))
+                    if input == UiInput::Nav(NavInput::Back) && next_level_loads =>
+                {
+                    self.back_to_the_main_menu(None);
+                }
                 Some(Phase::Loading(_)) if input == UiInput::Nav(NavInput::Back) => {
                     self.drop_pending_carry();
                     if self.coop.as_ref().is_some_and(|c| c.is_client()) {
@@ -3071,7 +3197,7 @@ impl App {
             return;
         };
         playing.session.continue_after_game_over();
-        if drop_what_was_restored(playing) {
+        if drop_what_was_restored(playing, &mut self.hud, &mut self.sound) {
             self.hud.restart_fade();
         }
         let combo = combo_option(self.combo_weapons, &self.state.settings);
@@ -3091,11 +3217,14 @@ impl App {
     /// chapter and rebuilds the players from the chapter's saved player (a co-op host tells the clients by
     /// `ChapterRestored`), then what is held (weapons) is built again as after a death.
     fn restart_chapter(&mut self) {
+        // T09-913: the chapter is the host's to start again (a replica restarts nothing), and the player is told.
+        let client = self.is_coop_client();
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if playing.session.restart_chapter() {
-            if drop_what_was_restored(playing) {
+        let restarted = !client && playing.session.restart_chapter();
+        if restarted {
+            if drop_what_was_restored(playing, &mut self.hud, &mut self.sound) {
                 self.hud.restart_fade();
             }
             let combo = combo_option(self.combo_weapons, &self.state.settings);
@@ -3106,6 +3235,10 @@ impl App {
                 self.game.gameplay.prefers_third_person,
                 &mut self.sound,
             );
+        } else if client {
+            self.note("Only the host can restart the chapter");
+        } else {
+            self.note("This level has no chapter to restart");
         }
         // T08-083: the menu is gone either way (a level without a chapter chain restarts nothing).
         if self.is_playing() {
@@ -3723,6 +3856,7 @@ impl App {
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
+        let mut level_over: Option<LevelOver> = None; // T09-913
         match &mut self.phase {
             Some(Phase::Loading(loading)) => {
                 if let Some(coop) = &mut self.coop {
@@ -3749,11 +3883,17 @@ impl App {
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
-                            self.drop_pending_carry();
-                            // T03-102: with the reason over the list; it was only in the log.
-                            let mut picker = self.new_picker();
-                            picker.set_note(&trouble::level_failure(&name, &id, &e));
-                            self.phase = Some(Phase::Picking(picker));
+                            let note = trouble::level_failure(&name, &id, &e);
+                            // T09-913: the campaign's next level that cannot be read leaves the way back to it, "Continue".
+                            if self.loads_the_campaigns_next_level() {
+                                self.back_to_the_main_menu(Some(&note));
+                            } else {
+                                self.drop_pending_carry();
+                                // T03-102: with the reason over the list; it was only in the log.
+                                let mut picker = self.new_picker();
+                                picker.set_note(&note);
+                                self.phase = Some(Phase::Picking(picker));
+                            }
                         }
                     }
                 }
@@ -3816,6 +3956,13 @@ impl App {
                         self.sound.fight(&mut playing.sounds, vfs, &fights, &live);
                     }
                 }
+                // T09-913: a player who died while the page was open cannot reach the respawn through it.
+                if standing && !playing.session.vitals().is_alive() {
+                    self.hud.close_netricsa();
+                }
+                // T09-913: the team may reach the exit, or the scripts end the campaign, while this host reads or has a
+                // menu up: the level ends for everybody then, and the screens give way to its statistics.
+                level_over = take_level_end(playing, &self.levels, dt);
             }
             // T10-008: the world stands while Netricsa's page or the console is open (as in the original, which pauses the
             // simulation then); T10-052: the page's own clock goes on, for its ring.
@@ -4006,6 +4153,12 @@ impl App {
                     playing.session.update(&input, dt);
                 }
                 frame_stats::step(&mut self.stats, "simulation", &mut step);
+                // T09-209: the world was put back to a chapter. Before the level's sounds, so that what the chapter's own
+                // scripts say as it begins is not taken for old (T09-913).
+                if drop_what_was_restored(playing, &mut self.hud, &mut self.sound) {
+                    // T09-492: the player was booted again, and the view comes out of black.
+                    self.hud.restart_fade();
+                }
                 level_sounds(
                     &mut self.sound,
                     &mut self.hud,
@@ -4016,10 +4169,6 @@ impl App {
                 );
                 frame_stats::step(&mut self.stats, "the level's sounds", &mut step);
                 // T10-003: the hits the player took, as the edge of the screen they came from.
-                if drop_what_was_restored(playing) {
-                    // T09-492: the player was booted again, and the view comes out of black.
-                    self.hud.restart_fade();
-                }
                 let combo = combo_option(self.combo_weapons, &self.state.settings);
                 reboot_player(
                     playing,
@@ -4070,46 +4219,9 @@ impl App {
                 }
                 playing.animation_time += f64::from(dt);
 
-                // T09-025b: the level-change exit (`PlaySession::level_exit`, the chapter's own
-                // `en_strNextLevel`), taken once. T10-020b: its statistics come first.
-                let mut statistics = None;
-                if !playing.exit_taken
-                    && let Some(path) = playing.session.level_exit()
-                {
-                    let next_id = level_id_from_next_level_path(path)
-                        .filter(|id| self.levels.entries().iter().any(|e| e.id == *id));
-                    let stats = playing.session.stats();
-                    tracing::info!(
-                        level = %playing.name,
-                        next_level = ?next_id,
-                        score = stats.score,
-                        kills = stats.kills,
-                        time = stats.time,
-                        "level complete"
-                    );
-                    playing.exit_taken = true;
-                    statistics = Some(next_id);
-                }
-                // T09-020g: the campaign's end sequence (`chapter-restore-players.md` section 6:
-                // the level's outro movies, the statistics, then the ending movie with the
-                // credits). No movie is played: the statistics show, then "THE END", and the
-                // world goes on as the original's does once the sequence is over.
-                let mut end_movie = None;
-                for movie in playing.session.gameplay_mut().take_end_sequence() {
-                    tracing::info!(
-                        level = %playing.name,
-                        movie = %movie,
-                        "the end sequence: the outro, the statistics, then the ending movie"
-                    );
-                    playing.the_end = THE_END_SECONDS;
-                    statistics.get_or_insert(None);
-                    end_movie = Some(movie);
-                }
-                playing.the_end = (playing.the_end - dt).max(0.0);
-                if let Some(next_id) = statistics {
-                    self.leave_level(next_id.as_deref());
-                    // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
-                    self.level_over(next_id, end_movie);
+                // T09-025b, T09-020g: the level's exit or the campaign's end, taken once (also under a menu: below).
+                if let Some(over) = take_level_end(playing, &self.levels, dt) {
+                    self.finish_level(over);
                     return;
                 }
 
@@ -4632,6 +4744,10 @@ impl App {
                 frame_stats::step(&mut self.stats, "aim and HUD state", &mut step);
             }
             _ => {}
+        }
+        if let Some(over) = level_over {
+            self.finish_level(over);
+            return;
         }
         if let Some(level) = follow_level {
             tracing::info!(%level, "co-op: following the host to its level");
@@ -6819,6 +6935,10 @@ fn acts_once(key: KeyCode) -> bool {
 #[cfg(test)]
 #[path = "app_tests.rs"]
 pub(super) mod tests;
+
+#[cfg(test)]
+#[path = "app_flow_tests.rs"]
+mod flow_tests;
 
 #[cfg(test)]
 #[path = "options_app_tests.rs"]

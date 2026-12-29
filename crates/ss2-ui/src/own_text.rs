@@ -282,6 +282,15 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Only the host can restart the level",
     ),
     (
+        "SS2RSMsg.OnlyHostChapter",
+        "Only the host can restart the chapter",
+    ),
+    ("SS2RSMsg.NoChapter", "This level has no chapter to restart"),
+    (
+        "SS2RSMsg.NextMissing",
+        "The next level ({name}) is not installed.",
+    ),
+    (
         "SS2RSMsg.ChatNotSent",
         "Not sent: the host does not answer.",
     ),
