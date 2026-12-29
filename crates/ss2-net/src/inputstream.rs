@@ -27,6 +27,9 @@ pub struct InputConfig {
     pub max_late_ticks: u64,
     /// How many ticks the last input is repeated for when the next one is missing.
     pub max_repeat_ticks: u64,
+    /// T08-147: how far behind the tick being simulated a frame that never came before is still kept for
+    /// [`InputBuffer::take_late`]: its tick is gone, but the one-shot things that rode on it (a press, a tap) need not be.
+    pub late_input_ticks: u64,
     /// The most new frames the server accepts at once (the size of the rate limit's bucket).
     pub burst_frames: u32,
     /// New frames the server accepts per simulated tick on average (a player makes one).
@@ -42,6 +45,7 @@ impl Default for InputConfig {
             max_ahead_ticks: 30,
             max_late_ticks: 4,
             max_repeat_ticks: 5,
+            late_input_ticks: 30,
             burst_frames: 16,
             frames_per_tick: 2,
         }
@@ -141,6 +145,9 @@ pub struct ReceiveReport {
     pub conflicting: u32,
     /// Frames for a tick that has already been simulated.
     pub too_old: u32,
+    /// Of those, the ones that were not held before (a frame that came too late, not a repeat of one that was taken):
+    /// [`InputBuffer::take_late`] hands them out.
+    pub late: u32,
     /// Frames further ahead than the look-ahead allows.
     pub too_far_ahead: u32,
     /// New frames refused by the rate limit.
@@ -173,6 +180,10 @@ pub struct InputBuffer<T> {
     start_tick: u64,
     tokens: u32,
     violations: u64,
+    /// T08-147: the ticks of the frames held or handed out as late in the last `late_input_ticks` ticks.
+    seen: BTreeSet<u64>,
+    /// T08-147: frames that came after their tick was simulated and never came before, oldest first.
+    late: BTreeMap<u64, T>,
 }
 
 impl<T: Clone + PartialEq> InputBuffer<T> {
@@ -189,6 +200,8 @@ impl<T: Clone + PartialEq> InputBuffer<T> {
             start_tick,
             tokens,
             violations: 0,
+            seen: BTreeSet::new(),
+            late: BTreeMap::new(),
         }
     }
 
@@ -199,6 +212,14 @@ impl<T: Clone + PartialEq> InputBuffer<T> {
         for frame in &packet.frames {
             if frame.tick < self.next_tick {
                 report.too_old += 1;
+                // A copy of a frame that was taken (the redundancy of every packet) is no news; one never seen is
+                // a frame whose packet was late, and the one-shots on it are still wanted.
+                if self.next_tick - frame.tick <= self.config.late_input_ticks
+                    && self.seen.insert(frame.tick)
+                {
+                    self.late.insert(frame.tick, frame.input.clone());
+                    report.late += 1;
+                }
             } else if frame.tick > limit {
                 report.too_far_ahead += 1;
             } else if let Some(held) = self.payloads.get(&frame.tick) {
@@ -214,6 +235,7 @@ impl<T: Clone + PartialEq> InputBuffer<T> {
                 self.tokens -= 1;
                 self.payloads.insert(frame.tick, frame.input.clone());
                 self.received.insert(frame.tick);
+                self.seen.insert(frame.tick);
                 report.accepted += 1;
             }
         }
@@ -246,7 +268,21 @@ impl<T: Clone + PartialEq> InputBuffer<T> {
             .saturating_add(refill)
             .min(self.config.burst_frames);
         self.advance_acknowledgement();
+        let keep = self.next_tick.saturating_sub(self.config.late_input_ticks);
+        self.seen = self.seen.split_off(&keep);
+        self.late = self.late.split_off(&keep);
         result
+    }
+
+    /// T08-147: the frames that came after their tick was simulated and that never came before, oldest first, each handed
+    /// out once (a copy of one in a later packet is not another). What rode on one is gone with the tick, except what is
+    /// done once: the keys that were pressed, a button that went down and up again. Only the last `late_input_ticks`
+    /// ticks count, and a tick is reported at most once, so a client cannot press more than once per tick this way.
+    pub fn take_late(&mut self) -> Vec<InputFrame<T>> {
+        std::mem::take(&mut self.late)
+            .into_iter()
+            .map(|(tick, input)| InputFrame { tick, input })
+            .collect()
     }
 
     /// The tick up to which the server has every frame or has stopped waiting for it: the number
@@ -434,6 +470,70 @@ mod tests {
             buffer.buffered() <= 21,
             "memory is bounded by the look-ahead"
         );
+    }
+
+    /// T08-147: a frame whose packet came after its tick was simulated is not thrown away: it is handed out once, so that
+    /// the keys it pressed are not lost; the redundant copies of frames that were taken are no news.
+    #[test]
+    fn a_frame_that_came_after_its_tick_is_handed_out_once_and_a_copy_of_a_taken_one_never() {
+        let mut buffer = Buffer::new(config(), 100);
+        buffer.receive(&InputPacket {
+            frames: vec![frame(100, 1), frame(101, 2)],
+        });
+        for t in 100..106 {
+            buffer.take(t);
+        }
+        // Ticks 102 to 104 never came; 100 and 101 did and were taken.
+        let report = buffer.receive(&InputPacket {
+            frames: vec![frame(101, 2), frame(102, 3), frame(103, 4), frame(104, 5)],
+        });
+        assert_eq!((report.too_old, report.late), (4, 3), "{report:?}");
+        let late = buffer.take_late();
+        assert_eq!(
+            late.iter().map(|f| (f.tick, f.input)).collect::<Vec<_>>(),
+            [(102, 3), (103, 4), (104, 5)]
+        );
+        assert!(buffer.take_late().is_empty(), "each once");
+        // The next packet repeats them (the redundancy): nothing again.
+        let again = buffer.receive(&InputPacket {
+            frames: vec![frame(103, 4), frame(104, 5), frame(106, 6)],
+        });
+        assert_eq!((again.late, again.accepted), (0, 1));
+        assert!(buffer.take_late().is_empty());
+    }
+
+    #[test]
+    fn a_late_frame_is_kept_only_for_a_while_and_a_flood_of_old_ones_is_bounded() {
+        let mut buffer = Buffer::new(config(), 0);
+        for t in 0..200 {
+            buffer.take(t);
+        }
+        let flood = InputPacket {
+            frames: (0..200).map(|t| frame(t, 1)).collect(),
+        };
+        let report = buffer.receive(&flood);
+        // Only the last 30 ticks (170 to 199) are of any use; each once.
+        assert_eq!(report.late, 30, "{report:?}");
+        assert_eq!(buffer.take_late().len(), 30);
+        assert_eq!(buffer.receive(&flood).late, 0);
+        assert_eq!(buffer.violations(), 0, "no frame was taken, none counted");
+    }
+
+    #[test]
+    fn a_frame_that_was_held_when_its_tick_came_is_never_late() {
+        let mut buffer = Buffer::new(config(), 0);
+        buffer.receive(&InputPacket {
+            frames: vec![frame(0, 1), frame(1, 2), frame(2, 3)],
+        });
+        for t in 0..3 {
+            assert!(matches!(buffer.take(t), InputTake::Received(_)));
+        }
+        // The same three arrive again in the next packet, as they always do.
+        let report = buffer.receive(&InputPacket {
+            frames: vec![frame(0, 1), frame(1, 2), frame(2, 3)],
+        });
+        assert_eq!((report.too_old, report.late), (3, 0));
+        assert!(buffer.take_late().is_empty());
     }
 
     #[test]

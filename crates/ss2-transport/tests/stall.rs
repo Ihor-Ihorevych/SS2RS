@@ -437,7 +437,7 @@ fn a_client_whose_address_changes_is_back_on_its_seat_at_once() {
     println!("client: {told:?}");
     let told: Vec<_> = host_events
         .iter()
-        .filter(|e| !matches!(e, HostEvent::Input { .. }))
+        .filter(|e| !matches!(e, HostEvent::Input { .. } | HostEvent::LateInput { .. }))
         .collect();
     println!("host: {told:?}");
     assert_eq!(told, [&HostEvent::Rejoined { slot: 1 }]);

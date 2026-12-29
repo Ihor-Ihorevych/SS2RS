@@ -266,6 +266,9 @@ impl HostRig {
                     assert!((1..=3).contains(&slot) && tick <= self.tick);
                     assert!(bytes.len() <= MAX_INPUT_BYTES);
                 }
+                HostEvent::LateInput { slot, bytes, .. } => {
+                    assert!((1..=3).contains(&slot) && bytes.len() <= MAX_INPUT_BYTES);
+                }
                 HostEvent::Said { slot, bytes } => {
                     assert!((1..=3).contains(&slot) && bytes.len() <= MAX_SAY_BYTES);
                 }

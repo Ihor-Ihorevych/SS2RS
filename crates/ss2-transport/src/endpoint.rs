@@ -195,11 +195,24 @@ pub enum HostEvent {
         /// The app's bytes.
         bytes: Vec<u8>,
     },
-    /// The input of `slot` for `tick`, handed out once, in tick order. A late or missing input is not reported.
+    /// The input of `slot` for `tick`, handed out once, in tick order. A late or missing input is not reported here
+    /// ([`HostEvent::LateInput`] tells of a late one).
     Input {
         /// The seat.
         slot: u8,
         /// The tick it is for.
+        tick: u32,
+        /// The game's bytes.
+        bytes: Vec<u8>,
+    },
+    /// T08-147: an input of `slot` for `tick` that came after that tick was handed out, and was not handed out before: its
+    /// packet was late. Once for each tick, never for a copy of one that was handed out, and only for the last
+    /// [`InputConfig::late_input_ticks`] ticks. The app does what the input asked for once (a key press, a shot) and nothing
+    /// else: the tick it moved in is gone.
+    LateInput {
+        /// The seat.
+        slot: u8,
+        /// The tick it was for.
         tick: u32,
         /// The game's bytes.
         bytes: Vec<u8>,
@@ -972,6 +985,13 @@ impl<T: Transport> HostEndpoint<T> {
                 }
                 c.next_tick += 1;
             }
+            for frame in buf.take_late() {
+                events.push(HostEvent::LateInput {
+                    slot: c.slot,
+                    tick: u32::try_from(frame.tick).unwrap_or(u32::MAX),
+                    bytes: frame.input,
+                });
+            }
         }
         events
     }
@@ -1681,6 +1701,14 @@ impl<T: Transport> ClientEndpoint<T> {
     /// snapshots was from what their ticks say.
     pub fn snapshot_jitter_us(&self) -> u64 {
         self.stats.snapshot_jitter_us
+    }
+
+    /// T08-147: how much the line varies, microseconds: the larger of the spread of the snapshots' arrival and of the round
+    /// trips of the time sync. What the interpolation delay is sized by, and the app's lead of its inputs.
+    pub fn link_jitter_us(&self) -> u64 {
+        self.stats
+            .snapshot_jitter_us
+            .max(self.clock.jitter_us().unwrap_or(0))
     }
 
     /// How long nothing at all has come from the host, in microseconds: one that loads a level sends no snapshots, but
