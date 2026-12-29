@@ -116,7 +116,13 @@ struct MovieSound {
 /// How long the movie's sound takes to get from the mixer to the ears, in seconds: the mix-ahead the engine keeps plus the
 /// output's own delay (T06-091).
 pub(crate) fn output_lead(latency_ms: f32, output_delay_ms: Option<f32>) -> f64 {
-    let ms = |v: f32| if v.is_finite() { f64::from(v.max(0.0)) } else { 0.0 };
+    let ms = |v: f32| {
+        if v.is_finite() {
+            f64::from(v.max(0.0))
+        } else {
+            0.0
+        }
+    };
     (ms(latency_ms) + output_delay_ms.map_or(0.0, ms)) / 1000.0
 }
 
@@ -560,13 +566,10 @@ impl Show {
                 return true;
             }
         }
-        let lead = env
-            .audio
-            .as_deref()
-            .map_or(0.0, |audio| {
-                let status = audio.engine().status();
-                output_lead(status.latency_ms, status.output_delay_ms)
-            });
+        let lead = env.audio.as_deref().map_or(0.0, |audio| {
+            let status = audio.engine().status();
+            output_lead(status.latency_ms, status.output_delay_ms)
+        });
         self.advance_clock(dt, lead);
         self.level = fade_level(self.skip);
         self.volume = env.volume.clamp(0.0, 1.0);

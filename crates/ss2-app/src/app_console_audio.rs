@@ -119,7 +119,9 @@ impl App {
             // The engine and not `Audio::play`, which is silent about a refusal.
             Some(SoundStatus::Ready { .. }) => match audio.engine().play(id, &PlayParams::sfx()) {
                 Ok(_) if held => (
-                    format!("{path}: it plays when the effects go on (they are held in a pause)"),
+                    format!(
+                        "{path}: it plays when the effects go on (they are held in a pause; a sound that waits more than 2 s is dropped)"
+                    ),
                     LineKind::Output,
                 ),
                 Ok(_) => (format!("playing {path}"), LineKind::Output),
