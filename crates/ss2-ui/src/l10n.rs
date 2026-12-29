@@ -30,13 +30,18 @@ fn split_tagged(tagged: &str) -> Option<(&str, &str)> {
 }
 
 /// Our own strings (the `SS2RS*` keys) in the languages this build carries: no table of an install has them, and the
-/// first-run wizard shows before there is an install. `locale` is a folder name of the original's kind (`deu`).
-/// **Stand-in:** German only, the one language the retail install has a folder for.
+/// first-run wizard shows before there is an install. `locale` is a folder name of the original's kind (`deu`, `rus`).
+/// **Stand-in:** German and Russian only (T10-194): German is the one language the retail install has a folder for, Russian is
+/// the one a player asked for; every other language reads English. Both were written from the English texts, and no native
+/// speaker has read the Russian.
 #[must_use]
 pub fn own_table(locale: &str) -> StringTable {
     let mut table = StringTable::new();
-    if locale.to_ascii_lowercase().starts_with("de") {
+    let locale = locale.to_ascii_lowercase();
+    if locale.starts_with("de") {
         table.add_table(include_str!("own_deu.txt"));
+    } else if locale.starts_with("ru") {
+        table.add_table(include_str!("own_rus.txt"));
     }
     table
 }
@@ -171,6 +176,92 @@ mod tests {
         assert_ne!(own_table("deu").translate(title), "Find Serious Sam 2");
         assert_eq!(own_table("fra").translate(title), "Find Serious Sam 2");
         assert!(own_table("").is_empty());
+    }
+
+    /// T10-194: Russian comes for the folder name `rus` and for what a system calls its language (`ru`, `RU`, `ru-RU`).
+    #[test]
+    fn our_own_strings_come_with_the_build_for_russian() {
+        let title = "SS2RSWizard.Title=Find Serious Sam 2";
+        for locale in ["rus", "RUS", "ru", "ru-RU"] {
+            let said = own_table(locale).translate(title).into_owned();
+            assert_eq!(said, "Поиск Serious Sam 2", "{locale}");
+        }
+        assert_eq!(own_table("ukr").translate(title), "Find Serious Sam 2");
+        assert_ne!(own_table("rus"), own_table("deu"));
+    }
+
+    /// T10-194: the Russian table has the keys of the German one and nothing else, the holes, line breaks and words that must stay
+    /// (`{name}`, `\n`, `ngrok tcp`), and only letters the menus' fonts have.
+    #[test]
+    fn the_russian_table_is_the_german_one_in_russian() {
+        let keys = |text: &'static str| -> std::collections::BTreeMap<&'static str, &'static str> {
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .collect()
+        };
+        let holes = |text: &str| -> Vec<String> {
+            let mut found: Vec<String> = text
+                .split('{')
+                .skip(1)
+                .filter_map(|part| part.split_once('}').map(|(name, _)| name.to_owned()))
+                .collect();
+            found.sort();
+            found
+        };
+        let german = keys(include_str!("own_deu.txt"));
+        let russian = keys(include_str!("own_rus.txt"));
+        let missing: Vec<_> = german
+            .keys()
+            .filter(|k| !russian.contains_key(*k))
+            .collect();
+        let extra: Vec<_> = russian
+            .keys()
+            .filter(|k| !german.contains_key(*k))
+            .collect();
+        assert!(missing.is_empty(), "no Russian line: {missing:?}");
+        assert!(extra.is_empty(), "no German line: {extra:?}");
+        // The letters of the fonts the menus draw with (`docs/re/fnt.md`): the HD Zurich has no `Ё` or `ё`, the Verdana of the menus
+        // no `Ё` or `Ъ`; a letter a font lacks is drawn as another one (`hud::fold`), which is not what a text of ours should need.
+        // Nor are the dashes, dots and quotes of a word processor in all of them.
+        let lacks = "ЁёЪ\u{2013}\u{2014}\u{2026}\u{2018}\u{2019}\u{201c}\u{201d}\u{201e}\u{2116}\u{b0}\u{ab}\u{bb}";
+        for (key, text) in &russian {
+            assert!(!text.trim().is_empty(), "{key} is empty");
+            assert_eq!(text, &text.trim_end(), "{key} ends in a blank");
+            assert_eq!(holes(text), holes(german[key]), "{key}");
+            assert_eq!(
+                text.matches("\\n").count(),
+                german[key].matches("\\n").count(),
+                "{key}"
+            );
+            for c in text.chars() {
+                let letter = c.is_ascii() || ('\u{410}'..='\u{44f}').contains(&c);
+                assert!(letter && !lacks.contains(c), "{key}: {c:?}");
+            }
+            // A line that is not a name, a number or a key reads in Russian: it has a Russian letter in it unless it is one of these.
+            let same = [
+                "SS2RSOptions.Word.FXAA",
+                "SS2RSOptions.Row.key_weapon_slot_2",
+                "SS2RSOptions.Row.key_weapon_slot_4",
+            ];
+            let russian_letter = text.chars().any(|c| ('\u{410}'..='\u{44f}').contains(&c));
+            assert!(
+                russian_letter || same.contains(key),
+                "{key} is not translated"
+            );
+        }
+        // What must reach the player as it is written.
+        for (key, kept) in [
+            ("SS2RSMsg.InternetNote", "ngrok tcp {port}"),
+            ("SS2RSMsg.RouterFailed", "ngrok tcp {port}"),
+            ("SS2RSMsg.RouterShared", "ngrok tcp {port}  (docs/COOP.md)"),
+            ("SS2RSWizard.Nothing", "All_PC_01.gro"),
+            (
+                "SS2RSMsg.UpdateWhere",
+                "github.com/Ihor-Ihorevych/SS2RS/releases",
+            ),
+        ] {
+            assert!(russian[key].contains(kept), "{key}");
+        }
     }
 
     #[test]

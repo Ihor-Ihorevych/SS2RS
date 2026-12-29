@@ -516,12 +516,11 @@ fn a_phone_is_offered_no_window_to_choose() {
     );
 }
 
-/// T10-053: a row of the options that only this game has, its hint and its words are said in German. The words that read the same in both
-/// languages are named here.
+/// T10-053: a row of the options that only this game has, its hint and its words are said in German; T10-194: and in Russian. The
+/// words that read the same in a language and in English are named here.
 #[test]
-fn every_row_the_original_has_no_box_for_is_said_in_german() {
-    use ss2_game::settings::labels;
-    const SAME: [&str; 10] = [
+fn every_row_the_original_has_no_box_for_is_said_in_german_and_in_russian() {
+    const SAME_GERMAN: [&str; 10] = [
         "Normal",
         "Ultra",
         "Gamma",
@@ -533,7 +532,16 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
         "Tourist",
         "Uzi / Minigun",
     ];
-    let german = ss2_ui::l10n::own_table("deu");
+    // The two weapon rows that are made of names of weapons (a name stays in Latin letters, as the weapons' own screens write it).
+    const SAME_RUSSIAN: [&str; 3] = ["FXAA", "Colt / Zap gun", "Uzi / Minigun"];
+    for (folder, same) in [("deu", &SAME_GERMAN[..]), ("rus", &SAME_RUSSIAN[..])] {
+        every_row_the_original_has_no_box_for_is_said(folder, same);
+    }
+}
+
+fn every_row_the_original_has_no_box_for_is_said(folder: &str, same: &[&str]) {
+    use ss2_game::settings::labels;
+    let own = ss2_ui::l10n::own_table(folder);
     let build = |strings: &StringTable| {
         panel(
             &GameSettings::default(),
@@ -544,7 +552,7 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
             true,
             strings,
             &crate::options::NetShown {
-                languages: &["deu".to_owned()],
+                languages: &[folder.to_owned()],
                 prefs: &crate::coop_lan::CoopPrefs::default(),
                 net_graph: false,
                 hosting: true,
@@ -552,16 +560,16 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
         )
         .unwrap()
     };
-    let (english, said) = (build(&StringTable::new()), build(&german));
+    let (english, said) = (build(&StringTable::new()), build(&own));
     let mut missing = Vec::new();
     for tab in 0..english.screen().tab_names().len() {
         for row in english.screen().rows_in(tab) {
             let other = said.screen().row(&row.id).unwrap();
             let named = labels::row_key(&row.id).is_some();
-            if !named && other.label == row.label && !SAME.contains(&row.label.as_str()) {
+            if !named && other.label == row.label && !same.contains(&row.label.as_str()) {
                 missing.push(format!("ROW {} | {}", row.id, row.label));
             }
-            let hint = ss2_ui::say_menu(&german, "Panel", row.hint);
+            let hint = ss2_ui::say_menu(&own, "Panel", row.hint);
             if !row.hint.is_empty() && hint == row.hint {
                 missing.push(format!("HINT {} | {}", row.id, row.hint));
             }
@@ -569,8 +577,8 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
                 let Some(key) = labels::word_key(&row.id, &word, &shown) else {
                     continue;
                 };
-                if german.translate(&format!("{key}={shown}")) == shown
-                    && !SAME.contains(&shown.as_str())
+                if own.translate(&format!("{key}={shown}")) == shown
+                    && !same.contains(&shown.as_str())
                     && !key.contains(".Option")
                 {
                     missing.push(format!("WORD {key} | {shown}"));
@@ -580,7 +588,7 @@ fn every_row_the_original_has_no_box_for_is_said_in_german() {
     }
     missing.sort();
     missing.dedup();
-    assert!(missing.is_empty(), "{}", missing.join("\n"));
+    assert!(missing.is_empty(), "{folder}:\n{}", missing.join("\n"));
 }
 
 /// T03-129: "no limit" in a phone's older options file was nobody's choice.

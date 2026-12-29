@@ -3,7 +3,8 @@
 //! The original's menu screens are data of the install: every label is a key `<Screen>.<gadget>.<property>` with an
 //! English default, which a translation table of the install may answer (`docs/re/localization.md`). Our menu is drawn
 //! by this crate, so the key of each of our labels is named here. **Stand-in:** a text of ours that no screen of the
-//! original has takes a key of our own (`SS2RSMenu.*`, `SS2RSAbout.*`), which `own_deu.txt` answers in German.
+//! original has takes a key of our own (`SS2RSMenu.*`, `SS2RSAbout.*`), which `own_deu.txt` answers in German and `own_rus.txt`
+//! in Russian (T10-194).
 
 use std::borrow::Cow;
 
@@ -935,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn every_text_of_the_about_page_and_the_own_menu_words_has_a_german_line() {
+    fn every_text_of_the_about_page_and_the_own_menu_words_has_a_german_and_a_russian_line() {
         use crate::menu::{Item, ScreenId, items};
         for item in items(ScreenId::About) {
             if let Item::Text { line } = item {
@@ -945,11 +946,18 @@ mod tests {
                 );
             }
         }
-        let german = include_str!("own_deu.txt");
-        for (_, text, key) in KEYS {
-            if key.starts_with("SS2RS") {
-                let start = format!("{key}=");
-                assert!(german.lines().any(|l| l.starts_with(&start)), "{text}");
+        for (language, own) in [
+            ("German", include_str!("own_deu.txt")),
+            ("Russian", include_str!("own_rus.txt")),
+        ] {
+            for (_, text, key) in KEYS {
+                if key.starts_with("SS2RS") {
+                    let start = format!("{key}=");
+                    assert!(
+                        own.lines().any(|l| l.starts_with(&start)),
+                        "{language}: {text}"
+                    );
+                }
             }
         }
     }
@@ -968,6 +976,20 @@ mod tests {
         assert_eq!(said("mods: Renovation, Extra"), "Mods: Renovation, Extra");
         let english = "NORMAL   played 0:00:05";
         assert_eq!(detail_text(&StringTable::new(), english), english);
+    }
+
+    /// T10-194: the same lines in Russian, the count of kills and secrets as it was, the time of a save in the words that need no ending.
+    #[test]
+    fn a_line_about_a_save_is_said_in_russian() {
+        let table = crate::l10n::own_table("rus");
+        let said = |line| detail_text(&table, line);
+        assert_eq!(said("NORMAL   played 1:02:03"), "NORMAL   сыграно 1:02:03");
+        assert_eq!(said("score 12500"), "очки 12500");
+        assert_eq!(said("kills 3/40   secrets 1/4"), "убито 3/40   секреты 1/4");
+        assert_eq!(said("played 5 min ago"), "сыграно 5 мин. назад");
+        assert_eq!(said("played just now"), "сыграно только что");
+        assert_eq!(menu_text(&table, "Statistics", "CONTINUE"), "ПРОДОЛЖИТЬ");
+        assert_eq!(menu_text(&table, "Panel", "Apply"), "Применить");
     }
 
     #[test]
