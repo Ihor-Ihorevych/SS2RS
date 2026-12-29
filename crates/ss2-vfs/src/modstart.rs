@@ -533,6 +533,48 @@ mod tests {
         assert_ne!(first, content(four.path()));
     }
 
+    /// T10-197: what co-op compares (the mods' content digest, from which the handshake's mods hash is made) is made of the mods'
+    /// archives only. A loose language file beside the archives is not part of it, so a player with a Russian edition and a player
+    /// with the English game count as playing the same game; and a mod's files still win over a loose language file.
+    #[test]
+    fn loose_language_files_do_not_change_what_co_op_compares() {
+        let digest = |dir: &Path| {
+            let start = start_mods(dir, Some(&names(&["alpha"])), &[]).unwrap();
+            (start.active[0].content, start)
+        };
+        let plain = install();
+        let (first, _) = digest(plain.path());
+        let russian = install();
+        let loose = |name: &str, bytes: &[u8]| {
+            let file = russian.path().join("Content/SeriousSam2").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        };
+        loose("Locales/rus/Game.tbl", b"1\nA.B=\xC4\xE0\n");
+        loose("Locales/rus/Content/SeriousSam2/Sounds/a.wav", b"RIFF0000");
+        loose("Movies/a.srt", b"1");
+        let (second, start) = digest(russian.path());
+        assert_eq!(first, second, "the same mods give the same digest");
+        assert_eq!(
+            crate::LooseLanguageFiles::scan(russian.path())
+                .unwrap()
+                .file_count(),
+            3
+        );
+        // The loose files are read, under the mod's archives.
+        let layers = start.vfs.layer_names();
+        let loose_at = layers
+            .iter()
+            .position(|n| *n == crate::LOOSE_LANGUAGE_LAYER)
+            .unwrap();
+        let first_mod = layers.iter().position(|n| n.starts_with("alpha/")).unwrap();
+        assert!(loose_at < first_mod, "{layers:?}");
+        assert_eq!(text(&start.vfs, "Content/SeriousSam2/Movies/a.srt"), "1");
+        // The plain game's mods hash is the same constant whatever lies beside the archives.
+        let none = start_mods(russian.path(), Some(&[]), &[]).unwrap();
+        assert!(none.active.is_empty());
+    }
+
     /// T13-001c: a loose `ReplaceHistory.txt` is found whatever its case (a Linux or macOS disk may tell the two apart; Windows does
     /// not, so this fails without the fix only on those two, where CI runs it).
     #[test]

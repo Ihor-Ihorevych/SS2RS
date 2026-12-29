@@ -37,8 +37,12 @@ pub(crate) fn current_locale(vfs: &dyn Vfs) -> String {
 }
 
 /// A table file's text, as the original's text reader takes it (UTF-16 of either byte order or UTF-8, by the mark; `ss2_vfs::decode_text`).
-fn table_text(bytes: &[u8]) -> String {
-    ss2_vfs::decode_text(bytes)
+/// A file with no mark that is not UTF-8 is read in the code page of its place or, failing that, of the language `language` it is
+/// read for (T10-197: Windows-1251 for Russian; Windows-1252 for anything else, as before).
+fn table_text(bytes: &[u8], file: &VfsPath, language: &str) -> String {
+    let page = ss2_vfs::EightBitPage::for_path(file.as_str())
+        .unwrap_or_else(|| ss2_vfs::EightBitPage::for_locale(language));
+    ss2_vfs::decode_text_in(bytes, page)
 }
 
 /// The `.tbl` files at `dir`, and below it when `deep`, in name order.
@@ -66,7 +70,14 @@ fn find_tables(vfs: &dyn Vfs, dir: &str, deep: bool, depth: usize, out: &mut Vec
 }
 
 /// The tables of `locale` (the `Locales/` folder itself when empty) as one [`StringTable`].
+#[cfg(test)]
 pub(crate) fn load_tables(vfs: &dyn Vfs, locale: &str) -> StringTable {
+    load_tables_for(vfs, locale, locale)
+}
+
+/// [`load_tables`] of the folder `locale`, its files with no mark read as the language `language` is written (the two differ when an
+/// edition keeps its tables in `Locales/` itself and the player chose a language).
+fn load_tables_for(vfs: &dyn Vfs, locale: &str, language: &str) -> StringTable {
     let locale = locale.trim_matches(['/', '\\']);
     let mut files = Vec::new();
     if locale.is_empty() {
@@ -77,7 +88,7 @@ pub(crate) fn load_tables(vfs: &dyn Vfs, locale: &str) -> StringTable {
     let mut table = StringTable::new();
     for file in files {
         if let Ok(bytes) = vfs.read(&file) {
-            table.add_table(&table_text(&bytes));
+            table.add_table(&table_text(&bytes, &file, language));
         }
     }
     table
@@ -156,7 +167,11 @@ pub(crate) fn load(vfs: Option<&dyn Vfs>, locale: &str) -> StringTable {
         let has_folder = ss2_vfs::locale_folders(vfs)
             .iter()
             .any(|f| f.eq_ignore_ascii_case(locale));
-        table.extend(load_tables(vfs, if has_folder { locale } else { "" }));
+        table.extend(load_tables_for(
+            vfs,
+            if has_folder { locale } else { "" },
+            locale,
+        ));
     }
     table
 }
@@ -197,6 +212,50 @@ mod tests {
         assert_eq!(table.translate("ETRSSomething.Else=Armor"), "Armor");
         let base = load_tables(&vfs, "");
         assert_eq!(base.translate("ETRSSomething.Else=Armor"), "Base");
+    }
+
+    /// T10-197: a table of a Russian edition is in Windows-1251 with no mark, which the plain reader would turn into Western letters.
+    #[test]
+    fn a_russian_table_with_no_mark_is_read_as_windows_1251() {
+        // `Здоровье` in Windows-1251.
+        let line = &b"1\nHealthItem.Name=\xC7\xE4\xEE\xF0\xEE\xE2\xFC\xE5\n"[..];
+        let health = "ETRSHealthItem.Name=Health";
+        let mut vfs = MemoryVfs::new();
+        vfs.insert("Content/SeriousSam2/Locales/rus/Game.tbl", line.to_vec())
+            .unwrap();
+        assert_eq!(load(Some(&vfs), "rus").translate(health), "Здоровье");
+        // The edition keeps its table in `Locales/` itself: the language the player chose says how it is written.
+        let mut root = MemoryVfs::new();
+        root.insert("Content/SeriousSam2/Locales/Game.tbl", line.to_vec())
+            .unwrap();
+        assert_eq!(load(Some(&root), "rus").translate(health), "Здоровье");
+        assert_ne!(load(Some(&root), "deu").translate(health), "Здоровье");
+        // Its name says it too, whatever language is chosen.
+        let mut named = MemoryVfs::new();
+        named
+            .insert("Content/SeriousSam2/Locales/Game_RUS.tbl", line.to_vec())
+            .unwrap();
+        assert_eq!(load(Some(&named), "").translate(health), "Здоровье");
+        // A mark and UTF-8 are read as they are.
+        let mut utf8 = MemoryVfs::new();
+        utf8.insert(
+            "Content/SeriousSam2/Locales/rus/Game.tbl",
+            "1\nHealthItem.Name=Здоровье\n".as_bytes().to_vec(),
+        )
+        .unwrap();
+        assert_eq!(load(Some(&utf8), "rus").translate(health), "Здоровье");
+        // A German table stays Windows-1252.
+        let mut german = MemoryVfs::new();
+        german
+            .insert(
+                "Content/SeriousSam2/Locales/deu/Game.tbl",
+                b"1\nHealthItem.Name=Gr\xFC\xDFe\n".to_vec(),
+            )
+            .unwrap();
+        assert_eq!(
+            load(Some(&german), "deu").translate(health),
+            "Gr\u{fc}\u{df}e"
+        );
     }
 
     /// T10-195: our own lines for the original's keys fill what an install has no table for, and the install's own table wins for the keys it has.
@@ -332,7 +391,7 @@ mod tests {
             bytes.extend(u.to_le_bytes());
         }
         let mut table = StringTable::new();
-        table.add_table(&table_text(&bytes));
+        table.add_table(&table_text(&bytes, &VfsPath::new("a.tbl").unwrap(), ""));
         assert_eq!(table.translate("A.B=x"), "Grüße");
     }
 }

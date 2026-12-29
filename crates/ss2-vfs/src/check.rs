@@ -133,6 +133,9 @@ pub struct InstallReport {
     pub findings: Vec<Finding>,
     /// The newest patch found, if any.
     pub patch_level: Option<PatchLevel>,
+    /// One line about the loose language files of the install that are read over the archives (T10-197): folders and counts, never
+    /// what a file holds; `None` when there are none (an English install).
+    pub loose_language: Option<String>,
 }
 
 impl InstallReport {
@@ -178,6 +181,15 @@ impl InstallReport {
         match &self.patch_level {
             Some(level) => out.push_str(&format!("Patch level: {level}\n")),
             None => out.push_str("Patch level: none found\n"),
+        }
+        if let Some(loose) = &self.loose_language {
+            let mut chars = loose.chars();
+            let first: String = chars
+                .next()
+                .into_iter()
+                .flat_map(char::to_uppercase)
+                .collect();
+            out.push_str(&format!("{first}{}\n", chars.as_str()));
         }
         if !self.findings.is_empty() {
             out.push_str("\nProblems:\n");
@@ -232,6 +244,7 @@ pub fn check_install(dir: impl AsRef<Path>) -> InstallReport {
         archives: Vec::new(),
         findings: Vec::new(),
         patch_level: None,
+        loose_language: None,
     };
     if !dir.exists() {
         report.findings.push(finding(
@@ -362,6 +375,7 @@ pub fn check_install(dir: impl AsRef<Path>) -> InstallReport {
     if report.patch_level.is_none() {
         report.findings.push(finding(Severity::Warning, "no patch archives (Patch_*.gro) found: only the original release data is available".to_owned(), "Copy all the Patch_02_*.gro files from your install; without them the game data and behaviour differ from the patched game."));
     }
+    report.loose_language = crate::LooseLanguageFiles::scan(dir).map(|loose| loose.summary());
     report
         .findings
         .sort_by_key(|f| f.severity != Severity::Error);
@@ -406,6 +420,37 @@ mod tests {
             .filter(|f| f.severity == severity)
             .map(|f| f.message.clone())
             .collect()
+    }
+
+    /// T10-197: the report says which loose language files the game reads, by folder and count, and says nothing for an install
+    /// that has none.
+    #[test]
+    fn the_report_names_the_loose_language_files_by_folder_and_count() {
+        let dir = tempfile::tempdir().unwrap();
+        complete(dir.path());
+        let plain = check_install(dir.path());
+        assert_eq!(plain.loose_language, None);
+        assert!(!plain.render().contains("anguage files"));
+        let loose = |name: &str| {
+            let file = dir.path().join("Content/SeriousSam2").join(name);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"x").unwrap();
+        };
+        loose("Locales/rus/Game.tbl");
+        loose("Locales/rus/Content/SeriousSam2/Sounds/a.wav");
+        loose("Movies/a.srt");
+        loose("Models/not_read.mdl");
+        let report = check_install(dir.path());
+        let line = report.loose_language.clone().unwrap();
+        assert_eq!(
+            line,
+            "loose language files read over the archives: 3 (locales/rus 2, movies 1)"
+        );
+        assert!(report.render().contains(
+            "\nLoose language files read over the archives: 3 (locales/rus 2, movies 1)\n"
+        ));
+        assert_eq!(report.exit_code(), 0, "it is no problem");
+        assert!(report.warnings().is_empty());
     }
 
     #[test]

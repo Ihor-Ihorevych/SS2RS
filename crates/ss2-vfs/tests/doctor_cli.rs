@@ -53,6 +53,36 @@ fn a_complete_install_exits_zero_and_says_so() {
     );
 }
 
+/// T10-197: the next report of a player with a language edition says which loose language files the game reads, by folder and
+/// count (never what a file holds), and an install without any says nothing about them.
+#[test]
+fn the_report_says_which_loose_language_files_are_read() {
+    let dir = tempfile::tempdir().unwrap();
+    install(dir.path());
+    let plain = text(&run(&[dir.path().to_str().unwrap()], None).stdout);
+    assert!(!plain.contains("anguage files"), "{plain}");
+    for name in [
+        "Content/SeriousSam2/Locales/rus/Game.tbl",
+        "Content/SeriousSam2/Movies/Ntsc/m.ogv",
+        "Content/SeriousSam2/Movies/m.srt",
+        "Content/SeriousSam2/Models/never_read.mdl",
+    ] {
+        let file = dir.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"x").unwrap();
+    }
+    let out = run(&[dir.path().to_str().unwrap()], None);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let stdout = text(&out.stdout);
+    assert!(
+        stdout.contains(
+            "\nLoose language files read over the archives: 3 (locales/rus 1, movies 2)\n"
+        ),
+        "{stdout}"
+    );
+    assert!(stdout.contains("Install looks complete"), "{stdout}");
+}
+
 #[test]
 fn a_broken_install_exits_one_and_names_the_problem() {
     let dir = tempfile::tempdir().unwrap();

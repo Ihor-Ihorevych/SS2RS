@@ -123,7 +123,11 @@ impl GameData {
     ) -> Result<Self, String> {
         // Under the player's own files, which stay on top.
         let loose = crate::app_hot_reload::mount(dir, &mut vfs, crate::app_hot_reload::enabled());
-        if let Ok(bytes) = std::fs::read(dir.join(OPTIONS_FILE)) {
+        // T10-197: found whatever the case of its folders (a phone's file system tells them apart), so that the language an
+        // edition set in it (`str_strCurrentLocale`) is honoured there too.
+        if let Some(bytes) =
+            ss2_vfs::find_ignoring_case(dir, OPTIONS_FILE).and_then(|file| std::fs::read(file).ok())
+        {
             let mut loose = ss2_vfs::MemoryVfs::new();
             loose
                 .insert(OPTIONS_FILE, bytes)

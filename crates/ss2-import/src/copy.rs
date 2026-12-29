@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 use crate::error::ImportError;
-use crate::plan::{Plan, PlanFile, safe_name};
+use crate::plan::{Plan, PlanFile, safe_path};
 use crate::progress::{Cancel, Progress};
 use crate::tree::{DestTree, SourceTree};
 
@@ -215,7 +215,7 @@ pub fn copy_all(
     progress: &Progress,
     cancel: &Cancel,
 ) -> Result<CopyReport, ImportError> {
-    if let Some(bad) = plan.files.iter().find(|f| !safe_name(&f.name)) {
+    if let Some(bad) = plan.files.iter().find(|f| !safe_path(&f.name)) {
         return Err(ImportError::UnsafeName(bad.name.clone()));
     }
     let needed = bytes_to_copy(plan, dest);
@@ -332,6 +332,134 @@ mod tests {
         assert_eq!(decide(None, Some(5)), Decision::Copy);
         assert_eq!(decide(Some(5), None), Decision::Copy);
         assert_eq!(decide(Some(0), Some(0)), Decision::Skip);
+    }
+
+    /// A Russian edition's loose language files, made up, beside the archives of `source()`.
+    fn edition() -> FakeSource {
+        let mut s = source();
+        s.file("Content/SeriousSam2/Locales/rus/Game.tbl", 4_000);
+        s.file(
+            "Content/SeriousSam2/Locales/rus/Content/SeriousSam2/Sounds/a.wav",
+            9_000,
+        );
+        s.file("Content/SeriousSam2/Movies/Ntsc/m.ogv", 20_000);
+        s.file("Content/SeriousSam2/Levels/a/a.wld", 77);
+        s
+    }
+
+    const LOOSE: [&str; 3] = [
+        "Content/SeriousSam2/Locales/rus/Content/SeriousSam2/Sounds/a.wav",
+        "Content/SeriousSam2/Locales/rus/Game.tbl",
+        "Content/SeriousSam2/Movies/Ntsc/m.ogv",
+    ];
+
+    /// T10-197: the language files are copied under their paths, byte for byte, with the archives, and counted in the progress.
+    #[test]
+    fn the_language_files_are_copied_with_the_archives_and_counted() {
+        let (s, d) = (edition(), FakeDest::new());
+        let (report, progress) = run(&s, &d);
+        let report = report.unwrap();
+        assert_eq!(report.copied, 6);
+        assert_eq!(report.bytes_copied, 5_500_010 + 33_000);
+        for name in LOOSE {
+            let leaf = name.rsplit('/').next().unwrap();
+            let size = d.file(name).unwrap().len() as u64;
+            assert_eq!(d.file(name).unwrap(), pattern(leaf, size), "{name}");
+        }
+        assert!(
+            d.file("Content/SeriousSam2/Levels/a/a.wld").is_none(),
+            "what makes a level is not copied"
+        );
+        assert_eq!(d.names().len(), 6);
+        let snap = progress.snapshot();
+        assert_eq!((snap.files_done, snap.files_total), (6, 6));
+        assert_eq!((snap.bytes_done, snap.bytes_total), (5_533_010, 5_533_010));
+    }
+
+    /// T10-197: a player who imported only the archives before chooses the folder again and gets the language files; the
+    /// gigabytes are not copied again (a finished file of the right size is skipped, as for any second run).
+    #[test]
+    fn a_copy_of_only_the_archives_gets_the_language_files_without_copying_the_archives_again() {
+        let s = edition();
+        let d = FakeDest::new()
+            .with_file("All_PC_01.gro", pattern("All_PC_01.gro", 3_000_000))
+            .with_file("Movies_PC_01.gro", pattern("Movies_PC_01.gro", 2_500_000))
+            .with_file(
+                "Patch_02_100_800000.gro",
+                pattern("Patch_02_100_800000.gro", 10),
+            );
+        let (report, progress) = run(&s, &d);
+        let report = report.unwrap();
+        assert_eq!((report.copied, report.resumed), (3, 3));
+        assert_eq!(
+            report.bytes_copied, 33_000,
+            "only the language files were read"
+        );
+        assert_eq!(d.created(), LOOSE.map(String::from));
+        assert_eq!(progress.snapshot().bytes_done, 5_533_010);
+        // Space is asked for the missing files only.
+        let tight = FakeDest::new()
+            .with_free(33_000 + SPACE_MARGIN)
+            .with_file("All_PC_01.gro", pattern("All_PC_01.gro", 3_000_000))
+            .with_file("Movies_PC_01.gro", pattern("Movies_PC_01.gro", 2_500_000))
+            .with_file(
+                "Patch_02_100_800000.gro",
+                pattern("Patch_02_100_800000.gro", 10),
+            );
+        assert!(run(&s, &tight).0.is_ok());
+    }
+
+    /// T10-197: a language file copied half-way is gone on with (its piece is checked against the source), and a finished one of
+    /// another size is copied again.
+    #[test]
+    fn an_interrupted_language_file_continues_and_a_wrong_sized_one_is_copied_again() {
+        let s = edition();
+        let tbl = LOOSE[1];
+        let whole = pattern("Game.tbl", 4_000);
+        let d = FakeDest::new()
+            .with_part(tbl, whole[..1_500].to_vec())
+            .with_file(LOOSE[0], vec![9; 3])
+            .with_file(LOOSE[2], pattern("m.ogv", 20_000));
+        let (report, _) = run(&s, &d);
+        let report = report.unwrap();
+        assert_eq!(report.continued, 1);
+        assert_eq!(d.appended(), [tbl.to_owned()]);
+        assert_eq!(d.file(tbl).unwrap(), whole);
+        assert_eq!(
+            d.file(LOOSE[0]).unwrap(),
+            pattern("a.wav", 9_000),
+            "the short one was written again"
+        );
+        assert!(d.parts().is_empty());
+        // A piece that is not the beginning of the source's file starts over.
+        let wrong = FakeDest::new().with_part(tbl, vec![1; 1_500]);
+        let (report, _) = run(&s, &wrong);
+        assert_eq!(report.unwrap().continued, 0);
+        assert_eq!(wrong.file(tbl).unwrap(), whole);
+    }
+
+    /// T10-197: a plan that names a file outside the destination is refused before anything is written.
+    #[test]
+    fn a_plan_with_a_name_that_climbs_out_is_refused_whole() {
+        let s = edition();
+        let p = plan(&s).unwrap();
+        for bad in [
+            "../x.tbl",
+            "Content/../../x.tbl",
+            "/x.tbl",
+            "C:/x.tbl",
+            "a\\..\\x.tbl",
+        ] {
+            let mut evil = p.clone();
+            evil.files[4].name = bad.into();
+            let d = FakeDest::new();
+            assert_eq!(
+                copy_all(&s, &d, &evil, &Progress::new(), &Cancel::default()),
+                Err(ImportError::UnsafeName(bad.into())),
+                "{bad}"
+            );
+            assert!(d.created().is_empty(), "nothing is written first");
+        }
     }
 
     #[test]

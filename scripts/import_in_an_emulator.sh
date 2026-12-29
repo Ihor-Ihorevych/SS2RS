@@ -1,5 +1,6 @@
 # Sourced by apk_in_an_emulator.sh, whose functions it uses: the two ways a player gives the app the game's files (T03-125).
 # T03-142: the welcome page's buttons stay where tap_at finds them (the welcome text above them is only longer by a clause).
+# T10-197: the import also copies the loose language files of an edition; the made-up install has none, so the pages here stay as they were.
 # shellcheck shell=bash
 
 # see <name>: keeps what is on the screen, for the one who looks into a failure.

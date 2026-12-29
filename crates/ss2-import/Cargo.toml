@@ -12,6 +12,7 @@ publish = false
 workspace = true
 
 [dependencies]
+ss2-vfs = { path = "../ss2-vfs" }
 
 [dev-dependencies]
 tempfile.workspace = true
