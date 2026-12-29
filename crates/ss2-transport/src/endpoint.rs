@@ -22,7 +22,8 @@ use ss2_net::reconnect::{
 };
 use ss2_net::session::{
     self, ClientConfig as SessionClientConfig, ClientEvent as SessionClientEvent, DisconnectReason,
-    Message, Outgoing, PeerId, ServerConfig, ServerEvent, SessionClient, SessionServer,
+    Message, Outgoing, PeerId, RefuseReason, ServerConfig, ServerEvent, SessionClient,
+    SessionServer,
 };
 use ss2_net::snapshots::{DelayConfig, InterpolationDelay};
 use ss2_net::timesync::{ClockSync, SyncConfig};
@@ -440,6 +441,8 @@ pub struct HostEndpoint<T: Transport> {
     kicked: BTreeMap<PeerId, Kicked>,
     /// Peers whose hello was refused, oldest first ([`MAX_REFUSED_TRACKED`]).
     refused: VecDeque<PeerId>,
+    /// Addresses refused because their mods differ from ours, not yet taken by [`HostEndpoint::take_mod_refusals`] (T13-041).
+    mod_refusals: u32,
     log: EventLog<Vec<u8>>,
     tick: u32,
     pending: Vec<HostEvent>,
@@ -475,6 +478,7 @@ impl<T: Transport> HostEndpoint<T> {
             strangers: BTreeMap::new(),
             kicked: BTreeMap::new(),
             refused: VecDeque::new(),
+            mod_refusals: 0,
             log: EventLog::starting_at(EventConfig::default(), cfg.first_event),
             tick: 0,
             pending: Vec::new(),
@@ -595,6 +599,13 @@ impl<T: Transport> HostEndpoint<T> {
             .as_ref()?
             .ack_tick()
             .map(|t| u32::try_from(t).unwrap_or(u32::MAX))
+    }
+
+    /// How many addresses were refused since the last call because their mods are not the ones this host plays with (T13-041):
+    /// each address once, however often its hello comes again. The app says it in its log so that whoever runs a server learns
+    /// why a guest does not get in.
+    pub fn take_mod_refusals(&mut self) -> u32 {
+        std::mem::take(&mut self.mod_refusals)
     }
 
     fn send_outgoing(&mut self, out: Vec<Outgoing>) {
@@ -730,6 +741,13 @@ impl<T: Transport> HostEndpoint<T> {
             self.pending.push(HostEvent::Rejoined { slot: c.slot });
         }
         let out = self.server.handle(peer, msg, now_us);
+        // T13-041: a guest with other mods, counted once for its address (its hello comes again and again until it gives up).
+        let other_mods = out.iter().any(|o| {
+            o.to == peer && matches!(o.message, Message::Refused(RefuseReason::ModMismatch))
+        });
+        if other_mods && !self.refused.contains(&peer) {
+            self.mod_refusals = self.mod_refusals.saturating_add(1);
+        }
         self.send_outgoing(out);
         self.drain_server_events();
         // A claimed seat whose hello was then refused (wrong password and the like) is held again.

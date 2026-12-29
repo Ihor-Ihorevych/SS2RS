@@ -15,6 +15,10 @@ mod author.
 - A Russian (or other language) edition of the game now plays in its language: the files it keeps loose beside the `.gro` archives (the folders of `Content/SeriousSam2/Locales/`, its texts, subtitles, fonts, voices and movies, and loose replacements of those at their usual places) are read over the archives, which before were all the game looked at, so such a game came up English. Russian texts saved in Windows-1251 are read right. A file that cannot be read is skipped, the archive's is used. Levels and models are never taken from loose files, so co-op with a game that has none is unchanged.
 - Android: copying the game's files also copies those language files of an edition. If you copied before, choose the game's folder again: only the missing files are copied, not the archives. Playing from the shared folder needs nothing.
 
+### Fixed
+
+- Mods: when one mod a player chose is no longer in the game's folder, the others they chose still start (before, none did) and the game names the missing one. A damaged `mods.toml` is now said on screen instead of being skipped quietly, and a server says in its log which mods it plays and where that choice came from (`--mod` is in its `--help`).
+
 ## [0.1.3] - 2026-12-29
 
 ### Added

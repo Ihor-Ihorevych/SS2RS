@@ -293,3 +293,23 @@ fn broken_and_replayed_datagrams_stop_neither_the_host_nor_the_client() {
         );
     }
 }
+
+/// T13-041: the host says in its log that guests were refused for their mods, with its own mods, a few times and then once more.
+#[test]
+fn refusals_for_other_mods_are_logged_a_few_times_and_then_once() {
+    let ours = ["Renovation".to_owned()];
+    let mut logged = 0;
+    assert!(mod_refusal_lines(&mut logged, 0, &ours).is_empty());
+    let first = mod_refusal_lines(&mut logged, 1, &ours);
+    assert_eq!(first.len(), 1);
+    assert!(
+        first[0].contains("Renovation") && first[0].contains("mods"),
+        "{first:?}"
+    );
+    assert!(mod_refusal_lines(&mut 0, 1, &[])[0].contains("no mod"));
+    // A flood of guests: the limit is reached, one line says so, and then nothing more.
+    let flood = mod_refusal_lines(&mut logged, 1000, &ours);
+    assert_eq!(flood.len(), MAX_MOD_REFUSALS_LOGGED as usize, "{flood:?}");
+    assert!(flood.last().unwrap().contains("not logged"), "{flood:?}");
+    assert!(mod_refusal_lines(&mut logged, 5, &ours).is_empty());
+}

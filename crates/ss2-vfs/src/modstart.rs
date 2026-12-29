@@ -6,8 +6,9 @@
 //! it is, and the player's choice lives in SS2RS's own settings (the caller keeps it).
 //!
 //! With no mod chosen the stack is exactly [`crate::mount_install`]'s, and nothing but the two start-up files is read. A mod that
-//! is missing or cannot be loaded never stops the game: the plain game is started and the reason is in
-//! [`ModStart::notices`].
+//! is missing or cannot be loaded never stops the game, and the reason is in [`ModStart::notices`]. What is left out depends on who
+//! chose: a mod of the player's saved choice (or of the install's) that cannot be started is left out **alone** and the others
+//! run in their order (T13-041); `--mod` is one whole request, so one name that cannot start leaves the plain game.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -17,7 +18,10 @@ use ss2_core::Result;
 use crate::digest::Digest;
 use crate::modinstall::{InstalledMods, open_mod_archives, scan_installed_mods};
 use crate::mods::parse_current_mod;
-use crate::{BASE_MOD_ID, DirectoryVfs, LayeredVfs, Vfs, VfsPath, mount_install, normalize_mod_id};
+use crate::{
+    ArchiveVfs, BASE_MOD_ID, DirectoryVfs, LayeredVfs, Vfs, VfsPath, mount_install,
+    normalize_mod_id,
+};
 
 /// Who chose the mods of a start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,7 +58,8 @@ pub struct ModStart {
     /// How many files the mods redirect (`ReplaceHistory.txt`); 0 for the plain game.
     pub redirects: usize,
     /// What the player has to be told: a mod that was asked for and is not there, is damaged or needs its own program code. When
-    /// this is not empty and `active` is, the plain game was started instead of what was asked.
+    /// this is not empty and `active` is, the plain game was started instead of what was asked; when `active` is not empty, the
+    /// mods named here were left out and the others run.
     pub notices: Vec<String>,
 }
 
@@ -100,8 +105,21 @@ pub fn start_mods(
     let mut notices = Vec::new();
     let mut active = Vec::new();
     if !request.is_empty() {
-        match mount_requested(dir, &mut vfs, &request) {
-            Ok(mounted) => active = mounted,
+        // `--mod` is a whole request: a name that cannot start leaves the plain game. A saved or installed choice is left out one
+        // mod at a time.
+        let whole = choice == ModChoice::CommandLine;
+        match mount_requested(dir, &mut vfs, &request, whole) {
+            Ok(started) => {
+                active = started.active;
+                let rest = if active.is_empty() {
+                    "The game runs without it."
+                } else {
+                    "The other mods run without it."
+                };
+                for (id, why) in started.left_out {
+                    notices.push(format!("The mod {id} was not started: {why} {rest}"));
+                }
+            }
             Err(why) => notices.push(format!(
                 "The mod {} was not started: {why} The game runs without it.",
                 request.join(", ")
@@ -136,40 +154,53 @@ fn install_selection(dir: &Path, base: &LayeredVfs) -> Option<String> {
     None
 }
 
-/// Put the archives of `request` and what it needs on `vfs`. All or nothing: on an error nothing is mounted.
+/// What [`mount_requested`] made.
+struct Started {
+    /// The mods that are mounted, in load order.
+    active: Vec<ActiveMod>,
+    /// The requested mods that were left out, each with what is wrong (a saved choice only; with `whole` any one of them is an error).
+    left_out: Vec<(String, String)>,
+}
+
+/// Put the archives of `request` and what it needs on `vfs`. A mod is mounted whole or not at all. With `whole`, a mod of the request
+/// that cannot be started is an error and nothing is mounted; otherwise it is left out (with its reason) and the others are mounted.
+/// A mod that needs one that cannot be started cannot be started either.
 fn mount_requested(
     dir: &Path,
     vfs: &mut LayeredVfs,
     request: &[String],
-) -> std::result::Result<Vec<ActiveMod>, String> {
+    whole: bool,
+) -> std::result::Result<Started, String> {
     let installed = scan_installed_mods(dir).map_err(|e| format!("{e}."))?;
-    check_request(&installed, request)?;
-    let plan = installed.plan(request).map_err(|e| format!("{e}."))?;
-    // A mod that needs program code of its own cannot run here, and its files without that code are not the mod: refuse it whole.
-    for planned in &plan.mods {
-        let Some(m) = installed.get(&planned.id) else {
-            continue;
-        };
-        let native = m.native_modules();
-        if !native.is_empty() {
-            return Err(format!(
-                "`{}` ({}) needs program code of its own ({}), which this game cannot run.",
-                m.info.name,
-                m.id(),
-                native.join(", ")
-            ));
+    // Every archive is opened before the first one is mounted; a mod that the request and another one need is opened once.
+    let mut opened: BTreeMap<String, Vec<(String, ArchiveVfs)>> = BTreeMap::new();
+    let mut kept: Vec<String> = Vec::new();
+    let mut left_out = Vec::new();
+    for id in request {
+        match can_start(dir, &installed, id, &mut opened) {
+            Ok(()) => kept.push(id.clone()),
+            Err(why) if whole => return Err(why),
+            Err(why) => left_out.push((id.clone(), why)),
         }
     }
-    // Open every archive first: a mod is mounted whole or not at all.
+    if kept.is_empty() {
+        return Ok(Started {
+            active: Vec::new(),
+            left_out,
+        });
+    }
+    let plan = installed.plan(&kept).map_err(|e| format!("{e}."))?;
     let mut layers = Vec::new();
     let mut digests: BTreeMap<String, Digest> = BTreeMap::new();
     for planned in &plan.mods {
         let digest = digests
             .entry(planned.id.clone())
             .or_insert_with(Digest::new);
-        for (name, archive) in
-            open_mod_archives(dir, &installed, &planned.id).map_err(|e| format!("{e}."))?
-        {
+        let archives = match opened.remove(&planned.id) {
+            Some(archives) => archives,
+            None => open_mod_archives(dir, &installed, &planned.id).map_err(|e| format!("{e}."))?,
+        };
+        for (name, archive) in archives {
             digest.bytes(name.to_ascii_lowercase().as_bytes());
             digest.u64(archive.fingerprint());
             layers.push((format!("{}/{name}", planned.id), archive));
@@ -191,7 +222,7 @@ fn mount_requested(
         }
     }
     vfs.set_redirects(redirects);
-    Ok(plan
+    let active = plan
         .mods
         .iter()
         .filter_map(|p| installed.get(&p.id))
@@ -200,7 +231,45 @@ fn mount_requested(
             name: m.info.name.clone(),
             content: digests.get(m.id()).map_or(0, Digest::finish),
         })
-        .collect())
+        .collect();
+    Ok(Started { active, left_out })
+}
+
+/// Whether the requested mod `id` can be started with what it needs: installed and undamaged, every mod it pulls in installed, none
+/// of them with program code of its own (this engine cannot run it, and its files without that code are not the mod), and all their
+/// archives open (kept in `opened`). `Err`: what is wrong, as a sentence.
+fn can_start(
+    dir: &Path,
+    installed: &InstalledMods,
+    id: &str,
+    opened: &mut BTreeMap<String, Vec<(String, ArchiveVfs)>>,
+) -> std::result::Result<(), String> {
+    check_request(installed, id)?;
+    let plan = installed
+        .plan(std::slice::from_ref(&id.to_owned()))
+        .map_err(|e| format!("{e}."))?;
+    for planned in &plan.mods {
+        let Some(m) = installed.get(&planned.id) else {
+            continue;
+        };
+        let native = m.native_modules();
+        if !native.is_empty() {
+            return Err(format!(
+                "`{}` ({}) needs program code of its own ({}), which this game cannot run.",
+                m.info.name,
+                m.id(),
+                native.join(", ")
+            ));
+        }
+    }
+    for planned in &plan.mods {
+        if !opened.contains_key(&planned.id) {
+            let archives =
+                open_mod_archives(dir, installed, &planned.id).map_err(|e| format!("{e}."))?;
+            opened.insert(planned.id.clone(), archives);
+        }
+    }
+    Ok(())
 }
 
 /// The file of a mod that lists what it replaces: `Content/<id>/ReplaceHistory.txt`, in its archives or loose in its folder.
@@ -256,13 +325,11 @@ pub fn parse_replace_history(text: &str) -> Vec<(VfsPath, VfsPath)> {
 }
 
 /// A requested mod that is installed but damaged is named with what is wrong, not as "not installed".
-fn check_request(installed: &InstalledMods, request: &[String]) -> std::result::Result<(), String> {
-    for id in request {
-        if installed.get(id).is_none()
-            && let Some(problem) = installed.problems.iter().find(|p| &p.id == id)
-        {
-            return Err(format!("`{id}` is damaged ({}).", problem.message));
-        }
+fn check_request(installed: &InstalledMods, id: &str) -> std::result::Result<(), String> {
+    if installed.get(id).is_none()
+        && let Some(problem) = installed.problems.iter().find(|p| p.id == id)
+    {
+        return Err(format!("`{id}` is damaged ({}).", problem.message));
     }
     Ok(())
 }
@@ -423,6 +490,133 @@ mod tests {
             "{:?}",
             start.notices
         );
+        assert_eq!(text(&start.vfs, "Content/x.txt"), "patch");
+    }
+
+    /// A data-only mod `gamma` (descriptor and one archive), `needs` the mods its `.nfo` requires.
+    fn add_gamma(dir: &Path, needs: &str) {
+        let content = dir.join("Content");
+        std::fs::write(content.join("Gamma.mod"), "MODULES = Sam2Game ;").unwrap();
+        std::fs::write(
+            content.join("Gamma.nfo"),
+            format!("NAME = \"Gamma\" ;\nREQUIRES_MOD = \"{needs}\" ;"),
+        )
+        .unwrap();
+        crate::modinstall::fixture::write_gro(
+            &content.join("Gamma"),
+            "Gamma.gro",
+            &[
+                ("Content/only-gamma.txt", "gamma"),
+                ("Content/b.txt", "gamma-b"),
+            ],
+        );
+    }
+
+    /// T13-041: one saved mod that was removed from the disk leaves the others running, in their order, and the notice names it.
+    #[test]
+    fn a_saved_mod_that_is_gone_is_left_out_alone() {
+        let dir = install();
+        add_gamma(dir.path(), "");
+        let saved = names(&["alpha", "ghost", "gamma"]);
+        let start = start_mods(dir.path(), None, &saved).unwrap();
+        assert_eq!(start.choice, ModChoice::Saved);
+        assert_eq!(start.ids(), ["alpha", "gamma"]);
+        assert_eq!(text(&start.vfs, "Content/x.txt"), "alpha");
+        assert_eq!(text(&start.vfs, "Content/only-gamma.txt"), "gamma");
+        assert_eq!(start.notices.len(), 1, "{:?}", start.notices);
+        let notice = &start.notices[0];
+        assert!(
+            notice.contains("ghost") && notice.contains("not installed"),
+            "{notice}"
+        );
+        assert!(
+            !notice.contains("alpha") && !notice.contains("gamma"),
+            "{notice}"
+        );
+        // The others do run, so the notice does not say that the game runs without any.
+        assert!(!notice.contains("The game runs without it"), "{notice}");
+    }
+
+    /// T13-041: what co-op compares is made of the mods that are mounted, nothing else: the digest of a mod that stays is the one it
+    /// has alone, and a run where every saved mod is gone is the plain game.
+    #[test]
+    fn what_is_left_after_a_missing_mod_is_what_co_op_compares() {
+        let dir = install();
+        let alone = start_mods(dir.path(), None, &names(&["alpha"])).unwrap();
+        let with_ghost = start_mods(dir.path(), None, &names(&["ghost", "alpha"])).unwrap();
+        assert_eq!(with_ghost.ids(), ["alpha"]);
+        assert_eq!(alone.active, with_ghost.active);
+        assert_eq!(alone.redirects, with_ghost.redirects);
+        assert_eq!(alone.vfs.layer_names(), with_ghost.vfs.layer_names());
+        let none = start_mods(dir.path(), None, &names(&["ghost", "phantom"])).unwrap();
+        assert!(none.active.is_empty());
+        assert_eq!(none.notices.len(), 2, "{:?}", none.notices);
+        assert!(
+            none.notices
+                .iter()
+                .all(|n| n.contains("The game runs without it")),
+            "{:?}",
+            none.notices
+        );
+        assert_eq!(text(&none.vfs, "Content/x.txt"), "patch");
+    }
+
+    /// T13-041: a saved mod that is present but cannot run (program code of its own, a needed mod that is gone, an archive that
+    /// cannot be opened) is left out alone, with its reason; the others stay.
+    #[test]
+    fn a_saved_mod_that_cannot_run_is_left_out_alone() {
+        // Program code: Beta needs Alpha and names `BetaGame`.
+        let dir = install();
+        add_gamma(dir.path(), "");
+        let start = start_mods(dir.path(), None, &names(&["gamma", "alpha", "beta"])).unwrap();
+        assert_eq!(start.ids(), ["gamma", "alpha"]);
+        assert_eq!(start.notices.len(), 1, "{:?}", start.notices);
+        assert!(
+            start.notices[0].contains("beta") && start.notices[0].contains("BetaGame"),
+            "{:?}",
+            start.notices
+        );
+        assert!(
+            start
+                .vfs
+                .source_of(&VfsPath::new("Content/only-beta.txt").unwrap())
+                .is_none()
+        );
+        // A mod that needs a mod which is gone: it goes, the other stays.
+        let dir = install();
+        add_gamma(dir.path(), "Vanished.mod");
+        let start = start_mods(dir.path(), None, &names(&["alpha", "gamma"])).unwrap();
+        assert_eq!(start.ids(), ["alpha"]);
+        assert!(
+            start.notices[0].contains("gamma") && start.notices[0].contains("vanished"),
+            "{:?}",
+            start.notices
+        );
+        // An archive that cannot be opened.
+        let dir = install();
+        add_gamma(dir.path(), "");
+        std::fs::write(
+            dir.path().join("Content/Alpha/z_AlphaUpdate_01.gro"),
+            b"junk",
+        )
+        .unwrap();
+        let start = start_mods(dir.path(), None, &names(&["alpha", "gamma"])).unwrap();
+        assert_eq!(start.ids(), ["gamma"]);
+        assert!(start.notices[0].contains("alpha"), "{:?}", start.notices);
+        assert!(!start.vfs.exists(&VfsPath::new("Content/a.txt").unwrap()));
+    }
+
+    /// T13-041: `--mod` is a whole request typed by a person or a script: one name that cannot start still leaves the plain game.
+    #[test]
+    fn the_command_line_stays_all_or_nothing() {
+        let dir = install();
+        add_gamma(dir.path(), "");
+        let start =
+            start_mods(dir.path(), Some(&names(&["alpha", "ghost", "gamma"])), &[]).unwrap();
+        assert_eq!(start.choice, ModChoice::CommandLine);
+        assert!(start.active.is_empty());
+        assert_eq!(start.notices.len(), 1);
+        assert!(start.notices[0].contains("ghost"), "{:?}", start.notices);
         assert_eq!(text(&start.vfs, "Content/x.txt"), "patch");
     }
 

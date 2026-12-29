@@ -138,10 +138,23 @@ Which mods are asked for, the first rule that has an answer wins:
 **`CurrentMod.txt` is never written**: our choice lives in `mods.toml`, the install stays as the player's launcher left it.
 
 No mod asked for means the plain game, exactly as before. A mod that cannot be started (not installed, damaged archive, a
-`REQUIRES_MOD` that is missing) is not half mounted: the whole request is dropped, the game starts plain, and the HUD says once
-"The mod X was not started: ... The game runs without it." (`ModStart::notices`). All archives are opened before the first one is
-mounted. A mod with **program code of its own** (a native module such as `InSamnity2Game`; `is_data_only()` is false) is
-refused the same way, with the module named, because this engine cannot run a game DLL.
+`REQUIRES_MOD` that is missing, **program code of its own**: a native module such as `InSamnity2Game`, `is_data_only()` is false,
+which this engine cannot run) is never half mounted: all its archives are opened before the first one is mounted. What happens to
+the others depends on who chose (T13-041):
+
+- **The saved choice or the install's** (`mods.toml`, `CurrentMod.txt`): only the mod that cannot be started is left out, with every
+  mod that needs it, and the rest start in their order. The HUD says once "The mod X was not started: ... The other mods run
+  without it." (`ModStart::notices`); when nothing is left, "... The game runs without it." and the plain game starts. So one mod
+  that was removed from the disk does not switch the others off, and the MODS page, which shows what is on, agrees with what runs.
+  What is mounted is all that counts afterwards: the co-op hash, the stamp of a save and the "other mods" line of a loaded save
+  describe the mods that really run, not the ones that were asked for.
+- **`--mod`**: a whole request typed by a person or a script. One name that cannot be started leaves the plain game, with the
+  same notice. (A server that is told `--mod a,b` must not quietly play `a` alone.)
+
+A `mods.toml` that is there and cannot be read (not TOML, or `enabled` is not a list) counts as no choice, as before, so the
+install's `CurrentMod.txt` may then decide; but the HUD now says "mods.toml cannot be read (...), so the mods you chose are not
+used. The file is left as it is." The game never deletes or rewrites the file on its own; the next change on the MODS page
+writes a new one.
 
 A mod can carry a `ReplaceHistory.txt` (`Content/<Mod>/`, in its archive or on disk): pairs `"old path" "new path"`. The original
 reads it and serves the new file where the old one is asked for; Renovation uses it to point the game's databases at its own
@@ -155,7 +168,7 @@ digest of its files (`ActiveMod::content`): for every mounted archive its name a
 and CRC-32 of every entry, read from the archive's directory that is already in memory, never from the contents, so a mod of
 gigabytes costs nothing extra and the digest is made once, when the mod is mounted), then the pairs of its
 `ReplaceHistory.txt`. Another version of a mod, another file in it or another order is another hash; no mod is 0, as before,
-so players without mods still join a 0.1.1 host. A host and a guest with other mods refuse each other, and the guest reads
+so players without mods still join a 0.1.1 host. A host that plays with fewer mods than its player chose (one was removed from the disk) hashes the mods it really has. A host and a guest with other mods refuse each other, and the guest reads
 which mods it has on and what to do (ask the host which mods are on and pick the same ones; the refusal does not carry the
 host's list, which needs a change of the messages and waits for the next network version). The LAN list marks a game with
 other mods ("OTHER MODS") before the guest tries. A 0.1.1 build with a mod on computes the older id-only hash, so it and a

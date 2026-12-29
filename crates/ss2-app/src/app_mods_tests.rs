@@ -270,6 +270,42 @@ fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
     assert!(app.mods_page.open.as_ref().unwrap().enabled == ["echo", "delta"]);
 }
 
+/// T13-041: a choice file that cannot be read is told with the other notices of the start (the HUD says them), and the file stays.
+#[test]
+fn a_damaged_choice_file_is_among_the_notices_of_the_start() {
+    let (dir, config) = (install(), tempfile::tempdir().unwrap());
+    let store = crate::mod_choice::store_path(config.path());
+    std::fs::write(&store, "enabled = [").unwrap();
+    let choice = ModChoiceInput::new(None, Some(&store));
+    let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
+    let notices = &game.mods().notices;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("mods.toml"), "{notices:?}");
+    assert!(game.mods().ids().is_empty());
+    assert_eq!(std::fs::read_to_string(&store).unwrap(), "enabled = [");
+}
+
+/// T13-041: of the mods the player chose, one that is gone from the disk is told and the others run, as the page shows them.
+#[test]
+fn a_saved_mod_that_is_gone_does_not_switch_the_others_off() {
+    let (dir, config) = (more_mods(), tempfile::tempdir().unwrap());
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["alpha", "removed", "echo"])).unwrap();
+    let choice = ModChoiceInput::new(None, Some(&store));
+    let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
+    assert_eq!(game.mods().ids(), ["alpha", "echo"]);
+    assert_eq!(game.mods().notices.len(), 1, "{:?}", game.mods().notices);
+    assert!(game.mods().notices[0].contains("removed"));
+    let mut app = crate::app::tests::app();
+    app.levels = std::sync::Arc::new(Levels::new(Some(game)));
+    app.mods_page.set_stores((Some(store.clone()), Some(store)));
+    app.open_mods();
+    let open = app.mods_page.open.as_ref().unwrap();
+    // What the page shows as on is what runs: no "the mods change when you leave" for a choice that is already in force.
+    assert_eq!(open.enabled, ["alpha", "echo"]);
+    assert_eq!(open.running, ["alpha", "echo"]);
+}
+
 #[test]
 fn a_folder_opened_by_the_wizard_gets_the_saved_mods() {
     let (dir, config) = (install(), tempfile::tempdir().unwrap());
