@@ -6327,17 +6327,6 @@ impl App {
         }
         let (rendered, picture) = {
             profiling::profile_scope!("render");
-            if let Some(overlay) = &dev_overlay
-                && world.is_none()
-                && !skinned
-                && !movie_shown
-                && !loading_shown
-            {
-                // The plain list is drawn as it is: the overlay goes into it.
-                self.draw_list.quads.extend(overlay.quads.iter().copied());
-                self.draw_list.texts.extend(overlay.texts.iter().cloned());
-                self.draw_list.titles.extend(overlay.titles.iter().cloned());
-            }
             if let Some(renderer) = self
                 .renderer
                 .as_mut()
@@ -6359,6 +6348,7 @@ impl App {
                 world.is_some(),
                 self.hud.frame(),
                 screen,
+                &self.draw_list,
                 dev_overlay.as_ref(),
             );
             let rendered = self

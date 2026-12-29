@@ -438,7 +438,7 @@ impl TouchKeyboard {
             });
         };
         let area = Self::area(screen);
-        quad(area.x, area.y, area.w, area.h, [0.035, 0.03, 0.055, 0.94]);
+        quad(area.x, area.y, area.w, area.h, [0.035, 0.03, 0.055, 1.0]);
         quad(area.x, area.y, area.w, 4.0, [1.0, 0.5, 0.1, 1.0]);
         let rows = self.rows();
         let focused = self
