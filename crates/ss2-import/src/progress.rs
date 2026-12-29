@@ -105,6 +105,20 @@ impl Progress {
             });
     }
 
+    /// A mod that was planned is given up (T03-061): its `files` and `bytes` leave the totals and what was counted done for it
+    /// (`done_files`, `done_bytes`) is taken back. What was copied stays counted as copied: the speed is what the storage did.
+    pub fn forget(&self, files: u64, bytes: u64, done_files: u64, done_bytes: u64) {
+        let less = |counter: &AtomicU64, n: u64| {
+            let _ = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+                Some(v.saturating_sub(n))
+            });
+        };
+        less(&self.files_total, files);
+        less(&self.bytes_total, bytes);
+        less(&self.files_done, done_files);
+        less(&self.bytes_done, done_bytes);
+    }
+
     /// A file is finished.
     pub fn file_done(&self) {
         self.files_done.fetch_add(1, Ordering::Relaxed);

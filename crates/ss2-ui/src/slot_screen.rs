@@ -111,7 +111,22 @@ impl SlotMode {
             _ => "No saved games.",
         }
     }
+
+    /// What to do about an empty list, when there is something to do (T03-061): the mod page says how a mod gets into the game, which is
+    /// not the same on a phone (the import copies the mods of the game folder: choose it again) as on a PC (the files go into `Content`).
+    pub(crate) fn nothing_to_do(self) -> Option<&'static str> {
+        match self {
+            Self::Mods if crate::finger::on() => Some(NO_MODS_PHONE),
+            Self::Mods => Some(NO_MODS_PC),
+            _ => None,
+        }
+    }
 }
+
+/// The hint of an empty mod page on a phone. Each has a line in `own_text::MESSAGES` and one in each language.
+pub(crate) const NO_MODS_PHONE: &str = "To use a mod on this phone, add it to your Serious Sam 2 folder (on the phone, or on your PC before you copy the folder over): the mod's .mod and .nfo files and its own folder go into the folder Content. Then choose the game folder again (Choose Game Folder... in the main menu). The mod is copied with the game. A mod that needs program code of its own cannot run here.";
+/// The hint of an empty mod page on a PC.
+pub(crate) const NO_MODS_PC: &str = "To use a mod, put its files into the folder Content of the game: the .mod and .nfo files, and the mod's own folder with its .gro archives. Then open this page again. A mod that needs program code of its own cannot run here.";
 
 /// One saved game in the list.
 #[derive(Clone, Debug, PartialEq, Eq)]

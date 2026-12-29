@@ -3,7 +3,7 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 use crate::error::ImportError;
-use crate::plan::{Plan, PlanFile, safe_path};
+use crate::plan::{LeftMod, LeftReason, Plan, PlanFile, PlannedMod, safe_path};
 use crate::progress::{Cancel, Progress};
 use crate::tree::{DestTree, SourceTree};
 
@@ -49,6 +49,11 @@ pub struct CopyReport {
     pub continued: u64,
     /// Bytes copied now.
     pub bytes_copied: u64,
+    /// Mods whose files are all in the destination now (T03-061), copied now or there before.
+    pub mods: u64,
+    /// Mods that are not there and why: what the plan left out, what did not fit, what could not be copied. Never a reason to fail the
+    /// copy of the game.
+    pub mods_left: Vec<LeftMod>,
 }
 
 /// The size of what an earlier try left of `file`, when a copy can go on with it: a piece longer than the file is none
@@ -59,12 +64,25 @@ fn kept(dest: &dyn DestTree, file: &PlanFile) -> Option<u64> {
         .filter(|kept| (1..=size).contains(kept))
 }
 
-/// The bytes that still have to be written for `plan` given what `dest` holds.
-pub fn bytes_to_copy(plan: &Plan, dest: &dyn DestTree) -> u64 {
-    plan.files
+/// The bytes that still have to be written for `files` given what `dest` holds.
+fn missing_bytes(files: &[PlanFile], dest: &dyn DestTree) -> u64 {
+    files
         .iter()
         .filter(|f| decide(dest.len(&f.name), f.size) == Decision::Copy)
         .filter_map(|f| Some(f.size? - kept(dest, f).unwrap_or(0)))
+        .sum()
+}
+
+/// The bytes that still have to be written for the game itself (the archives and language files of `plan`) given what `dest` holds.
+pub fn bytes_to_copy(plan: &Plan, dest: &dyn DestTree) -> u64 {
+    missing_bytes(&plan.files, dest)
+}
+
+/// The bytes that still have to be written for the mods of `plan` given what `dest` holds.
+pub fn mod_bytes_to_copy(plan: &Plan, dest: &dyn DestTree) -> u64 {
+    plan.mods
+        .iter()
+        .map(|m| missing_bytes(&m.files, dest))
         .sum()
 }
 
@@ -200,33 +218,16 @@ fn copy_one(
         .map_err(|e| write_error(&file.name, &e))
 }
 
-/// Copy every file of `plan` that is not already complete in `dest`, reporting to `progress` and stopping at the next
-/// chunk when `cancel` is set. A file is written under a temporary name and appears under its own only when whole, so a
-/// stop at any moment (cancel, error, a killed app) leaves only whole files and at most one unfinished piece, which the
-/// next try goes on with (T03-060).
-///
-/// # Errors
-/// [`ImportError::NotEnoughSpace`] before anything is written; [`ImportError::Cancelled`]; otherwise the first file that
-/// failed twice.
-pub fn copy_all(
+/// Copy `files` that are not already complete in `dest`, adding what was done to `report`. A file that fails twice stops it.
+fn copy_files(
     source: &dyn SourceTree,
     dest: &dyn DestTree,
-    plan: &Plan,
+    files: &[PlanFile],
     progress: &Progress,
     cancel: &Cancel,
-) -> Result<CopyReport, ImportError> {
-    if let Some(bad) = plan.files.iter().find(|f| !safe_path(&f.name)) {
-        return Err(ImportError::UnsafeName(bad.name.clone()));
-    }
-    let needed = bytes_to_copy(plan, dest);
-    if let Some(free) = dest.free_space()
-        && free < needed.saturating_add(SPACE_MARGIN)
-    {
-        return Err(ImportError::NotEnoughSpace { needed, free });
-    }
-    progress.set_total(plan.files.len() as u64, plan.total_bytes());
-    let mut report = CopyReport::default();
-    for file in &plan.files {
+    report: &mut CopyReport,
+) -> Result<(), ImportError> {
+    for file in files {
         if cancel.requested() {
             return Err(ImportError::Cancelled);
         }
@@ -273,6 +274,134 @@ pub fn copy_all(
                     }
                     attempt += 1;
                 }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `error` says the storage is full.
+fn storage_is_full(error: &ImportError) -> bool {
+    matches!(
+        error,
+        ImportError::Dest {
+            storage_full: true,
+            ..
+        } | ImportError::NotEnoughSpace { .. }
+    )
+}
+
+/// The mods of `plan` that can be copied: a mod with a name that could leave the destination is left out, and a mod that does not fit
+/// into `room` bytes (after the ones before it) is left out too. `room` `None`: the free space is not known, everything fits.
+fn mods_to_copy<'a>(
+    plan: &'a Plan,
+    dest: &dyn DestTree,
+    mut room: Option<u64>,
+    report: &mut CopyReport,
+) -> Vec<&'a PlannedMod> {
+    let mut chosen = Vec::new();
+    for planned in &plan.mods {
+        let left = |reason| LeftMod {
+            id: planned.id.clone(),
+            reason,
+        };
+        if planned.files.iter().any(|f| !safe_path(&f.name)) {
+            report.mods_left.push(left(LeftReason::UnsafeName));
+            continue;
+        }
+        let needed = missing_bytes(&planned.files, dest);
+        match room {
+            Some(have) if needed > have => report.mods_left.push(left(LeftReason::NotEnoughSpace)),
+            _ => {
+                room = room.map(|have| have - needed);
+                chosen.push(planned);
+            }
+        }
+    }
+    chosen
+}
+
+/// Copy every file of `plan` that is not already complete in `dest`, reporting to `progress` and stopping at the next
+/// chunk when `cancel` is set. A file is written under a temporary name and appears under its own only when whole, so a
+/// stop at any moment (cancel, error, a killed app) leaves only whole files and at most one unfinished piece, which the
+/// next try goes on with (T03-060).
+///
+/// The game itself (the archives and language files) comes first and is what the copy is for. The mods (T03-061) come after it and
+/// can never fail it: a mod that does not fit the storage after the game is left out, and a mod one of whose files cannot be
+/// copied is taken away again whole (the engine mounts a mod whole or not at all) and named in [`CopyReport::mods_left`]. Only a
+/// cancel stops the copy in the middle of the mods, and it keeps what is done like anywhere else.
+///
+/// # Errors
+/// [`ImportError::NotEnoughSpace`] before anything is written (for the game; `needed` then counts the mods too, so that the player
+/// frees what everything takes); [`ImportError::Cancelled`]; otherwise the first file of the game that failed twice.
+pub fn copy_all(
+    source: &dyn SourceTree,
+    dest: &dyn DestTree,
+    plan: &Plan,
+    progress: &Progress,
+    cancel: &Cancel,
+) -> Result<CopyReport, ImportError> {
+    if let Some(bad) = plan.files.iter().find(|f| !safe_path(&f.name)) {
+        return Err(ImportError::UnsafeName(bad.name.clone()));
+    }
+    let needed = bytes_to_copy(plan, dest);
+    let free = dest.free_space();
+    if let Some(free) = free
+        && free < needed.saturating_add(SPACE_MARGIN)
+    {
+        let needed = needed.saturating_add(mod_bytes_to_copy(plan, dest));
+        return Err(ImportError::NotEnoughSpace { needed, free });
+    }
+    let mut report = CopyReport {
+        mods_left: plan.mods_left.clone(),
+        ..CopyReport::default()
+    };
+    let room = free.map(|free| free.saturating_sub(needed.saturating_add(SPACE_MARGIN)));
+    let mods = mods_to_copy(plan, dest, room, &mut report);
+    progress.set_total(
+        (plan.files.len() + mods.iter().map(|m| m.files.len()).sum::<usize>()) as u64,
+        plan.base_bytes() + mods.iter().map(|m| m.total_bytes()).sum::<u64>(),
+    );
+    copy_files(source, dest, &plan.files, progress, cancel, &mut report)?;
+    let mut full = false;
+    for planned in mods {
+        let left = |reason| LeftMod {
+            id: planned.id.clone(),
+            reason,
+        };
+        if full {
+            // The storage ran out in the mod before: the rest would only fail the same way.
+            progress.forget(planned.files.len() as u64, planned.total_bytes(), 0, 0);
+            report.mods_left.push(left(LeftReason::NotEnoughSpace));
+            continue;
+        }
+        let before = progress.snapshot();
+        let mut done = CopyReport::default();
+        match copy_files(source, dest, &planned.files, progress, cancel, &mut done) {
+            Ok(()) => {
+                report.copied += done.copied;
+                report.resumed += done.resumed;
+                report.continued += done.continued;
+                report.bytes_copied += done.bytes_copied;
+                report.mods += 1;
+            }
+            Err(ImportError::Cancelled) => return Err(ImportError::Cancelled),
+            Err(error) => {
+                full = storage_is_full(&error);
+                for file in &planned.files {
+                    dest.remove(&file.name);
+                }
+                let now = progress.snapshot();
+                progress.forget(
+                    planned.files.len() as u64,
+                    planned.total_bytes(),
+                    now.files_done.saturating_sub(before.files_done),
+                    now.bytes_done.saturating_sub(before.bytes_done),
+                );
+                report.bytes_copied += done.bytes_copied;
+                report
+                    .mods_left
+                    .push(left(LeftReason::Failed(error.message())));
             }
         }
     }
@@ -772,7 +901,7 @@ mod tests {
                 name: "../evil.gro".into(),
                 size: Some(1),
             }],
-            skipped: Vec::new(),
+            ..Plan::default()
         };
         let d = FakeDest::new();
         assert_eq!(
