@@ -529,3 +529,56 @@ fn a_hundred_guests_come_and_go_and_the_host_keeps_nothing_of_them() {
     }
     assert!(worst <= 2_048, "the host's tables only grow: {worst}");
 }
+
+/// T08-147: an input whose packet comes after its tick was handed out is reported once as a late one, and the copies of
+/// inputs that were handed out, which every packet carries, are not.
+#[test]
+fn an_input_that_comes_after_its_tick_is_reported_once_as_late() {
+    let mut r = rig(Impairment::default(), None, b"");
+    for _ in 0..10 {
+        r.step();
+    }
+    assert!(r.client.is_connected());
+    // Tick 100 comes in time.
+    r.host.set_tick(100);
+    r.client.send_input(100, &[100]);
+    r.step();
+    r.host_events.extend(r.host.poll(r.now));
+    assert!(
+        r.host_events
+            .iter()
+            .any(|e| matches!(e, HostEvent::Input { tick: 100, .. }))
+    );
+    // The host plays on to tick 110 before the client's next packets arrive.
+    r.host.set_tick(111);
+    r.host_events.extend(r.host.poll(r.now));
+    r.host_events.clear();
+    for tick in [101u32, 102] {
+        r.client.send_input(tick, &[tick as u8]);
+        r.step();
+        r.host_events.extend(r.host.poll(r.now));
+    }
+    let late: Vec<(u32, Vec<u8>)> = r
+        .host_events
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::LateInput {
+                slot: 1,
+                tick,
+                bytes,
+            } => Some((*tick, bytes.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        late,
+        [(101, vec![101]), (102, vec![102])],
+        "each once, though the second packet carried the first again, and 100 was not late"
+    );
+    assert!(
+        !r.host_events
+            .iter()
+            .any(|e| matches!(e, HostEvent::Input { .. })),
+        "a late input is not an input of its tick"
+    );
+}

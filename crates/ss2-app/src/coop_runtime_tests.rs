@@ -1104,3 +1104,385 @@ fn a_level_announced_in_a_flood_of_events_is_heard() {
     rt.frame(&mut game, &NetInput::default(), TICK, 0);
     assert_eq!(rt.announced().unwrap().level, "a");
 }
+
+// ---- T08-147: a guest on a poor link ------------------------------------------------------------------------------
+
+fn seat_in(buttons: u16, pressed: u16) -> NetInput {
+    NetInput {
+        buttons,
+        pressed,
+        ..NetInput::default()
+    }
+}
+
+fn input_of(tick: u32, input: &NetInput) -> HostLinkEvent {
+    HostLinkEvent::Input {
+        slot: 1,
+        tick,
+        bytes: encode_input(input).to_vec(),
+    }
+}
+
+fn late_of(tick: u32, input: &NetInput) -> HostLinkEvent {
+    HostLinkEvent::LateInput {
+        slot: 1,
+        tick,
+        bytes: encode_input(input).to_vec(),
+    }
+}
+
+/// A host with one client in seat 1, ready and streaming, which has sent nothing yet.
+fn ready_seat() -> (HostRuntime<FakeHostLink>, FakeGame) {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    join(&mut rt, &mut game, 1);
+    rt.link_mut()
+        .incoming
+        .push(HostLinkEvent::Ready { slot: 1, stamp: 1 });
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(rt.loading().count(), 0);
+    (rt, game)
+}
+
+fn tick(rt: &mut HostRuntime<FakeHostLink>, game: &mut FakeGame) -> NetInput {
+    rt.frame(game, &NetInput::default(), TICK, 0);
+    game.steps.last().expect("a tick ran")[1].1
+}
+
+/// What the guest's seat was given on the last tick.
+#[test]
+fn what_a_late_input_pressed_is_done_on_the_next_tick_and_once() {
+    let (mut rt, mut game) = ready_seat();
+    rt.link_mut()
+        .incoming
+        .extend([input_of(10, &input(0.1)), input_of(11, &input(0.1))]);
+    tick(&mut rt, &mut game);
+    tick(&mut rt, &mut game);
+    // The packet of tick 5 came after tick 11 was played: it pressed use and a grenade, and tapped fire, looking elsewhere.
+    let late = NetInput {
+        pressed: pressed::USE | pressed::GRENADE,
+        buttons: held::FIRE,
+        yaw: 0.7,
+        view_tick: 99,
+        fire_seq: 3,
+        ..NetInput::default()
+    };
+    rt.link_mut().incoming.push(late_of(5, &late));
+    let done = tick(&mut rt, &mut game);
+    assert_eq!(done.pressed, pressed::USE | pressed::GRENADE);
+    assert_eq!(done.buttons, held::FIRE, "the tap, for one tick");
+    assert_eq!(
+        (done.yaw, done.view_tick, done.fire_seq),
+        (0.7, 99, 3),
+        "the shot goes where it was aimed, from the view it was made at"
+    );
+    let after = tick(&mut rt, &mut game);
+    assert_eq!((after.pressed, after.buttons), (0, 0), "once");
+    assert_eq!(after.yaw, 0.1, "and he looks where his last input said");
+    // The same input again (a copy that got through) is not another press.
+    rt.link_mut().incoming.push(late_of(5, &late));
+    let again = tick(&mut rt, &mut game);
+    assert_eq!((again.pressed, again.buttons), (0, 0));
+}
+
+#[test]
+fn a_late_input_taps_only_what_the_host_did_not_see_go_down() {
+    let (mut rt, mut game) = ready_seat();
+    let down = seat_in(held::FIRE | held::JUMP, 0);
+    rt.link_mut().incoming.extend([
+        input_of(10, &down),
+        // Tick 12 never came; 13 did, and the button is down in it too.
+        input_of(13, &down),
+    ]);
+    tick(&mut rt, &mut game);
+    // Held on through the late tick 11 (the one before it has the buttons down): no tap.
+    rt.link_mut().incoming.push(late_of(11, &down));
+    let held_on = tick(&mut rt, &mut game);
+    assert_eq!(held_on.buttons, held::FIRE | held::JUMP, "as held, no more");
+    // Down in the late tick 12 and fire down in tick 13 too, which the host saw go down: only the jump is still to do.
+    let (mut rt, mut game) = ready_seat();
+    rt.link_mut().incoming.extend([
+        input_of(10, &idle_in()),
+        input_of(13, &seat_in(held::FIRE, 0)),
+    ]);
+    tick(&mut rt, &mut game);
+    rt.link_mut().incoming.push(late_of(12, &down));
+    let seen = tick(&mut rt, &mut game);
+    assert_eq!(seen.buttons, held::FIRE | held::JUMP, "the jump is tapped");
+    let next = tick(&mut rt, &mut game);
+    assert_eq!(next.buttons, held::FIRE, "and for that one tick only");
+    // A tap in the late tick with nothing down before it and nothing known after it is a tap.
+    let (mut rt, mut game) = ready_seat();
+    rt.link_mut().incoming.push(input_of(10, &idle_in()));
+    tick(&mut rt, &mut game);
+    rt.link_mut().incoming.push(late_of(8, &down));
+    let tapped = tick(&mut rt, &mut game);
+    assert_eq!(tapped.buttons, held::FIRE | held::JUMP);
+    assert_eq!(tick(&mut rt, &mut game).buttons, 0);
+}
+
+fn idle_in() -> NetInput {
+    NetInput::default()
+}
+
+/// A late input of a seat whose client loads the level, or of one that is not here, is of no use.
+#[test]
+fn a_late_input_of_a_loading_or_a_missing_seat_is_dropped() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    join(&mut rt, &mut game, 1);
+    let press = seat_in(0, pressed::USE);
+    rt.link_mut().incoming.extend([
+        late_of(3, &press),
+        HostLinkEvent::LateInput {
+            slot: 5,
+            tick: 3,
+            bytes: encode_input(&press).to_vec(),
+        },
+    ]);
+    let done = tick(&mut rt, &mut game);
+    assert_eq!(done.pressed, 0, "he is still loading");
+}
+
+/// T08-147: the host holds what a silent guest held for a short while only, as long as the guest's own frame runs on.
+#[test]
+fn a_silent_guest_walks_on_for_a_moment_and_then_stands_still() {
+    let (mut rt, mut game) = ready_seat();
+    let walking = NetInput {
+        movement: [0, 127, 0],
+        buttons: held::FIRE | held::JUMP | held::SPRINT | held::CROUCH,
+        yaw: 1.5,
+        ..NetInput::default()
+    };
+    rt.link_mut().incoming.push(input_of(1, &walking));
+    assert_eq!(tick(&mut rt, &mut game).movement, [0, 127, 0]);
+    for n in 1..=REPEAT_HELD_TICKS {
+        let held_on = tick(&mut rt, &mut game);
+        assert_eq!(held_on.movement, [0, 127, 0], "silent tick {n}");
+        assert_eq!(held_on.buttons, walking.buttons, "silent tick {n}");
+    }
+    let stopped = tick(&mut rt, &mut game);
+    assert_eq!(stopped.movement, [0; 3], "he does not walk on");
+    assert_eq!(
+        stopped.buttons,
+        held::CROUCH,
+        "no shot, no jump, no sprint: he only stays as he stands"
+    );
+    assert_eq!(stopped.yaw, 1.5, "and looks where he looked");
+    for _ in 0..SILENT_RELEASE_TICKS {
+        tick(&mut rt, &mut game);
+    }
+    assert_eq!(
+        tick(&mut rt, &mut game).buttons,
+        0,
+        "later he lets go of all"
+    );
+}
+
+/// T08-147: the guest's own machine runs the ticks the host repeats for it, so that both walked the same distance.
+#[test]
+fn a_client_runs_as_many_ticks_of_a_long_frame_as_the_host_repeats() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+        ClientLinkEvent::Snapshot {
+            tick: 4,
+            acked_input_tick: 0,
+            bytes: vec![1],
+        },
+    ]);
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    let before = game.predicted.len();
+    rt.frame(&mut game, &NetInput::default(), 2.0, 0);
+    assert_eq!(game.predicted.len() - before, CLIENT_CATCH_UP as usize);
+    assert_eq!(rt.link().sent.len() - before, CLIENT_CATCH_UP as usize);
+    // And what is left of the time is dropped, not owed.
+    let before = game.predicted.len();
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.predicted.len() - before, 1);
+}
+
+fn protections(game: &FakeGame) -> usize {
+    game.protected.len()
+}
+
+/// T08-147: a seat silent for a second is kept from harm like a joiner who is loading, until it speaks again.
+#[test]
+fn a_seat_that_fell_silent_is_shielded_until_it_speaks() {
+    let (mut rt, mut game) = ready_seat();
+    let base = protections(&game);
+    rt.link_mut().incoming.push(input_of(1, &idle_in()));
+    tick(&mut rt, &mut game);
+    for _ in 0..(SILENT_SHIELD_AFTER_TICKS - 1) {
+        tick(&mut rt, &mut game);
+    }
+    assert_eq!(
+        protections(&game),
+        base,
+        "a lost packet or a hitch is no reason"
+    );
+    for _ in 0..30 {
+        tick(&mut rt, &mut game);
+    }
+    assert!(
+        protections(&game) >= base + 30,
+        "from the second on, every tick"
+    );
+    let shielded = protections(&game);
+    // He speaks again: the shield is let go of (the grace of a newcomer still runs on in the game).
+    let mut next = 100;
+    rt.link_mut().incoming.push(input_of(next, &idle_in()));
+    tick(&mut rt, &mut game);
+    for _ in 0..10 {
+        next += 1;
+        rt.link_mut().incoming.push(input_of(next, &idle_in()));
+        tick(&mut rt, &mut game);
+    }
+    assert_eq!(protections(&game), shielded);
+}
+
+/// A player cannot pull the plug to be untouchable: one shield, then none for a while.
+#[test]
+fn a_shield_for_silence_is_given_once_in_a_while_and_for_a_while_only() {
+    let (mut rt, mut game) = ready_seat();
+    let base = protections(&game);
+    let mut label = 0;
+    let mut speak = |rt: &mut HostRuntime<FakeHostLink>, game: &mut FakeGame, ticks: u32| {
+        for _ in 0..ticks {
+            label += 1;
+            rt.link_mut().incoming.push(input_of(label, &idle_in()));
+            tick(rt, game);
+        }
+    };
+    speak(&mut rt, &mut game, 5);
+    let silent = |rt: &mut HostRuntime<FakeHostLink>, game: &mut FakeGame, ticks: u32| {
+        for _ in 0..ticks {
+            tick(rt, game);
+        }
+    };
+    // A long silence: the shield ends after 20 s, and does not come back before the seat is given up.
+    silent(&mut rt, &mut game, 40 * TICK_HZ);
+    assert_eq!(
+        protections(&game) - base,
+        (SILENT_SHIELD_MAX_TICKS) as usize,
+        "20 seconds of shield and no more"
+    );
+    // He is back for a moment and gone again: he does not get another one at once.
+    speak(&mut rt, &mut game, 5);
+    let shielded = protections(&game);
+    silent(&mut rt, &mut game, 10 * TICK_HZ);
+    assert_eq!(protections(&game), shielded, "cooling off");
+    // 40 s after the first one ended, he may have one again.
+    speak(&mut rt, &mut game, 5);
+    let mut spoken = 0;
+    while spoken < SILENT_SHIELD_COOLDOWN_TICKS {
+        speak(&mut rt, &mut game, 60);
+        spoken += 60;
+    }
+    silent(&mut rt, &mut game, 3 * TICK_HZ);
+    assert!(protections(&game) > shielded, "and now it is time");
+}
+
+/// T08-147: the events a client has not got to in a frame wait for the next one, in order, and none is lost.
+#[test]
+fn a_client_that_is_behind_with_the_events_catches_up_and_loses_none() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    let event = |n: u32| ClientLinkEvent::Event {
+        bytes: ss2_game::play::coop_replication::NetEvent::Message(n.to_string()).encode(),
+    };
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+    ]);
+    rt.link_mut().incoming.extend((0..600).map(event));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.events.len(), MAX_EVENTS_PER_FRAME);
+    assert_eq!(rt.backlog_len(), 600 - MAX_EVENTS_PER_FRAME);
+    // More come while these wait; they come after them.
+    rt.link_mut().incoming.extend((600..700).map(event));
+    for _ in 0..3 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    }
+    let seen = game.events.clone();
+    let wanted: Vec<_> = (0..700)
+        .map(|n| match event(n) {
+            ClientLinkEvent::Event { bytes } => bytes,
+            _ => unreachable!(),
+        })
+        .collect();
+    assert_eq!(seen, wanted, "every one, once, in the order they were sent");
+    assert_eq!(rt.backlog_len(), 0);
+}
+
+#[test]
+fn a_backlog_that_grows_without_end_drops_sounds_and_sparks_and_keeps_the_key_events() {
+    use ss2_game::play::coop_replication::NetEvent;
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    let spark = |n: u32| ClientLinkEvent::Event {
+        bytes: NetEvent::Sound {
+            name: format!("s{n}"),
+            at: ss2_core::math::Vec3::ZERO,
+        }
+        .encode(),
+    };
+    let key = |n: u32| ClientLinkEvent::Event {
+        bytes: NetEvent::Message(format!("key {n}")).encode(),
+    };
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+    ]);
+    // 6000 sparks with a key event in every 500th place and one at the very end.
+    for n in 0..6000 {
+        let e = if n % 500 == 0 { key(n) } else { spark(n) };
+        rt.link_mut().incoming.push(e);
+    }
+    rt.link_mut().incoming.push(key(6000));
+    for _ in 0..40 {
+        rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    }
+    assert_eq!(rt.backlog_len(), 0, "all of it was got through");
+    let keys: Vec<_> = game
+        .events
+        .iter()
+        .filter_map(|b| match NetEvent::decode(b) {
+            Some(NetEvent::Message(text)) => Some(text),
+            _ => None,
+        })
+        .collect();
+    let wanted: Vec<_> = (0..=12).map(|k| format!("key {}", k * 500)).collect();
+    assert_eq!(keys, wanted, "no key event lost");
+    assert!(
+        game.events.len() < 6013 && game.events.len() >= MAX_BACKLOG,
+        "some sparks were let go: {}",
+        game.events.len()
+    );
+}
+
+/// What waits was said in the level before.
+#[test]
+fn the_events_that_wait_are_dropped_when_the_game_is_a_new_level() {
+    let mut rt = ClientRuntime::new(FakeClientLink::default());
+    let mut game = FakeReplica::default();
+    rt.link_mut().incoming.extend([
+        ClientLinkEvent::Connected { slot: 1 },
+        announce_event(1, "1_1_jungle"),
+    ]);
+    rt.link_mut()
+        .incoming
+        .extend((0..700u32).map(|n| ClientLinkEvent::Event {
+            bytes: vec![9, n as u8],
+        }));
+    rt.frame(&mut game, &NetInput::default(), TICK, 0);
+    assert_eq!(game.events.len(), MAX_EVENTS_PER_FRAME);
+    assert!(rt.backlog_len() > 0);
+    let mut fresh = FakeReplica::default();
+    rt.rebind(&mut fresh);
+    assert_eq!(rt.backlog_len(), 0);
+    rt.frame(&mut fresh, &NetInput::default(), TICK, 0);
+    assert!(fresh.events.is_empty(), "nothing of the old level");
+}
