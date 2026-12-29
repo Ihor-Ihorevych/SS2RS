@@ -16,6 +16,10 @@ mod author.
 - Android: copying the game's files also copies the mods of your install (the `.mod` and `.nfo` files and the mod's own folder in `Content`), so a mod can be turned on on the phone; a mod that needs program code of its own, like InSamnity! 2, cannot run here and is not copied. If you copied before, choose the game's folder again: only what is missing is copied. The empty MODS page now says where a mod goes, on a phone and on a PC.
 - Android: copying the game's files also copies those language files of an edition. If you copied before, choose the game's folder again: only the missing files are copied, not the archives. Playing from the shared folder needs nothing.
 
+### Fixed
+
+- On the Medium and Low graphics levels (the automatic ones for built-in graphics and most phones) whole buildings, big trees and tower blocks no longer vanish far too near, leaving holes to the sky (the back of the hall in the temple, the palace roofs, the city's building ring, the swamp's tree trunks): only small things are still dropped sooner, and big ones keep the distance the level gives them. The High and Ultra levels draw as before.
+
 ## [0.1.3] - 2026-12-29
 
 ### Added

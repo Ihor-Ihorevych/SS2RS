@@ -94,8 +94,12 @@ fn share(r: &mut Renderer) -> f32 {
 }
 
 fn static_wall(r: &mut Renderer, place: Mat4) {
+    static_wall_with(r, place, cull());
+}
+
+fn static_wall_with(r: &mut Renderer, place: Mat4, cull: MeshCull) {
     let mesh = r.create_mesh(&wall()).unwrap();
-    r.set_mesh_cull(mesh, cull()).unwrap();
+    r.set_mesh_cull(mesh, cull).unwrap();
     r.set_world(vec![WorldBatch {
         mesh,
         texture: None,
@@ -181,11 +185,25 @@ fn a_placement_with_its_own_distance_is_culled_there_and_the_bias_moves_it() {
     )]);
     static_wall(&mut r, place);
     assert!(share(&mut r) > 0.99);
-    // A bias of 2 (the Low preset) halves every cull distance: 15 m is past 30 / 2.
+    // The wall's box is 170 m across: a big thing, which a lower quality level does not cut nearer (T04-183).
     r.set_lod_bias(2.0);
+    r.set_view_distance(0.6);
+    assert!(share(&mut r) > 0.99, "a big wall keeps its distance on Low");
+    // A bias of 2 (the Low preset) halves every cull distance of a small thing, and the option's 0.6 shortens it
+    // again: 15 m is past 30 * 0.6 / 2 = 9.
+    let small = MeshCull {
+        bounds: Aabb::new(Vec3::splat(-0.5), Vec3::splat(0.5)),
+        ..cull()
+    };
+    static_wall_with(&mut r, place, small.clone());
     assert_eq!(share(&mut r), 0.0);
-    // Ultra's -0.5 keeps it 19 % farther: 33 m is still drawn (a bit of it).
+    r.set_view_distance(1.0);
+    static_wall_with(&mut r, at(-16.0), small.clone());
+    assert_eq!(share(&mut r), 0.0, "16 m is past 30 / 2");
+    // Ultra's -0.5 keeps it 19 % farther: 33 m is still drawn (a bit of it), small or big.
     r.set_lod_bias(-0.5);
+    static_wall_with(&mut r, at(-33.0), small);
+    assert!(share(&mut r) > 0.0);
     static_wall(&mut r, at(-33.0));
     assert!(share(&mut r) > 0.0);
 }
