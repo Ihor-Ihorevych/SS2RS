@@ -390,11 +390,18 @@ fn the_empty_mod_page_says_how_a_mod_gets_in() {
             {
                 assert!(said.contains(kept), "{folder}: {kept} in {said}");
             }
-            assert_eq!(
-                said.contains("Choose Game Folder"),
-                text.contains("Choose Game Folder"),
-                "{folder}"
-            );
+            // The entry of the main menu is said in the language too, as the menu says it (`SS2RSMenu.ChooseFolder`).
+            if text.contains("Choose Game Folder") {
+                let entry = if folder == "deu" {
+                    "Spielordner w"
+                } else {
+                    "папку с игрой"
+                };
+                assert!(
+                    !said.contains("Choose Game Folder") && said.contains(entry),
+                    "{folder}: {said}"
+                );
+            }
         }
     }
 }
