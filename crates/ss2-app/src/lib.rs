@@ -451,6 +451,14 @@ fn launch(
     }
     // T08-004: a server has neither a sound device nor somebody to show a wizard to.
     let dedicated = coop_runtime::launch_args().is_some_and(|a| a.dedicated);
+    // T13-041: whoever runs a server reads in its log which mods it plays and where that choice came from.
+    if dedicated
+        && let Some(line) = game
+            .as_ref()
+            .and_then(|g| mod_choice::server_line(g.mods()))
+    {
+        tracing::info!("{line}");
+    }
     // The sound device opens before the window and closes (fading out) after it, with the app (`crate::game_sound`).
     let audio = if dedicated {
         None
