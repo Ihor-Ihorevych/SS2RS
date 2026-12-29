@@ -321,7 +321,7 @@ fn touch_shot(
     let mut shapes = controls.overlay();
     let mut panel = None;
     if what == "edit" {
-        // The grenade button on its way to another place.
+        // The grenade button moved to another place, selected and made bigger.
         let mut editor = ss2_platform::touch_edit::TouchEditor::new(
             settings,
             &ss2_platform::touch_controls::TouchLayout::default(),
@@ -336,6 +336,19 @@ fn touch_shot(
             editor.event(0, TouchPhase::Started, at);
             let to = Point::new(at.x - at.y * 0.3, at.y);
             editor.event(0, TouchPhase::Moved, to);
+            editor.event(0, TouchPhase::Ended, to);
+            // Selected, and two steps bigger.
+            let plus = editor
+                .panel()
+                .into_iter()
+                .find(|b| b.button == ss2_platform::touch_edit::EditButton::Bigger);
+            if let Some(b) = plus {
+                let at = Point::new(b.at.x + b.size.0 / 2.0, b.at.y + b.size.1 / 2.0);
+                for _ in 0..3 {
+                    editor.event(1, TouchPhase::Started, at);
+                    editor.event(1, TouchPhase::Ended, at);
+                }
+            }
         }
         shapes = editor.overlay();
         panel = Some(editor.panel());
@@ -369,7 +382,7 @@ fn touch_shot(
     let mut frame = HudFrame::default();
     crate::touch_overlay::fill(&shapes, &image_of, &mut frame);
     if let Some(panel) = &panel {
-        crate::touch_overlay::edit_panel(panel, &mut frame);
+        crate::touch_overlay::edit_panel(panel, crate::touch_overlay::EDIT_HINT, &mut frame);
     }
     hud.add_overlay(&frame, size, &image_of);
     let image = renderer.render_frame_to_image(hud.frame(), theme::BACKGROUND);

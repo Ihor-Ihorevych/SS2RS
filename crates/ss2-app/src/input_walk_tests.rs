@@ -1261,7 +1261,7 @@ fn a_tap_while_a_key_is_waited_for_binds_nothing() {
 }
 
 /// T03-105: from the options of a paused game the player opens the screen of the touch controls, drags one, and is back on the
-/// options with the place kept; Escape keeps the places as they were.
+/// options with the place kept; Escape keeps the places as they were. T03-151: the same screen makes a control bigger.
 #[test]
 fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     use ss2_platform::touch_controls::{TouchButton, TouchPart};
@@ -1273,7 +1273,12 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     p.a.touch_path = Some(tmp.path().join("touch.toml"));
     p.pause();
     p.device = Device::Mouse;
-    for link in ["OPTIONS", "GAME OPTIONS", "CONTROLS", "MOVE TOUCH BUTTONS"] {
+    for link in [
+        "OPTIONS",
+        "GAME OPTIONS",
+        "CONTROLS",
+        "MOVE AND RESIZE BUTTONS",
+    ] {
         p.choose(link);
     }
     assert!(p.a.touch_editor.is_some());
@@ -1297,8 +1302,20 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     assert!(!tmp.path().join("touch.toml").exists());
     assert!(p.a.menu.shows_options_panel(), "back on the options");
 
-    p.choose("MOVE TOUCH BUTTONS");
+    p.choose("MOVE AND RESIZE BUTTONS");
     drag(&mut p);
+    // The dragged control is the selected one: a tap on the plus button makes it a tenth bigger.
+    let plus = {
+        let editor = p.a.touch_editor.as_ref().unwrap();
+        let b = editor
+            .panel()
+            .into_iter()
+            .find(|b| b.button == ss2_platform::touch_edit::EditButton::Bigger)
+            .unwrap();
+        (b.at.x + b.size.0 / 2.0, b.at.y + b.size.1 / 2.0)
+    };
+    p.send(touch(TouchPhase::Started, plus.0, plus.1));
+    p.send(touch(TouchPhase::Ended, plus.0, plus.1));
     assert!(p.a.touch_prefs.layout.is_empty(), "not before it is done");
     p.device = Device::Pad;
     p.button(GamepadButton::South);
@@ -1308,8 +1325,13 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
     assert!((x - 0.5).abs() < 1e-3 && (y - 0.75).abs() < 1e-3, "{x} {y}");
     let text = std::fs::read_to_string(tmp.path().join("touch.toml")).unwrap();
     assert!(text.contains("fire = [0.5, 0.75]"), "{text}");
+    assert_eq!(p.a.touch_prefs.layout.size_of(fire), Some(1.1));
+    assert!(
+        text.contains("[sizes]") && text.contains("fire = 1.1"),
+        "{text}"
+    );
     // It closes by itself when the options are gone.
-    p.choose("MOVE TOUCH BUTTONS");
+    p.choose("MOVE AND RESIZE BUTTONS");
     p.a.menu.open_main();
     assert!(!shown(&mut p) && p.a.touch_editor.is_none());
 }
