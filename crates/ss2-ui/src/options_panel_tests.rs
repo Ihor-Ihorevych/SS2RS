@@ -1335,3 +1335,83 @@ fn the_focused_key_row_is_cleared_without_waiting_for_a_key() {
     assert!(!p.clear_focused().applied, "the row waits for a key");
     assert!(p.capturing().is_some());
 }
+
+/// A video page whose size row does nothing while the mode row says "full": the Resolution row of a borderless window (T10-193).
+fn quiet_screen() -> SettingsScreen {
+    let video = vec![
+        RowSpec::new(
+            "mode",
+            "Mode",
+            RowKind::Choice(vec!["window".into(), "full".into()]),
+            "window",
+        )
+        .risky(),
+        RowSpec::new(
+            "size",
+            "Resolution",
+            RowKind::Choice(vec!["800x600".into(), "1280x720".into()]),
+            "800x600",
+        )
+        .risky()
+        .quiet_when("mode", "full"),
+    ];
+    SettingsScreen::new(vec![TabSpec::new("Video", video)], 15.0).unwrap()
+}
+
+#[test]
+fn a_size_that_does_nothing_in_the_full_mode_asks_nothing() {
+    let mut s = quiet_screen();
+    assert!(s.is_risky("size") && s.is_risky("mode"));
+    s.set_text("mode", "full").unwrap();
+    s.apply(0.0).unwrap();
+    assert!(s.is_confirming(), "the mode asks");
+    s.confirm();
+    // under "full" the size is applied at once, as an ordinary row
+    s.set_text("size", "1280x720").unwrap();
+    assert!(!s.is_risky("size"));
+    let outcome = s.apply(1.0).unwrap();
+    assert_eq!(outcome.changes.len(), 1);
+    assert!(!s.is_confirming(), "no countdown for a size nothing uses");
+    // back in a window the size asks again
+    s.set_text("mode", "window").unwrap();
+    assert!(s.is_risky("size"));
+}
+
+#[test]
+fn the_panel_applies_a_quiet_size_at_once_and_holds_a_risky_one() {
+    let mut p = OptionsPanel::new(quiet_screen());
+    press(&mut p, NavInput::Down); // mode
+    press(&mut p, NavInput::Right); // pending "full", waits for Apply
+    assert_eq!(p.screen().applied("mode"), Some("window"));
+    press(&mut p, NavInput::Down); // size
+    assert_eq!(press(&mut p, NavInput::Right), PanelOutcome::APPLIED);
+    assert_eq!(p.screen().applied("size"), Some("1280x720"));
+    assert_eq!(
+        p.screen().pending("mode"),
+        Some("full"),
+        "the mode still waits"
+    );
+    assert!(!p.is_confirming());
+}
+
+#[test]
+fn a_panel_built_again_stands_where_the_old_one_stood_with_its_waiting_edits() {
+    let mut old = panel();
+    press(&mut old, NavInput::Right); // Audio tab
+    press(&mut old, NavInput::Down); // its first row
+    press(&mut old, NavInput::Down); // music
+    press(&mut old, NavInput::Left);
+    let mut fresh = panel();
+    fresh.take_place_of(&old);
+    assert_eq!(fresh.screen().tab(), old.screen().tab());
+    assert_eq!(fresh.screen().focused(), "music");
+    assert_eq!(fresh.slot, old.slot);
+    // a risky edit that waited for Apply waits still
+    let mut old = panel();
+    press(&mut old, NavInput::Down);
+    press(&mut old, NavInput::Right);
+    let mut fresh = panel();
+    fresh.take_place_of(&old);
+    assert_eq!(fresh.screen().pending("size"), Some("1280x720"));
+    assert_eq!(fresh.screen().applied("size"), Some("800x600"));
+}

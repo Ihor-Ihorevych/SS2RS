@@ -249,13 +249,24 @@ impl PlatformWindow {
         )
     }
 
+    /// The place of the monitor the window is on now in [`PlatformWindow::monitors`], when the system says (it may not, for a window that is not shown).
+    pub fn current_monitor_index(&self) -> Option<usize> {
+        let here = self.window.current_monitor()?;
+        display::position_of(self.window.available_monitors(), &here)
+    }
+
     /// Apply a window mode, monitor, resolution and refresh rate. Wishes that cannot be met
     /// fall back (see [`ss2_platform_api::plan_display`]) and are logged; the plan that was
     /// really applied is returned.
+    ///
+    /// A request that names no monitor is for the one the window is on (T10-193): the player who changes the window mode on a second screen
+    /// keeps the game there. The size of a window is kept inside that monitor as it is when the window is made (`fit_to_monitor`).
     pub fn set_display(&self, request: &DisplayRequest) -> DisplayPlan {
-        let (fullscreen, plan) = display::resolve_fullscreen(
+        let here = self.window.current_monitor();
+        let (fullscreen, plan) = display::resolve_fullscreen_on(
             self.window.available_monitors(),
             self.window.primary_monitor().as_ref(),
+            here.as_ref(),
             request,
         );
         for note in &plan.notes {
@@ -266,6 +277,14 @@ impl PlatformWindow {
         if plan.mode == ResolvedMode::Windowed
             && let Some((width, height)) = request.resolution.filter(|&(w, h)| w > 0 && h > 0)
         {
+            // Not bigger than the monitor lets a window be: one as large as the screen loses its bottom, where Apply and Back are.
+            let (width, height) = match here.or_else(|| self.window.primary_monitor()) {
+                Some(monitor) if !cfg!(target_os = "android") => {
+                    let screen = monitor.size();
+                    display::fit_to_monitor((width, height), 1.0, (screen.width, screen.height))
+                }
+                _ => (width, height),
+            };
             // The system may answer later (or with another size); the resize event reports what it really is.
             let _ = self
                 .window

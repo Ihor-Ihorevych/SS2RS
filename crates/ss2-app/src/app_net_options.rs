@@ -39,7 +39,7 @@ impl App {
         crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
         crate::coop_upnp::set_enabled(self.coop_ux.prefs.router_port_on());
         if moved {
-            self.coop_ux.save_prefs();
+            self.save_coop_file();
         }
     }
 
@@ -48,7 +48,9 @@ impl App {
         self.coop.as_ref().is_some_and(|c| !c.is_client())
     }
 
-    /// Give a level that starts (or the one that runs) the rules of the Game page. A client takes the host's rules, which arrive with the game.
+    /// Give a level that starts (or the one that runs) the rules of the Game page. A client does not: the host decides the rules of a co-op game, and its
+    /// guest's own rows are kept for his own games. (The host's rules are not sent to a guest, so the guest's own "Enable sprinting" still sets the
+    /// local session's, which his prediction uses; the host steps him with the host's. T10-193 found this and left it: no wire change.)
     pub(super) fn set_session_rules(&self, session: &mut PlaySession) {
         if self
             .coop

@@ -71,7 +71,8 @@ pub use app::{
 pub use clipboard::{Clipboard, MockClipboard};
 pub use display::{
     DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, UiScale, VideoMode, WindowMode,
-    best_video_mode, effective_ui_scale, plan_display, resolution_list, select_monitor,
+    best_video_mode, effective_ui_scale, plan_display, plan_display_on, resolution_list,
+    select_monitor,
 };
 pub use event::{InputEvent, LifecycleEvent, PlatformEvent, SurfaceInfo, TouchPhase};
 pub use input_state::{BindingSet, InputState};

@@ -172,6 +172,9 @@ pub struct RowSpec {
     pub hint: &'static str,
     /// Stepping past an end of a number goes to the other end, as in the original's integer boxes (its sliders stop).
     pub wraps: bool,
+    /// A risky row that is not while another row has a value: `(row, value)`. The Resolution row does nothing while the window mode is borderless
+    /// (the picture takes the screen's own size), so changing it there asks nothing (T10-193).
+    pub quiet_when: Option<(&'static str, &'static str)>,
 }
 
 impl RowSpec {
@@ -186,6 +189,7 @@ impl RowSpec {
             risky: false,
             hint: "",
             wraps: false,
+            quiet_when: None,
         }
     }
 
@@ -210,6 +214,12 @@ impl RowSpec {
     /// Mark the row as risky.
     pub fn risky(mut self) -> Self {
         self.risky = true;
+        self
+    }
+
+    /// The row is not risky while row `row` has the value `value` ([`RowSpec::quiet_when`]).
+    pub fn quiet_when(mut self, row: &'static str, value: &'static str) -> Self {
+        self.quiet_when = Some((row, value));
         self
     }
 }
@@ -739,6 +749,30 @@ impl SettingsScreen {
         self.rows.iter().find(|r| r.id == id)
     }
 
+    /// Whether a change of row `id` would be risky with the values pending now: it is a risky row, and not one that does nothing under the value of another
+    /// ([`RowSpec::quiet_when`]). An unknown row is not risky.
+    pub fn is_risky(&self, id: &str) -> bool {
+        let Some(row) = self.row(id) else {
+            return false;
+        };
+        row.risky
+            && !row.quiet_when.is_some_and(|(other, value)| {
+                self.index(other)
+                    .is_ok_and(|j| self.pending[j].eq_ignore_ascii_case(value))
+            })
+    }
+
+    /// Change the line shown under the rows while row `id` has the focus (a host that knows more than the screen's description does). Returns whether there is such a row.
+    pub fn set_hint(&mut self, id: &str, hint: &'static str) -> bool {
+        match self.rows.iter_mut().find(|r| r.id == id) {
+            Some(row) => {
+                row.hint = hint;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Change what a row's caption says (a host that translates its texts). Returns whether there is such a row; nothing else about the row changes.
     pub fn set_label(&mut self, id: &str, label: &str) -> bool {
         match self.rows.iter_mut().find(|r| r.id == id) {
@@ -960,21 +994,42 @@ impl SettingsScreen {
     /// # Errors
     /// [`SettingsError::Locked`] while a confirmation is already open; [`SettingsError::BadTime`] if `now` is not finite (nothing is applied).
     pub fn apply(&mut self, now: f32) -> Result<ApplyOutcome, SettingsError> {
+        self.apply_except(now, &[])
+    }
+
+    /// [`SettingsScreen::apply`] for every pending change but those of the rows `held`, which stay pending (an options screen applies at once what is not
+    /// risky). Whether a change is risky is judged with every pending value, the held ones too.
+    ///
+    /// # Errors
+    /// As [`SettingsScreen::apply`].
+    pub fn apply_except(
+        &mut self,
+        now: f32,
+        held: &[String],
+    ) -> Result<ApplyOutcome, SettingsError> {
         self.editable()?;
         if !now.is_finite() {
             return Err(SettingsError::BadTime);
         }
-        let changes = self.changed();
+        let changes: Vec<Change> = self
+            .changed()
+            .into_iter()
+            .filter(|c| !held.contains(&c.id))
+            .collect();
         if changes.is_empty() {
             return Ok(ApplyOutcome {
                 changes,
                 confirm_until: None,
             });
         }
-        let risky = changes
-            .iter()
-            .any(|c| self.row(&c.id).is_some_and(|r| r.risky));
-        let before = std::mem::replace(&mut self.applied, self.pending.clone());
+        let risky = changes.iter().any(|c| self.is_risky(&c.id));
+        let mut next = self.pending.clone();
+        for id in held {
+            if let Ok(i) = self.index(id) {
+                next[i].clone_from(&self.applied[i]);
+            }
+        }
+        let before = std::mem::replace(&mut self.applied, next);
         self.unchosen_applied.clone_from(&self.unchosen);
         let confirm_until = risky.then_some(now + self.confirm_secs);
         self.confirming = confirm_until.map(|deadline| Confirming { before, deadline });

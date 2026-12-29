@@ -105,12 +105,28 @@ fn saving_creates_the_folder_and_replaces_an_old_file() {
 #[test]
 fn the_screen_offers_the_monitors_resolutions_or_common_ones() {
     let m = monitor(&[(1920, 1080), (1280, 720), (640, 480), (1920, 1080)], true);
-    assert_eq!(resolutions(&[m]), [(1920, 1080), (1280, 720)]);
-    assert_eq!(resolutions(&[]), FALLBACK_RESOLUTIONS);
     assert_eq!(
-        resolutions(&[monitor(&[(640, 480)], true)]),
+        resolutions(std::slice::from_ref(&m), None),
+        [(1920, 1080), (1280, 720)]
+    );
+    assert_eq!(resolutions(&[], None), FALLBACK_RESOLUTIONS);
+    assert_eq!(
+        resolutions(&[monitor(&[(640, 480)], true)], None),
         FALLBACK_RESOLUTIONS
     );
+}
+
+/// T10-193: the list is the one of the monitor the window is on, not always the primary one's.
+#[test]
+fn the_list_is_that_of_the_monitor_the_window_is_on() {
+    let main = monitor(&[(1920, 1080), (1280, 720)], true);
+    let side = monitor(&[(2560, 1440), (1024, 768)], false);
+    let both = [main, side];
+    assert_eq!(resolutions(&both, None), [(1920, 1080), (1280, 720)]);
+    assert_eq!(resolutions(&both, Some(1)), [(2560, 1440), (1024, 768)]);
+    assert_eq!(resolutions(&both, Some(0)), [(1920, 1080), (1280, 720)]);
+    // a place that is no monitor falls back to the primary one
+    assert_eq!(resolutions(&both, Some(7)), [(1920, 1080), (1280, 720)]);
 }
 
 #[test]

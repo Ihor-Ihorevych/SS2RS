@@ -85,6 +85,9 @@ pub struct VideoSettings {
     pub window_mode: WindowMode,
     /// The window or fullscreen resolution in pixels.
     pub resolution: (u32, u32),
+    /// The monitor (its name) a borderless or exclusive window was last put on, so that the next start opens it there (T10-193); empty is the primary
+    /// one, and so is a name no monitor has now. No row of the screen: the app sets it when the player changes the window mode.
+    pub monitor: String,
     /// Wait for the display refresh.
     pub vsync: bool,
     /// The field of view in degrees, within [`FOV_RANGE`] (the meaning of the `r_fov` console variable).
@@ -110,6 +113,7 @@ impl Default for VideoSettings {
         Self {
             window_mode: WindowMode::Windowed,
             resolution: (1920, 1080),
+            monitor: String::new(),
             vsync: true,
             fov: DEFAULT_FOV,
             ui: ScaleSettings::default(),
@@ -226,13 +230,23 @@ fn aa_words(bits: u8) -> Vec<String> {
 }
 
 impl VideoSettings {
-    /// What to ask the window layer for (`ss2_platform_api::plan_display` turns it into a plan): the mode and the resolution, on the primary monitor.
+    /// What to ask the window layer for when the game starts (`ss2_platform_api::plan_display` turns it into a plan): the mode and the resolution, on the
+    /// monitor the player last put the game on, or the primary one when none is remembered or it is not there now.
     pub fn display_request(&self) -> DisplayRequest {
         DisplayRequest {
             mode: self.window_mode,
-            monitor: None,
+            monitor: (!self.monitor.is_empty()).then(|| self.monitor.clone()),
             resolution: Some(self.resolution),
             refresh_hz: None,
+        }
+    }
+
+    /// What to ask for when the player changes the mode or the size in the menu: the same, on the monitor the window is on now (the window layer's
+    /// `set_display` takes a request with no monitor for that one).
+    pub fn display_request_here(&self) -> DisplayRequest {
+        DisplayRequest {
+            monitor: None,
+            ..self.display_request()
         }
     }
 }
@@ -614,6 +628,8 @@ const ENEMY_MULTIPLIER_ROW: u32 = 11;
 const MAX_MULTIPLIER_LINE: &str = "enemy_max_multiplier";
 /// The options line of the level started last (T10-164).
 const LAST_LEVEL_LINE: &str = "last_level";
+/// The options line of the monitor a fullscreen window was last put on (T10-193).
+const MONITOR_LINE: &str = "monitor";
 const STRENGTH_ROW: u32 = 300;
 const PER_PLAYER_MULTIPLIER_ROW: u32 = 500;
 const PER_PLAYER_STRENGTH_ROW: u32 = 200;
@@ -1231,7 +1247,10 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
             RowKind::Choice(sizes.iter().map(|s| size_text(*s)).collect()),
             &size_text(default_size),
         )
-        .risky(),
+        .risky()
+        // Borderless fullscreen takes the screen's own size, so the row has nothing to say there (T10-193).
+        .quiet_when("window_mode", name_of(&WINDOW_MODES, WindowMode::Borderless))
+        .hint("The size of a window, or of exclusive fullscreen. Borderless fullscreen always has the screen's own size."),
         RowSpec::new(
             "msaa",
             "Anti-aliasing",
@@ -2277,6 +2296,8 @@ fn read_back(
         last_level: base.last_level.clone(),
         ..GameSettings::default()
     };
+    // No row of the screen either (T10-193).
+    s.video.monitor.clone_from(&base.video.monitor);
     let mode = get("window_mode")?;
     s.video.window_mode = WINDOW_MODES
         .iter()
@@ -2529,6 +2550,9 @@ const CORE_ROWS: [&str; 7] = [
     "vertical_weapons_list",
 ];
 
+/// The longest monitor name an options file may hold.
+const MONITOR_NAME_MAX: usize = 200;
+
 /// The smallest and largest window size an options file may ask for, per side, in pixels (a hand-edited file is limited, never trusted).
 const RESOLUTION_LIMITS: (u32, u32) = (320, 16384);
 
@@ -2573,6 +2597,11 @@ impl GameSettings {
         if !self.last_level.is_empty() && !self.last_level.contains(['"', '\n', '\r']) {
             out.push_str(&format!("{LAST_LEVEL_LINE} = \"{}\"\n", self.last_level));
         }
+        // T10-193: the monitor of a fullscreen window (the primary one is no line).
+        let monitor = &self.video.monitor;
+        if !monitor.is_empty() && !monitor.contains(['"', '\n', '\r']) {
+            out.push_str(&format!("{MONITOR_LINE} = \"{monitor}\"\n"));
+        }
         out
     }
 
@@ -2589,6 +2618,16 @@ impl GameSettings {
         Ok(self
             .clone()
             .with_options_text(&format!("{id} = \"{value}\"")))
+    }
+
+    /// The value of the rule `id` ([`RULE_ROWS`]) spelled as the options file spells it, `None` for a name that is no rule.
+    pub fn rule_text(&self, id: &str) -> Option<String> {
+        if !RULE_ROWS.contains(&id) {
+            return None;
+        }
+        values_of(self)
+            .into_iter()
+            .find_map(|(name, value)| (name == id).then_some(value))
     }
 
     /// The rules that are not as they normally are, each as `rule=value`.
@@ -2618,6 +2657,7 @@ impl GameSettings {
         let mut crosshair = CrosshairSettings::default();
         let mut limit = None;
         let mut last_level = None;
+        let mut monitor = None;
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -2634,6 +2674,11 @@ impl GameSettings {
                 }
                 LAST_LEVEL_LINE => {
                     last_level = (!value.is_empty()).then(|| value.to_owned());
+                }
+                // A monitor's name is what the system calls it: any plain text of a sensible length is kept.
+                MONITOR_LINE => {
+                    monitor = (!value.is_empty() && value.len() <= MONITOR_NAME_MAX)
+                        .then(|| value.to_owned());
                 }
                 // The install's folders are not known here: any plain name is kept.
                 LANGUAGE_ROW => {
@@ -2684,6 +2729,7 @@ impl GameSettings {
         out.rules.enemy_max_multiplier = limit.unwrap_or(self.rules.enemy_max_multiplier);
         out.language = language.unwrap_or_else(|| self.language.clone());
         out.last_level = last_level.unwrap_or_else(|| self.last_level.clone());
+        out.video.monitor = monitor.unwrap_or_else(|| self.video.monitor.clone());
         out.output_device = device.or_else(|| self.output_device.clone());
         out.crosshair = CrosshairSettings {
             picture: crosshair.picture.or(self.crosshair.picture),

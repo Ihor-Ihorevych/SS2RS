@@ -2465,3 +2465,61 @@ fn the_rows_nothing_reads_are_left_off_and_the_quality_row_stays() {
     let without_bloom = build_screen_without(&base, &SIZES, 15.0, &["bloom"]).unwrap();
     assert!(without_bloom.row(QUALITY_PRESET_ROW).is_none());
 }
+
+#[test]
+fn the_monitor_of_a_fullscreen_window_is_kept_in_the_options_text_and_is_no_row() {
+    let mut game = GameSettings::default();
+    assert!(
+        !game.options_text().contains("monitor"),
+        "the primary is no line"
+    );
+    game.video.monitor = "DELL U2415".to_owned();
+    let text = game.options_text();
+    assert!(text.contains("monitor = \"DELL U2415\""), "{text}");
+    let back = GameSettings::default().with_options_text(&text);
+    assert_eq!(back.video.monitor, "DELL U2415");
+    // the start asks for it by name; a change in the menu asks for where the window is
+    assert_eq!(
+        back.video.display_request().monitor.as_deref(),
+        Some("DELL U2415")
+    );
+    assert_eq!(back.video.display_request_here().monitor, None);
+    // an older file has no line: the primary
+    let old = GameSettings::default().with_options_text("vsync = \"on\"\n");
+    assert_eq!(old.video.monitor, "");
+    assert_eq!(old.video.display_request().monitor, None);
+    // what the screen reads back does not lose it
+    let screen = screen_for(&back);
+    assert_eq!(applied_settings_over(&screen, &back).unwrap(), back);
+    // a name that would break the line is not written
+    game.video.monitor = "a\"b".to_owned();
+    assert!(!game.options_text().contains("monitor"));
+}
+
+#[test]
+fn the_resolution_row_asks_nothing_in_borderless_and_says_why() {
+    let mut screen = default_screen();
+    let row = screen.row("resolution").unwrap();
+    assert!(!row.hint.is_empty());
+    assert!(screen.is_risky("resolution"));
+    screen.set_text("window_mode", "borderless").unwrap();
+    assert!(!screen.is_risky("resolution"), "nothing uses it there");
+    assert!(screen.is_risky("window_mode"));
+    screen.set_text("window_mode", "exclusive").unwrap();
+    assert!(screen.is_risky("resolution"));
+}
+
+#[test]
+fn a_rule_reads_back_as_the_options_file_spells_it() {
+    let game = GameSettings::default()
+        .with_rule("infinite_ammo", "on")
+        .unwrap();
+    assert_eq!(game.rule_text("infinite_ammo").as_deref(), Some("on"));
+    assert_eq!(
+        GameSettings::default()
+            .rule_text("infinite_ammo")
+            .as_deref(),
+        Some("off")
+    );
+    assert_eq!(game.rule_text("difficulty"), None);
+}

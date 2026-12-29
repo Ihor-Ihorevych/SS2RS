@@ -380,9 +380,7 @@ impl App {
             let rules = crate::coop_setup::chosen(self.game.rules, &request.rules);
             if rules != self.game.rules {
                 self.game.rules = rules;
-                if let Some(path) = &self.options_path {
-                    crate::options::save_telling(path, &self.game);
-                }
+                self.save_options_file();
             }
         } else {
             self.coop_ux.join_password.clone_from(&request.password);

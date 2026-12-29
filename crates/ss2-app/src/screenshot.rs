@@ -144,7 +144,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             let keys = crate::controls::KeyMap::standard();
             if let Some(panel) = crate::options::panel(
                 &ss2_game::settings::GameSettings::default(),
-                &crate::options::resolutions(&[]),
+                &crate::options::resolutions(&[], None),
                 &keys,
                 &keys,
                 // `SS2_TOUCH=1` shows the touch controls' rows (T03-052).
