@@ -187,16 +187,45 @@ mod tests {
         .unwrap();
         vfs.insert(
             "Content/SeriousSam2/Locales/Other.tbl",
-            b"1\nArmorItem.Name=Base\n".to_vec(),
+            b"1\nSomething.Else=Base\n".to_vec(),
         )
         .unwrap();
         assert_eq!(current_locale(&vfs), "deu");
         let table = load(Some(&vfs), &current_locale(&vfs));
         assert_eq!(table.translate("ETRSHealthItem.Name=Health"), "Leben");
         // The Locales folder's own table is not read once a locale is chosen.
-        assert_eq!(table.translate("ETRSArmorItem.Name=Armor"), "Armor");
+        assert_eq!(table.translate("ETRSSomething.Else=Armor"), "Armor");
         let base = load_tables(&vfs, "");
-        assert_eq!(base.translate("ETRSArmorItem.Name=Armor"), "Base");
+        assert_eq!(base.translate("ETRSSomething.Else=Armor"), "Base");
+    }
+
+    /// T10-195: our own lines for the original's keys fill what an install has no table for, and the install's own table wins for the keys it has.
+    #[test]
+    fn an_installs_own_table_wins_over_our_lines_for_the_originals_keys() {
+        let menu = "ETRSMainMenu.lnkSinglePlayer.Name=SINGLE PLAYER";
+        let health = "ETRSHealthItem.Name=Health";
+        // No install: ours, in each of our languages.
+        let none = MemoryVfs::new();
+        for locale in ["deu", "rus"] {
+            let ours = load(Some(&none), locale);
+            assert_ne!(ours.translate(menu), "SINGLE PLAYER", "{locale}");
+            assert_ne!(ours.translate(health), "Health", "{locale}");
+        }
+        // An install with a Russian table that has one of the two keys.
+        let mut vfs = MemoryVfs::new();
+        vfs.insert(
+            "Content/SeriousSam2/Locales/rus/Game.tbl",
+            b"1\nHealthItem.Name=ZDOROVIE\n".to_vec(),
+        )
+        .unwrap();
+        let table = load(Some(&vfs), "rus");
+        assert_eq!(table.translate(health), "ZDOROVIE", "the install wins");
+        assert_eq!(
+            table.translate(menu),
+            load(Some(&none), "rus").translate(menu),
+            "the key the install has no line for stays ours"
+        );
+        assert_ne!(table.translate(menu), "SINGLE PLAYER");
     }
 
     #[test]

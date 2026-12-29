@@ -56,7 +56,13 @@ impl MenuSkin {
                 y: r.y + (r.h - text_height) / 2.0,
             };
             let room = r.w * 0.7;
-            Self::line(out, zurich, &row.label, at, text_height, left, color, room);
+            // The row that makes a new profile says what it is in the player's language; a profile's name is shown as it is.
+            let label = if row.label == crate::profile_screen::NEW_TITLE {
+                self.say("Popup", &row.label)
+            } else {
+                std::borrow::Cow::Borrowed(row.label.as_str())
+            };
+            Self::line(out, zurich, &label, at, text_height, left, color, room);
             if !row.right.is_empty() {
                 let right = self.say("ProfileSelection", &row.right);
                 let x = (r.x + r.w - 8.0 * SX) / SX;

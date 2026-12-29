@@ -911,8 +911,19 @@ impl HudView {
 
 /// What a dead player waiting to come back reads (`ETRSGamePlayerRespawn`). The original's text says "fire" where the
 /// key goes; here that word is replaced by the key the player bound. **Stand-in:** the original shows the word itself.
+/// A line of ours in another language (T10-195) has `{key}` where the key goes.
 pub(crate) fn respawn_prompt(strings: &StringTable, fire: &str) -> String {
-    strings.translate(RESPAWN_PROMPT).replacen("fire", fire, 1)
+    put_key(&strings.translate(RESPAWN_PROMPT), fire, "fire")
+}
+
+/// `text` with the key named `key` where it is meant to stand: at `{key}` (a line of ours in German or Russian, whose word order is not the
+/// English one), else in place of the first `word` of the English text.
+fn put_key(text: &str, key: &str, word: &str) -> String {
+    if text.contains("{key}") {
+        text.replace("{key}", key)
+    } else {
+        text.replacen(word, key, 1)
+    }
 }
 /// The respawn prompt as the original's own string (`ETRSGamePlayerRespawn`).
 pub(crate) const RESPAWN_PROMPT: &str = "ETRSGamePlayerRespawn=Press fire to respawn";
@@ -932,9 +943,9 @@ pub(crate) const GAME_OVER_HINT: &str = "ETRSGameOver.PressEsc=Please press 'Esc
 fn game_over_hint(strings: &StringTable, hand: InHand) -> String {
     let hint = strings.translate(GAME_OVER_HINT);
     match hand {
-        InHand::Keys => hint.into_owned(),
-        InHand::Pad => hint.replace("Esc", "Start"),
-        InHand::Finger => hint.replace("Esc", "PAUSE"),
+        InHand::Keys => put_key(&hint, "Esc", "Esc"),
+        InHand::Pad => put_key(&hint, "Start", "Esc"),
+        InHand::Finger => put_key(&hint, "PAUSE", "Esc"),
     }
 }
 
@@ -1350,6 +1361,29 @@ mod tests {
             respawn_prompt(&german, "Space"),
             "Drücke Space zum Wiederbeleben"
         );
+    }
+
+    /// T10-195: our own lines for the two prompts put the key where their word order wants it (`{key}`), whatever key the player bound.
+    #[test]
+    fn the_prompts_of_ours_in_german_and_russian_name_the_key_of_the_player() {
+        for folder in ["deu", "rus"] {
+            let table = ss2_ui::l10n::own_table(folder);
+            let respawn = respawn_prompt(&table, "Space");
+            assert!(
+                respawn.contains("Space") && !respawn.contains("{key}"),
+                "{respawn}"
+            );
+            assert!(!respawn.contains("respawn"), "{folder}: {respawn}");
+            for (hand, key) in [
+                (InHand::Keys, "Esc"),
+                (InHand::Pad, "Start"),
+                (InHand::Finger, "PAUSE"),
+            ] {
+                let hint = game_over_hint(&table, hand);
+                assert!(hint.contains(key) && !hint.contains("{key}"), "{hint}");
+                assert!(!hint.contains("Please"), "{folder}: {hint}");
+            }
+        }
     }
 
     /// T10-166: the pause menu that follows "Game over" is Start's on a pad, in the install's own words.

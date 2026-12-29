@@ -973,3 +973,202 @@ fn a_permission_taken_away_during_the_check_goes_back_to_the_permission_screen()
     }
     assert!(!matches!(flow.screen().view(), ImportView::Failed { .. }));
 }
+
+/// T10-195: every sentence the import says that is not on the screen's own page is a sentence of the catalog of ours (`SS2RSImport.*`), so a Russian or a German
+/// phone reads it in its language: the error texts and their hints, the reasons for leaving a file behind, and the literals of the flow.
+mod said_in_the_language {
+    use ss2_import::ImportError;
+    use ss2_ui::l10n::own_table;
+    use ss2_ui::own_text::{is_known, say};
+
+    fn every_error() -> Vec<ImportError> {
+        vec![
+            ImportError::Unreadable {
+                what: "Download".into(),
+                reason: "no such folder".into(),
+            },
+            ImportError::NoArchives,
+            ImportError::PackedCopy {
+                name: "SeriousSam2.zip".into(),
+            },
+            ImportError::NotThisGame { archives: 3 },
+            ImportError::NotEnoughSpace {
+                needed: 5 << 30,
+                free: 1 << 30,
+            },
+            ImportError::Source {
+                file: "All_PC_01.gro".into(),
+                reason: "i/o error".into(),
+            },
+            ImportError::Dest {
+                file: "All_PC_01.gro".into(),
+                reason: "i/o error".into(),
+                storage_full: false,
+            },
+            ImportError::Dest {
+                file: "All_PC_01.gro".into(),
+                reason: "no space".into(),
+                storage_full: true,
+            },
+            ImportError::SizeMismatch {
+                file: "All_PC_01.gro".into(),
+                expected: 100,
+                got: 90,
+            },
+            ImportError::UnsafeName("..".into()),
+            ImportError::Cancelled,
+            ImportError::Worker("no thread".into()),
+        ]
+    }
+
+    #[test]
+    fn every_error_and_its_hint_has_a_line_in_each_language() {
+        for error in every_error() {
+            for text in [error.message(), error.hint().to_owned()] {
+                assert!(is_known(&text), "no template for: {text}");
+                for folder in ["deu", "rus"] {
+                    let said = say(&own_table(folder), &text);
+                    assert_ne!(said, text, "{folder}: {text}");
+                    assert!(!said.contains('{'), "{folder}: a hole is left in {said}");
+                }
+            }
+        }
+    }
+
+    /// The file names and reasons of the system stay as they are inside the sentence.
+    #[test]
+    fn the_names_in_a_sentence_stay() {
+        let error = ImportError::PackedCopy {
+            name: "SeriousSam2.zip".into(),
+        };
+        for folder in ["deu", "rus"] {
+            let message = error.message();
+            let said = say(&own_table(folder), &message);
+            assert!(said.contains("SeriousSam2.zip"), "{said}");
+        }
+    }
+
+    /// The reasons a file is left behind are read from the source of the plan, so a new one without a line fails here.
+    #[test]
+    fn every_reason_for_leaving_a_file_behind_has_a_line() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ss2-import/src/plan.rs"),
+        )
+        .unwrap()
+        .replace("\r\n", "\n");
+        let start = source.find("fn skip_reason").unwrap();
+        let body = &source[start..source[start..].find("\n}\n").unwrap() + start];
+        let reasons: Vec<&str> = body
+            .split("=> \"")
+            .skip(1)
+            .filter_map(|part| part.split('"').next())
+            .collect();
+        assert!(reasons.len() >= 7, "{reasons:?}");
+        for reason in reasons {
+            assert!(is_known(reason), "no template for: {reason}");
+            for folder in ["deu", "rus"] {
+                let said = say(&own_table(folder), reason);
+                assert_ne!(said, reason, "{folder}: {reason}");
+            }
+        }
+    }
+
+    /// The sentences written in `import_flow.rs` itself: every literal of a sentence, with its holes filled with something, is in the catalog.
+    #[test]
+    fn every_sentence_of_the_flow_has_a_line_in_each_language() {
+        let source = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/import_flow.rs"),
+        )
+        .unwrap()
+        .replace("\r\n", "\n");
+        let cut = source.find("\n#[cfg(test)]").unwrap_or(source.len());
+        let mut checked = 0;
+        for line in source[..cut].lines() {
+            let line = line.trim();
+            if line.starts_with("//") || line.contains("tracing::") {
+                continue;
+            }
+            for literal in line.split('"').skip(1).step_by(2) {
+                let starts_a_sentence = literal.starts_with(|c: char| c.is_ascii_uppercase());
+                if !starts_a_sentence || !literal.contains(' ') || literal.len() < 12 {
+                    continue;
+                }
+                // The holes of a `format!`: `{}`, `{shown}`, `{reason}` are filled with a number, which is what a hole of a count needs.
+                let mut text = String::new();
+                let mut rest = literal;
+                while let Some(open) = rest.find('{') {
+                    text.push_str(&rest[..open]);
+                    let close = rest[open..].find('}').map_or(rest.len(), |c| open + c + 1);
+                    text.push('1');
+                    rest = &rest[close..];
+                }
+                text.push_str(rest);
+                assert!(is_known(&text), "no template for: {literal}");
+                for folder in ["deu", "rus"] {
+                    assert_ne!(say(&own_table(folder), &text), text, "{folder}: {literal}");
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked >= 10, "{checked}");
+    }
+
+    /// T10-195: a label in German or Russian is not wider than its button (the estimate of `text_fit`, with a margin of 20 units each side).
+    #[test]
+    fn every_translated_button_label_fits_its_button() {
+        use ss2_ui::import_screen::{AccessState, CopyView, ImportScreen, ImportView};
+        let views = [
+            ImportView::Welcome {
+                remembered: Some("Serious Sam 2".into()),
+                unfinished: true,
+            },
+            ImportView::Welcome {
+                remembered: None,
+                unfinished: false,
+            },
+            ImportView::Picking,
+            ImportView::Copying(CopyView::default()),
+            ImportView::Failed {
+                message: "m".into(),
+                hint: "h".into(),
+                can_retry: true,
+            },
+            ImportView::Failed {
+                message: "m".into(),
+                hint: "h".into(),
+                can_retry: false,
+            },
+            ImportView::Done,
+        ];
+        let (mut too_wide, mut checked) = (Vec::new(), 0);
+        for folder in ["deu", "rus"] {
+            for access in [AccessState::Needed, AccessState::Granted] {
+                for view in &views {
+                    for quit in ["Quit", "Back to Menu"] {
+                        let mut s = ImportScreen::new(None, true);
+                        s.set_strings(own_table(folder));
+                        s.set_access(access);
+                        s.set_quit_label(quit);
+                        s.show(view.clone());
+                        let list = s.draw();
+                        for (label, rect) in s.buttons() {
+                            let said = s.say(label);
+                            let Some(run) = list.texts.iter().find(|t| t.text == said) else {
+                                continue;
+                            };
+                            let room = rect.w - 40.0;
+                            checked += 1;
+                            if crate::text_fit::width(&said, run.size) > room {
+                                too_wide.push(format!("{folder}: {said} ({label})"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        too_wide.sort();
+        too_wide.dedup();
+        assert!(checked > 50, "{checked}");
+        assert!(too_wide.is_empty(), "{}", too_wide.join("\n"));
+    }
+}

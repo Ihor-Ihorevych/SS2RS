@@ -463,6 +463,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
 ];
 
+/// Every template there is: the messages above and those of the game-data import (`crate::import_texts`, T10-195).
+fn catalog() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    MESSAGES.iter().chain(crate::import_texts::MESSAGES)
+}
+
 /// The parts of `template`: the text before the first hole, then the name of each hole with the text after it.
 fn parts(template: &str) -> (&str, Vec<(&str, &str)>) {
     let Some(first) = template.find('{') else {
@@ -503,7 +508,9 @@ fn fit<'a>(template: &str, text: &'a str) -> Option<Vec<(String, &'a str)>> {
             rest = &rest[at + tail.len()..];
             value
         };
-        if value.is_empty() {
+        // A count or a size starts with a digit: "{done} of {total}" is no sentence of any other text with an "of" in it (T10-195).
+        let a_number = ["done", "total", "shown", "got", "expected"].contains(name);
+        if value.is_empty() || (a_number && !value.starts_with(|c: char| c.is_ascii_digit())) {
             return None;
         }
         found.push(((*name).to_owned(), value));
@@ -519,8 +526,7 @@ fn fixed_len(template: &str) -> usize {
 
 /// The sentence for one line (or one run of lines) of `text`, if a template fits it.
 fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
-    let (key, english, found) = MESSAGES
-        .iter()
+    let (key, english, found) = catalog()
         .filter_map(|(key, english)| fit(english, text).map(|found| (*key, *english, found)))
         .max_by_key(|(_, english, _)| fixed_len(english))?;
     let mut said = strings.translate(&format!("{key}={english}")).into_owned();
@@ -529,6 +535,8 @@ fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
             Cow::Borrowed(value)
         } else if name == "list" {
             Cow::Owned(list(strings, value))
+        } else if name == "skipped" {
+            Cow::Owned(skipped_list(strings, value))
         } else {
             say_at(strings, value, depth - 1)
         };
@@ -548,6 +556,39 @@ fn list(strings: &StringTable, text: &str) -> String {
         said = joined.replace("{a}", &said).replace("{b}", next);
     }
     said
+}
+
+/// What the import leaves behind, `Bin (the original's Windows programs), Content (mods, the PC installer and profiles), 3 more`, each reason and the
+/// count said in the language of `strings`; the names stay. The items are cut at the commas outside the brackets.
+fn skipped_list(strings: &StringTable, text: &str) -> String {
+    let mut items = Vec::new();
+    let (mut depth, mut start) = (0_usize, 0);
+    for (i, c) in text.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(&text[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    items.push(&text[start..]);
+    let said: Vec<String> = items
+        .into_iter()
+        .map(|item| {
+            let item = item.trim();
+            match item.split_once(" (") {
+                Some((name, rest)) if rest.ends_with(')') => {
+                    let reason = say_at(strings, &rest[..rest.len() - 1], 0);
+                    format!("{name} ({reason})")
+                }
+                _ => say_at(strings, item, 0).into_owned(),
+            }
+        })
+        .collect();
+    said.join(", ")
 }
 
 fn say_at<'a>(strings: &StringTable, text: &'a str, depth: usize) -> Cow<'a, str> {
@@ -603,9 +644,7 @@ pub fn say_list(strings: &StringTable, list: &mut crate::draw::DrawList) {
 /// Whether a template of [`MESSAGES`] fits `text` (a line or the run of lines of a message): the test that a producer's sentence is in the catalog.
 #[must_use]
 pub fn is_known(text: &str) -> bool {
-    MESSAGES
-        .iter()
-        .any(|(_, english)| fit(english, text).is_some())
+    catalog().any(|(_, english)| fit(english, text).is_some())
 }
 
 #[cfg(test)]
@@ -754,12 +793,14 @@ mod tests {
 
     #[test]
     fn the_catalog_is_well_formed() {
-        for (i, (key, english)) in MESSAGES.iter().enumerate() {
-            assert!(key.starts_with("SS2RSMsg."), "{key}");
+        let all: Vec<_> = catalog().collect();
+        for (i, (key, english)) in all.iter().enumerate() {
             assert!(
-                MESSAGES[i + 1..]
-                    .iter()
-                    .all(|(k, e)| k != key && e != english),
+                key.starts_with("SS2RSMsg.") || key.starts_with("SS2RSImport."),
+                "{key}"
+            );
+            assert!(
+                all[i + 1..].iter().all(|(k, e)| k != key && e != english),
                 "{key} appears twice"
             );
             let (head, holes) = parts(english);
@@ -819,7 +860,7 @@ mod tests {
             names.dedup();
             names
         };
-        for (key, english) in MESSAGES.iter().chain([&OR]) {
+        for (key, english) in catalog().chain([&OR]) {
             let line = german
                 .lines()
                 .find_map(|l| l.strip_prefix(&format!("{key}=")))

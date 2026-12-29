@@ -22,6 +22,8 @@ use ss2_core::input::NavInput;
 use crate::data_wizard::{shorten_middle, wrap};
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::geometry::{CANVAS_W, Rect, Vec2};
+use crate::import_texts as words;
+use crate::l10n::StringTable;
 use crate::menu::UiInput;
 use crate::theme;
 
@@ -111,6 +113,9 @@ pub enum AccessState {
 /// The folder name the welcome screen asks the player to copy the install to.
 pub const PHONE_FOLDER: &str = "SeriousSam2";
 
+/// The *Cancel* button's text: the one of the co-op join (`SS2RSMsg.CancelJoin`), which says the same.
+const CANCEL: &str = "Cancel";
+
 /// What the app must do after an input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportCommand {
@@ -165,18 +170,18 @@ impl Row {
 
     fn label(self) -> &'static str {
         match self {
-            Row::Allow => "Allow access to all files",
-            Row::Rescan => "Look for the folder again",
-            Row::Pick => "Choose game folder",
-            Row::Remembered => "Import again",
-            Row::Continue => "Continue copying",
-            Row::TypePath => "Type a path",
-            Row::Quit => "Quit",
-            Row::Cancel => "Cancel",
-            Row::Retry => "Try again",
-            Row::Back => "Back",
-            Row::Stop => "Stop",
-            Row::GoOn => "Go on",
+            Row::Allow => words::B_ALLOW,
+            Row::Rescan => words::B_RESCAN,
+            Row::Pick => words::B_PICK,
+            Row::Remembered => words::B_AGAIN,
+            Row::Continue => words::B_CONTINUE,
+            Row::TypePath => words::B_TYPE_PATH,
+            Row::Quit => words::B_QUIT,
+            Row::Cancel => CANCEL,
+            Row::Retry => words::B_RETRY,
+            Row::Back => words::B_BACK,
+            Row::Stop => words::B_STOP,
+            Row::GoOn => words::B_GO_ON,
         }
     }
 
@@ -209,6 +214,8 @@ pub struct ImportScreen {
     pressed: Option<usize>,
     /// The question "Stop the copy?" is up (only while a copy runs).
     stop_asked: bool,
+    /// The language in force (T10-195): our own lines for every sentence of [`crate::import_texts`]; empty reads English.
+    strings: StringTable,
 }
 
 impl ImportScreen {
@@ -221,12 +228,24 @@ impl ImportScreen {
             },
             message,
             can_type_path,
-            quit_label: "Quit",
+            quit_label: words::B_QUIT,
             access: AccessState::NotApplicable,
             focus: 0,
             pressed: None,
             stop_asked: false,
+            strings: StringTable::new(),
         }
+    }
+
+    /// The language the screen speaks in (T10-195): before there is game data only our own strings can be read.
+    pub fn set_strings(&mut self, strings: StringTable) {
+        self.strings = strings;
+    }
+
+    /// `text`, one of the sentences of the import (an English one with its holes filled), in the language in force; as it is when no line of ours fits it.
+    #[must_use]
+    pub fn say(&self, text: &str) -> String {
+        crate::own_text::say(&self.strings, text).into_owned()
     }
 
     /// Name the quit button (the menu's entry says "Back to Menu").
@@ -559,7 +578,7 @@ impl ImportScreen {
                 46.0,
                 theme::TEXT,
                 TextAlign::Center,
-                label,
+                self.say(label),
             );
         }
     }
@@ -572,122 +591,88 @@ impl ImportScreen {
                 remembered,
                 unfinished,
             } => {
-                Self::centered(
-                    list,
-                    40.0,
-                    68.0,
-                    theme::TEXT,
-                    "Serious Sam 2 needs your game files",
-                );
+                Self::centered(list, 40.0, 68.0, theme::TEXT, self.say(words::TITLE));
                 let mut y = 130.0;
                 if let Some(message) = &self.message {
-                    y = Self::paragraph(list, y, DIM, &shorten_middle(message, 190), 2) + 10.0;
+                    y = Self::paragraph(list, y, DIM, &shorten_middle(&self.say(message), 190), 2)
+                        + 10.0;
                 }
                 let mut body = if self.access == AccessState::NotApplicable {
-                    String::from(
-                        "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. \
-                         Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, \
-                         unpacked: a zip, rar or 7z file cannot be read. Then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; \
-                         nothing leaves the device. You can leave and come back: what is already copied is kept.",
-                    )
+                    self.say(words::BODY_PLAIN)
                 } else {
-                    let then = if self.access == AccessState::Needed {
-                        "Allow access and switch it on"
+                    let text = if self.access == AccessState::Needed {
+                        words::BODY_NEEDED
                     } else {
-                        "Look for the folder again"
+                        words::BODY_GRANTED
                     };
-                    format!(
-                        "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds \
-                         All_PC_01.gro) to this phone or its memory card, unpacked (a zip file cannot be read), for example as {PHONE_FOLDER} next to DCIM and Download, \
-                         then tap {then}. The game finds the folder and is played from there, nothing is copied. \
-                         Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app."
-                    )
+                    self.say(&text.replace("{folder}", PHONE_FOLDER))
                 };
                 if let Some(name) = remembered {
                     let name = shorten_middle(name, 40);
                     if *unfinished {
-                        body.insert_str(
-                            0,
-                            &format!(
-                                "The copy from \"{name}\" was not finished: tap Continue copying, and it goes on where it stopped. "
-                            ),
-                        );
+                        let sentence = words::UNFINISHED_COPY.replace("{name}", &name);
+                        body.insert_str(0, &format!("{} ", self.say(&sentence)));
                     } else {
-                        body.push_str(&format!(
-                            " Last time you picked \"{name}\": Import again uses it."
-                        ));
+                        let sentence = words::LAST_PICK.replace("{name}", &name);
+                        body.push_str(&format!(" {}", self.say(&sentence)));
                     }
                 }
                 Self::paragraph(list, y, theme::TEXT, &body, MAX_BODY_LINES);
             }
             ImportView::Picking => {
-                Self::centered(list, 300.0, 64.0, theme::TEXT, "Choose the folder");
-                Self::paragraph(
-                    list,
-                    420.0,
-                    DIM,
-                    "Pick the folder of your Serious Sam 2 install, the one that holds All_PC_01.gro, in the screen that opened. \
-                     Android 11 and newer do not let an app use the top of the storage or the Download folder itself: \
-                     put the install in a folder of its own first. If nothing opened, tap Cancel and try again.",
-                    6,
-                );
+                Self::centered(list, 300.0, 64.0, theme::TEXT, self.say(words::PICK_TITLE));
+                Self::paragraph(list, 420.0, DIM, &self.say(words::PICK_BODY), 6);
             }
             ImportView::Reading { folder } => {
-                Self::centered(list, 300.0, 64.0, theme::TEXT, "Looking at the folder...");
+                Self::centered(list, 300.0, 64.0, theme::TEXT, self.say(words::LOOKING));
                 Self::centered(list, 400.0, 36.0, DIM, shorten_middle(folder, 70));
             }
             ImportView::Copying(copy) => self.draw_copying(list, copy),
             ImportView::Verifying => {
-                Self::centered(list, 400.0, 64.0, theme::TEXT, "Checking the copy...");
-                Self::centered(
-                    list,
-                    500.0,
-                    32.0,
-                    DIM,
-                    "It reads every archive, which takes a moment.",
-                );
+                Self::centered(list, 400.0, 64.0, theme::TEXT, self.say(words::CHECKING));
+                Self::centered(list, 500.0, 32.0, DIM, self.say(words::CHECKING_NOTE));
             }
             ImportView::Failed { message, hint, .. } => {
-                Self::centered(list, 120.0, 64.0, BAD, "The import stopped");
-                let y = Self::paragraph(list, 240.0, theme::TEXT, message, 6);
-                Self::paragraph(list, y + 30.0, DIM, hint, 4);
+                Self::centered(list, 120.0, 64.0, BAD, self.say(words::STOPPED));
+                let y = Self::paragraph(list, 240.0, theme::TEXT, &self.say(message), 6);
+                Self::paragraph(list, y + 30.0, DIM, &self.say(hint), 4);
             }
             ImportView::Done => {
-                Self::centered(list, 420.0, 64.0, GOOD, "Saved. Starting...");
+                Self::centered(list, 420.0, 64.0, GOOD, self.say(words::SAVED));
             }
         }
         self.buttons_into(list);
     }
 
     fn draw_copying(&self, list: &mut DrawList, copy: &CopyView) {
-        Self::centered(list, 90.0, 68.0, theme::TEXT, "Copying your game");
+        Self::centered(
+            list,
+            90.0,
+            68.0,
+            theme::TEXT,
+            self.say(words::COPYING_TITLE),
+        );
         Self::centered(list, 190.0, 34.0, DIM, shorten_middle(&copy.folder, 70));
         if self.stop_asked {
             // The numbers give way to the question; the bar stays, so the player sees what a stop would leave.
             Self::bar(list, copy.fraction);
-            Self::centered(list, 470.0, 64.0, theme::TEXT, "Stop the copy?");
-            Self::centered(list, 570.0, 40.0, DIM, "It can be continued later.");
+            Self::centered(list, 470.0, 64.0, theme::TEXT, self.say(words::STOP_ASK));
+            Self::centered(list, 570.0, 40.0, DIM, self.say(words::STOP_NOTE));
             return;
         }
         Self::bar(list, copy.fraction);
-        Self::centered(list, 440.0, 44.0, theme::TEXT, copy.headline.clone());
-        Self::centered(list, 505.0, 38.0, DIM, copy.detail.clone());
+        Self::centered(list, 440.0, 44.0, theme::TEXT, self.say(&copy.headline));
+        Self::centered(list, 505.0, 38.0, DIM, self.say(&copy.detail));
         if !copy.pace.is_empty() {
-            Self::centered(list, 557.0, 38.0, theme::TEXT, copy.pace.clone());
+            Self::centered(list, 557.0, 38.0, theme::TEXT, self.say(&copy.pace));
         }
         if !copy.current.is_empty() {
             Self::centered(list, 612.0, 30.0, DIM, shorten_middle(&copy.current, 70));
         }
         if let Some(note) = &copy.note {
-            Self::paragraph(list, 664.0, DIM, note, 3);
+            Self::paragraph(list, 664.0, DIM, &self.say(note), 3);
         }
-        Self::centered(
-            list,
-            806.0,
-            30.0,
-            DIM,
-            "Keep the app open. If the copy is stopped, the next one goes on from there.",
-        );
+        Self::centered(list, 806.0, 30.0, DIM, self.say(words::KEEP_OPEN));
     }
 
     /// The progress bar with its percentage.
