@@ -15,7 +15,7 @@ use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
 use jni::objects::{JFloatArray, JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
-use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
+use ss2_platform::gamepad::android_pads::{PadDevice, describe_axes, is_pad_source, layout_of};
 use ss2_platform::system_ui::{SafeInsets, SystemUi, edge_swipe_strips, refresh_for};
 
 use crate::report::Reporter;
@@ -40,8 +40,12 @@ const GESTURE_EXCLUSION_API: i32 = 29;
 /// and nobody touches the screen who plays with a gamepad.
 const KEEP_SCREEN_ON: i32 = 0x80;
 
-/// `MotionEvent.AXIS_*`: the triggers under both of their names.
-const TRIGGER_AXES: [i32; 4] = [17, 18, 22, 23];
+/// The `MotionEvent.AXIS_*` numbers a pad is asked about: X, Y, Z, RX, RY, RZ, the hat, throttle, rudder, wheel and the triggers
+/// under both of their names. What a pad has of them says where its right stick and its triggers are.
+const AXES_ASKED: [i32; 15] = [0, 1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
+
+/// How long the same warning about the pads is kept from being written again.
+const PADS_WARN_EVERY: Duration = Duration::from_secs(60);
 
 /// How long an answer about the insets is kept before the system is asked again.
 const INSETS_TTL: Duration = Duration::from_millis(500);
@@ -54,6 +58,8 @@ pub struct AndroidSystemUi {
     insets: Mutex<Option<(Instant, SafeInsets)>>,
     /// The numbers of all input devices at the last look, and the gamepads among them.
     pads: Mutex<(Vec<i32>, Vec<PadDevice>)>,
+    /// The last warning that the pads were not read, and when it was written.
+    pads_warned: Mutex<Option<(String, Instant)>>,
     /// What the system was last told about its edge swipes (on, width, height), so that it is told again only when that changes.
     edge_swipes: Mutex<Option<(bool, u32, u32)>>,
 }
@@ -65,6 +71,7 @@ impl AndroidSystemUi {
             reporter,
             insets: Mutex::new(None),
             pads: Mutex::default(),
+            pads_warned: Mutex::new(None),
             edge_swipes: Mutex::new(None),
         }
     }
@@ -528,6 +535,7 @@ fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult
         return Ok(());
     }
     let mut pads = Vec::new();
+    let mut devices = Vec::new();
     for &id in &now {
         let device = env
             .call_static_method(
@@ -544,21 +552,6 @@ fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult
         let sources = env
             .call_method(&device, jni_str!("getSources"), jni_sig!("()I"), &[])?
             .i()?;
-        if !is_pad_source(sources as u32) {
-            continue;
-        }
-        let mut analog_triggers = false;
-        for axis in TRIGGER_AXES {
-            let range = env
-                .call_method(
-                    &device,
-                    jni_str!("getMotionRange"),
-                    jni_sig!("(I)Landroid/view/InputDevice$MotionRange;"),
-                    &[JValue::Int(axis)],
-                )?
-                .l()?;
-            analog_triggers |= !range.is_null();
-        }
         let name = env
             .call_method(
                 &device,
@@ -568,13 +561,44 @@ fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult
             )?
             .l()?;
         let name = env.cast_local::<JString>(name)?.try_to_string(env)?;
+        if !is_pad_source(sources as u32) {
+            devices.push(format!("{id} {name:?} sources {sources:#x}"));
+            continue;
+        }
+        // The axes it has: where its right stick and its triggers are is worked out from them.
+        let mut axes = Vec::new();
+        for axis in AXES_ASKED {
+            let range = env
+                .call_method(
+                    &device,
+                    jni_str!("getMotionRange"),
+                    jni_sig!("(I)Landroid/view/InputDevice$MotionRange;"),
+                    &[JValue::Int(axis)],
+                )?
+                .l()?;
+            if !range.is_null() {
+                axes.push(axis);
+            }
+        }
+        let (layout, analog_triggers) = layout_of(&axes);
         tracing::info!(
-            "gamepad {id}: {name} (sources {sources:#x}, analog triggers: {analog_triggers})"
+            "gamepad {id}: {name} (sources {sources:#x}, analog triggers: {analog_triggers}, layout: {}, axes: {})",
+            layout.name(),
+            describe_axes(&axes)
         );
         pads.push(PadDevice {
             id,
             analog_triggers,
+            layout,
         });
+    }
+    // Said once for each change of the devices (this is only reached when they changed).
+    if pads.is_empty() {
+        tracing::info!(
+            "pad scan: no pad among {} input devices: {}",
+            now.len(),
+            devices.join("; ")
+        );
     }
     *known = (now, pads);
     Ok(())
@@ -710,8 +734,20 @@ impl SystemUi for AndroidSystemUi {
     fn pads(&self) -> Option<Vec<PadDevice>> {
         let mut known = self.pads.lock().ok()?;
         if let Err(error) = with_activity(&self.app, |env, _| read_pads(env, &mut known)) {
-            tracing::warn!("the gamepads were not read: {error}");
+            // Asked every second: said again only when it is another error, or after a minute.
+            let error = error.to_string();
+            let mut warned = self.pads_warned.lock().ok()?;
+            let again = warned
+                .as_ref()
+                .is_none_or(|(said, at)| *said != error || at.elapsed() >= PADS_WARN_EVERY);
+            if again {
+                tracing::warn!("the gamepads were not read: {error}");
+                *warned = Some((error, Instant::now()));
+            }
             return None;
+        }
+        if let Ok(mut warned) = self.pads_warned.lock() {
+            *warned = None;
         }
         Some(known.1.clone())
     }

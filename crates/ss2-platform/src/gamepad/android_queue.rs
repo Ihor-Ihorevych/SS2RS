@@ -20,6 +20,9 @@ use crate::{input, system_ui};
 /// How often the system is asked which pads there are.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// How seldom a button the window library took is written to the log.
+const MISS_NOTE_EVERY: Duration = Duration::from_secs(10);
+
 /// Android's codes of the Back key and of the volume keys.
 const BACK: u32 = 4;
 const VOLUME: [u32; 3] = [24, 25, 164];
@@ -31,8 +34,11 @@ pub struct AndroidInput {
     looked: Option<Instant>,
     /// How much input had been thrown away unseen at the last look ([`system_ui::dropped_inputs`]).
     drops: u32,
-    /// The window library got a pad's button: the end of a press may be lost.
+    /// The window library got a pad's button and it was not known whose: what the pads hold is let go of.
     missed: bool,
+    /// When a button the library took was last written to the log, and how many were taken since.
+    miss_noted: Option<Instant>,
+    misses: u32,
 }
 
 impl AndroidInput {
@@ -50,14 +56,36 @@ impl AndroidInput {
             looked: None,
             drops: system_ui::dropped_inputs(),
             missed: false,
+            miss_noted: None,
+            misses: 0,
         })
     }
 
-    /// The window library got a pad's button before this: it is read here from now on.
-    pub fn missed_button(&mut self) {
-        self.pads.saw_one();
-        self.missed = true;
+    /// The window library got a pad's button before this: it is read here from now on, and the button itself is told
+    /// here as the pad's (T03-145). Only when whose it was is not known (several pads) is everything the pads hold let go
+    /// of, as the end of a press may be lost.
+    pub fn missed_key(&mut self, code: u32, pressed: bool, repeat: bool) -> Vec<InputEvent> {
+        self.misses += 1;
+        let now = Instant::now();
+        if self
+            .miss_noted
+            .is_none_or(|at| now.duration_since(at) >= MISS_NOTE_EVERY)
+        {
+            tracing::info!(
+                "gamepad: the window library took a pad button (key code {code}, {}) before the queue was read here; {} since the last note",
+                if pressed { "down" } else { "up" },
+                self.misses
+            );
+            self.miss_noted = Some(now);
+            self.misses = 0;
+        }
         self.looked = None;
+        self.pads
+            .missed_key(code, pressed, repeat)
+            .unwrap_or_else(|| {
+                self.missed = true;
+                Vec::new()
+            })
     }
 
     /// Everything in the queue, if there is a pad.
@@ -207,7 +235,8 @@ fn take_motion(
 fn axes_of(value: impl Fn(Axis) -> f32) -> RawAxes {
     RawAxes {
         left: (value(Axis::X), value(Axis::Y)),
-        right: (value(Axis::Z), value(Axis::Rz)),
+        z_rz: (value(Axis::Z), value(Axis::Rz)),
+        rx_ry: (value(Axis::Rx), value(Axis::Ry)),
         hat: (value(Axis::HatX), value(Axis::HatY)),
         left_trigger: (value(Axis::Ltrigger), value(Axis::Brake)),
         right_trigger: (value(Axis::Rtrigger), value(Axis::Gas)),

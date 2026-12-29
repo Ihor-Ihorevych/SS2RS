@@ -36,7 +36,13 @@ D-pad one motion event that carries every axis.
 
 - `gamepad::android_pads` (pure, tested on every platform) turns both into the same `PadEvent`s, so the layout, the dead zones and the
   releases are the ones above. Sticks: `X`/`Y` and `Z`/`RZ` (Android's down is positive, it is turned round); triggers: `LTRIGGER`/`RTRIGGER` or
-  `BRAKE`/`GAS`, whichever the pad uses; the D-pad: `HAT_X`/`HAT_Y` or the four D-pad keys. A pad without analog triggers fires with the keys
+  `BRAKE`/`GAS`, whichever the pad uses; the D-pad: `HAT_X`/`HAT_Y` or the four D-pad keys. **Two layouts (T03-145):** the scan asks each pad
+  which axes it has (`getMotionRange`). A pad with `RX` and `RY` and **none** of `LTRIGGER`, `RTRIGGER`, `BRAKE`, `GAS` is under Android's
+  generic layout: its right stick is `RX`/`RY` and its triggers are `Z`/`RZ` (an Xbox pad on a cable, many others). All other pads, the
+  Bluetooth Xbox Series pad among them, are read as above (right stick `Z`/`RZ`). `Z`/`RZ` as triggers are read as 0 to 1; Android makes them
+  centred axes, so a pad that rests at its lowest value says -1 at rest, and the first thing a pad says on each of them tells which kind it is
+  (a trigger that is already pulled at that first event is taken for the -1 kind and reads only from half way). A pad that is not listed has the
+  standard layout. A pad without analog triggers fires with the keys
   `L2`/`R2`; one with them has those keys ignored, or a light touch would be a whole pull. Back and Menu from a pad are Select and Start.
 - `gamepad::android_queue` reads the queue in the window loop's `new_events`, just before `winit` empties it, and **only while the system lists a
   gamepad** (`SystemUi::pads`, asked once a second through `InputDevice`; or once a pad's button came through `winit`). Fingers and an attached
@@ -45,11 +51,24 @@ D-pad one motion event that carries every axis.
   than a frame counts too (T03-128).
 - A pad that is no longer listed (switched off, out of reach, battery) lets go of everything and pauses the game, as on a PC. Input that was
   thrown away during a long load (`system_ui::answer_input`) lets go of everything too: the end of a press may have been in it.
+- **A pad the system does not list** still works once one of its buttons has come through `winit`: that turns the reader on, and an empty
+  list from the system does not turn it off again (T03-145; before, the next look did, and every button after was `winit`'s and lost). Only a
+  list **with** pads in it clears it, and when those go the reader is off until another button is seen. Nothing says when a pad that is not
+  listed goes, so a timeout would only turn it off under a player who is not touching it; the cost of staying on is that fingers and keys go
+  through the reader's path, which they do whenever a pad is listed.
+- **A button `winit` took** between our look at the queue and its own (the key event it passes on has the key code and the state, not the
+  device) is told from the reader as that button of the one pad there is (the listed one, or the one that spoke last). Before, the next look let go
+  of everything, and a held stick, trigger or button was silent until it changed. With two or more pads known it is not known whose it was, and
+  everything is let go as before. A D-pad direction that was let go of is news again at the pad's next motion event.
 - **The touch controls** are not shown while the pad is used. The first finger that lands brings them back and does nothing else; one that
   has been on the screen all along does not.
-- Pads that Android has no layout for (some cheap copies report the right stick as `RX`/`RY`) are not worked out by us: their right stick
-  stays still.
-- `adb logcat -s SS2RS` has a line with the name, the sources and the kind of triggers of every pad that was found.
+- `adb logcat -s SS2RS:I` (the same lines are in the app's log file and in the report the app can send) says, at `info` level and without
+  a line per event: **`gamepad <id>: <name> (sources 0x…, analog triggers: …, layout: …, axes: X,Y,Z,…)`** for each pad the scan found;
+  **`pad scan: no pad among N input devices: <id> "<name>" sources 0x…; …`** when it found none (once for each change of the devices);
+  **`gamepad <id>: first key event: key code …, source 0x…, down|up`** and **`gamepad <id>: first motion event, layout …: RawAxes { … }`** (the
+  raw axis values) once for each pad; **`gamepad: the window library took a pad button …`** when `winit` got a button first (at most once in 10
+  seconds); a warning **`no gamepads will be read: …`** when the reader could not start, and **`the gamepads were not read: …`** (once for
+  each change of the error, or a minute) when the scan failed. No button or axis before that is it a single line.
 
 ## How it was tested
 
@@ -70,6 +89,10 @@ points and re-ran them to see them fail.
   a `PadEvent` is tested only for the events that can be built; its other arms are plain field copies checked by the compiler.
 - **Triggers reported as `Z` axes** are treated as 0 to 1 (negative reads 0); a pad that reports them as -1 to 1 with -1 at rest would read as a
   half-pressed trigger. I do not know of one that `gilrs` maps this way.
+- **T03-145's three layouts and the missed buttons were tested with made-up values only** (`android_pads` tests: both layouts, the centred
+  triggers, the empty list after a seen button, the held D-pad, the missed key with one, none and two pads); the part that reads the queue and the
+  JNI scan compile only for Android and were only compiled, not run. No generic-layout pad, no `RX`/`RY` pad and no pad that the system does
+  not list was ever in front of it; the emulator's Xbox Series pad covers the standard layout.
 - Linux and macOS (only Windows ran it). On **Android** the emulator has tried it since T03-128 (`scripts/gamepad_in_an_emulator.sh`): a made-up
   Xbox pad, as one that is connected by Bluetooth describes itself, drives our first page. No real pad, nothing in a level.
 
