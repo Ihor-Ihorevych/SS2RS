@@ -1,4 +1,4 @@
-0.1.2
+0.1.3
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -2615,6 +2615,7 @@ PuppetRuntime.on_arc: bool
 PuppetRuntime.opening_clip: Option<String>
 PuppetRuntime.opening_for: f32
 PuppetRuntime.opening_from: Option<String>
+PuppetRuntime.own_model_params: Option<String>
 PuppetRuntime.params_path: Option<String>
 PuppetRuntime.passive: bool
 PuppetRuntime.patrol: PatrolState
