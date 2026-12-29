@@ -30,6 +30,20 @@ For each mod it reads the descriptor from the **first** of these places that has
 (the last mounted first), the base archives. (Renovation's descriptor is loose; InSamnity! 2's exists only inside its own
 archive; the game's own `SeriousSam2.mod` is in a patch.) A descriptor or `.nfo` over 1 MiB is not read.
 
+**A mod with nothing to mount is not listed** (T13-042). The game's patches carry the descriptors of mods that are not in the folder
+(`InSamnity2.mod` and `Sam2Renovation.mod` of a patched install that has neither mod), so a scan finds an id with no archive.
+`InstalledMod::has_files()` says whether a mod has anything to put on the game: an archive of its own that carries content (one
+that cannot be opened counts, so the mod is shown as damaged), a mod it needs (`REQUIRES_MOD`: a pack), or a `ReplaceHistory.txt`
+of its own (loose in its folder or in the game's archives). The base game is exempt. A mod without any of these (a folder of
+placeholders only is one) is not in `InstalledMods::mods`, only its id in `InstalledMods::without_files`: the MODS page has no row for
+it (so the page of a patched install with no mod says how a mod gets in), `--mod` of it is refused with a sentence, a saved choice
+or a `CurrentMod.txt` that names it leaves it out **without a notice** (a line in the log; 0.1.3 let the player switch such a
+mod on, and a player cannot switch it off now, so telling them at every start would be noise), it never enters the active mods, the
+co-op hash or the stamp of a save, and a mod that needs it is refused as needing a mod that is not installed. A save that 0.1.3
+stamped with such a mod loads without the "other mods" line (`App::saved_mods_that_count`); one stamped with a mod that is really
+gone still gets it. A host on 0.1.3 with such a mod switched on plays with a mod it cannot be asked to drop, and its guests on
+this build are refused for the difference; nothing on the wire or in a save file changed.
+
 A damaged mod does not stop the scan. It becomes a `ModProblem` (`NoDescriptor`, `BadDescriptor`, `BadNfo`,
 `UnreadableArchive`) and the others are still listed. A mod with no usable `.mod` cannot be loaded and is unknown to the
 load order; a mod with a bad `.nfo` is listed under its id; a mod with an archive that cannot be opened is listed but

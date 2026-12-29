@@ -306,6 +306,85 @@ fn a_saved_mod_that_is_gone_does_not_switch_the_others_off() {
     assert_eq!(open.running, ["alpha", "echo"]);
 }
 
+/// T13-042: the install of `install()` whose patches also describe a mod that is not in the folder (`Patchonly`: only a descriptor).
+fn patched() -> tempfile::TempDir {
+    let dir = install();
+    gro(
+        dir.path(),
+        "Patch_02_070.gro",
+        &[
+            ("Content/Patchonly.mod", "MODULES = Sam2Game ;"),
+            ("Content/Patchonly.nfo", "NAME = \"Patch Only\" ;"),
+        ],
+    );
+    dir
+}
+
+/// T13-042: a mod that only the game's patches describe is no row of the page, cannot be turned on, and a choice that holds it
+/// (0.1.3 let it be switched on) starts the other mods without a word and without the ghost among the mods co-op compares.
+#[test]
+fn a_mod_that_only_the_patches_describe_is_not_offered() {
+    let (dir, config) = (patched(), tempfile::tempdir().unwrap());
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["patchonly", "alpha"])).unwrap();
+    let choice = ModChoiceInput::new(None, Some(&store));
+    let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
+    assert_eq!(game.mods().ids(), ["alpha"]);
+    assert!(game.mods().notices.is_empty(), "{:?}", game.mods().notices);
+    let mut app = crate::app::tests::app();
+    app.levels = std::sync::Arc::new(Levels::new(Some(game)));
+    app.mods_page.set_stores((Some(store.clone()), Some(store)));
+    app.open_mods();
+    let open = app.mods_page.open.as_ref().unwrap();
+    assert_eq!(open.enabled, ["alpha"]);
+    assert_eq!(open.running, ["alpha"]);
+    assert!(open.installed.get("patchonly").is_none());
+    let rows = entries(
+        &open.installed,
+        &open.enabled,
+        &open.running,
+        &StringTable::new(),
+    );
+    assert!(rows.iter().all(|r| r.file != "patchonly"), "{rows:?}");
+    // Asked for anyway, nothing is turned on.
+    app.toggle_mod("patchonly");
+    assert_eq!(app.mods_page.open.as_ref().unwrap().enabled, ["alpha"]);
+}
+
+/// T13-042: on an install with only the patches' mods the page has no row at all, which is when it says how a mod gets in.
+#[test]
+fn a_patched_install_with_no_mod_of_its_own_has_an_empty_page() {
+    let dir = tempfile::tempdir().unwrap();
+    gro(dir.path(), "All_PC_01.gro", &[("Content/x.txt", "base")]);
+    gro(
+        dir.path(),
+        "Patch_02_068.gro",
+        &[
+            ("Content/SeriousSam2.mod", "MODULES = Sam2Game ;"),
+            ("Content/Patchonly.mod", "MODULES = Sam2Game ;"),
+            ("Content/Patchonly.nfo", "NAME = \"Patch Only\" ;"),
+        ],
+    );
+    let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
+    assert!(entries(&installed, &[], &[], &StringTable::new()).is_empty());
+}
+
+/// T13-042: a save that 0.1.3 stamped with such a mod is the same game as one stamped without it.
+#[test]
+fn a_save_stamped_with_a_mod_that_has_no_files_is_not_another_set_of_mods() {
+    let (dir, config) = (patched(), tempfile::tempdir().unwrap());
+    let app = app_on(dir.path(), config.path());
+    assert_eq!(
+        app.saved_mods_that_count(&names(&["patchonly", "alpha"])),
+        ["alpha"]
+    );
+    assert_eq!(
+        app.saved_mods_that_count(&names(&["removed", "alpha"])),
+        ["removed", "alpha"],
+        "a mod that is gone is still another set"
+    );
+}
+
 #[test]
 fn a_folder_opened_by_the_wizard_gets_the_saved_mods() {
     let (dir, config) = (install(), tempfile::tempdir().unwrap());
