@@ -398,6 +398,28 @@ fn the_clock_follows_the_audio_position() {
     assert!((follow_audio(1.0, dt, 1.0 + dt) - (1.0 + dt)).abs() < 1e-12);
 }
 
+/// T06-091: the picture follows what is heard, not what the mixer has played.
+#[test]
+fn the_heard_position_is_behind_the_mixed_one_by_the_mix_ahead_and_the_output_delay() {
+    // 40 ms mixed ahead and 12 ms of the output's own.
+    let lead = output_lead(40.0, Some(12.0));
+    assert!((lead - 0.052).abs() < 1e-9);
+    assert!((output_lead(40.0, None) - 0.040).abs() < 1e-9);
+    assert_eq!(output_lead(f32::NAN, Some(-5.0)), 0.0);
+    // One second mixed at 44.1 kHz: 0.948 s heard.
+    let heard = heard_seconds(44_100, 44_100, lead, 0.0).unwrap();
+    assert!((heard - 0.948).abs() < 1e-9, "{heard}");
+    // Nothing is heard until the mixed audio is past the lead; never below zero.
+    assert_eq!(heard_seconds(2_000, 44_100, lead, 0.0), None);
+    assert_eq!(heard_seconds(0, 44_100, lead, 0.0), None);
+    assert_eq!(heard_seconds(44_100, 0, lead, 0.0), None);
+    // A longer lead (the mix-ahead grew) does not take the position back.
+    let longer = heard_seconds(44_100, 44_100, 0.2, heard).unwrap();
+    assert_eq!(longer, heard);
+    // Without a lead it is what the mixer played.
+    assert_eq!(heard_seconds(22_050, 44_100, 0.0, 0.0), Some(0.5));
+}
+
 #[test]
 fn the_opening_movies_are_the_ones_the_install_has_in_the_original_order() {
     let none: Arc<dyn Vfs> = Arc::new(MemoryVfs::from_files(Vec::<(&str, &[u8])>::new()).unwrap());
