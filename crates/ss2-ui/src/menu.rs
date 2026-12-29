@@ -1276,11 +1276,12 @@ impl Menu {
                 Vec::new()
             }
             Action::AskRestartChapter => {
-                // Only the host decides a restart in a co-op game (T09-241).
-                if self.coop_role != CoopRole::Client {
-                    self.pressed = None;
-                    self.question = Some(Asked::new(Question::RestartChapter));
+                // Only the host decides a restart in a co-op game (T09-241); a client is not asked, the app tells it so (T09-913).
+                if self.coop_role == CoopRole::Client {
+                    return vec![MenuCommand::RestartChapter];
                 }
+                self.pressed = None;
+                self.question = Some(Asked::new(Question::RestartChapter));
                 Vec::new()
             }
             Action::NewCampaign(difficulty) => {
@@ -2042,7 +2043,11 @@ mod tests {
         assert!(host.question().is_some());
 
         let mut client = restart_chapter_focused(CoopRole::Client);
-        assert!(nav(&mut client, NavInput::Activate).is_empty());
+        // T09-913: nothing is asked, and the app is told so that it can say why nothing is restarted.
+        assert_eq!(
+            nav(&mut client, NavInput::Activate),
+            vec![MenuCommand::RestartChapter]
+        );
         assert!(client.question().is_none(), "nothing is asked");
     }
 

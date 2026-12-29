@@ -191,6 +191,10 @@ const MAX_NAME: usize = 24;
 /// The colour of the own name.
 const OWN: Color = Color([1.0, 0.95, 0.6, 1.0]);
 
+/// T09-913: seconds from the screen's appearing in which no key, button or click leaves it: a key held or mashed as the level
+/// ended (the fire key, a jump) would otherwise skip the whole screen unread.
+pub const GRACE: f32 = 0.5;
+
 /// The screen.
 #[derive(Clone, Debug)]
 pub struct StatisticsScreen {
@@ -204,6 +208,8 @@ pub struct StatisticsScreen {
     /// Time not yet made into a step.
     owed: f32,
     pressed: bool,
+    /// Seconds the screen has been up ([`GRACE`]).
+    age: f32,
     /// Whether a counter is rising.
     rising: bool,
     /// The one-shot sounds not yet taken.
@@ -240,6 +246,7 @@ impl StatisticsScreen {
             at: (0, 0),
             owed: 0.0,
             pressed: false,
+            age: 0.0,
             rising: false,
             sounds: Vec::new(),
         }
@@ -293,6 +300,7 @@ impl StatisticsScreen {
 
     /// Count on by `dt` seconds.
     pub fn update(&mut self, dt: f32) {
+        self.age += dt.max(0.0);
         self.owed += dt.clamp(0.0, 1.0) * STEPS_PER_SECOND;
         while self.owed >= 1.0 {
             self.owed -= 1.0;
@@ -335,11 +343,13 @@ impl StatisticsScreen {
     /// Feed an input; `true` when the player leaves the screen.
     pub fn handle(&mut self, input: UiInput) -> bool {
         let on = |p| back().contains(p) || !self.waiting && button().contains(p);
+        // T09-913: nothing leaves in the first moments; a click that began in them does not count when it ends later.
+        let settled = self.age >= GRACE;
         match input {
-            UiInput::Nav(NavInput::Back) => true,
-            UiInput::Nav(NavInput::Activate) => !self.waiting,
+            UiInput::Nav(NavInput::Back) => settled,
+            UiInput::Nav(NavInput::Activate) => settled && !self.waiting,
             UiInput::PointerPressed(p) => {
-                self.pressed = on(p);
+                self.pressed = settled && on(p);
                 false
             }
             UiInput::PointerReleased(p) => {
@@ -597,6 +607,7 @@ mod tests {
     #[test]
     fn waiting_for_the_host_leaves_only_back() {
         let mut screen = StatisticsScreen::new(stats(None));
+        screen.update(GRACE);
         assert_eq!(screen.bar(), ["back", "continue"]);
         assert!(screen.handle(UiInput::Nav(NavInput::Activate)));
         screen.wait_for_host();
@@ -611,6 +622,37 @@ mod tests {
             assert_eq!(screen.handle(UiInput::PointerReleased(p)), leaves);
         }
         assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+    }
+
+    /// T09-913: a key held or mashed as the level ended does not skip the statistics unread.
+    #[test]
+    fn nothing_leaves_in_the_first_half_second() {
+        let mut screen = StatisticsScreen::new(stats(None));
+        let b = button();
+        let on = Vec2 {
+            x: b.x + 4.0,
+            y: b.y + 4.0,
+        };
+        for input in [
+            UiInput::Nav(NavInput::Activate),
+            UiInput::Nav(NavInput::Back),
+        ] {
+            assert!(!screen.handle(input), "at once");
+        }
+        screen.update(GRACE * 0.9);
+        assert!(
+            !screen.handle(UiInput::Nav(NavInput::Activate)),
+            "still too early"
+        );
+        // A click that began in the grace time is not one when it ends after it.
+        screen.handle(UiInput::PointerPressed(on));
+        screen.update(GRACE * 0.2);
+        assert!(!screen.handle(UiInput::PointerReleased(on)));
+        // After it, a fresh press leaves, with the key and with the pointer.
+        assert!(screen.handle(UiInput::Nav(NavInput::Activate)));
+        assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+        screen.handle(UiInput::PointerPressed(on));
+        assert!(screen.handle(UiInput::PointerReleased(on)));
     }
 
     #[test]
@@ -787,6 +829,7 @@ mod tests {
     #[test]
     fn accept_back_and_the_button_leave_and_nothing_else_does() {
         let mut screen = StatisticsScreen::new(stats(None));
+        screen.update(GRACE);
         assert!(screen.handle(UiInput::Nav(NavInput::Activate)));
         assert!(screen.handle(UiInput::Nav(NavInput::Back)));
         assert!(!screen.handle(UiInput::Nav(NavInput::Down)));

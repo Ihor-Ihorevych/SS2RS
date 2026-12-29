@@ -111,6 +111,12 @@ fn tap(k: KeyCode) -> [ScriptStep; 2] {
 }
 
 /// Run frames until the level has loaded (the worker thread needs real time).
+/// T09-913: the statistics have been up for as long as nothing may leave them: the next press does.
+pub(super) fn grace_over(a: &mut App) {
+    let end = a.level_end.as_mut().expect("the statistics are up");
+    end.screen.update(ss2_ui::statistics_screen::GRACE);
+}
+
 pub(super) fn until_playing(a: &mut App) {
     let until = Instant::now() + Duration::from_secs(20);
     while !a.is_playing() || a.entering() {
@@ -2277,6 +2283,7 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     let time = session(&a).stats().time;
     run_script(&mut a, [ScriptStep::Frame, ScriptStep::Frame]);
     assert_eq!(session(&a).stats().time, time, "the world stands");
+    grace_over(&mut a);
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.level_end.is_none() && a.is_playing());
     // (T12-024) And it goes on once "Continue" is chosen: the line above would hold in a world that never ran.
@@ -2284,6 +2291,7 @@ fn the_statistics_screen_holds_the_game_until_continue() {
     assert!(session(&a).stats().time > time, "the world runs again");
 
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
+    grace_over(&mut a);
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(matches!(a.phase, Some(Phase::Loading(_))), "the next level");
 }
@@ -2315,6 +2323,7 @@ fn a_co_op_client_waits_on_the_statistics_for_the_host() {
     assert!(a.load_save(Some(file.clone())).is_err_and(only_host));
     a.restart_level();
     a.show_statistics(Some(TEST_ROOM_ID.to_string()));
+    grace_over(&mut a);
     a.dispatch(UiInput::Nav(NavInput::Activate));
     a.dispatch(UiInput::Nav(NavInput::Activate));
     assert!(matches!(a.phase, Some(Phase::Playing(_))), "nothing loads");
@@ -2351,6 +2360,7 @@ fn a_level_end_without_a_playable_movie_goes_straight_to_the_statistics() {
             !ending.is_empty(),
             "the ending waits for the statistics"
         );
+        grace_over(&mut a);
         run_script(&mut a, tap(KeyCode::Enter));
         // T09-269: with the ending over the game is finished: the main menu, no level left.
         assert!(a.level_end.is_none() && !a.is_playing());
@@ -2376,6 +2386,7 @@ fn a_level_that_ends_under_the_pause_menu_shows_its_statistics() {
     a.level_over(None, None);
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(a.level_end.is_some());
+    grace_over(&mut a);
     run_script(&mut a, tap(KeyCode::Enter));
     assert!(a.level_end.is_none() && a.is_playing());
 }

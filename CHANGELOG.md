@@ -35,6 +35,13 @@ mod author.
 - A level started from "Custom Level" no longer writes over the campaign's automatic save: "Continue" still goes on where your campaign was.
 - A game you host for co-op keeps its automatic saves in files of its own ("CO-OP AUTOSAVE" in the load list) and no longer takes the place of your single player's; finishing a hosted campaign removes only those. "Continue" does not offer them.
 - Closing the game's window on a PC (Alt+F4, the X, logging off) saves where you stood, as the phone does when you leave, and "Continue" goes on from there.
+- Co-op: when the team reaches the level's exit (or the campaign's end comes) while the host has the pause menu or Netricsa open, the level now ends for everybody at once, and the host's menu gives way to the statistics. Before, nothing happened until the host closed the menu, and the others waited.
+- Escape on the loading screen of the campaign's next level, and a next level that cannot be loaded, now take you to the main menu, where "Continue" has what you carried (the list of levels dropped it, and picking the level from there was a run of its own with no automatic save).
+- "Restart Chapter" now stops a spoken line or conversation that is going on, so that the old voice and its text do not run on over the chapter's own, and a save made then no longer keeps them.
+- When a level's exit leads to a level that is not installed (mods, a partial copy), the game says "The next level (...) is not installed." at the main menu. Before, you were left standing in the frozen exit room with no way on.
+- The statistics screen ignores a key, button or click for its first half second, and a key held down from the fight (its repeats) never leaves it, so it is no longer skipped unread by a key you were already pressing.
+- "Restart Chapter" says "Only the host can restart the chapter" to a co-op guest, and "This level has no chapter to restart" in a level without one, where it used to do nothing without a word.
+- Co-op: a player who is killed while Netricsa's page is open gets the page closed, so that they can respawn at once (before, only after closing it).
 - "Restart Level" on the game-over screen asks "Are you sure you want to restart this level?" first, as the original does for its restarts.
 - After the end of the campaign "Continue" no longer drops you into the last level's arena from a save you made there before the end (the save stays in the load list).
 - "Continue" goes to the next newest save when the newest one cannot be loaded, and tells you only when none can.

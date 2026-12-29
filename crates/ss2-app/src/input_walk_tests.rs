@@ -545,6 +545,7 @@ fn walk(device: Device) {
     // The statistics are read and left with either press.
     p.a.show_statistics(None);
     p.frame();
+    super::tests::grace_over(&mut p.a);
     p.back();
     assert!(p.a.level_end.is_none(), "{device:?} leaves the statistics");
     p.pause();
@@ -897,6 +898,7 @@ fn a_button_of_play_leaves_neither_a_loading_level_nor_the_host() {
     };
     let end = LevelEnd::new(&playing.session, 60, Some("next".to_owned()));
     p.a.level_end = Some(end);
+    super::tests::grace_over(&mut p.a);
     for _ in 0..4 {
         p.a.event(PlatformEvent::Input(mouse(MouseButton::Right)));
         assert!(p.a.waits_for_host() && p.a.coop_leave.is_none());
