@@ -102,6 +102,10 @@ pub trait DestTree: Send + Sync {
     /// What the file system says.
     fn append(&self, name: &str) -> io::Result<Box<dyn Write + Send>>;
 
+    /// Take away the finished file `name` and any unfinished piece of it (T03-061: a mod that could not be copied whole is not left
+    /// half there, because the engine mounts what it finds). A file that is not there is no error.
+    fn remove(&self, name: &str);
+
     /// Free bytes on the storage, when it can be asked.
     fn free_space(&self) -> Option<u64>;
 }

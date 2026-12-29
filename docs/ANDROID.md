@@ -190,9 +190,10 @@ the loose language files of a language edition** (a Russian one, say), under the
 the files of `Content/SeriousSam2/` that `ss2_vfs::is_language_path` allows, which is the engine's own list and the only place
 that decides it: everything below `Locales/` and `Fonts/`, the texts `.tbl .dsc .srt .crt` (and `.nfo` outside `Levels/` and
 `Demos/`), and the sounds and films `.wav .ogg .ogv`. They are read over the archives (see "The language files of an edition"
-below). An install of the English game has none, and its copy is what it was. **Left behind** (and named on the progress
-screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor files and profiles, about
-680 MB; the import does not bring mods over yet, T03-061; only the language files named above are taken out of it), `Help`,
+below). An install of the English game has none, and its copy is what it was. **And, since T03-061, the data-only mods**
+(see "Mods" below). **Left behind** (and named on the progress
+screen): `Bin` (the original's Windows programs), `Content` (the editor files, loose levels and profiles; only the language files and
+the mods named here are taken out of it), `Help`,
 `Temp`, the logs, and the install folder's own loose files (`ReadMe_*.html`, `DMMapList.txt`, the player's `Sam2.ini`: the copy
 chooses its language from the phone's, or the player's choice on the options page). If the picked folder is one or two levels
 above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
@@ -230,6 +231,34 @@ are not copied again, only listed and compared by size), the free-space check co
 accepts the folder as before. A phone that never had the folder offered again keeps the archives only until the player does that.
 `Sam2.ini` is not copied; with a language folder in the copy, the language is chosen as on any phone: the options page's row, else
 the system's language (`ru` picks `Locales/rus`).
+
+**Mods (T03-061).** Most players are on phones, and a mod can only be used there if the copy has it, so the import also takes the
+**data-only mods** of `Content/`. What it takes is `ss2_vfs::is_mod_path` and `ss2_vfs::mod_thumbnail_path`, which sit next to the
+mod finder and decide it for the engine and the import alike: `Content/<id>.mod` and `Content/<id>.nfo`; the `.gro` archives and
+`ReplaceHistory.txt` lying **directly** in `Content/<id>/` (the finder looks no deeper); and the picture the `.nfo` names as its
+`THUMBNAIL` when it lies loose in that folder. **Never**: programs (`.dll .exe .so ...`, `Bin`), levels or models lying loose, the
+updater's files, profiles and saves, and `CurrentMod.txt` or `DefaultMod.txt`, so a copy starts the plain game (`start_mods` starts what
+`CurrentMod.txt` names; the player chooses on the MODS page, which writes the choice to our own `mods.toml`, never into the install).
+The base game's own id (`SeriousSam2`) is no mod here. The folder is created as `Content`, spelled so whatever the source's case, since
+the finder looks for exactly that; the walk lists `Content` and one folder per mod (up to 64 mods of 256 files each), every path goes
+through `safe_path`, and two names differing in case are one file.
+
+A mod is a unit: its files are copied after the game and its descriptors **last**, and if one of its files cannot be copied (after two
+tries) or the storage fills up, the files of that mod are taken away again (`DestTree::remove`), because the engine mounts a mod
+whole or not at all. **A mod can never fail the import of the game.** What is not copied is named: a mod whose loose `.mod` names a
+game module other than `Sam2Game` (the engine refuses it at start: InSamnity! 2 is one; its hundreds of MB are not copied for
+nothing), a mod with no archive, one whose `.mod` cannot be used, one with an unsafe name, and one with too many files are named on the
+progress page ("Not copied, because the engine does not read them: ..."); one that does not fit the storage after the game, and one that
+fails while copying, are in the log (`a mod was not copied: ...`), and choosing the folder again tries them again. When the descriptor
+lies only inside the mod's archive (which a document tree cannot give cheaply), a `Bin/<id>Game.*` file is the hint for program code;
+a mod with neither is copied, and the engine says at start why it does not run. The sizes shown (`needed` space of a refusal, the
+progress bar, the files counted) include the mods that are copied; a mod that does not fit after the game is left out and the game is
+copied. **Choosing the folder again** copies only what is missing, as for the language files. *Playing in place* needs no copy: the app
+starts on the shared folder and `start_mods` and the MODS page read `Content/` of that folder (with the all-files permission the folder
+is an ordinary path), so the mods lying in it work there as on a PC; the folder must spell `Content` as a retail install does.
+The MODS page of a phone with no mod says what to do (put the mod into the game's folder, on the phone or on the PC before copying it,
+then choose the game folder again); on a PC it says where the mod's files go. **Not done** (T03-150): removing archives the new source
+no longer has, the patch level before accepting a copy. Not tried on a phone.
 
 **Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
 seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The

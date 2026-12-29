@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ss2_import::fs::FsDest;
 use ss2_import::job::{ImportJob, JobState};
-use ss2_import::plan::Plan;
+use ss2_import::plan::{LeftMod, Plan};
 use ss2_import::progress::{Pace, Snapshot};
 use ss2_import::{Backend, ImportError, PickState, Setup, SourceTree, format_bytes};
 use ss2_ui::DrawList;
@@ -145,19 +145,25 @@ fn how_far(now: &Snapshot) -> String {
     )
 }
 
-/// The sentence that says what a plan leaves behind: `Not copied, the engine does not read them: Bin (...), ...`.
+/// The sentence that says what a plan leaves behind: `Not copied, the engine does not read them: Bin (...), ...`. The mods that are
+/// not copied (T03-061) come first in it, each with its reason: `InSamnity2 (a mod that needs program code this game cannot run)`.
 fn left_behind(plan: &Plan) -> Option<String> {
-    if plan.skipped.is_empty() {
+    let all: Vec<String> = plan
+        .mods_left
+        .iter()
+        .map(LeftMod::describe)
+        .chain(
+            plan.skipped
+                .iter()
+                .map(|s| format!("{} ({})", s.name, s.reason)),
+        )
+        .collect();
+    if all.is_empty() {
         return None;
     }
-    let mut parts: Vec<String> = plan
-        .skipped
-        .iter()
-        .take(6)
-        .map(|s| format!("{} ({})", s.name, s.reason))
-        .collect();
-    if plan.skipped.len() > 6 {
-        parts.push(format!("{} more", plan.skipped.len() - 6));
+    let mut parts: Vec<String> = all.iter().take(6).cloned().collect();
+    if all.len() > 6 {
+        parts.push(format!("{} more", all.len() - 6));
     }
     Some(format!(
         "Not copied, because the engine does not read them: {}.",
@@ -467,13 +473,19 @@ impl ImportFlow {
                 }
                 JobState::Finished { report, .. } => {
                     tracing::info!(
-                        "the game's files are copied: {} copied, {} of them went on where they had stopped, {} were there; {} in {} s",
+                        "the game's files are copied: {} copied, {} of them went on where they had stopped, {} were there; {} in {} s; {} mod(s) are in the copy",
                         report.copied,
                         report.continued,
                         report.resumed,
                         format_bytes(report.bytes_copied),
-                        since.elapsed().as_secs()
+                        since.elapsed().as_secs(),
+                        report.mods
                     );
+                    // A mod must never fail the game's import, so what was left out is said here and by the progress page's note;
+                    // choosing the folder again tries once more (T03-061).
+                    for left in &report.mods_left {
+                        tracing::warn!("a mod was not copied: {}", left.describe());
+                    }
                     Next::Verify
                 }
                 JobState::Failed(error) => {

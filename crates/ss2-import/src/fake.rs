@@ -30,6 +30,8 @@ struct Node {
     fail_open: bool,
     /// Opening anywhere but at the start fails.
     fail_open_at: bool,
+    /// The real content, for a file whose bytes are read by the plan (a descriptor), instead of the pattern.
+    content: Option<Vec<u8>>,
 }
 
 /// A fake source folder.
@@ -57,6 +59,7 @@ impl FakeSource {
                 fail_after: None,
                 fail_open: false,
                 fail_open_at: false,
+                content: None,
             },
         );
         Self {
@@ -84,7 +87,17 @@ impl FakeSource {
                 fail_after: None,
                 fail_open: false,
                 fail_open_at: false,
+                content: None,
             });
+        }
+        self
+    }
+
+    /// Add a file `path` with this very content (a small descriptor the plan reads), not the pattern.
+    pub fn text_file(&mut self, path: &str, content: &str) -> &mut Self {
+        self.file(path, content.len() as u64);
+        if let Some(n) = self.nodes.get_mut(path) {
+            n.content = Some(content.as_bytes().to_vec());
         }
         self
     }
@@ -225,6 +238,9 @@ impl SourceTree for FakeSource {
                 file: leaf(id).into(),
                 reason: "permission denied".into(),
             });
+        }
+        if let Some(content) = &node.content {
+            return Ok(Box::new(io::Cursor::new(content.clone())));
         }
         Ok(Box::new(PatternReader {
             name: leaf(id).into(),
@@ -431,6 +447,12 @@ impl DestTree for FakeDest {
             state: self.state.clone(),
             name: name.into(),
         }))
+    }
+
+    fn remove(&self, name: &str) {
+        let mut s = self.state.lock().unwrap();
+        s.done.remove(name);
+        s.parts.remove(name);
     }
 
     fn free_space(&self) -> Option<u64> {

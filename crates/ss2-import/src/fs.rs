@@ -322,6 +322,16 @@ impl DestTree for FsDest {
         Ok(PartWriter::boxed(file))
     }
 
+    fn remove(&self, name: &str) {
+        if let Ok(target) = self.target(name) {
+            // A link or a folder of that name is none of ours: only a plain file is taken away.
+            if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
+                let _ = fs::remove_file(target);
+            }
+            let _ = fs::remove_file(self.part(name));
+        }
+    }
+
     fn free_space(&self) -> Option<u64> {
         self.free.as_ref().and_then(|f| f())
     }
@@ -381,6 +391,65 @@ mod tests {
         // The second run finds both files finished.
         let again = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
         assert_eq!((again.copied, again.resumed), (0, 2));
+    }
+
+    /// T03-061: a mod goes below `Content` under the spelling the engine looks for, its descriptors are the last files written, and a
+    /// mod that is taken away leaves no file and no piece (a folder of the same name is not touched).
+    #[test]
+    fn a_mod_is_copied_into_content_and_can_be_taken_away_whole() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        write(from.path(), "Sam/All_PC_01.gro", b"base");
+        write(from.path(), "Sam/content/Alpha/Alpha.gro", b"overlay");
+        write(
+            from.path(),
+            "Sam/content/Alpha/ReplaceHistory.txt",
+            b"\"a\" \"b\"",
+        );
+        write(from.path(), "Sam/content/Alpha/Alpha.dll", b"mz");
+        write(
+            from.path(),
+            "Sam/content/Alpha.mod",
+            b"MODULES = Sam2Game ;",
+        );
+        write(from.path(), "Sam/content/Alpha.nfo", b"NAME = \"A\" ;");
+        write(
+            from.path(),
+            "Sam/content/CurrentMod.txt",
+            b"CURRENTMOD = Alpha.mod ;",
+        );
+        let source = FsSource::new(from.path());
+        let dest = FsDest::new(to.path().join("game-data"));
+        let p = plan(&source).unwrap();
+        let report = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+        assert_eq!((report.copied, report.mods), (5, 1));
+        let out = to.path().join("game-data");
+        assert_eq!(
+            fs::read(out.join("Content/Alpha/Alpha.gro")).unwrap(),
+            b"overlay"
+        );
+        assert_eq!(
+            fs::read(out.join("Content/Alpha.mod")).unwrap(),
+            b"MODULES = Sam2Game ;"
+        );
+        assert!(!out.join("Content/Alpha/Alpha.dll").exists());
+        assert!(!out.join("Content/CurrentMod.txt").exists());
+        // Taken away: the files, a piece, and nothing else.
+        write(&out, "Content/Alpha/Alpha.gro.part", b"x");
+        for file in &p.mods[0].files {
+            dest.remove(&file.name);
+        }
+        dest.remove("../outside");
+        assert!(!out.join("Content/Alpha/Alpha.gro").exists());
+        assert!(!out.join("Content/Alpha/Alpha.gro.part").exists());
+        assert!(!out.join("Content/Alpha.mod").exists());
+        assert!(out.join("All_PC_01.gro").is_file());
+        fs::create_dir_all(out.join("Content/Folder.gro")).unwrap();
+        dest.remove("Content/Folder.gro");
+        assert!(
+            out.join("Content/Folder.gro").is_dir(),
+            "only a plain file is removed"
+        );
     }
 
     /// T10-197: language files go below the folder under their paths; a second choice of the folder copies only what is missing, and

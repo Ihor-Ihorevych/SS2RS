@@ -353,3 +353,48 @@ fn with_a_finger_the_saves_are_rows_a_thumb_presses_and_a_drag_scrolls_them() {
         assert!(SlotScreen::back_rect().h >= THUMB);
     });
 }
+
+/// T03-061: an empty mod page says what to do, and it is not the same on a phone (the import copies the mods: choose the folder
+/// again) as on a PC (the files go into `Content`). No other empty page has a hint.
+#[test]
+fn the_empty_mod_page_says_how_a_mod_gets_in() {
+    let phone = crate::finger::with_press(Some(60.0), || SlotMode::Mods.nothing_to_do());
+    let pc = crate::finger::with_press(None, || SlotMode::Mods.nothing_to_do());
+    let (phone, pc) = (phone.unwrap(), pc.unwrap());
+    assert!(
+        phone.contains("Choose Game Folder") && phone.contains("phone"),
+        "{phone}"
+    );
+    assert!(
+        pc.contains("Content") && pc.contains(".gro") && !pc.contains("Choose Game Folder"),
+        "{pc}"
+    );
+    for mode in [
+        SlotMode::Save,
+        SlotMode::Load,
+        SlotMode::Movies,
+        SlotMode::Demos,
+        SlotMode::Players,
+    ] {
+        assert_eq!(mode.nothing_to_do(), None);
+    }
+    // Both are sentences of the catalog, with a line in German and in Russian that keeps the label of the menu entry and the file kinds.
+    for text in [phone, pc] {
+        assert!(crate::own_text::is_known(text), "{text}");
+        for folder in ["deu", "rus"] {
+            let said = crate::own_text::say(&crate::l10n::own_table(folder), text);
+            assert_ne!(said, text, "{folder}");
+            for kept in [".mod", ".nfo", "Content"]
+                .into_iter()
+                .filter(|k| text.contains(k))
+            {
+                assert!(said.contains(kept), "{folder}: {kept} in {said}");
+            }
+            assert_eq!(
+                said.contains("Choose Game Folder"),
+                text.contains("Choose Game Folder"),
+                "{folder}"
+            );
+        }
+    }
+}

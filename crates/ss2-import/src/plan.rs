@@ -7,14 +7,22 @@
 //! else in a retail install is left behind and the screen says so:
 //!
 //! - `Bin`: the original's Windows programs and libraries (the engine is ours);
-//! - `Content`: the PC installer's mods, the editor files and the player profiles (hundreds of megabytes; mods are not
-//!   loaded by this engine yet, and a profile is not read from there), except the language files named above;
+//! - `Content`: the editor files, loose levels and the player profiles (a profile is not read from there), except the language files
+//!   named above and **the mods** below;
 //! - `Help`, `Temp` and the `*.log` files: the manual, scratch files and logs.
+//!
+//! **Mods (T03-061).** The mods of `Content` are copied too, exactly the files `ss2_vfs::is_mod_path` allows (the descriptors
+//! `Content/<id>.mod` and `.nfo`, the `.gro` archives and the `ReplaceHistory.txt` of `Content/<id>/`) and the loose thumbnail the `.nfo`
+//! names (`ss2_vfs::mod_thumbnail_path`), in [`Plan::mods`]: each mod is a unit, because the engine mounts a mod whole or not at all.
+//! A mod whose descriptor names program code of its own (the engine refuses it at start), one that has no archive, one whose descriptor
+//! cannot be used and one that does not fit are not copied and are named in [`Plan::mods_left`]. Neither `CurrentMod.txt` nor
+//! `DefaultMod.txt` is ever copied, so a copy starts the plain game. An install with no mods plans what it always did.
 //!
 //! The names of a document tree are not trusted: every part of a loose file's path must be a plain name ([`safe_name`]), the
 //! tree is walked to a bounded depth and number of folders and files, and a name that is not safe is left out.
 
 use std::collections::BTreeSet;
+use std::io::Read;
 
 use crate::error::ImportError;
 use crate::tree::{SourceEntry, SourceTree};
@@ -57,21 +65,115 @@ pub struct PlanFile {
     pub size: Option<u64>,
 }
 
-/// The files to copy and what is left behind.
+/// One mod to copy: its files, which are all or nothing (the engine mounts a mod whole or not at all).
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedMod {
+    /// The mod's id as the install spells it (its folder's name, else its descriptor's).
+    pub id: String,
+    /// Its archives, its replace history and thumbnail, and last its `.nfo` and `.mod`, each under its path below the install folder
+    /// (`Content/<id>/<name>.gro`): a mod that is cut off has no descriptor beside it.
+    pub files: Vec<PlanFile>,
+}
+
+impl PlannedMod {
+    /// The bytes of its files whose size is known.
+    pub fn total_bytes(&self) -> u64 {
+        self.files.iter().filter_map(|f| f.size).sum()
+    }
+}
+
+/// Why a mod is not copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LeftReason {
+    /// Its descriptor names program code of its own (these game modules), which this engine cannot run.
+    NativeCode(Vec<String>),
+    /// It has a descriptor but no archive: nothing in it to play.
+    NoArchive,
+    /// Its descriptor is too large or is no `.mod` file, so the engine would not load it either.
+    BadDescriptor(String),
+    /// The install has more mods or more files in a mod than the import looks at.
+    TooMany,
+    /// A name in it could not be copied safely.
+    UnsafeName,
+    /// The storage has no room for it after the game itself.
+    NotEnoughSpace,
+    /// Its folder could not be listed, or copying one of its files failed (the message); what was copied of it was taken away.
+    Failed(String),
+}
+
+/// A mod that is not copied.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeftMod {
+    /// Its id as the install spells it.
+    pub id: String,
+    /// Why.
+    pub reason: LeftReason,
+}
+
+impl LeftReason {
+    /// Every reason there is, with a made-up payload: the screens' texts are checked against it.
+    pub fn all() -> Vec<Self> {
+        vec![
+            Self::NativeCode(Vec::new()),
+            Self::NoArchive,
+            Self::BadDescriptor(String::new()),
+            Self::TooMany,
+            Self::UnsafeName,
+            Self::NotEnoughSpace,
+            Self::Failed(String::new()),
+        ]
+    }
+
+    /// The reason in a few words, for the player's screen (English; `ss2-ui` has a line in each language for each).
+    pub fn text(&self) -> &'static str {
+        match self {
+            Self::NativeCode(_) => "a mod that needs program code this game cannot run",
+            Self::NoArchive => "a mod without an archive",
+            Self::BadDescriptor(_) => "a mod whose .mod file cannot be used",
+            Self::TooMany => "a mod with too many files",
+            Self::UnsafeName => "a mod with a file name that cannot be copied safely",
+            Self::NotEnoughSpace => "a mod that does not fit the storage",
+            Self::Failed(_) => "a mod that could not be copied",
+        }
+    }
+}
+
+impl LeftMod {
+    /// `Name (a mod that needs program code this game cannot run)`, for the screen and the log.
+    pub fn describe(&self) -> String {
+        format!("{} ({})", self.id, self.reason.text())
+    }
+}
+
+/// The files to copy and what is left behind.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Plan {
     /// The install folder found (a name for the screen).
     pub root_name: String,
     /// The archives in name order, then the loose language files in path order.
     pub files: Vec<PlanFile>,
+    /// The data-only mods to copy, in id order (T03-061).
+    pub mods: Vec<PlannedMod>,
+    /// The mods that are not copied, and why.
+    pub mods_left: Vec<LeftMod>,
     /// What lies next to them and is not copied.
     pub skipped: Vec<Skipped>,
 }
 
 impl Plan {
-    /// The bytes of all files whose size is known.
-    pub fn total_bytes(&self) -> u64 {
+    /// The bytes of the archives and language files (the game itself) whose size is known.
+    pub fn base_bytes(&self) -> u64 {
         self.files.iter().filter_map(|f| f.size).sum()
+    }
+
+    /// The bytes of all files whose size is known, the mods' included.
+    pub fn total_bytes(&self) -> u64 {
+        self.base_bytes() + self.mods.iter().map(PlannedMod::total_bytes).sum::<u64>()
+    }
+
+    /// How many files there are, the mods' included.
+    pub fn total_files(&self) -> u64 {
+        (self.files.len() + self.mods.iter().map(|m| m.files.len()).sum::<usize>()) as u64
     }
 }
 
@@ -109,7 +211,7 @@ fn skip_reason(entry: &SourceEntry) -> &'static str {
     let name = entry.name.to_ascii_lowercase();
     match (entry.is_dir, name.as_str()) {
         (true, "bin") => "the original's Windows programs",
-        (true, "content") => "mods, the PC installer and profiles",
+        (true, "content") => "the editor files, loose levels and profiles",
         (true, "help") => "the manual",
         (true, "temp") => "scratch files",
         (true, _) => "not read by the engine",
@@ -252,6 +354,237 @@ fn language_files(source: &dyn SourceTree, install: &str) -> Vec<PlanFile> {
     walk.files
 }
 
+/// How many mods, and how many files of one mod, the plan takes at most (a guard against a tree that is huge or loops).
+const MODS: usize = 64;
+const MOD_FILES: usize = 256;
+
+/// The content of the file `entry`, when it is known to be at most `limit` bytes and can be read; `None` otherwise.
+fn read_small(source: &dyn SourceTree, entry: &SourceEntry, limit: u64) -> Option<Vec<u8>> {
+    if entry.size.is_some_and(|size| size > limit) {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    source
+        .open(&entry.id)
+        .ok()?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    (bytes.len() as u64 <= limit).then_some(bytes)
+}
+
+/// The part of the name of `entry` before the extension `ext` (any case), when it has it.
+fn stem_of<'a>(name: &'a str, ext: &str) -> Option<&'a str> {
+    let (stem, found) = name.rsplit_once('.')?;
+    (!stem.is_empty() && found.eq_ignore_ascii_case(ext)).then_some(stem)
+}
+
+/// What the plan knows of one mod while it looks: the folders and loose descriptors of that id (names compared ignoring case).
+#[derive(Default)]
+struct ModCandidate {
+    /// How the install spells the id: the first folder's name, else the first descriptor's stem.
+    id: String,
+    folders: Vec<SourceEntry>,
+    descriptor: Option<SourceEntry>,
+    info: Option<SourceEntry>,
+}
+
+/// The names of the files of the install's `Bin` folder, in name order (a hint for a mod whose descriptor is only inside an archive).
+fn bin_files(source: &dyn SourceTree, install: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for bin in folders_called(source, install, "Bin") {
+        names.extend(
+            sorted(source.list(&bin.id).unwrap_or_default())
+                .into_iter()
+                .filter(|e| !e.is_dir && safe_name(&e.name))
+                .map(|e| e.name),
+        );
+    }
+    names
+}
+
+/// The mods of the install folder `install` (T03-061): the data-only ones as [`PlannedMod`]s, the others as [`LeftMod`]s. Looks at
+/// `Content` and one folder per mod, nothing deeper, as the engine's finder does.
+fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<LeftMod>) {
+    let mut found: std::collections::BTreeMap<String, ModCandidate> = Default::default();
+    for content in folders_called(source, install, ss2_vfs::MODS_FOLDER) {
+        for entry in sorted(source.list(&content.id).unwrap_or_default()) {
+            if !safe_name(&entry.name) {
+                continue;
+            }
+            let (key, spelling) = if entry.is_dir {
+                (entry.name.to_lowercase(), entry.name.clone())
+            } else if let Some(stem) =
+                stem_of(&entry.name, "mod").or_else(|| stem_of(&entry.name, "nfo"))
+            {
+                (stem.to_lowercase(), stem.to_owned())
+            } else {
+                continue;
+            };
+            if key == ss2_vfs::BASE_MOD_ID {
+                continue;
+            }
+            let candidate = found.entry(key).or_default();
+            if candidate.id.is_empty() || (entry.is_dir && candidate.folders.is_empty()) {
+                candidate.id = spelling;
+            }
+            if entry.is_dir {
+                candidate.folders.push(entry);
+            } else if stem_of(&entry.name, "mod").is_some() {
+                candidate.descriptor.get_or_insert(entry);
+            } else {
+                candidate.info.get_or_insert(entry);
+            }
+        }
+    }
+    let mut bin: Option<Vec<String>> = None;
+    let (mut mods, mut left) = (Vec::new(), Vec::new());
+    for (key, candidate) in found {
+        // Folders that hold no archive and have no descriptor are ordinary folders of `Content`, not mods.
+        let mut archives: Vec<PlanFile> = Vec::new();
+        let mut history: Vec<PlanFile> = Vec::new();
+        let mut pictures: Vec<SourceEntry> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut hostile = false;
+        let mut unreadable = None;
+        for folder in &candidate.folders {
+            let listed = match source.list(&folder.id) {
+                Ok(listed) => listed,
+                Err(error) => {
+                    unreadable.get_or_insert(error.message());
+                    continue;
+                }
+            };
+            for entry in sorted(listed) {
+                if entry.is_dir {
+                    continue;
+                }
+                // An archive of the mod that cannot be copied safely means the mod cannot be copied whole; any other odd name is only left out.
+                if !safe_name(&entry.name) {
+                    hostile |= is_gro(&entry.name);
+                    continue;
+                }
+                let name = format!("{}/{}/{}", ss2_vfs::MODS_FOLDER, folder.name, entry.name);
+                let file = PlanFile {
+                    id: entry.id.clone(),
+                    name: name.clone(),
+                    size: entry.size,
+                };
+                if ss2_vfs::is_mod_path(&name) {
+                    if !seen.insert(name.to_lowercase()) {
+                        continue;
+                    }
+                    if is_gro(&entry.name) {
+                        archives.push(file);
+                    } else {
+                        history.push(file);
+                    }
+                } else {
+                    pictures.push(entry);
+                }
+            }
+        }
+        let id = candidate.id.clone();
+        // A folder that cannot be listed is a mod whose archives are not known: not "a mod with no archive".
+        if let Some(why) = unreadable {
+            left.push(LeftMod {
+                id,
+                reason: LeftReason::Failed(why),
+            });
+            continue;
+        }
+        if archives.is_empty() {
+            if candidate.descriptor.is_some() {
+                left.push(LeftMod {
+                    id,
+                    reason: LeftReason::NoArchive,
+                });
+            }
+            continue;
+        }
+        let refuse = |reason| LeftMod {
+            id: candidate.id.clone(),
+            reason,
+        };
+        if mods.len() + left.len() >= MODS || archives.len() + history.len() > MOD_FILES {
+            left.push(refuse(LeftReason::TooMany));
+            continue;
+        }
+        if hostile {
+            left.push(refuse(LeftReason::UnsafeName));
+            continue;
+        }
+        // Program code of its own: the loose descriptor says (cheap: a few bytes); with none loose, the engine reads it from inside an
+        // archive, which a document tree cannot give cheaply, so only the game module's file in `Bin` is a hint.
+        match &candidate.descriptor {
+            Some(descriptor) => {
+                let verdict = read_small(source, descriptor, ss2_vfs::MAX_MOD_DESCRIPTOR)
+                    .ok_or_else(|| "it cannot be read, or is too large".to_owned())
+                    .and_then(|bytes| ss2_vfs::native_modules_of(&bytes));
+                match verdict {
+                    Ok(native) if native.is_empty() => {}
+                    Ok(native) => {
+                        left.push(refuse(LeftReason::NativeCode(native)));
+                        continue;
+                    }
+                    Err(why) => {
+                        left.push(refuse(LeftReason::BadDescriptor(why)));
+                        continue;
+                    }
+                }
+            }
+            None => {
+                let bin = bin.get_or_insert_with(|| bin_files(source, install));
+                if let Some(module) = bin.iter().find(|n| ss2_vfs::is_native_module_file(&key, n)) {
+                    let module = module
+                        .rsplit_once('.')
+                        .map_or(module.as_str(), |(stem, _)| stem);
+                    left.push(refuse(LeftReason::NativeCode(vec![module.to_owned()])));
+                    continue;
+                }
+            }
+        }
+        let mut files = archives;
+        files.extend(history);
+        // The picture the `.nfo` names, when it lies loose in the mod's own folder.
+        if let Some(info) = &candidate.info
+            && let Some(wanted) = read_small(source, info, ss2_vfs::MAX_MOD_DESCRIPTOR)
+                .and_then(|bytes| ss2_vfs::mod_thumbnail_path(&bytes, &key))
+            && let Some(picture) = pictures.iter().find(|p| {
+                wanted
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|leaf| p.name.eq_ignore_ascii_case(leaf))
+                    && p.size
+                        .is_some_and(|size| size <= ss2_vfs::MAX_MOD_THUMBNAIL)
+            })
+            && let Some(folder) = candidate.folders.first()
+        {
+            files.push(PlanFile {
+                id: picture.id.clone(),
+                name: format!("{}/{}/{}", ss2_vfs::MODS_FOLDER, folder.name, picture.name),
+                size: picture.size,
+            });
+        }
+        // The descriptors last: a mod that was cut off is not there as a listed mod yet.
+        for entry in [&candidate.info, &candidate.descriptor]
+            .into_iter()
+            .flatten()
+        {
+            let name = format!("{}/{}", ss2_vfs::MODS_FOLDER, entry.name);
+            if ss2_vfs::is_mod_path(&name) && safe_path(&name) {
+                files.push(PlanFile {
+                    id: entry.id.clone(),
+                    name,
+                    size: entry.size,
+                });
+            }
+        }
+        mods.push(PlannedMod { id, files });
+    }
+    (mods, left)
+}
+
 /// Find the install in `source` and say what to copy.
 ///
 /// # Errors
@@ -280,9 +613,12 @@ pub fn plan(source: &dyn SourceTree) -> Result<Plan, ImportError> {
         }
     }
     files.extend(language_files(source, &root_id));
+    let (mods, mods_left) = mods_of(source, &root_id);
     Ok(Plan {
         root_name,
         files,
+        mods,
+        mods_left,
         skipped,
     })
 }
@@ -320,14 +656,17 @@ mod tests {
                 "Patch_02_100_800000.gro"
             ]
         );
-        assert_eq!(p.total_bytes(), 59 + 649 + 645 + 202);
+        assert_eq!(p.base_bytes(), 59 + 649 + 645 + 202);
+        // The mod folder of this install has an archive and no descriptor: the engine reads that from the archive, so it is copied.
+        assert_eq!(p.mods.len(), 1);
+        assert_eq!(p.total_bytes(), 59 + 649 + 645 + 202 + 451);
         let left: Vec<(&str, &str)> = p
             .skipped
             .iter()
             .map(|s| (s.name.as_str(), s.reason))
             .collect();
         assert!(left.contains(&("Bin", "the original's Windows programs")));
-        assert!(left.contains(&("Content", "mods, the PC installer and profiles")));
+        assert!(left.contains(&("Content", "the editor files, loose levels and profiles")));
         assert!(left.contains(&("Sam2.log", "a log of the PC game")));
         assert!(left.contains(&("README.txt", "not a game archive")));
         assert_eq!(p.root_name, "Serious Sam 2");
@@ -384,7 +723,7 @@ mod tests {
         );
         // The size counts them (the free-space check and the progress bar use it).
         assert_eq!(
-            p.total_bytes(),
+            p.base_bytes(),
             59 + 649 + 645 + 202 + 90 + 700 + 40 + 60 + 30 + 5000
         );
         // Everything that was left behind before still is, `Content` and the loose files of the install's folder included.
