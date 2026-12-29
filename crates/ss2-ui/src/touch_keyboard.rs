@@ -266,10 +266,17 @@ impl TouchKeyboard {
         n
     }
 
-    /// Back to the letters, for the next text.
+    /// Every finger lifted: the app lost the focus, or the keyboard went away with a finger on it.
+    pub fn release_all(&mut self) {
+        self.held.clear();
+    }
+
+    /// Back to the letters, for the next text. A finger that was on a key is let go of: a held Backspace must not go on
+    /// deleting in the next field.
     pub fn reset(&mut self) {
         (self.shift, self.symbols) = (false, false);
         self.focus = None;
+        self.release_all();
     }
 
     /// Draw it over `screen`.
@@ -371,6 +378,17 @@ mod tests {
         let typed = k.press(1, at, SCREEN).expect("on the keyboard");
         k.release(1);
         typed
+    }
+
+    /// Put a finger (id 1) on the key `wanted` and leave it there.
+    fn tap_down(k: &mut TouchKeyboard, wanted: Key) -> Option<Typed> {
+        let cells = k.cells(SCREEN);
+        let (r, _) = cells.iter().find(|(_, key)| *key == wanted).expect("a key");
+        let at = Vec2 {
+            x: r.x + r.w / 2.0,
+            y: r.y + r.h / 2.0,
+        };
+        k.press(1, at, SCREEN).expect("on the keyboard")
     }
 
     #[test]
@@ -475,6 +493,25 @@ mod tests {
         assert_eq!(k.press(1, corner, SCREEN), Some(Some(Typed::Close)));
         assert!(k.owns(1));
         k.release(1);
+        assert!(!k.owns(1));
+    }
+
+    /// T03-146: a finger still on Backspace when the keyboard goes away (the field closed, the app lost the focus) must not
+    /// delete in the next field.
+    #[test]
+    fn a_held_backspace_does_not_go_on_after_a_reset() {
+        let mut k = TouchKeyboard::default();
+        assert_eq!(
+            tap_down(&mut k, Key::Type(Typed::Backspace)),
+            Some(Typed::Backspace)
+        );
+        assert!(k.owns(1));
+        k.reset();
+        assert!(!k.owns(1), "the finger is let go of");
+        assert_eq!((0..60).map(|_| k.tick(1.0 / 60.0)).sum::<usize>(), 0);
+        // And a lost focus lets go of it as well.
+        tap_down(&mut k, Key::Type(Typed::Backspace));
+        k.release_all();
         assert!(!k.owns(1));
     }
 

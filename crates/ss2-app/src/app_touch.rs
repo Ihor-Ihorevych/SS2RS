@@ -766,6 +766,8 @@ impl App {
         }
         // Netricsa's page is no mouse: there is nothing to put right.
         self.touch_page.cancel_all();
+        // T03-146: a finger on the on-screen keyboard (a held Backspace) goes with the others.
+        self.keyboard.release_all();
     }
 }
 
