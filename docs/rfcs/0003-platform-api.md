@@ -136,3 +136,13 @@ KeyCode::is_enter(self) -> bool    // Enter or NumpadEnter
 `KeyCode::{SuperLeft, SuperRight}`: a Mac's shortcuts are made with Command, and the platform dropped the key, so Command+V typed a "v".
 A compatible addition. Only a Mac sends them; on the other systems the key stays the system's and is dropped as before. It has no name in
 the options and cannot be bound.
+
+### Amendment 5: a display change stays on the window's monitor (T10-193)
+
+- `ss2_platform_api::display::plan_display_on(request, monitors, here)`: `plan_display` for a window that is already on the
+  monitor `here` (an index into `monitors`). A request that names no monitor stays there instead of going to the primary one; a
+  monitor the request names still wins. `plan_display` is `plan_display_on` with no `here`, so its callers are unchanged.
+- `ss2_platform::window::PlatformWindow::current_monitor_index()`: which of the listed monitors the window is on now, if the
+  system says. `PlatformWindow::set_display` plans with it.
+- **The app owns the policy:** `ss2-app` lists the resolutions of that monitor and remembers its name in one optional line of
+  `options.toml` (`monitor`); a name no monitor has falls back to the primary one. Older files read as before.

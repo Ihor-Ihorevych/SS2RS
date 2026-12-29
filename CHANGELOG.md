@@ -31,6 +31,12 @@ mod author.
 - Android: a swipe or the Back button during the copy of the game's files no longer throws the copy away: the screen asks "Stop the copy?" first (Stop or Go on), and Escape on a PC does the same.
 - Android: a folder that holds only a zip, rar or 7z copy of the game now says so ("Unpack it first with a file manager, then choose the unpacked folder"), and the first page says the game's folder must be unpacked.
 - Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
+- A new window mode or resolution is kept in your settings files only when you answer "Keep these settings?" with Yes. Before, it was written at once, so a black or out-of-range picture and a game closed from outside started in the same mode the next time.
+- Borderless and exclusive fullscreen go to the monitor the game is on (before, always the main one), the Resolution list is that monitor's, and the game opens on that monitor the next time. A window size as large as the screen is made to fit, so that Apply and Back stay in view. In Borderless the Resolution row asks nothing, since the picture has the screen's own size.
+- In a co-op game a guest's Difficulty row says it is for their own next game, since the host's difficulty holds.
+- Dragging a slider on the options screen no longer writes the settings files at every step: they are written when you let go (and when the game closes or goes to the background).
+- A `--set` value of the command line (`--set vsync=off`, a rule) is for that run only: another option you change no longer saves it into your settings.
+- Changing the language redraws the open options screen in it at once, on the same page and row.
 - Android: a gamepad that the phone does not list as one (some do not) keeps working after its first button; before, the game stopped hearing it at once. A held stick, trigger or button also stays held when the game's window takes one button press first.
 - Android: a gamepad whose right stick and triggers are laid out the generic way (many cheap pads, and Xbox pads on a cable) now turns the camera with its right stick, and its triggers no longer turn the camera.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
@@ -58,6 +64,7 @@ mod author.
 - Android: in a co-op game, CHAT and MARK are pressed by a tap on them (lands and lifts) and no longer by a thumb that lands there on its way to steering: a drag from them is the move stick, or the look pad.
 - Android: the question that offers a new version says that you then open the downloaded file to install it over the game, and that your saves and settings are kept.
 - Android: the Back button at the main menu goes to "Quit", and from there asks "Are you serious?". Before, it did nothing.
+- A co-op host with several guests does less work in each tick (the snapshots of a level-sized world took about 40 per cent less time in a test with four guests), and a server that runs for days no longer collects a note for every grab and throw of its players. Nothing the players see or the network carries changes.
 - Co-op: hosting from the menu on a port that cannot be opened now says so at once ("Cannot host on port N: it is in use or not allowed. Choose another port.") and keeps you on the settings. Before, you were put into a game that looked hosted but that nobody could join.
 - Co-op: joining a host by name no longer freezes the game while the name is looked up (on a phone it could freeze it for many seconds). The screen says "Connecting to ..." and has a Cancel button to tap, which brings you back to the Join form with the address you typed. A name nobody knows says "Cannot find NAME. Check the address.".
 - Co-op: a host name that has both an IPv6 and an IPv4 address (`localhost` on Windows, for example) is joined by its IPv4 address, the one hosts listen on. Before, it could wait ten seconds and then say "No answer".

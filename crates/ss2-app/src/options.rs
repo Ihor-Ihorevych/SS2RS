@@ -108,7 +108,19 @@ pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
 /// # Errors
 /// The reason, with the path, if the folder or file cannot be written.
 pub(crate) fn save(path: &Path, game: &GameSettings) -> Result<(), String> {
-    let mut text = game.options_text();
+    write_text(path, game.options_text())
+}
+
+/// [`save`] for what the files may hold now: not a display under its countdown, not the command line (T10-193, `crate::on_disk`).
+pub(crate) fn save_kept(
+    path: &Path,
+    game: &GameSettings,
+    kept: &mut crate::on_disk::OnDisk,
+) -> Result<(), String> {
+    write_text(path, kept.options_text(game))
+}
+
+fn write_text(path: &Path, mut text: String) -> Result<(), String> {
     if cfg!(target_os = "android") {
         text = format!("{PHONE_LIMIT_KNOWN}\n{text}");
     }
@@ -121,9 +133,25 @@ pub(crate) fn save_telling(path: &Path, game: &GameSettings) {
     crate::write_trouble::report(crate::write_trouble::Kind::Settings, path, save(path, game));
 }
 
-/// The resolutions to offer: those of the primary monitor, or a short list of common ones when the window layer reports none.
-pub(crate) fn resolutions(monitors: &[MonitorInfo]) -> Vec<(u32, u32)> {
-    let list = select_monitor(monitors, None)
+/// [`save_kept`], told as [`save_telling`] does.
+pub(crate) fn save_kept_telling(
+    path: &Path,
+    game: &GameSettings,
+    kept: &mut crate::on_disk::OnDisk,
+) {
+    crate::write_trouble::report(
+        crate::write_trouble::Kind::Settings,
+        path,
+        save_kept(path, game, kept),
+    );
+}
+
+/// The resolutions to offer: those of the monitor the window is on (`here`, its place in `monitors`) or else of the primary one, or a short list of common ones when
+/// the window layer reports none. The list of a monitor is what it can show: another screen offers other sizes (T10-193).
+pub(crate) fn resolutions(monitors: &[MonitorInfo], here: Option<usize>) -> Vec<(u32, u32)> {
+    let list = here
+        .filter(|&i| i < monitors.len())
+        .or_else(|| select_monitor(monitors, None))
         .map(|i| resolution_list(&monitors[i], MIN_RESOLUTION))
         .unwrap_or_default();
     if list.is_empty() {

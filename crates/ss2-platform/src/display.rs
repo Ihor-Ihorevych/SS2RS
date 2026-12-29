@@ -3,7 +3,7 @@
 //! The choosing itself is pure and tested in `ss2_platform_api::display`.
 
 use ss2_platform_api::{
-    DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, VideoMode, plan_display,
+    DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, VideoMode, plan_display_on,
 };
 use winit::monitor::{MonitorHandle, VideoModeHandle};
 use winit::window::Fullscreen;
@@ -66,6 +66,14 @@ pub fn list_monitors(
         .collect()
 }
 
+/// The place of `handle` among `monitors` (the order [`list_monitors`] reports them in).
+pub fn position_of(
+    monitors: impl IntoIterator<Item = MonitorHandle>,
+    handle: &MonitorHandle,
+) -> Option<usize> {
+    monitors.into_iter().position(|m| &m == handle)
+}
+
 /// Plan `request` for the given monitors and return the `winit` fullscreen setting for the
 /// plan (`None` = a normal window) together with the plan itself (log its `notes`).
 pub fn resolve_fullscreen(
@@ -73,9 +81,20 @@ pub fn resolve_fullscreen(
     primary: Option<&MonitorHandle>,
     request: &DisplayRequest,
 ) -> (Option<Fullscreen>, DisplayPlan) {
+    resolve_fullscreen_on(monitors, primary, None, request)
+}
+
+/// [`resolve_fullscreen`] for a window that is on the monitor `here`: a request that names no monitor stays there (`ss2_platform_api::plan_display_on`).
+pub fn resolve_fullscreen_on(
+    monitors: impl IntoIterator<Item = MonitorHandle>,
+    primary: Option<&MonitorHandle>,
+    here: Option<&MonitorHandle>,
+    request: &DisplayRequest,
+) -> (Option<Fullscreen>, DisplayPlan) {
     let snapshots = snapshot(monitors, primary);
     let infos: Vec<MonitorInfo> = snapshots.iter().map(|s| s.info.clone()).collect();
-    let plan = plan_display(request, &infos);
+    let here = here.and_then(|h| snapshots.iter().position(|s| &s.handle == h));
+    let plan = plan_display_on(request, &infos, here);
     let chosen = plan.monitor.and_then(|i| snapshots.get(i));
     let borderless = || Fullscreen::Borderless(chosen.map(|s| s.handle.clone()));
     let fullscreen = match plan.mode {
@@ -136,6 +155,15 @@ mod tests {
         assert!(f64::from(w) * 1.5 <= 1920.0 * 0.90, "{w}");
         assert!(f64::from(h) * 1.5 <= 1080.0 * 0.85, "{h}");
         assert!((w, h) != (1280, 720));
+    }
+
+    #[test]
+    fn a_size_asked_in_physical_pixels_as_large_as_the_screen_is_kept_inside_it() {
+        // `PlatformWindow::set_display` asks in physical pixels (scale 1): the size the Resolution row lists for a 1080p monitor is the monitor's own,
+        // and a window of that size has its bottom, with Apply and Back, under the task bar.
+        let (w, h) = fit_to_monitor((1920, 1080), 1.0, (1920, 1080));
+        assert!(w <= 1728 && h <= 918, "{w}x{h}");
+        assert_eq!(fit_to_monitor((1280, 720), 1.0, (1920, 1080)), (1280, 720));
     }
 
     #[test]

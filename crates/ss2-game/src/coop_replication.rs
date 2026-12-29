@@ -505,10 +505,12 @@ fn encode_for(session: &PlaySession, viewer: PlayerSlot, shared: &Shared<'_>) ->
     )
     .len();
     let pool = cfg.cap_bytes.saturating_sub(overhead);
-    let sel = st.select(&cfg, net, &shared.fresh, players, pool, destroyed);
+    let picked = st.select(&cfg, net, &shared.fresh, players, pool, destroyed);
+    let sel = st.selected(picked, net, &shared.fresh);
     let mut parts = parts::SnapshotParts::default();
     let bytes = write_shared(session, viewer, shared, Some(&sel), &mut parts);
-    st.note_bytes(overhead + sel.present_bytes());
+    let present = sel.present_bytes();
+    st.note_bytes(overhead + present);
     st.parts.note(&parts);
     bytes
 }
@@ -527,7 +529,7 @@ fn write_snapshot(
     viewer: PlayerSlot,
     net: &WorldNet,
     players: &[PlayerNet],
-    sel: Option<&relevancy::Selected>,
+    sel: Option<&relevancy::Selected<'_>>,
     parts: &mut parts::SnapshotParts,
 ) -> Vec<u8> {
     write_shared(session, viewer, &Shared::new(net, players), sel, parts)
@@ -538,7 +540,7 @@ fn write_shared(
     session: &PlaySession,
     viewer: PlayerSlot,
     shared: &Shared<'_>,
-    sel: Option<&relevancy::Selected>,
+    sel: Option<&relevancy::Selected<'_>>,
     parts: &mut parts::SnapshotParts,
 ) -> Vec<u8> {
     use parts::Part;
@@ -576,9 +578,9 @@ fn write_shared(
     w.u32((total.max(0.0) * 1000.0) as u32);
     parts.close(Part::Progress, w.0.len());
     // Fixed sections: one slot per entity, by id; a partial snapshot says which are present.
-    let whole_slots = |records: Vec<(Vec<u8>, Vec<u8>)>| -> Vec<relevancy::Slot> {
+    fn whole_slots(records: &[(Vec<u8>, Vec<u8>)]) -> Vec<relevancy::Slot<'_>> {
         records
-            .into_iter()
+            .iter()
             .take(MAX_SECTION)
             .map(|(record, blob)| relevancy::Slot {
                 present: true,
@@ -586,20 +588,23 @@ fn write_shared(
                 blob,
             })
             .collect()
-    };
+    }
     let owned;
-    let (pslots, islots, rslots): (&[relevancy::Slot], &[relevancy::Slot], &[relevancy::Slot]) =
-        match sel {
-            Some(s) => (&s.puppets, &s.items, &s.props),
-            None => {
-                owned = (
-                    whole_slots(shared.fresh.puppets.clone()),
-                    whole_slots(shared.fresh.items.clone()),
-                    whole_slots(shared.fresh.props.clone()),
-                );
-                (&owned.0, &owned.1, &owned.2)
-            }
-        };
+    let (pslots, islots, rslots): (
+        &[relevancy::Slot<'_>],
+        &[relevancy::Slot<'_>],
+        &[relevancy::Slot<'_>],
+    ) = match sel {
+        Some(s) => (&s.puppets, &s.items, &s.props),
+        None => {
+            owned = (
+                whole_slots(&shared.fresh.puppets),
+                whole_slots(&shared.fresh.items),
+                whole_slots(&shared.fresh.props),
+            );
+            (&owned.0, &owned.1, &owned.2)
+        }
+    };
     for (slots, part) in [
         (pslots, Part::Puppets),
         (islots, Part::Items),
@@ -616,7 +621,7 @@ fn write_shared(
     parts.close(Part::Breakables, w.0.len());
     // Blobs.
     for slot in pslots {
-        w.blob(&slot.blob);
+        w.blob(slot.blob);
     }
     parts.close(Part::PuppetAnims, w.0.len());
     w.blob(&shared.doors);
@@ -2115,7 +2120,7 @@ impl Writer {
     }
     /// A section of record slots: the count, for a partial snapshot the presence bitmap, then the
     /// records (an entity that is not present repeats the last one sent).
-    fn slots(&mut self, slots: &[relevancy::Slot]) {
+    fn slots(&mut self, slots: &[relevancy::Slot<'_>]) {
         self.u16(slots.len() as u16);
         let mut map = vec![0u8; slots.len().div_ceil(8)];
         for (i, s) in slots.iter().enumerate() {
@@ -2125,7 +2130,7 @@ impl Writer {
         }
         self.0.extend_from_slice(&map);
         for s in slots {
-            self.0.extend_from_slice(&s.record);
+            self.0.extend_from_slice(s.record);
         }
     }
     fn puppet(&mut self, p: &PuppetNet) {

@@ -517,6 +517,16 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
+        "The size of a window, or of exclusive fullscreen. Borderless fullscreen always has the screen's own size.",
+        "SS2RSPanel.RowResolution",
+    ),
+    (
+        "Panel",
+        "In a friend's co-op game the host's difficulty holds. This is the difficulty of your own next game.",
+        "SS2RSPanel.RowDifficultyGuest",
+    ),
+    (
+        "Panel",
         "Combo weapons: the first fire button is the left hand's. On a gamepad it is the reverse.",
         "SS2RSPanel.RowFlipFire",
     ),

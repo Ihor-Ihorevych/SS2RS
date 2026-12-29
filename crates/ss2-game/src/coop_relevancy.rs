@@ -46,6 +46,7 @@
 //! snapshot is zero there (a skipped far puppet costs nothing); the cap counts the records that
 //! are *present* (what a delta carries), not the repeated ones.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ss2_core::math::Vec3;
@@ -293,29 +294,61 @@ pub struct ViewerState {
     verdict: Option<Verdict>,
 }
 
-/// One entity's place in a section of a partial snapshot.
-#[derive(Debug, Default, Clone)]
-pub struct Slot {
+/// One entity's place in a section of a partial snapshot. The bytes are borrowed (T08-146): from the viewer's memory of
+/// what it was last sent, or from the tick's fresh bytes.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Slot<'a> {
     /// Whether the record is new (the replica applies it) or a repeat of the last one sent.
     pub present: bool,
     /// The fixed-size record.
-    pub record: Vec<u8>,
+    pub record: &'a [u8],
     /// The animation blob that goes with it (puppets).
-    pub blob: Vec<u8>,
+    pub blob: &'a [u8],
 }
 
 /// What goes into one partial snapshot: a slot for every entity of the host's lists.
 #[derive(Debug, Default)]
-pub struct Selected {
-    pub puppets: Vec<Slot>,
-    pub items: Vec<Slot>,
-    pub props: Vec<Slot>,
+pub struct Selected<'a> {
+    pub puppets: Vec<Slot<'a>>,
+    pub items: Vec<Slot<'a>>,
+    pub props: Vec<Slot<'a>>,
     pub destroyed: Vec<EntityId>,
     /// Corpses and projectiles beyond this from every player are left out.
     pub reach_m: Option<f32>,
 }
 
-impl Selected {
+/// What [`ViewerState::select`] chose: which entity of each list goes in this snapshot, and what is gone. The slots are
+/// made of it by [`ViewerState::selected`].
+#[derive(Debug)]
+pub(super) struct Picked {
+    present: [Vec<bool>; 3],
+    destroyed: Vec<EntityId>,
+    reach_m: f32,
+}
+
+/// The slots of one section: the entity's fresh record where it is `present`, else what was last sent, else the fresh one.
+fn slots_of<'a>(
+    sent: &'a BTreeMap<EntityId, Sent>,
+    ids: impl Iterator<Item = EntityId>,
+    fresh: &'a [(Vec<u8>, Vec<u8>)],
+    present: &[bool],
+) -> Vec<Slot<'a>> {
+    ids.zip(fresh)
+        .zip(present)
+        .map(|((id, (record, blob)), &present)| {
+            let (record, blob) = sent
+                .get(&id)
+                .map_or((record, blob), |s| (&s.record, &s.blob));
+            Slot {
+                present,
+                record,
+                blob,
+            }
+        })
+        .collect()
+}
+
+impl Selected<'_> {
     /// What the present records cost on the wire (the part a delta carries).
     #[must_use]
     pub fn present_bytes(&self) -> usize {
@@ -339,8 +372,6 @@ struct Cand {
     kind: u8,
     idx: usize,
     id: EntityId,
-    record: Vec<u8>,
-    blob: Vec<u8>,
     pos: Vec3,
     cost: usize,
     score: f32,
@@ -558,24 +589,35 @@ impl ViewerState {
         self.snap += 1;
         self.note_snapshot();
         let now = self.snap;
-        let current: BTreeSet<EntityId> = net
-            .puppets
-            .iter()
-            .map(|p| p.id)
-            .chain(net.items.iter().map(|b| b.id))
-            .collect();
-        for id in self.roster.difference(&current) {
-            self.destroyed.push((*id, now));
-            self.sent.remove(id);
+        let ids = || {
+            net.puppets
+                .iter()
+                .map(|p| p.id)
+                .chain(net.items.iter().map(|b| b.id))
+        };
+        // T08-146: the roster is made again only when it differs (ids are unique, so as many, all known, is the same set).
+        let same = self.roster.len() == net.puppets.len() + net.items.len()
+            && ids().all(|id| self.roster.contains(&id));
+        if !same {
+            let current: BTreeSet<EntityId> = ids().collect();
+            for id in self.roster.difference(&current) {
+                self.destroyed.push((*id, now));
+                self.sent.remove(id);
+            }
+            self.roster = current;
         }
-        self.roster = current;
         self.destroyed
             .retain(|(_, at)| now.saturating_sub(*at) < DESTROYED_KEEP);
         self.destroyed.iter().map(|(id, _)| *id).collect()
     }
 
     /// Chooses what goes into this snapshot (after [`Self::advance`]) within the budget
-    /// `pool_bytes` (the cap less what the rest of the snapshot takes).
+    /// `pool_bytes` (the cap less what the rest of the snapshot takes). What is chosen is remembered as sent; the
+    /// slots to write are made of it by [`Self::selected`].
+    ///
+    /// T08-146: nothing is copied before it is known to go. The fresh bytes of an entity are read in place (compared with
+    /// what was last sent by reference, their lengths counted), and only a chosen one is copied, into the buffers its
+    /// last record already has. The entities that may wait are put in order only when they do not all fit.
     pub(super) fn select(
         &mut self,
         cfg: &Budget,
@@ -584,7 +626,7 @@ impl ViewerState {
         players: &[PlayerNet],
         pool_bytes: usize,
         destroyed: Vec<EntityId>,
-    ) -> Selected {
+    ) -> Picked {
         let now = self.snap;
         let mut must: Vec<Cand> = Vec::new();
         let mut may: Vec<Cand> = Vec::new();
@@ -601,36 +643,42 @@ impl ViewerState {
                             idx: usize,
                             id: EntityId,
                             pos: Vec3,
-                            record: Vec<u8>,
-                            blob: Vec<u8>,
+                            record: &[u8],
+                            blob: &[u8],
                             extra: usize,
                             urgent: bool,
                             boss: bool| {
-            let dist = if players.is_empty() {
-                0.0
-            } else {
-                dist_of(pos)
-            };
-            // T08-118: one that attacks is told at every snapshot only while a player is near enough to see or feel it:
-            // 150 attackers of a wave, all over a level, took the whole cap and left what was near and changing, or
-            // new, waiting for half a minute.
-            let class = if boss || dist < cfg.always_m || (urgent && dist < cfg.near_m) {
-                Class::Always
-            } else if dist < cfg.near_m || players.iter().any(|p| in_cone(p, pos, cfg)) {
-                Class::Near
-            } else {
-                Class::Far
-            };
             let prev = self.sent.get(&id);
             let age = prev.map_or(u32::MAX, |s| now.saturating_sub(s.snap));
             let changed = prev.is_none_or(|s| s.record != record);
-            let moved = prev.map_or(0.0, |s| (s.pos - pos).length());
-            let cost = record.len() + blob.len() + extra;
-            let urgency = age.min(64) as f32 * 4.0 + moved.min(10.0) * 3.0 - dist * 0.05;
+            // How far and in what class: asked only where it matters (a settled one that is not due needs neither).
+            let measure = || {
+                let dist = if players.is_empty() {
+                    0.0
+                } else {
+                    dist_of(pos)
+                };
+                // T08-118: one that attacks is told at every snapshot only while a player is near enough to see or feel it:
+                // 150 attackers of a wave, all over a level, took the whole cap and left what was near and changing, or
+                // new, waiting for half a minute.
+                let class = if boss || dist < cfg.always_m || (urgent && dist < cfg.near_m) {
+                    Class::Always
+                } else if dist < cfg.near_m || players.iter().any(|p| in_cone(p, pos, cfg)) {
+                    Class::Near
+                } else {
+                    Class::Far
+                };
+                (dist, class)
+            };
+            let urgency = |dist: f32| {
+                let moved = prev.map_or(0.0, |s| (s.pos - pos).length());
+                age.min(64) as f32 * 4.0 + moved.min(10.0) * 3.0 - dist * 0.05
+            };
             let changed_at = match prev {
                 Some(s) if !changed => s.changed_at,
                 _ => now,
             };
+            let mut class_seen = None;
             let wanted: Option<(bool, f32)> = if let Some(s) = prev
                 && !changed
             {
@@ -638,9 +686,9 @@ impl ViewerState {
                     // Exact: what the client confirmed is not told again (but rarely, as a
                     // safety); what was sent and not confirmed is told again once it is late.
                     if self.had(s.snap) {
-                        (age >= cfg.ack_refresh).then_some((false, 1.0 + urgency))
+                        (age >= cfg.ack_refresh).then(|| (false, 1.0 + urgency(measure().0)))
                     } else if age > cfg.resend_lag {
-                        Some((false, 50.0 + urgency))
+                        Some((false, 50.0 + urgency(measure().0)))
                     } else {
                         None
                     }
@@ -650,9 +698,9 @@ impl ViewerState {
                     // rarely.
                     let repeat = now.saturating_sub(changed_at) < REPEAT_FOR && age >= REPEAT_EVERY;
                     if repeat {
-                        Some((false, 50.0 + urgency))
+                        Some((false, 50.0 + urgency(measure().0)))
                     } else if age >= cfg.refresh {
-                        Some((false, 1.0 + urgency))
+                        Some((false, 1.0 + urgency(measure().0)))
                     } else {
                         None
                     }
@@ -660,6 +708,9 @@ impl ViewerState {
             } else if prev.is_none() {
                 Some((true, 0.0))
             } else {
+                let (dist, class) = measure();
+                class_seen = Some(class);
+                let urgency = urgency(dist);
                 match class {
                     Class::Always => Some((true, 0.0)),
                     Class::Near => Some((false, 20_000.0 + urgency + overdue(age, cfg))),
@@ -676,6 +727,7 @@ impl ViewerState {
                 }
             };
             if watching == Some(id) {
+                let class = class_seen.unwrap_or_else(|| measure().1);
                 watched = Some(Verdict {
                     snap: now,
                     known: prev.is_some(),
@@ -699,10 +751,8 @@ impl ViewerState {
                 kind,
                 idx,
                 id,
-                record,
-                blob,
                 pos,
-                cost,
+                cost: record.len() + blob.len() + extra,
                 score,
                 changed_at,
             };
@@ -714,11 +764,10 @@ impl ViewerState {
         };
         // The fresh bytes of every entity, kept for the slots (the same for every viewer: made once, T08-119).
         let (fresh_p, fresh_i, fresh_r) = (&fresh.puppets, &fresh.items, &fresh.props);
-        for (i, p) in net.puppets.iter().enumerate() {
-            let (record, blob) = fresh_p[i].clone();
+        for (idx, (p, (record, blob))) in net.puppets.iter().zip(fresh_p).enumerate() {
             consider(
                 0,
-                i,
+                idx,
                 p.id,
                 p.position,
                 record,
@@ -729,28 +778,40 @@ impl ViewerState {
             );
         }
         for (kind, list, fresh) in [(1, &net.items, fresh_i), (2, &net.props, fresh_r)] {
-            for (i, b) in list.iter().enumerate() {
-                let (record, blob) = fresh[i].clone();
+            for (i, (b, (record, blob))) in list.iter().zip(fresh).enumerate() {
                 consider(kind, i, b.id, b.position, record, blob, 0, false, false);
             }
         }
         let forced = must.len();
         let mut used: usize = must.iter().map(|c| c.cost).sum();
         let forced_bytes = used;
-        may.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.id.cmp(&b.id)));
         let mut chosen = must;
         let mut dropped = 0;
         // T08-118: the others get what the pool has left, and at least `may_floor` bytes whatever must go: they wait their
         // turn by their scores, but they come. The larger of the two is continuous: there is no edge just under the pool
         // where the room is a few bytes while a little more forced bytes would give the floor.
         let mut room = pool_bytes.saturating_sub(used).max(cfg.may_floor);
-        for c in may {
-            if c.cost <= room {
-                room -= c.cost;
-                used += c.cost;
-                chosen.push(c);
-            } else {
-                dropped += 1;
+        let may_cost: usize = may.iter().map(|c| c.cost).sum();
+        if may_cost <= room {
+            // All fit, whatever the order: nothing is put in order.
+            used += may_cost;
+            chosen.append(&mut may);
+        } else {
+            // By score, then id, then place in the lists: a total order, which is the one the sort kept when it was stable.
+            may.sort_unstable_by(|a, b| {
+                b.score
+                    .total_cmp(&a.score)
+                    .then(a.id.cmp(&b.id))
+                    .then((a.kind, a.idx).cmp(&(b.kind, b.idx)))
+            });
+            for c in may {
+                if c.cost <= room {
+                    room -= c.cost;
+                    used += c.cost;
+                    chosen.push(c);
+                } else {
+                    dropped += 1;
+                }
             }
         }
         let sent = chosen.len();
@@ -760,59 +821,69 @@ impl ViewerState {
             v.pool_bytes = pool_bytes;
         }
         self.verdict = watched;
-        // One slot per entity: the fresh record when chosen, else what was last sent.
-        let mut slots = [
-            vec![Slot::default(); net.puppets.len()],
-            vec![Slot::default(); net.items.len()],
-            vec![Slot::default(); net.props.len()],
+        let mut present = [
+            vec![false; net.puppets.len()],
+            vec![false; net.items.len()],
+            vec![false; net.props.len()],
         ];
-        for (kind, ids) in [
-            (0usize, net.puppets.iter().map(|p| p.id).collect::<Vec<_>>()),
-            (1, net.items.iter().map(|b| b.id).collect()),
-            (2, net.props.iter().map(|b| b.id).collect()),
-        ] {
-            let fresh = [fresh_p, fresh_i, fresh_r][kind];
-            for (i, id) in ids.iter().enumerate() {
-                let (record, blob) = self
-                    .sent
-                    .get(id)
-                    .map_or_else(|| fresh[i].clone(), |s| (s.record.clone(), s.blob.clone()));
-                slots[kind][i] = Slot {
-                    present: false,
-                    record,
-                    blob,
-                };
+        for c in chosen {
+            present[usize::from(c.kind)][c.idx] = true;
+            let (record, blob) = &[fresh_p, fresh_i, fresh_r][usize::from(c.kind)][c.idx];
+            // What was sent before keeps its buffers.
+            match self.sent.entry(c.id) {
+                Entry::Occupied(e) => {
+                    let s = e.into_mut();
+                    s.snap = now;
+                    s.changed_at = c.changed_at;
+                    s.record.clone_from(record);
+                    s.blob.clone_from(blob);
+                    s.pos = c.pos;
+                }
+                Entry::Vacant(e) => {
+                    e.insert(Sent {
+                        snap: now,
+                        changed_at: c.changed_at,
+                        record: record.clone(),
+                        blob: blob.clone(),
+                        pos: c.pos,
+                    });
+                }
             }
         }
-        for c in chosen {
-            let slot = &mut slots[usize::from(c.kind)][c.idx];
-            slot.present = true;
-            slot.record.clone_from(&c.record);
-            slot.blob.clone_from(&c.blob);
-            self.sent.insert(
-                c.id,
-                Sent {
-                    snap: now,
-                    changed_at: c.changed_at,
-                    record: c.record,
-                    blob: c.blob,
-                    pos: c.pos,
-                },
-            );
-        }
-        let [puppets, items, props] = slots;
         self.stats = BudgetStats {
             bytes: 0,
             sent,
             dropped,
             forced: if used > pool_bytes { forced } else { 0 },
         };
-        Selected {
-            puppets,
-            items,
-            props,
+        Picked {
+            present,
             destroyed,
-            reach_m: Some(cfg.reach_m),
+            reach_m: cfg.reach_m,
+        }
+    }
+
+    /// The slots of a partial snapshot, one per entity of the host's lists: the fresh record where `picked` has it
+    /// present, else what was last sent (after [`Self::select`], which remembered what it chose). They borrow the bytes
+    /// where they are.
+    pub(super) fn selected<'a>(
+        &'a self,
+        picked: Picked,
+        net: &WorldNet,
+        fresh: &'a Fresh,
+    ) -> Selected<'a> {
+        let [p, i, r] = &picked.present;
+        Selected {
+            puppets: slots_of(
+                &self.sent,
+                net.puppets.iter().map(|p| p.id),
+                &fresh.puppets,
+                p,
+            ),
+            items: slots_of(&self.sent, net.items.iter().map(|b| b.id), &fresh.items, i),
+            props: slots_of(&self.sent, net.props.iter().map(|b| b.id), &fresh.props, r),
+            destroyed: picked.destroyed,
+            reach_m: Some(picked.reach_m),
         }
     }
 
@@ -820,3 +891,7 @@ impl ViewerState {
         self.stats.bytes = bytes;
     }
 }
+
+#[cfg(test)]
+#[path = "coop_relevancy_tests.rs"]
+mod tests;

@@ -309,6 +309,8 @@ impl App {
 
     /// Put the files of profile `index` in force. What the player changes from now on is saved there.
     fn load_profile(&mut self, index: usize) {
+        // What waited for a slider to be let go belongs to the profile that is left.
+        self.write_waiting_files(true);
         let Some(store) = &self.profiles else {
             return;
         };
@@ -354,6 +356,8 @@ impl App {
         self.game = game;
         self.load_language();
         self.settings_path = Some(paths.settings);
+        // The command line was for the profile that was in use at start (T10-193).
+        self.on_disk = crate::on_disk::OnDisk::nothing(&self.state.settings);
         self.crosshair = self.profile_crosshair.chosen(&self.game.crosshair);
         self.settings_in_force();
         self.run_effects(effects);

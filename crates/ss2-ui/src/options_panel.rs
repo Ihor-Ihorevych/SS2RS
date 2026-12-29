@@ -204,6 +204,21 @@ impl OptionsPanel {
         }
     }
 
+    /// This panel stands where `old` stood (T10-193): the same page, row and scroll, and the edits that waited for Apply still wait. For a screen built again
+    /// while the player is on it (the language changed, so the captions are written anew).
+    pub fn take_place_of(&mut self, old: &OptionsPanel) {
+        self.slot = old.slot;
+        self.page = old.page;
+        self.direct = old.direct;
+        self.scroll = old.scroll;
+        self.screen.select_tab(old.screen.tab());
+        self.screen.focus_row(old.screen.focused());
+        for change in old.screen.changed() {
+            let _ = self.screen.set_text(&change.id, &change.to);
+        }
+        self.follow_focus();
+    }
+
     /// Lay the screen out as the original's (`true`) or as the placeholder's; the host that draws it with `MenuSkin` says which.
     pub fn set_original(&mut self, original: bool) {
         self.original = original;
@@ -414,6 +429,11 @@ impl OptionsPanel {
         &self.screen
     }
 
+    /// [`SettingsScreen::set_hint`] on the panel's screen.
+    pub fn set_hint(&mut self, id: &str, hint: &'static str) -> bool {
+        self.screen.set_hint(id, hint)
+    }
+
     /// [`SettingsScreen::set_choices`] on the panel's screen.
     pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
         self.screen.set_choices(id, words)
@@ -591,22 +611,14 @@ impl OptionsPanel {
 
     /// Apply every pending change except those of risky rows, which stay pending for **Apply**.
     fn apply_ordinary(&mut self) -> PanelOutcome {
-        let held: Vec<(String, String)> = self
+        let held: Vec<String> = self
             .screen
             .changed()
             .into_iter()
-            .filter(|c| self.screen.row(&c.id).is_some_and(|r| r.risky))
-            .map(|c| (c.id, c.to))
+            .filter(|c| self.screen.is_risky(&c.id))
+            .map(|c| c.id)
             .collect();
-        for (id, _) in &held {
-            if let Some(applied) = self.screen.applied(id).map(str::to_owned) {
-                let _ = self.screen.set_text(id, &applied);
-            }
-        }
-        let outcome = self.screen.apply(self.now);
-        for (id, to) in &held {
-            let _ = self.screen.set_text(id, to);
-        }
+        let outcome = self.screen.apply_except(self.now, &held);
         PanelOutcome {
             applied: outcome.is_ok_and(|o| !o.changes.is_empty()),
             close: false,

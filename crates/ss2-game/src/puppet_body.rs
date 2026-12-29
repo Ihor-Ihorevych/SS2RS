@@ -486,6 +486,13 @@ impl PuppetRuntime {
         self.volumes(shapes_of)
     }
 
+    /// [`Self::hit_volumes`] into `out`, which is emptied first and keeps its room: for a caller that asks it of many
+    /// puppets one after the other and has no use for a list of its own for each (T08-146).
+    pub fn hit_volumes_into(&self, out: &mut Vec<(Vec3, Shape)>) {
+        out.clear();
+        self.volumes_into(shapes_of, out);
+    }
+
     /// [`Self::hit_volumes`] with every hull read as standing: only spheres, upright capsules and
     /// axis-aligned boxes (the module docs, "What a shot meets").
     #[must_use]
@@ -494,17 +501,22 @@ impl PuppetRuntime {
     }
 
     fn volumes(&self, shapes: ShapesOf) -> Vec<(Vec3, Shape)> {
+        let mut out = Vec::with_capacity(self.solids.len().max(1));
+        self.volumes_into(shapes, &mut out);
+        out
+    }
+
+    /// The volumes of [`Self::volumes`], appended to the empty `out`.
+    fn volumes_into(&self, shapes: ShapesOf, out: &mut Vec<(Vec3, Shape)>) {
         let (_, rotation, _) = self.model_transform.to_scale_rotation_translation();
         let stretch = self.puppet_stretch();
-        let mut out = Vec::with_capacity(self.solids.len().max(1));
         for solid in self.solids.iter() {
             let solid = self.posed(solid);
-            shapes(&solid, self.model_origin(), rotation, stretch, &mut out);
+            shapes(&solid, self.model_origin(), rotation, stretch, out);
         }
         if out.is_empty() {
             out.push(self.hull_volume());
         }
-        out
     }
 
     /// The mechanism part ([`crate::hull::part_id`]) whose hulls a hit at `point` met (T09-215:
