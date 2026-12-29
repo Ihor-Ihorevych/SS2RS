@@ -123,6 +123,13 @@ const NOWHERE: f32 = -1.0e5;
 /// How far a finger may slide in the tap that skips a scene, as a share of the window's height.
 const TAP_SLOP: f32 = 0.04;
 
+/// Whether the system's swipes from the side edges (Android's Back) are kept off the lower part of the window (T03-144,
+/// T03-146): with the touch controls on, in a level in play, where a thumb that lands on a side edge steers or looks, and
+/// while the keyboard on the screen is up, where it types on the outer keys. Menus otherwise keep the swipe.
+fn keeps_edge_swipes(touch: bool, playing: bool, keyboard: bool) -> bool {
+    touch && (playing || keyboard)
+}
+
 /// The mouse events an action of a menu finger comes to (a scroll is none: the list takes it). Pure, so that the sequence of
 /// a drag can be tested without an app.
 pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
@@ -686,8 +693,14 @@ impl App {
     /// Put the touch controls over this frame's HUD, where they show.
     pub(super) fn draw_touch_controls(&mut self, window: (u32, u32), insets: SafeInsets) {
         // T03-144: while a level is played with them, a thumb that lands on a side edge is no swipe back (menus keep it).
+        // T03-146: and while the keyboard on the screen is up, whose outer keys a thumb drifting inward would otherwise take for a
+        // Back swipe, which drops what was typed.
         ss2_platform::system_ui::keep_edge_swipes(
-            self.touch_prefs.enabled && self.is_playing(),
+            keeps_edge_swipes(
+                self.touch_prefs.enabled,
+                self.is_playing(),
+                self.keyboard_up(),
+            ),
             window.0,
             window.1,
         );
@@ -784,6 +797,14 @@ mod tests {
     }
 
     /// T03-105: only the pause button is the Escape key; a switch is nobody's key.
+    #[test]
+    fn the_back_swipe_is_kept_off_the_side_edges_in_play_and_over_the_keyboard() {
+        assert!(keeps_edge_swipes(true, true, false), "a level in play");
+        assert!(keeps_edge_swipes(true, false, true), "a text field");
+        assert!(!keeps_edge_swipes(true, false, false), "a menu keeps it");
+        assert!(!keeps_edge_swipes(false, true, true), "a PC has none");
+    }
+
     #[test]
     fn a_switch_comes_to_no_key() {
         for button in TouchButton::ALL {
