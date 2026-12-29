@@ -30,20 +30,18 @@ use ss2_platform::touch_controls::{
 };
 use ss2_platform::touch_menu::{MenuAction, MenuContext};
 use ss2_platform_api::{
-    AppControl, AppHandler, Binding, GamepadAxis, GamepadId, InputEvent, KeyCode, MouseButton,
-    PlatformEvent, TouchPhase,
+    AppControl, AppHandler, Binding, GamepadAxis, InputEvent, KeyCode, MouseButton, PlatformEvent,
+    TouchPhase,
 };
 
 use super::{App, Phase, Scene};
 use crate::controls::{ALT_FIRE, CHAT, CROUCH, DISPLAY_NETRICSA, FIRE, GRENADE, JUMP, PING, USE};
+use crate::play_input::TOUCH_PAD;
 use ss2_ui::finger;
 use ss2_ui::level_select::LevelPicker;
 
 /// The id the mouse's finger has when the mouse stands in for one.
 const MOUSE_FINGER: u64 = u64::MAX;
-
-/// The pad the touch stick pretends to be.
-const TOUCH_PAD: GamepadId = GamepadId(u32::MAX);
 
 /// The action a button stands for, `None` for the pause button (which is the Escape key, always) and for the switches,
 /// which [`App::touch_switch`] takes.
@@ -178,9 +176,58 @@ pub(super) struct PageScroll {
     rest: f32,
     /// The finger landed on the right half of the screen (the objectives); the left half is the description.
     right: bool,
+    /// The finger that is down on the page, to tell a tap from a drag (T03-144).
+    finger: Option<PageFinger>,
+}
+
+/// The finger on Netricsa's page: where it landed, when, and how far it has been from there.
+#[derive(Clone, Copy, Debug)]
+struct PageFinger {
+    start: Point,
+    down_at: f32,
+    farthest: f32,
+    /// It landed on a list that was still coasting, to stop it: that is no tap.
+    stopping: bool,
 }
 
 impl PageScroll {
+    /// A finger landed on the page at `at`, at time `now` (`stopping`: on a page that was still coasting).
+    pub(super) fn land(&mut self, at: Point, now: f32, right: bool, stopping: bool) {
+        *self = PageScroll {
+            rest: 0.0,
+            right,
+            finger: Some(PageFinger {
+                start: at,
+                down_at: now,
+                farthest: 0.0,
+                stopping,
+            }),
+        };
+    }
+
+    /// The finger is at `at`.
+    pub(super) fn moved(&mut self, at: Point) {
+        if let Some(finger) = &mut self.finger {
+            finger.farthest = finger.farthest.max(at.distance(finger.start));
+        }
+    }
+
+    /// The finger lifted at `at`, at time `now`: `true` when it was a tap (it landed and lifted within the slop and the
+    /// tap time of every other screen, and did not stop a coasting page), which is a click of a mouse there.
+    pub(super) fn lift(&mut self, at: Point, now: f32) -> bool {
+        let Some(finger) = self.finger.take() else {
+            return false;
+        };
+        let gesture = ss2_platform::touch::GestureConfig::default();
+        let farthest = finger.farthest.max(at.distance(finger.start));
+        !finger.stopping && farthest <= gesture.slop && now - finger.down_at <= gesture.tap_seconds
+    }
+
+    /// The finger was taken away: it is no tap.
+    pub(super) fn cancel(&mut self) {
+        self.finger = None;
+    }
+
     /// The whole lines a drag of `dy` window pixels on a window `height` pixels tall moves the page: a finger moving down
     /// pulls the text down, which is back up the page (negative lines). Fractions are kept for the next report.
     pub(super) fn lines(&mut self, dy: f32, height: f32) -> i32 {
@@ -408,15 +455,35 @@ impl App {
     }
 
     /// One finger report while Netricsa's page is open and the finger is not on its button: it scrolls the page.
-    fn page_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
-        if phase == TouchPhase::Started {
-            let width = self.window.as_ref().map_or(0, |w| w.size().0) as f32;
-            self.page_scroll = PageScroll {
-                rest: 0.0,
-                right: x >= width / 2.0,
-            };
-        }
+    ///
+    /// A **tap** on it (T03-144) is what a click of the mouse is there: it switches the left box between the description and
+    /// the level's figures, where a finger had no way to (the Use key, Enter or a click).
+    pub(super) fn page_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         let now = self.clock.as_secs_f32();
+        let at = Point::new(x, y);
+        // The page follows one finger; a second one landing on it must not reset the first.
+        let first = self.touch_page.is_empty() || self.touch_page.tracks(id);
+        if phase == TouchPhase::Started && first {
+            let width = self.window.as_ref().map_or(0, |w| w.size().0) as f32;
+            let stopping = self.touch_page.is_coasting();
+            self.page_scroll.land(at, now, x >= width / 2.0, stopping);
+        }
+        let mine = self.touch_page.tracks(id);
+        let tapped = match phase {
+            TouchPhase::Moved if mine => {
+                self.page_scroll.moved(at);
+                false
+            }
+            TouchPhase::Ended if mine => self.page_scroll.lift(at, now),
+            TouchPhase::Cancelled if mine => {
+                self.page_scroll.cancel();
+                false
+            }
+            _ => false,
+        };
+        if tapped && self.netricsa_open() {
+            self.hud.toggle_netricsa_left();
+        }
         let ctx = MenuContext {
             scrollable: true,
             ..MenuContext::default()
@@ -618,6 +685,12 @@ impl App {
 
     /// Put the touch controls over this frame's HUD, where they show.
     pub(super) fn draw_touch_controls(&mut self, window: (u32, u32), insets: SafeInsets) {
+        // T03-144: while a level is played with them, a thumb that lands on a side edge is no swipe back (menus keep it).
+        ss2_platform::system_ui::keep_edge_swipes(
+            self.touch_prefs.enabled && self.is_playing(),
+            window.0,
+            window.1,
+        );
         if !self.shows_touch_controls() {
             return;
         }
@@ -938,6 +1011,27 @@ mod tests {
                 button(MouseButton::Right, false)
             ]
         );
+    }
+
+    /// T03-144: a finger that lands on the page and lifts without moving is a click of the left button there; one that
+    /// drags, one that waits too long and one that only stops a coasting page are not.
+    #[test]
+    fn a_tap_on_netricsas_page_is_a_click_and_a_drag_is_not() {
+        let mut p = PageScroll::default();
+        let at = Point::new(300.0, 400.0);
+        p.land(at, 1.0, false, false);
+        assert!(p.lift(Point::new(305.0, 402.0), 1.1), "a tap");
+        assert!(!p.lift(at, 1.2), "and only once");
+        p.land(at, 1.0, false, false);
+        p.moved(Point::new(300.0, 480.0));
+        assert!(!p.lift(at, 1.1), "it went and came back: a drag");
+        p.land(at, 1.0, false, false);
+        assert!(!p.lift(at, 1.5), "a long press is no tap");
+        p.land(at, 1.0, false, true);
+        assert!(!p.lift(at, 1.1), "it stopped a coasting page");
+        p.land(at, 1.0, false, false);
+        p.cancel();
+        assert!(!p.lift(at, 1.1), "a finger the system took is none");
     }
 
     #[test]

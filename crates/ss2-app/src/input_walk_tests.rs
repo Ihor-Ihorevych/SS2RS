@@ -1313,7 +1313,7 @@ fn a_finger_arranges_the_touch_controls_over_a_paused_game() {
 }
 
 /// T03-111: whoever plays on a phone with a gamepad has no use for the buttons on the screen. They go with the pad's first
-/// press, a hand that lies on the screen does not call them back, and the finger that does presses nothing.
+/// press and a hand that lies on the screen does not call them back. The finger that does is tracked as it lands (T03-144).
 #[test]
 fn the_touch_controls_go_while_a_pad_is_used_and_a_finger_brings_them_back() {
     use ss2_platform_api::TouchPhase;
@@ -1336,14 +1336,43 @@ fn the_touch_controls_go_while_a_pad_is_used_and_a_finger_brings_them_back() {
     p.send(touch(TouchPhase::Ended));
     assert!(!p.a.shows_touch_controls(), "that finger was there before");
     let started = touch(TouchPhase::Started);
-    assert!(p.a.follow_device(&started), "it shows them and no more");
+    assert!(
+        !p.a.follow_device(&started),
+        "it shows them, and goes on as a landing"
+    );
     assert!(p.a.shows_touch_controls());
-    assert!(!p.a.follow_device(&started), "the next one presses");
+    assert!(!p.a.follow_device(&started), "the next one is one too");
     // The pad in the menus: the phone's own controls need not be touched at all.
     p.button(GamepadButton::Start);
     assert!(!p.a.is_playing());
     p.button(GamepadButton::Start);
     assert!(p.a.is_playing() && !p.a.shows_touch_controls());
+}
+
+/// T03-144: a finger has no Use key, Enter or left button: a tap on Netricsa's page switches its left box, a drag only scrolls.
+#[test]
+fn a_tap_on_netricsas_page_switches_the_left_box() {
+    use ss2_platform_api::TouchPhase::{Ended, Moved, Started};
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    p.a.toggle_netricsa();
+    assert!(p.a.netricsa_open() && !p.a.hud.netricsa_description());
+    let touch = |p: &mut Player, id, phase, x, y| {
+        p.a.page_finger(id, phase, x, y);
+    };
+    touch(&mut p, 5, Started, 200.0, 300.0);
+    touch(&mut p, 5, Moved, 203.0, 301.0);
+    touch(&mut p, 5, Ended, 203.0, 301.0);
+    assert!(p.a.hud.netricsa_description(), "a tap switches it");
+    touch(&mut p, 5, Started, 200.0, 300.0);
+    touch(&mut p, 5, Moved, 200.0, 420.0);
+    touch(&mut p, 5, Ended, 200.0, 420.0);
+    assert!(p.a.hud.netricsa_description(), "a drag leaves it");
+    // A second finger landing on the page does not take the first one's tap away.
+    touch(&mut p, 5, Started, 200.0, 300.0);
+    touch(&mut p, 6, Started, 900.0, 300.0);
+    touch(&mut p, 5, Ended, 200.0, 300.0);
+    assert!(!p.a.hud.netricsa_description(), "the first finger tapped");
 }
 
 /// T03-105: a tap on the sprint button switches it, with no key held; without weapons the combo button does nothing.

@@ -151,6 +151,12 @@ pub trait SystemUi: Send + Sync {
         None
     }
 
+    /// Keep the system's own swipes (Android's Back gesture from the left and right edges) off the lower part of the window's
+    /// two side edges while `on`, and give them back when not: a thumb that lands there to steer or to look is not asking to
+    /// go back (T03-144). `width` and `height` are the window's, in pixels. Called every frame, so an implementation does
+    /// nothing when the answer has not changed.
+    fn keep_edge_swipes(&self, _on: bool, _width: u32, _height: u32) {}
+
     /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
     fn answer_input(&self) -> usize {
         0
@@ -184,6 +190,34 @@ pub fn set_system_ui(ui: Box<dyn SystemUi>) {
 /// The registered [`SystemUi`], if the platform has one.
 pub fn system_ui() -> Option<&'static dyn SystemUi> {
     SYSTEM_UI.get().map(|ui| &**ui)
+}
+
+/// How tall a stretch of each side edge Android lets an app take the system's swipes off, in dp (it ignores the rest).
+const EDGE_SWIPE_HEIGHT_DP: f32 = 200.0;
+
+/// How wide the strip along the edge is, in dp: the Back swipe begins within about 30 dp of the edge, wider when the player has
+/// turned its sensitivity up.
+const EDGE_SWIPE_WIDTH_DP: f32 = 48.0;
+
+/// The strips (left, top, right, bottom, in pixels) of a window `wide` by `high` pixels on a display of `density` pixels to
+/// the dp, that keep the system's edge swipes off (T03-144): one along each side edge, as tall as the system allows and at the
+/// bottom, where the thumbs are. None for a window with no size or a density that is no number.
+pub fn edge_swipe_strips(density: f32, wide: i32, high: i32) -> Vec<(i32, i32, i32, i32)> {
+    if wide <= 0 || high <= 0 || !density.is_finite() || density <= 0.0 {
+        return Vec::new();
+    }
+    let tall = (EDGE_SWIPE_HEIGHT_DP * density).round() as i32;
+    let strip = ((EDGE_SWIPE_WIDTH_DP * density).round() as i32).min(wide / 2);
+    let top = (high - tall).max(0);
+    vec![(0, top, strip, high), (wide - strip, top, wide, high)]
+}
+
+/// While `on` (a level is played with the touch controls), the system's edge swipes stay off the lower part of the window's
+/// side edges ([`SystemUi::keep_edge_swipes`]); nothing on a PC.
+pub fn keep_edge_swipes(on: bool, width: u32, height: u32) {
+    if let Some(ui) = system_ui() {
+        ui.keep_edge_swipes(on, width, height);
+    }
 }
 
 /// How often [`answer_input`] asks the platform.
@@ -297,6 +331,33 @@ mod tests {
             "no limit, the system's choice"
         );
         assert_eq!(refresh_for(60, &[]), None);
+    }
+
+    #[test]
+    fn the_edge_strips_are_the_lower_200_dp_of_both_side_edges() {
+        // A 2400 by 1080 phone at 2.625 pixels to the dp (420 dpi): 200 dp are 525 pixels.
+        let strips = edge_swipe_strips(2.625, 2400, 1080);
+        assert_eq!(strips, vec![(0, 555, 126, 1080), (2274, 555, 2400, 1080)]);
+        for (_, top, _, bottom) in &strips {
+            assert!(
+                (bottom - top) as f32 <= 200.0 * 2.625 + 1.0,
+                "no more than the system allows"
+            );
+        }
+        // A window shorter than 200 dp takes its whole edge; a narrow one never overlaps itself.
+        assert_eq!(
+            edge_swipe_strips(1.0, 100, 150),
+            vec![(0, 0, 48, 150), (52, 0, 100, 150)]
+        );
+        // Nonsense takes nothing.
+        for (density, wide, high) in [
+            (0.0, 100, 100),
+            (f32::NAN, 100, 100),
+            (2.0, 0, 100),
+            (2.0, 100, -1),
+        ] {
+            assert!(edge_swipe_strips(density, wide, high).is_empty());
+        }
     }
 
     #[test]

@@ -172,6 +172,14 @@ impl<O: Copy> TouchTracker<O> {
         self.fingers.iter().map(|(id, finger)| (*id, finger))
     }
 
+    /// Give the finger `id`, if it is down, another owner (a finger that landed on a button and turned out to be a drag).
+    /// Where it landed and when stay as they were.
+    pub fn set_owner(&mut self, id: u64, owner: O) {
+        if let Some(finger) = self.fingers.get_mut(&id) {
+            finger.owner = owner;
+        }
+    }
+
     /// Whether the finger `id` is down, has stayed within the slop and has been down for the long-press time.
     pub fn is_long_press(&self, id: u64, now: f32) -> bool {
         self.fingers.get(&id).is_some_and(|f| {

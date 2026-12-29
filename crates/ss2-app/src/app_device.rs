@@ -18,8 +18,10 @@ use crate::play_input::device_of;
 const MOUSE_TAKES_OVER: f32 = 8.0;
 
 impl App {
-    /// Follow which device `input` comes from. `true` when that is all there is to it: a nudged mouse, a pad that went, the
-    /// finger that brings the touch controls back (T03-111: it cannot have aimed at what was not there).
+    /// Follow which device `input` comes from. `true` when that is all there is to it: a nudged mouse, a pad that went.
+    /// (The finger that brings the touch controls back is a landing like any other, T03-144: it shows them and goes on to
+    /// be what it landed on. T03-111 dropped it, so a thumb put down for the stick did nothing until it lifted and landed
+    /// again.)
     pub(super) fn follow_device(&mut self, input: &InputEvent) -> bool {
         if let InputEvent::GamepadDisconnected(pad) = *input {
             self.pad_gone(pad);
@@ -53,7 +55,7 @@ impl App {
             && !self.entering()
         {
             self.set_pad_in_use(false);
-            return true;
+            return false;
         }
         match (device_of(input), input) {
             (

@@ -1,5 +1,6 @@
 # Sourced by import_in_an_emulator.sh once the made-up files are in place: a level in play, left and entered again (T03-135).
 # shellcheck shell=bash
+# T03-144: fingers near the edges (the stick's push, the Back swipe, Netricsa's tap): the taps below land where no button is, as before.
 #
 # There is no level of the game on GitHub, but the test room is built into the app: walls with pictures, light, the numbers on the
 # screen and the buttons for the fingers. Nothing in it moves, so what a player sees after coming back has to be what was there
