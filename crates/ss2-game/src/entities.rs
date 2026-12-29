@@ -4752,28 +4752,10 @@ impl GameplayWorld {
 
     /// Those of [`Self::colliders`] that are not boxes of a part set apart ([`Self::part_assemblies`]).
     pub(crate) fn loose_colliders(&self) -> Vec<DynamicCollider> {
-        let ridden = self.player_ridden();
         // There are hundreds, gathered a few times a tick: the list is made as long as it gets at once.
         let room = self.puppets.len() * PUPPET_HULLS + self.props.len() * 2 + self.doors.len() * 2;
         let mut all = Vec::with_capacity(room);
-        for p in self.puppets.values() {
-            if !p.present() || ridden.contains(&p.entity) {
-                continue;
-            }
-            all.extend(
-                p.hit_volumes()
-                    .into_iter()
-                    .map(|(position, shape)| DynamicCollider {
-                        id: p.collider_id,
-                        layers: crate::hull::PUPPET_LAYER,
-                        shape,
-                        position,
-                        material: PhysMaterialId::default(),
-                    }),
-            );
-        }
-        // T09-303: the bodies that can still burst.
-        all.extend(self.corpse_colliders());
+        self.push_character_colliders(&mut all);
         // T09-084: the props' own boxes, below.
         all.extend(self.prop_colliders());
         // T07-012: a closed (or mid-swing) door's own hulls, module docs on
@@ -4785,6 +4767,37 @@ impl GameplayWorld {
         // T09-020d: the diamond hands' hulls.
         all.extend(self.diamond_colliders());
         all
+    }
+
+    /// The colliders of the characters a shot may meet: those of [`Self::loose_colliders`] that are on the puppet layer,
+    /// which only the living puppets and the bodies that can still burst are, in the same order (T08-146: an enemy's shot
+    /// asked for all of them and threw the rest away).
+    pub(crate) fn character_colliders(&self) -> Vec<DynamicCollider> {
+        let mut all = Vec::with_capacity(self.puppets.len() * 2);
+        self.push_character_colliders(&mut all);
+        all
+    }
+
+    /// The living puppets' own hit volumes (not those of a puppet a player rides), then the bodies that can still burst.
+    fn push_character_colliders(&self, all: &mut Vec<DynamicCollider>) {
+        let ridden = self.player_ridden();
+        // One list of volumes for all the puppets.
+        let mut volumes = Vec::new();
+        for p in self.puppets.values() {
+            if !p.present() || ridden.contains(&p.entity) {
+                continue;
+            }
+            p.hit_volumes_into(&mut volumes);
+            all.extend(volumes.drain(..).map(|(position, shape)| DynamicCollider {
+                id: p.collider_id,
+                layers: crate::hull::PUPPET_LAYER,
+                shape,
+                position,
+                material: PhysMaterialId::default(),
+            }));
+        }
+        // T09-303: the bodies that can still burst.
+        all.extend(self.corpse_colliders());
     }
 
     /// How many puppets are currently alive.
@@ -8619,3 +8632,7 @@ mod tests;
 #[cfg(test)]
 #[path = "entities_size_tests.rs"]
 mod size_tests;
+
+#[cfg(test)]
+#[path = "entities_loose_tests.rs"]
+mod loose_tests;

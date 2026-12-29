@@ -4953,3 +4953,33 @@ fn the_floor_s_friction_reaches_the_player_s_walk() {
     assert!(ice < hardwood * 0.6, "{ice} of {hardwood}");
     assert_eq!(started(Some(0.775)), hardwood, "stone stays as it was");
 }
+
+/// T08-146: the grab and the throw play on the body of the player on this screen. A guest's, run here by the host for him, were
+/// kept in his parked seat and taken by nobody: a server (which never draws) kept sixteen bytes for each of them for good.
+#[test]
+fn only_the_body_on_this_screen_is_told_to_grab_and_throw() {
+    let mut s = session();
+    let guest = crate::coop::PlayerSlot(1);
+    assert!(s.seat_player(guest, "Guest"));
+    for _ in 0..500 {
+        s.as_seat(guest, |s| {
+            s.player_sound("ObjectGrab");
+            s.player_sound("ObjectThrowPrepare");
+            s.player_sound("ObjectThrow");
+        });
+    }
+    let waiting = |s: &PlaySession| {
+        s.sizes()
+            .into_iter()
+            .find(|(name, _)| *name == "body terms")
+            .map(|(_, n)| n)
+    };
+    assert_eq!(waiting(&s), Some(0), "the guest's are not kept");
+    let parked = s.parked[guest.index()].as_ref().expect("parked");
+    assert!(parked.body_terms.is_empty());
+    // The player of this screen has his, taken once.
+    s.player_sound("ObjectGrab");
+    s.player_sound("Whatever");
+    assert_eq!(s.take_body_terms(), vec!["ObjectGrab"]);
+    assert!(s.take_body_terms().is_empty());
+}
