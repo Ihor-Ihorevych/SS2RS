@@ -93,6 +93,29 @@ fn a_cry_of_no_puppet_is_not_cut() {
     assert!(enemies.speaking.is_empty());
 }
 
+/// T06-091: the cry of the boss and of a character a script gave a health bar (a big one) is ranked above the ordinary ones, so that
+/// the sound count option does not drop it behind footsteps for good.
+#[test]
+fn the_cries_of_a_boss_and_of_a_big_enemy_rank_above_the_ordinary_ones() {
+    let mut audio = NullAudio::new();
+    let mut enemies = EnemyAudio::new();
+    let sound = audio.resources().sound("Sounds/Npc/War01.wav");
+    let (small, big) = (EntityId::from_u64(1), EntityId::from_u64(2));
+    enemies.big.insert(big);
+    enemies.speak(&mut audio, small, sound, &alt(), Vec3::ZERO, (10.0, 50.0));
+    enemies.speak(&mut audio, big, sound, &alt(), Vec3::ZERO, (10.0, 50.0));
+    let priority = |entity: EntityId| {
+        let voice = enemies.speaking[&entity].voice;
+        audio.voice(voice).expect("plays").1.priority
+    };
+    assert_eq!(priority(small), Priority::NORMAL);
+    assert_eq!(priority(big), Priority::HIGH);
+    assert!(priority(big) > priority(small));
+    // A level with nobody big marks nobody.
+    enemies.mark_big(&GameplayWorld::new());
+    assert!(enemies.big.is_empty());
+}
+
 fn place_of(audio: &NullAudio, voice: VoiceId) -> Vec3 {
     let (_, params) = audio.voice(voice).expect("the voice plays");
     params.spatial.expect("a placed voice").position

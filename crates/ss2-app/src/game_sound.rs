@@ -1542,10 +1542,11 @@ impl AppAudio {
             for contact in &touched {
                 sounds.contacts.play(audio, vfs, contact);
             }
+            let gameplay = session.gameplay();
+            sounds.enemies.mark_big(gameplay);
             for request in &said {
                 sounds.enemies.say(audio, vfs, request);
             }
-            let gameplay = session.gameplay();
             sounds.enemies.lines(audio, vfs, gameplay, &broke);
             sounds
                 .enemies
