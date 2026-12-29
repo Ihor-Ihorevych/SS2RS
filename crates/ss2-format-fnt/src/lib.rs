@@ -656,6 +656,37 @@ mod tests {
     /// values are distinct and cover glyphs 1..n; the atlas formats; the test vector). Skips
     /// without `SS2_DATA_DIR`.
     /// The letters the fonts the game draws with lack (T10-002). A missing one is glyph 0, which is blank.
+    /// Data-gated (T10-194): every character of our own Russian strings (`ss2-ui`'s `own_rus.txt`) has a glyph in the three fonts the
+    /// menus and the HUD draw with, so that no line of ours comes out with a gap. Skips without `SS2_DATA_DIR`.
+    #[test]
+    fn our_own_russian_strings_have_all_their_letters_in_the_fonts() {
+        use ss2_vfs::{Vfs, VfsPath};
+        let dir = ss2_testkit::require_game_data!();
+        let vfs = ss2_vfs::mount_install(&dir).unwrap();
+        let table = include_str!("../../ss2-ui/src/own_rus.txt");
+        let letters: std::collections::BTreeSet<char> = table
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once('='))
+            // The two characters of a line break written as text.
+            .flat_map(|(_, text)| text.replace("\\n", "").chars().collect::<Vec<_>>())
+            .collect();
+        assert!(letters.contains(&'Ж'), "the table was read");
+        for name in [
+            "seriouszurich_hd",
+            "seriousverdana_hd",
+            "seriousverdana_menu",
+        ] {
+            let path = VfsPath::new(&format!("content/serioussam2/fonts/{name}.fnt")).unwrap();
+            let font = Font::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+            let gaps: String = letters
+                .iter()
+                .filter(|&&c| !font.has_glyph(u32::from(c)))
+                .collect();
+            assert_eq!(gaps, "", "{name}");
+        }
+    }
+
     #[test]
     fn which_letters_the_games_fonts_have() {
         use ss2_vfs::{Vfs, VfsPath};

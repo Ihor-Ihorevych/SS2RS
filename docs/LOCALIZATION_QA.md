@@ -3,7 +3,7 @@
 - **Roadmap task:** T12-013 (`roadmap/T12-qa-release.md`), issue #347
 - **Status:** procedure. The engine reads translation tables and language folders and has a Language row
   (T10-011, T10-085), but the retail install ships no table: the per-language part needs a pack, or the German
-  texts the install and the build have.
+  texts the install and the build have (and, for our own texts, the Russian of the build, T10-194).
 - **Evidence rule:** only text, CSV or numbers that you produced yourself. No game files, no screenshots
   of game art, no game text (see [TRIAGE.md](TRIAGE.md) section 8 and [PARITY.md](PARITY.md) section 2).
 

@@ -3,13 +3,14 @@
 //! The menus and the HUD build many of these from parts: "Cannot load: {why}", "Friends on your network join with {list}". The code that builds them writes
 //! English, so a sentence is put into the language in force **where it is shown**: it is matched against the templates of [`MESSAGES`] (English text with
 //! `{name}` holes, each with a key of its own, `SS2RSMsg.*`), the translation of the template is taken from the string tables
-//! ([`crate::l10n::own_table`] has the German one), and the holes are filled with what the English sentence had in them. What a hole holds is put into
+//! ([`crate::l10n::own_table`] has the German and the Russian one), and the holes are filled with what the English sentence had in them. What a hole holds is put into
 //! the language too when it is a sentence of ours (the "why" of "Cannot load: {why}"). A sentence no template fits is shown as it was written, so a
 //! text that has no entry reads English, never wrong.
 //!
 //! A hole named `list` holds addresses joined by " or "; the joining word is translated too.
 //!
-//! **Stand-in:** German is the only language that has lines (`own_deu.txt`); every other one reads English.
+//! **Stand-in:** German (`own_deu.txt`) and Russian (`own_rus.txt`, T10-194) are the only languages that have lines; every other one reads English.
+//! A Russian sentence whose holes need another case or number than the English one (a name, a count) is worded so that it does not: "files: {n}", "{n} min. ago".
 
 use std::borrow::Cow;
 
@@ -773,9 +774,41 @@ mod tests {
         }
     }
 
+    /// T10-194: a sentence of the catalog is said in Russian with its holes in place and its words kept (`ngrok tcp`), and every language
+    /// leaves the addresses of a join line as they are.
+    #[test]
+    fn a_sentence_is_said_in_russian_with_what_it_held() {
+        let table = crate::l10n::own_table("rus");
+        let said = say(&table, "Cannot load: there is no saved game");
+        assert_eq!(said, "Не удалось загрузить: нет сохранения");
+        let line = crate::coop_addr::join_line(
+            &[
+                std::net::Ipv4Addr::new(10, 0, 0, 2),
+                std::net::Ipv4Addr::new(10, 0, 0, 3),
+            ],
+            25600,
+        );
+        assert_eq!(
+            say(&table, &line),
+            "Друзья в вашей сети подключаются так: 10.0.0.2:25600 или 10.0.0.3:25600"
+        );
+        let note = crate::coop_addr::internet_note(25600);
+        let said = say(&table, &note);
+        assert!(said.ends_with("ngrok tcp 25600"), "{said}");
+        assert_eq!(say(&table, "A line nobody wrote"), "A line nobody wrote");
+    }
+
     #[test]
     fn every_message_has_its_german_line_with_the_same_holes() {
-        let german = include_str!("own_deu.txt");
+        for (language, text) in [
+            ("German", include_str!("own_deu.txt")),
+            ("Russian", include_str!("own_rus.txt")),
+        ] {
+            every_message_has_a_line_with_the_same_holes(language, text);
+        }
+    }
+
+    fn every_message_has_a_line_with_the_same_holes(language: &str, german: &str) {
         let holes = |text: &str| {
             let mut names: Vec<String> = parts(text)
                 .1
@@ -790,10 +823,10 @@ mod tests {
             let line = german
                 .lines()
                 .find_map(|l| l.strip_prefix(&format!("{key}=")))
-                .unwrap_or_else(|| panic!("{key} has no German line"));
+                .unwrap_or_else(|| panic!("{key} has no {language} line"));
             let line = line.replace("\\n", "\n");
-            assert_eq!(holes(&line), holes(english), "{key}");
-            assert_ne!(&line, english, "{key} is not translated");
+            assert_eq!(holes(&line), holes(english), "{language} {key}");
+            assert_ne!(&line, english, "{language} {key} is not translated");
         }
     }
 }

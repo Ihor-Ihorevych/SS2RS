@@ -468,3 +468,6 @@ SS2RSMsg.PickerEmpty=Keine Level in den Spieldaten gefunden
 SS2RSMsg.PickerHintPad=A: spielen    Links/Rechts: eine Seite    B: zurück
 SS2RSMsg.PickerHintTouch=Ein Level antippen, um es zu spielen; die Liste ziehen, um die anderen zu sehen.
 SS2RSMsg.PickerHintKeys=Enter: spielen    Links/Rechts oder Rad: blättern    Esc oder rechte Taste: zurück
+SS2RSLoading.Tap=Zum Fortfahren tippen
+SS2RSScores.Ping=Ping
+SS2RSScores.Loss=Verlust

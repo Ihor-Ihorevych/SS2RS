@@ -96,8 +96,9 @@ pub(crate) fn script_line(table: &StringTable, text: &str) -> String {
     }
 }
 
-/// The language folder our own strings have a table for; offered even when the install has no such folder.
-const OWN_LANGUAGE: &str = "deu";
+/// The language folders our own strings have a table for (`ss2_ui::l10n::own_table`); offered even when the install has no such
+/// folder, so that a system in one of these languages picks it on the first start and the options row lists it (T10-194).
+const OWN_LANGUAGES: [&str; 2] = ["deu", "rus"];
 /// The folder English is asked for by, as the original names it.
 const ENGLISH: &str = "enu";
 
@@ -129,8 +130,10 @@ fn choose_locale(chosen: &str, ini: &str, system: Option<&str>, folders: &[Strin
 /// The languages there is something for: the install's folders and our own.
 pub(crate) fn folders(vfs: Option<&dyn Vfs>) -> Vec<String> {
     let mut folders = vfs.map(ss2_vfs::locale_folders).unwrap_or_default();
-    if !folders.iter().any(|f| f.eq_ignore_ascii_case(OWN_LANGUAGE)) {
-        folders.push(OWN_LANGUAGE.to_owned());
+    for own in OWN_LANGUAGES {
+        if !folders.iter().any(|f| f.eq_ignore_ascii_case(own)) {
+            folders.push(own.to_owned());
+        }
     }
     folders
 }
@@ -218,6 +221,43 @@ mod tests {
         assert_eq!(choose("", "", Some("de")), "deu");
         assert_eq!(choose("", "", Some("ukr")), "");
         assert_eq!(choose("", "", None), "");
+    }
+
+    /// T10-194: a Russian system ends at `rus` however it says its language (Windows `RUS`, a POSIX `ru`, an Android tag that
+    /// `ss2_platform::locale` has cut to `ru`), with no folder in any install, and the options row lists it beside German.
+    #[test]
+    fn a_russian_system_picks_russian_and_the_language_row_offers_it_without_a_folder() {
+        let own = folders(None);
+        assert_eq!(own, ["deu", "rus"]);
+        for system in ["rus", "RUS", "ru", "ru-RU", "ru_RU"] {
+            assert_eq!(choose_locale("", "", Some(system), &own), "rus", "{system}");
+        }
+        // The player's choice and the install's own setting still come first.
+        assert_eq!(choose_locale("deu", "", Some("ru"), &own), "deu");
+        assert_eq!(choose_locale("", "fra", Some("ru"), &own), "fra");
+        assert_eq!(choose_locale("english", "", Some("ru"), &own), "enu");
+        // An install with no folder of either language, and one that has `rus` of its own.
+        let vfs = MemoryVfs::new();
+        assert_eq!(folders(Some(&vfs)), ["deu", "rus"]);
+        let mut with = MemoryVfs::new();
+        with.insert(
+            "Content/SeriousSam2/Locales/RUS/a.tbl",
+            b"1\nA.B=x\n".to_vec(),
+        )
+        .unwrap();
+        // However the file system spells the folder, it is there once.
+        let lower: Vec<String> = folders(Some(&with))
+            .iter()
+            .map(|f| f.to_ascii_lowercase())
+            .collect();
+        assert_eq!(lower, ["rus", "deu"]);
+        // The row's words: automatic, English, then each language once.
+        let words = ss2_game::settings::language_words(&folders(Some(&vfs)), "");
+        assert_eq!(words, ["auto", "english", "deu", "rus"]);
+        // What the language in force gives: our Russian lines with no table of the install at all.
+        let table = load(Some(&vfs), "rus");
+        assert_eq!(table.translate("SS2RSMenu.Players=PLAYERS"), "ИГРОКИ");
+        assert_eq!(load(None, "rus"), ss2_ui::l10n::own_table("rus"));
     }
 
     /// A table of a language in its own alphabet, as a pack of that language would carry it (T10-169): UTF-16 of either byte order
