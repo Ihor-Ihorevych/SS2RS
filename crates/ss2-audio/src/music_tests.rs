@@ -89,6 +89,41 @@ fn slot(path: &str, generation: u32, gain: f32) -> MusicSlot {
     }
 }
 
+/// T06-091: a looped track whose stream fails (a file that cannot be read) was silent for the level with no word. It is tried once
+/// more, and when that fails too it is given up on, and said to be lost.
+#[test]
+fn a_looped_track_that_fails_is_tried_once_more_and_then_counted_as_lost() {
+    let mut rig = rig();
+    let slots = [slot("music/nope.ogg", 1, 1.0)];
+    rig.player.update(&rig.engine, &slots);
+    let first = rig.player.voice(0).expect("started");
+    let mut seen = vec![first];
+    let end = Instant::now() + Duration::from_secs(10);
+    // Frames go by (the mixer thread notices the failed stream) and the player is asked every frame, as the game does.
+    while rig.player.stats().lost == 0 {
+        assert!(Instant::now() < end, "never counted as lost");
+        rig.play(512);
+        rig.player.update(&rig.engine, &slots);
+        let now = rig.player.voice(0).expect("the slot still has its voice");
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    assert_eq!(seen.len(), 2, "one more try, not more: {seen:?}");
+    for _ in 0..20 {
+        rig.play(256);
+        rig.player.update(&rig.engine, &slots);
+    }
+    assert_eq!(rig.player.voice(0), seen.last().copied(), "and no more tries");
+    assert_eq!(rig.player.stats().lost, 1);
+    // A new track for the slot starts afresh.
+    let better = [slot("music/a.ogg", 2, 1.0)];
+    rig.player.update(&rig.engine, &better);
+    rig.wait_stream(0, 1_000);
+    assert_eq!(rig.player.stats().lost, 0);
+    assert!(rig.player.update(&rig.engine, &better).is_empty());
+}
+
 fn first_sound(captured: &[f32]) -> usize {
     captured
         .chunks(2)
