@@ -16,7 +16,7 @@ use jni::errors::Result as JniResult;
 use jni::objects::{JFloatArray, JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
 use ss2_platform::gamepad::android_pads::{PadDevice, is_pad_source};
-use ss2_platform::system_ui::{SafeInsets, SystemUi, refresh_for};
+use ss2_platform::system_ui::{SafeInsets, SystemUi, edge_swipe_strips, refresh_for};
 
 use crate::report::Reporter;
 
@@ -32,6 +32,9 @@ const CUTOUT_SHORT_EDGES: i32 = 1;
 
 /// The first Android version with display cut-outs.
 const CUTOUT_API: i32 = 28;
+
+/// The first Android version with `View.setSystemGestureExclusionRects` (Android 10, which also brought the Back swipe).
+const GESTURE_EXCLUSION_API: i32 = 29;
 
 /// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`: a film, a talk or a wait for the others is no reason to go dark,
 /// and nobody touches the screen who plays with a gamepad.
@@ -51,6 +54,8 @@ pub struct AndroidSystemUi {
     insets: Mutex<Option<(Instant, SafeInsets)>>,
     /// The numbers of all input devices at the last look, and the gamepads among them.
     pads: Mutex<(Vec<i32>, Vec<PadDevice>)>,
+    /// What the system was last told about its edge swipes (on, width, height), so that it is told again only when that changes.
+    edge_swipes: Mutex<Option<(bool, u32, u32)>>,
 }
 
 impl AndroidSystemUi {
@@ -60,6 +65,7 @@ impl AndroidSystemUi {
             reporter,
             insets: Mutex::new(None),
             pads: Mutex::default(),
+            edge_swipes: Mutex::new(None),
         }
     }
 }
@@ -143,6 +149,68 @@ fn go_immersive(env: &mut Env, activity: &JObject) -> JniResult<()> {
         jni_str!("setSystemUiVisibility"),
         jni_sig!("(I)V"),
         &[JValue::Int(IMMERSIVE_FLAGS)],
+    )?;
+    Ok(())
+}
+
+/// Take the system's edge swipes off the lower 200 dp of the left and right edges of the decor view, or give them back
+/// (`wide` and `high` are the window's pixels; `on == false` sets no rectangle). On the UI thread, from Android 10.
+fn set_edge_exclusion(
+    env: &mut Env,
+    activity: &JObject,
+    on: bool,
+    wide: i32,
+    high: i32,
+) -> JniResult<()> {
+    if AndroidApp::sdk_version() < GESTURE_EXCLUSION_API {
+        return Ok(());
+    }
+    let decor = decor_view(env, activity)?;
+    let list = env.new_object(jni_str!("java/util/ArrayList"), jni_sig!("()V"), &[])?;
+    if on {
+        let resources = env
+            .call_method(
+                activity,
+                jni_str!("getResources"),
+                jni_sig!("()Landroid/content/res/Resources;"),
+                &[],
+            )?
+            .l()?;
+        let metrics = env
+            .call_method(
+                &resources,
+                jni_str!("getDisplayMetrics"),
+                jni_sig!("()Landroid/util/DisplayMetrics;"),
+                &[],
+            )?
+            .l()?;
+        let density = env
+            .get_field(&metrics, jni_str!("density"), jni_sig!("F"))?
+            .f()?;
+        for (left, top, right, bottom) in edge_swipe_strips(density, wide, high) {
+            let rect = env.new_object(
+                jni_str!("android/graphics/Rect"),
+                jni_sig!("(IIII)V"),
+                &[
+                    JValue::Int(left),
+                    JValue::Int(top),
+                    JValue::Int(right),
+                    JValue::Int(bottom),
+                ],
+            )?;
+            env.call_method(
+                &list,
+                jni_str!("add"),
+                jni_sig!("(Ljava/lang/Object;)Z"),
+                &[JValue::Object(&rect)],
+            )?;
+        }
+    }
+    env.call_method(
+        &decor,
+        jni_str!("setSystemGestureExclusionRects"),
+        jni_sig!("(Ljava/util/List;)V"),
+        &[JValue::Object(&list)],
     )?;
     Ok(())
 }
@@ -568,6 +636,37 @@ impl SystemUi for AndroidSystemUi {
         if let Ok(mut cached) = self.insets.lock() {
             *cached = None;
         }
+        // And the system may have dropped what it was told about its swipes with the old window.
+        if let Ok(mut told) = self.edge_swipes.lock() {
+            *told = None;
+        }
+    }
+
+    fn keep_edge_swipes(&self, on: bool, width: u32, height: u32) {
+        let Ok(mut told) = self.edge_swipes.lock() else {
+            return;
+        };
+        // No need to tell the system the same thing again.
+        let now = (on, if on { width } else { 0 }, if on { height } else { 0 });
+        if *told == Some(now) {
+            return;
+        }
+        *told = Some(now);
+        let app = self.app.clone();
+        let (wide, high) = (
+            i32::try_from(width).unwrap_or(i32::MAX),
+            i32::try_from(height).unwrap_or(i32::MAX),
+        );
+        self.app.run_on_java_main_thread(Box::new({
+            let app = app.clone();
+            move || {
+                if let Err(error) = with_activity(&app, |env, activity| {
+                    set_edge_exclusion(env, activity, on, wide, high)
+                }) {
+                    tracing::warn!("the edge swipes were not kept off: {error}");
+                }
+            }
+        }));
     }
 
     fn prefer_frame_rate(&self, limit: u32) {

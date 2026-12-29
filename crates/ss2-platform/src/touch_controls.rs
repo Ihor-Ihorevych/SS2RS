@@ -123,6 +123,13 @@ impl TouchButton {
     fn looks(self) -> bool {
         matches!(self, TouchButton::Fire | TouchButton::AltFire)
     }
+
+    /// Whether the button is pressed by a tap alone: a finger that lands on it and lifts again without moving (T03-144). A
+    /// finger that lands on it and then drags is the stick's or the look pad's, as if it had landed beside it. These two
+    /// sit in the stick's half, where a thumb that is about to steer lands near them.
+    fn taps(self) -> bool {
+        matches!(self, TouchButton::Mark | TouchButton::Chat)
+    }
 }
 
 /// A control the player can put somewhere else.
@@ -445,7 +452,11 @@ struct Placed {
 #[derive(Clone, Copy, Debug)]
 struct Stick {
     id: u64,
+    /// Where the stick is drawn: where the finger landed, held inside the safe rectangle.
     base: Point,
+    /// Where the finger landed. The push is the finger's move since then, so a landing at the edge, where the base is
+    /// held inward, pushes nothing (T03-144).
+    origin: Point,
     thumb: Point,
 }
 
@@ -799,6 +810,16 @@ impl TouchControls {
 
     /// One report about a finger, at time `now` (seconds on any steady clock).
     pub fn event(&mut self, id: u64, phase: TouchPhase, at: Point, now: f32) {
+        // A landing on an id that is still down (its lift was lost) lets the old finger go first: what it held (the stick)
+        // is free for the new one (T03-144).
+        if phase == TouchPhase::Started && self.tracker.finger(id).is_some() {
+            for event in self
+                .tracker
+                .event_all(id, TouchPhase::Cancelled, at, now, |_| None)
+            {
+                self.apply(event);
+            }
+        }
         let claim = self.claim(at);
         let events = self.tracker.event_all(id, phase, at, now, |_| claim);
         for event in events {
@@ -807,28 +828,20 @@ impl TouchControls {
     }
 
     fn apply(&mut self, event: FingerEvent<Owner>) {
+        let lifted = matches!(event, FingerEvent::Up { .. });
         match event {
             FingerEvent::Down { id, owner, at } => match owner {
                 Owner::Button(button) => {
                     self.held.insert(id, button);
-                    self.out.push(TouchOutput::Button {
-                        button,
-                        pressed: true,
-                    });
+                    // A button of a tap waits for the lift: the landing may be the start of a drag.
+                    if !button.taps() {
+                        self.out.push(TouchOutput::Button {
+                            button,
+                            pressed: true,
+                        });
+                    }
                 }
-                Owner::Stick => {
-                    let radius = self.stick_radius();
-                    let base = Point::new(
-                        fit(at.x, self.safe.left + radius, self.safe.right - radius),
-                        fit(at.y, self.safe.top + radius, self.safe.bottom - radius),
-                    );
-                    self.stick = Some(Stick {
-                        id,
-                        base,
-                        thumb: at,
-                    });
-                    self.push_stick();
-                }
+                Owner::Stick => self.land_stick(id, at),
                 Owner::Look => {}
             },
             FingerEvent::Moved {
@@ -836,10 +849,13 @@ impl TouchControls {
                 owner,
                 delta,
                 at,
-                ..
+                from_start,
             } => match owner {
                 Owner::Look => self.look(delta),
                 Owner::Button(button) if button.looks() => self.look(delta),
+                Owner::Button(button) if button.taps() => {
+                    self.drag_off_a_tap_button(id, at, from_start);
+                }
                 Owner::Button(_) => {}
                 Owner::Stick => {
                     if let Some(stick) = &mut self.stick
@@ -854,10 +870,19 @@ impl TouchControls {
             {
                 Owner::Button(_) => {
                     if let Some(button) = self.held.remove(&id) {
-                        self.out.push(TouchOutput::Button {
-                            button,
-                            pressed: false,
-                        });
+                        // A button of a tap is pressed by the lift (a finger the system took away presses nothing).
+                        if button.taps() {
+                            if lifted {
+                                for pressed in [true, false] {
+                                    self.out.push(TouchOutput::Button { button, pressed });
+                                }
+                            }
+                        } else {
+                            self.out.push(TouchOutput::Button {
+                                button,
+                                pressed: false,
+                            });
+                        }
                     }
                 }
                 Owner::Stick => {
@@ -868,6 +893,49 @@ impl TouchControls {
                 }
                 Owner::Look => {}
             },
+        }
+    }
+
+    /// A finger landed on the stick's half at `at`: the stick is drawn there (inside the safe rectangle) and the push is
+    /// measured from where the finger landed.
+    fn land_stick(&mut self, id: u64, at: Point) {
+        let radius = self.stick_radius();
+        let base = Point::new(
+            fit(at.x, self.safe.left + radius, self.safe.right - radius),
+            fit(at.y, self.safe.top + radius, self.safe.bottom - radius),
+        );
+        self.stick = Some(Stick {
+            id,
+            base,
+            origin: at,
+            thumb: at,
+        });
+        self.push_stick();
+    }
+
+    /// The finger `id` landed on a button of a tap and has moved (to `at`, `from_start` from where it landed): once it is
+    /// past the slop it is no tap, and no button: it is the stick's, or the look pad's, as if it had landed beside the button.
+    fn drag_off_a_tap_button(&mut self, id: u64, at: Point, from_start: Point) {
+        if from_start.x.hypot(from_start.y) <= self.tracker.config().slop {
+            return;
+        }
+        self.held.remove(&id);
+        let start = Point::new(at.x - from_start.x, at.y - from_start.y);
+        if !self.in_stick_half(start) {
+            self.tracker.set_owner(id, Owner::Look);
+            self.look(from_start);
+        } else if self.stick.is_none() {
+            self.tracker.set_owner(id, Owner::Stick);
+            self.land_stick(id, start);
+            if let Some(stick) = &mut self.stick {
+                stick.thumb = at;
+            }
+            self.push_stick();
+        } else {
+            // One stick: a second finger in its half has nothing to do.
+            let _ = self
+                .tracker
+                .event_all(id, TouchPhase::Cancelled, at, 0.0, |_| None);
         }
     }
 
@@ -886,7 +954,10 @@ impl TouchControls {
             None => (0.0, 0.0),
             Some(stick) => {
                 let radius = self.stick_radius();
-                let (dx, dy) = (stick.thumb.x - stick.base.x, stick.thumb.y - stick.base.y);
+                let (dx, dy) = (
+                    stick.thumb.x - stick.origin.x,
+                    stick.thumb.y - stick.origin.y,
+                );
                 let far = dx.hypot(dy);
                 let length = far / radius;
                 if length <= STICK_DEAD_ZONE {
@@ -945,8 +1016,12 @@ impl TouchControls {
                         radius,
                         alpha: idle,
                     });
-                    // The thumb stays in the base.
-                    let (dx, dy) = (stick.thumb.x - stick.base.x, stick.thumb.y - stick.base.y);
+                    // The thumb stays in the base: it is drawn as far from the base's middle as the finger is from where it
+                    // landed (the same place unless the base was held inward from an edge).
+                    let (dx, dy) = (
+                        stick.thumb.x - stick.origin.x,
+                        stick.thumb.y - stick.origin.y,
+                    );
                     let reach = dx.hypot(dy).max(f32::EPSILON);
                     let k = (radius / reach).min(1.0);
                     shapes.push(Shape {
@@ -1550,6 +1625,180 @@ mod tests {
             ..TouchSettings::default()
         });
         assert!((radius_of(&c, TouchButton::Fire) / before - 1.3).abs() < 1e-3);
+    }
+
+    fn moves_of(outputs: &[TouchOutput]) -> Vec<(f32, f32)> {
+        outputs
+            .iter()
+            .filter_map(|o| match *o {
+                TouchOutput::Move { x, y } => Some((x, y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// T03-144: a thumb that lands at an edge, where the stick's base is held inward, pushes nothing until it moves; then
+    /// the push is its move since it landed.
+    #[test]
+    fn a_landing_near_an_edge_pushes_nothing_and_the_push_is_the_move_since_the_landing() {
+        for landing in [
+            Point::new(5.0, 1075.0),
+            Point::new(5.0, 540.0),
+            Point::new(300.0, 1078.0),
+            Point::new(300.0, 2.0),
+        ] {
+            let mut c = controls();
+            down(&mut c, 1, landing);
+            assert!(
+                moves_of(&c.take_outputs()).is_empty(),
+                "a landing at {landing:?} must not push"
+            );
+            let r = c.stick_radius();
+            // A whole radius to the right of where it landed is full right, and nothing else.
+            drag(&mut c, 1, Point::new(landing.x + r, landing.y));
+            let [(x, y)] = moves_of(&c.take_outputs())[..] else {
+                panic!("one push")
+            };
+            assert!((x - 1.0).abs() < 1e-4 && y.abs() < 1e-4, "{x} {y}");
+            // The thumb is drawn in the base all the while.
+            let stick = c.stick.unwrap();
+            let thumb = c
+                .overlay()
+                .into_iter()
+                .find(|s| matches!(s.kind, ShapeKind::StickThumb { .. }))
+                .unwrap();
+            assert!(thumb.center.distance(stick.base) <= r + 0.01);
+        }
+    }
+
+    /// T03-144: away from the edges the stick is what it was: the base is where the finger landed.
+    #[test]
+    fn a_landing_away_from_the_edges_is_centred_on_the_finger() {
+        let mut c = controls();
+        let at = Point::new(500.0, 700.0);
+        down(&mut c, 1, at);
+        let stick = c.stick.unwrap();
+        assert_eq!((stick.base, stick.origin), (at, at));
+    }
+
+    /// T03-144: a finger that lands on an id whose lift was lost lets the old one go first, so the stick the old one held
+    /// is free for it.
+    #[test]
+    fn a_landing_on_an_id_whose_lift_was_lost_steers_at_once() {
+        let mut c = controls();
+        down(&mut c, 1, Point::new(500.0, 700.0));
+        c.take_outputs();
+        drag(&mut c, 1, Point::new(500.0, 600.0));
+        c.take_outputs();
+        down(&mut c, 1, Point::new(600.0, 800.0));
+        let out = c.take_outputs();
+        assert!(
+            out.contains(&TouchOutput::Move { x: 0.0, y: 0.0 }),
+            "the old push is let go: {out:?}"
+        );
+        let stick = c.stick.expect("the new landing is the stick");
+        assert_eq!(stick.origin, Point::new(600.0, 800.0));
+        drag(&mut c, 1, Point::new(600.0, 600.0));
+        assert!(matches!(
+            moves_of(&c.take_outputs())[..],
+            [(_, y)] if y > 0.5
+        ));
+    }
+
+    fn team_controls() -> TouchControls {
+        let mut c = controls();
+        c.set_team(true);
+        c
+    }
+
+    /// T03-144: the team buttons sit in the stick's half; a landing there that goes on to drag is the stick's, and presses
+    /// nothing.
+    #[test]
+    fn a_thumb_that_lands_on_chat_and_drags_is_the_stick_not_the_chat() {
+        for button in [TouchButton::Chat, TouchButton::Mark] {
+            let mut c = team_controls();
+            let at = center_of(&c, button);
+            down(&mut c, 1, at);
+            assert!(
+                c.take_outputs().is_empty(),
+                "the landing alone presses nothing"
+            );
+            assert!(
+                c.overlay().iter().any(|s| matches!(
+                    s.kind,
+                    ShapeKind::Button { button: b, held: true } if b == button
+                )),
+                "but it looks pressed while the finger is on it"
+            );
+            let r = c.stick_radius();
+            drag(&mut c, 1, Point::new(at.x, at.y - 3.0 * r));
+            let out = c.take_outputs();
+            assert!(
+                out.iter().all(|o| matches!(o, TouchOutput::Move { .. })),
+                "{out:?}"
+            );
+            assert!(
+                matches!(moves_of(&out)[..], [(_, y)] if y > 0.99),
+                "forward at once, from where it landed: {out:?}"
+            );
+            assert!(c.stick.is_some());
+            up(&mut c, 1, at);
+            let out = c.take_outputs();
+            assert_eq!(out, vec![TouchOutput::Move { x: 0.0, y: 0.0 }]);
+        }
+    }
+
+    /// T03-144: a tap (down and up on the button) is the press, in one go.
+    #[test]
+    fn a_tap_on_chat_or_mark_presses_it_when_it_lifts() {
+        for button in [TouchButton::Chat, TouchButton::Mark] {
+            let mut c = team_controls();
+            let at = center_of(&c, button);
+            down(&mut c, 1, at);
+            up(&mut c, 1, Point::new(at.x + 3.0, at.y));
+            assert_eq!(
+                c.take_outputs(),
+                vec![pressed(button, true), pressed(button, false)]
+            );
+            assert!(!c.is_busy());
+        }
+    }
+
+    /// T03-144: a finger the system takes away presses nothing, and one that drags while the stick is busy does nothing.
+    #[test]
+    fn a_cancelled_team_button_presses_nothing_and_a_drag_with_the_stick_busy_does_nothing() {
+        let mut c = team_controls();
+        let at = center_of(&c, TouchButton::Chat);
+        down(&mut c, 1, at);
+        c.event(1, TouchPhase::Cancelled, at, 0.1);
+        assert!(c.take_outputs().is_empty() && !c.is_busy());
+        down(&mut c, 2, Point::new(800.0, 500.0));
+        c.take_outputs();
+        down(&mut c, 1, at);
+        drag(&mut c, 1, Point::new(at.x, at.y - 200.0));
+        assert!(c.take_outputs().is_empty(), "one stick only");
+        assert!(c.stick.is_some_and(|s| s.id == 2));
+        up(&mut c, 1, Point::new(at.x, at.y - 200.0));
+        assert!(c.take_outputs().is_empty(), "and no press at the lift");
+    }
+
+    /// T03-144: a team button the player has put in the look pad's half: a drag from it turns the view.
+    #[test]
+    fn a_drag_from_a_team_button_in_the_look_half_looks() {
+        let mut c = team_controls();
+        c.move_part(
+            TouchPart::Button(TouchButton::Chat),
+            Point::new(1800.0, 300.0),
+        );
+        let at = center_of(&c, TouchButton::Chat);
+        assert!(!c.in_stick_half(at));
+        down(&mut c, 1, at);
+        drag(&mut c, 1, Point::new(at.x - 60.0, at.y));
+        let out = c.take_outputs();
+        assert!(
+            matches!(out[..], [TouchOutput::Look { dx, .. }] if dx < 0.0),
+            "{out:?}"
+        );
     }
 
     #[test]

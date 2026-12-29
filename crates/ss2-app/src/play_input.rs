@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use ss2_core::math::{Vec2, Vec3};
 use ss2_game::play::PlayInput;
 use ss2_game::weapon_switch::SwitchRequest;
-use ss2_platform_api::{Binding, GamepadAxis, InputEvent, TouchPhase};
+use ss2_platform_api::{Binding, GamepadAxis, GamepadId, InputEvent, TouchPhase};
 use ss2_ui::accessibility::{HoldMode, HoldToggle};
 
 use crate::controls::{
@@ -28,6 +28,10 @@ pub(crate) const LOOK_KEY_SPEED: f32 = 1000.0;
 
 /// How fast a fully pushed right stick turns: the original feeds each stick direction in as the same 0 to 1 command value as a held look key, so full deflection turns as fast as the key (10 radians a second times the sensitivity, linear in the push, no ramp-up).
 pub(crate) const STICK_LOOK_SPEED: f32 = LOOK_KEY_SPEED;
+
+/// The pad the touch controls' stick pretends to be (`app_touch`). Its left stick is kept apart from a real pad's (T03-144):
+/// a finger that lifts says "centred" and must not cancel a stick the other hand still holds.
+pub(crate) const TOUCH_PAD: GamepadId = GamepadId(u32::MAX);
 
 /// How far an analog trigger must be pulled to count as pressed (T10-115).
 const TRIGGER_PRESS: f32 = 0.5;
@@ -147,6 +151,8 @@ pub(crate) struct PlayControls {
     /// The mouse movement of the last frame, for the smoothing.
     previous_look: Vec2,
     left_stick: Vec2,
+    /// The stick of the touch controls (T03-144), added to the pad's.
+    touch_stick: Vec2,
     right_stick: Vec2,
     toggle_fly: bool,
     /// The use key was pressed since the last frame.
@@ -242,7 +248,7 @@ impl PlayControls {
     /// Follow a stick of the pad. The app does so in menus too: a pad says where a stick is only when it moves, so one
     /// held through a pause would stand still after it.
     pub(crate) fn follow_stick(&mut self, event: &InputEvent) {
-        let InputEvent::GamepadAxis { axis, value, .. } = *event else {
+        let InputEvent::GamepadAxis { pad, axis, value } = *event else {
             return;
         };
         let value = if value.is_finite() {
@@ -251,6 +257,8 @@ impl PlayControls {
             0.0
         };
         match axis {
+            GamepadAxis::LeftStickX if pad == TOUCH_PAD => self.touch_stick.x = value,
+            GamepadAxis::LeftStickY if pad == TOUCH_PAD => self.touch_stick.y = value,
             GamepadAxis::LeftStickX => self.left_stick.x = value,
             GamepadAxis::LeftStickY => self.left_stick.y = value,
             GamepadAxis::RightStickX => self.right_stick.x = value,
@@ -456,6 +464,7 @@ impl PlayControls {
             crouch_latch,
             sprint_latch,
             left_stick: self.left_stick,
+            touch_stick: self.touch_stick,
             right_stick: self.right_stick,
             touch_sprint: self.touch_sprint,
             ..Self::default()
@@ -504,9 +513,9 @@ impl PlayControls {
             0.0
         };
         let mut movement = Vec3::new(
-            keys_x + self.left_stick.x,
+            keys_x + self.left_stick.x + self.touch_stick.x,
             up - down,
-            keys_z + self.left_stick.y,
+            keys_z + self.left_stick.y + self.touch_stick.y,
         );
         movement.x = movement.x.clamp(-1.0, 1.0);
         movement.z = movement.z.clamp(-1.0, 1.0);
@@ -857,6 +866,30 @@ mod tests {
             (i.movement, i.look, i.jump),
             (Vec3::ZERO, Vec2::ZERO, false)
         );
+    }
+
+    /// T03-144: the touch stick and a pad's stick are two sticks: a finger that lifts does not centre the pad's.
+    #[test]
+    fn a_finger_letting_go_does_not_centre_a_stick_the_pad_holds() {
+        let axis = |pad, axis, value| InputEvent::GamepadAxis { pad, axis, value };
+        let mut c = PlayControls::default();
+        c.on_event(&axis(GamepadId(0), GamepadAxis::LeftStickY, 1.0));
+        c.on_event(&axis(TOUCH_PAD, GamepadAxis::LeftStickX, 0.5));
+        let i = c.frame(0.016);
+        assert_eq!((i.movement.x, i.movement.z), (0.5, 1.0));
+        c.on_event(&axis(TOUCH_PAD, GamepadAxis::LeftStickX, 0.0));
+        c.on_event(&axis(TOUCH_PAD, GamepadAxis::LeftStickY, 0.0));
+        let i = c.frame(0.016);
+        assert_eq!(
+            (i.movement.x, i.movement.z),
+            (0.0, 1.0),
+            "the pad's stick holds"
+        );
+        // And the finger alone still walks, to full at most.
+        c.on_event(&axis(GamepadId(0), GamepadAxis::LeftStickY, 0.0));
+        c.on_event(&axis(TOUCH_PAD, GamepadAxis::LeftStickY, 1.0));
+        c.on_event(&axis(GamepadId(0), GamepadAxis::LeftStickY, 1.0));
+        assert_eq!(c.frame(0.016).movement.z, 1.0);
     }
 
     #[test]

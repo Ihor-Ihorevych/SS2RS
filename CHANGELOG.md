@@ -33,6 +33,12 @@ mod author.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android 8 to 10: "Allow access to all files" opens the app's page in the phone's settings when the phone no longer shows its own question (you had chosen "Don't ask again"). Before, the button seemed to do nothing.
+- Android: with the touch controls, a thumb that lands near the edge of the screen or the camera notch no longer makes you run towards the edge at once: the stick answers only to how far the thumb moves from where it landed.
+- Android: while you play a level, the phone's swipe-back from the left and right edges no longer takes a thumb that is steering or looking and opens the pause menu in the middle of a fight (the menus keep it).
+- Android: Netricsa's page can be switched between the level's description and its figures with a tap on the page (it was the Use key, Enter or a click, which a finger does not have); a drag still scrolls.
+- Android: after you had played with a gamepad, the first finger put back on the screen now works at once; before, it did nothing until you lifted it and put it down again. A finger lifting from the touch stick no longer stops a stick of the gamepad that is still held.
+- Android: a finger whose lift the phone lost no longer leaves the stick dead for the next touch.
+- Android: in a co-op game, CHAT and MARK are pressed by a tap on them (lands and lifts) and no longer by a thumb that lands there on its way to steering: a drag from them is the move stick, or the look pad.
 - Android: the question that offers a new version says that you then open the downloaded file to install it over the game, and that your saves and settings are kept.
 - Android: the Back button at the main menu goes to "Quit", and from there asks "Are you serious?". Before, it did nothing.
 - The warning on the single player settings page stays between the buttons and the line under it on a phone or a high-resolution screen, where its letters cannot get smaller: a long text now ends in an ellipsis instead of running over that line.
