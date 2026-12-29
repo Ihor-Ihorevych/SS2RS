@@ -147,7 +147,7 @@ fn with_size(frame: (u32, u32), picture: (u32, u32)) -> Vec<u8> {
         };
         let (serial, granule) = (packet.stream_serial(), packet.absgp_page());
         writer
-            .write_packet(packet.data.into_boxed_slice(), serial, end, granule)
+            .write_packet(packet.data, serial, end, granule)
             .unwrap();
     }
     out

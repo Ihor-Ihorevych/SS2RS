@@ -34,9 +34,7 @@ fn file(headers: [Vec<u8>; 3]) -> Vec<u8> {
         } else {
             PacketWriteEndInfo::EndPage
         };
-        writer
-            .write_packet(packet.into_boxed_slice(), 7, end, 0)
-            .unwrap();
+        writer.write_packet(packet, 7, end, 0).unwrap();
     }
     out
 }
