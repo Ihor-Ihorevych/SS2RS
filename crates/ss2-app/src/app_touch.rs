@@ -167,6 +167,17 @@ fn pixels_per_inch(scale_factor: f32, said: Option<f32>) -> f32 {
         .unwrap_or(per_factor * scale_factor)
 }
 
+/// How far a finger may stray from where it landed and still be a tap, in dp (Android's own touch slop, T03-146): a thumb
+/// rolling on YES moves more than 24 pixels of a dense display and less than 24 of a sparse one.
+const SLOP_DP: f32 = 8.0;
+/// The least and the most of that, pixels.
+const SLOP_PIXELS: (f32, f32) = (12.0, 64.0);
+
+/// The slop of a display of `per_inch` pixels to the inch, pixels: 8 dp (a dp is 1/160 inch).
+fn slop_pixels(per_inch: f32) -> f32 {
+    (SLOP_DP / 160.0 * per_inch).clamp(SLOP_PIXELS.0, SLOP_PIXELS.1)
+}
+
 /// How far a tap may miss a row: 4 mm in canvas units, on a display of `per_inch` pixels to the inch and a canvas of
 /// `canvas_scale` pixels a unit.
 fn tap_reach(per_inch: f32, canvas_scale: f32) -> f32 {
@@ -221,13 +232,13 @@ impl PageScroll {
 
     /// The finger lifted at `at`, at time `now`: `true` when it was a tap (it landed and lifted within the slop and the
     /// tap time of every other screen, and did not stop a coasting page), which is a click of a mouse there.
-    pub(super) fn lift(&mut self, at: Point, now: f32) -> bool {
+    pub(super) fn lift(&mut self, at: Point, now: f32, slop: f32) -> bool {
         let Some(finger) = self.finger.take() else {
             return false;
         };
         let gesture = ss2_platform::touch::GestureConfig::default();
         let farthest = finger.farthest.max(at.distance(finger.start));
-        !finger.stopping && farthest <= gesture.slop && now - finger.down_at <= gesture.tap_seconds
+        !finger.stopping && farthest <= slop && now - finger.down_at <= gesture.tap_seconds
     }
 
     /// The finger was taken away: it is no tap.
@@ -249,6 +260,12 @@ impl PageScroll {
 }
 
 impl App {
+    /// How far a finger may stray from where it landed and still be a tap, window pixels (T03-146).
+    pub(super) fn touch_slop(&self) -> f32 {
+        let scale_factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        slop_pixels(pixels_per_inch(scale_factor, self.ppi))
+    }
+
     /// Tell the menus how tall a thumb needs a pressed thing to be (T03-106, `ss2_ui::finger`): with the touch controls
     /// on, `AIM_MM` millimetres of the display; without them nothing, and every menu is the PC's, to the pixel. Called
     /// wherever the layout is used: before an event and a frame.
@@ -289,6 +306,8 @@ impl App {
             return AppControl::Exit;
         }
         let now = self.clock.as_secs_f32();
+        let slop = self.touch_slop();
+        self.touch_menu.set_slop(slop);
         // Only the first finger is the mouse; a second one lands on nobody.
         let ctx = self.menu_context();
         let actions = self.touch_menu.event(id, phase, Point::new(x, y), now, ctx);
@@ -424,6 +443,9 @@ impl App {
     /// Once a frame: a long press goes off, a list that was flicked coasts on.
     pub(super) fn touch_tick(&mut self) {
         let now = self.clock.as_secs_f32();
+        let slop = self.touch_slop();
+        self.touch_menu.set_slop(slop);
+        self.touch_page.set_slop(slop);
         let ctx = self.menu_context();
         let actions = self.touch_menu.tick(now, ctx);
         if !actions.is_empty() {
@@ -467,6 +489,8 @@ impl App {
     /// the level's figures, where a finger had no way to (the Use key, Enter or a click).
     pub(super) fn page_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         let now = self.clock.as_secs_f32();
+        let slop = self.touch_slop();
+        self.touch_page.set_slop(slop);
         let at = Point::new(x, y);
         // The page follows one finger; a second one landing on it must not reset the first.
         let first = self.touch_page.is_empty() || self.touch_page.tracks(id);
@@ -481,7 +505,7 @@ impl App {
                 self.page_scroll.moved(at);
                 false
             }
-            TouchPhase::Ended if mine => self.page_scroll.lift(at, now),
+            TouchPhase::Ended if mine => self.page_scroll.lift(at, now, slop),
             TouchPhase::Cancelled if mine => {
                 self.page_scroll.cancel();
                 false
@@ -1043,18 +1067,36 @@ mod tests {
         let mut p = PageScroll::default();
         let at = Point::new(300.0, 400.0);
         p.land(at, 1.0, false, false);
-        assert!(p.lift(Point::new(305.0, 402.0), 1.1), "a tap");
-        assert!(!p.lift(at, 1.2), "and only once");
+        assert!(p.lift(Point::new(305.0, 402.0), 1.1, 24.0), "a tap");
+        assert!(!p.lift(at, 1.2, 24.0), "and only once");
         p.land(at, 1.0, false, false);
         p.moved(Point::new(300.0, 480.0));
-        assert!(!p.lift(at, 1.1), "it went and came back: a drag");
+        assert!(!p.lift(at, 1.1, 24.0), "it went and came back: a drag");
         p.land(at, 1.0, false, false);
-        assert!(!p.lift(at, 1.5), "a long press is no tap");
+        assert!(!p.lift(at, 1.5, 24.0), "a long press is no tap");
         p.land(at, 1.0, false, true);
-        assert!(!p.lift(at, 1.1), "it stopped a coasting page");
+        assert!(!p.lift(at, 1.1, 24.0), "it stopped a coasting page");
         p.land(at, 1.0, false, false);
         p.cancel();
-        assert!(!p.lift(at, 1.1), "a finger the system took is none");
+        assert!(!p.lift(at, 1.1, 24.0), "a finger the system took is none");
+    }
+
+    /// T03-146: the slop is 8 dp of the display, so that a thumb rolling on a button of a dense display is not taken for a drag.
+    #[test]
+    fn a_tap_may_stray_eight_dp() {
+        // Android's own dp is 1/160 inch: a 2.625 density (420 dpi) is 21 pixels, a 3.5 one (560 dpi) 28.
+        assert!((slop_pixels(420.0) - 21.0).abs() < 1e-3);
+        assert!((slop_pixels(560.0) - 28.0).abs() < 1e-3);
+        // Never nothing, never a fifth of the screen.
+        assert_eq!(slop_pixels(96.0), SLOP_PIXELS.0);
+        assert_eq!(slop_pixels(5000.0), SLOP_PIXELS.1);
+        // The page's tap follows it.
+        let mut p = PageScroll::default();
+        let at = Point::new(300.0, 400.0);
+        p.land(at, 1.0, false, false);
+        assert!(p.lift(Point::new(300.0, 428.0), 1.1, 30.0), "28 px of 30");
+        p.land(at, 1.0, false, false);
+        assert!(!p.lift(Point::new(300.0, 428.0), 1.1, 21.0), "28 px of 21");
     }
 
     #[test]
