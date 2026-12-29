@@ -183,12 +183,24 @@ that passes the check and remembers it), `ss2_import::Backend::{all_files_access
 2. **`adb push`**, as before: `adb push "Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/`.
    When that folder holds files the app starts with `--data` on it and the import never shows.
 
-**What is copied.** Only the `.gro` archives that lie directly in the install folder: the base archives, the patches and the
-two movie archives (the story movies need them). That is all the engine mounts (`ss2_vfs::mount_install`), about 3 GB for
-the full game, so **the phone needs that much free**; the import checks the free space first and says so. **Left behind** (and
-named on the progress screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor
-files and profiles, about 680 MB; the import does not bring mods over yet, T03-061), `Help`, `Temp` and the logs. If the picked
-folder is one or two levels above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
+**What is copied.** The `.gro` archives that lie directly in the install folder: the base archives, the patches and the
+two movie archives (the story movies need them). That is most of what the engine mounts (`ss2_vfs::mount_install`), about 3 GB for
+the full game, so **the phone needs that much free**; the import checks the free space first and says so. **And, since T10-197,
+the loose language files of a language edition** (a Russian one, say), under their own paths below the app's `game-data` folder:
+the files of `Content/SeriousSam2/` that `ss2_vfs::is_language_path` allows, which is the engine's own list and the only place
+that decides it: everything below `Locales/` and `Fonts/`, the texts `.tbl .dsc .srt .crt` (and `.nfo` outside `Levels/` and
+`Demos/`), and the sounds and films `.wav .ogg .ogv`. They are read over the archives (see "The language files of an edition"
+below). An install of the English game has none, and its copy is what it was. **Left behind** (and named on the progress
+screen): `Bin` (the original's Windows programs), `Content` (the PC installer's mods, the editor files and profiles, about
+680 MB; the import does not bring mods over yet, T03-061; only the language files named above are taken out of it), `Help`,
+`Temp`, the logs, and the install folder's own loose files (`ReadMe_*.html`, `DMMapList.txt`, the player's `Sam2.ini`: the copy
+chooses its language from the phone's, or the player's choice on the options page). If the picked folder is one or two levels
+above the install (a `Games` folder holding `Serious Sam 2`), the install is found inside it.
+
+The names of a document tree are not trusted. Every part of a loose file's path must be a plain name (no `..`, no `/` or `\`,
+no drive, no control character: `ss2_import::plan::safe_path`, checked again by the plan and by the destination), the walk
+below `Content/SeriousSam2` is bounded (12 folders deep, 2,000 folders listed, 20,000 files), a folder that cannot be listed or
+a name that is not safe is left out and the archives are copied all the same, and two names that differ in case only are one file.
 
 **Resuming.** A file is written as `name.gro.part` and renamed when whole, so a stop at any moment (cancel, an error, a
 killed app, a full storage) leaves only whole files and at most one unfinished piece. The next import skips every finished
@@ -204,7 +216,20 @@ removed when the copy and the install check have both succeeded. A start that fi
 does not play from it: it shows the import page with "The copy of the game's files was not finished. Continue?". A folder with
 neither (a copy of 0.1.0 or 0.1.1, or `adb push`) counts as whole, and the mark is never written into a folder used in place.
 When the install check names damaged archives of the copy, those files (only those, only in the app's own folder) are removed and
-*Try again* copies them anew.
+*Try again* copies them anew. A loose language file is written as `name.part` in its own folder and renamed when whole, like an
+archive; a cut-off one is gone on with (its first 1 MB and last 40 MB are compared) or, when the pieces differ, written again, and a
+finished one of another size is written again. The mark above covers them: it is written before the first file of any kind and
+removed when the copy and the check have succeeded. `remove_damaged` still touches only `.gro` files lying directly in the folder.
+
+**The language files of an edition (T10-197).** *Playing in place* (the shared folder, no copy) needs nothing more than the engine:
+the app starts with `--data` on that folder and `mount_install` mounts the loose files beside the archives, so a Russian edition
+read from the card is Russian there. *A copy made before this change* has the archives and no language files; **choosing the
+folder again** (*Choose Game Folder...* on the main menu, or *Import again* on the welcome page) copies **only what is missing**:
+the plan lists the archives and the language files, a finished file of the same size is skipped without being read (so the gigabytes
+are not copied again, only listed and compared by size), the free-space check counts only the missing bytes, and the page then
+accepts the folder as before. A phone that never had the folder offered again keeps the archives only until the player does that.
+`Sam2.ini` is not copied; with a language folder in the copy, the language is chosen as on any phone: the options page's row, else
+the system's language (`ru` picks `Locales/rus`).
 
 **Speed and time left (T03-064).** The page says `45 MB a second, about 2 minutes left` once it has watched the copy for four
 seconds (`ss2_import::progress::Pace`: the last 20 seconds count, and only what is copied now, not what was there before). The

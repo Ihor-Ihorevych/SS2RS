@@ -33,6 +33,7 @@ mod locate;
 #[cfg(test)]
 mod locate_tests;
 mod loose;
+mod loose_language;
 mod memory;
 mod modcheck;
 mod modinstall;
@@ -63,6 +64,10 @@ pub use locate::{
     save_choice, summarize,
 };
 pub use loose::LooseContent;
+pub use loose_language::{
+    LANGUAGE_ROOT, LOOSE_LANGUAGE_LAYER, LooseLanguageFiles, find_ignoring_case, is_language_file,
+    is_language_path,
+};
 pub use memory::MemoryVfs;
 pub use modcheck::{
     Lint, ModCheckEnv, ModFinding, ModLayer, ModReport, ModSpec, ModSummary, ModUnderTest,
@@ -89,7 +94,9 @@ pub use overlay::{
 pub use path::VfsPath;
 pub use pick::{Picked, correct_pick};
 pub use preload::{PreloadEntry, parse_preload, preload_path, read_preload};
-pub use ss2_core::text::{TextEncoding, decode_text, sniff_text, text_lines};
+pub use ss2_core::text::{
+    EightBitPage, TextEncoding, decode_text, decode_text_in, recode_to_utf8, sniff_text, text_lines,
+};
 
 /// A readable, seekable byte stream returned by [`Vfs::open`].
 ///

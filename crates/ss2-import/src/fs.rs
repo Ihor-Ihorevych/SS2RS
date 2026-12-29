@@ -6,6 +6,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::error::ImportError;
+use crate::plan::safe_path;
 use crate::tree::{DestTree, SourceEntry, SourceTree};
 
 /// A folder on the disk as a [`SourceTree`]. Ids are slash separated paths below the root (the root is `""`).
@@ -241,19 +242,42 @@ impl FsDest {
     fn part(&self, name: &str) -> PathBuf {
         self.dir.join(format!("{name}{PART_SUFFIX}"))
     }
+
+    /// The file `name` below the folder: a plain file name, or (T10-197) a `/` path of plain names for a loose language file.
+    /// A name that could leave the folder is no file of it.
+    fn target(&self, name: &str) -> io::Result<PathBuf> {
+        if safe_path(name) {
+            Ok(self.dir.join(name))
+        } else {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name:?} is not a name below the game-data folder"),
+            ))
+        }
+    }
+
+    /// Make the folders `name` lies in.
+    fn make_parents(&self, name: &str) -> io::Result<()> {
+        match self.target(name)?.parent() {
+            Some(parent) => fs::create_dir_all(parent),
+            None => Ok(()),
+        }
+    }
 }
 
 impl DestTree for FsDest {
     fn len(&self, name: &str) -> Option<u64> {
-        fs::metadata(self.dir.join(name))
+        fs::metadata(self.target(name).ok()?)
             .ok()
             .filter(fs::Metadata::is_file)
             .map(|m| m.len())
     }
 
     fn create(&self, name: &str) -> io::Result<Box<dyn Write + Send>> {
+        self.target(name)?;
         fs::create_dir_all(&self.dir)?;
         self.mark_started()?;
+        self.make_parents(name)?;
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -263,9 +287,9 @@ impl DestTree for FsDest {
     }
 
     fn commit(&self, name: &str) -> io::Result<()> {
+        let target = self.target(name)?;
         let part = self.part(name);
         OpenOptions::new().write(true).open(&part)?.sync_all()?;
-        let target = self.dir.join(name);
         // Windows does not rename over an existing file the way other systems do.
         if target.exists() {
             fs::remove_file(&target)?;
@@ -274,10 +298,13 @@ impl DestTree for FsDest {
     }
 
     fn abandon(&self, name: &str) {
-        let _ = fs::remove_file(self.part(name));
+        if self.target(name).is_ok() {
+            let _ = fs::remove_file(self.part(name));
+        }
     }
 
     fn part_len(&self, name: &str) -> Option<u64> {
+        self.target(name).ok()?;
         fs::metadata(self.part(name))
             .ok()
             .filter(fs::Metadata::is_file)
@@ -285,10 +312,12 @@ impl DestTree for FsDest {
     }
 
     fn read_part(&self, name: &str, offset: u64) -> io::Result<Box<dyn Read + Send>> {
+        self.target(name)?;
         read_from(&self.part(name), offset)
     }
 
     fn append(&self, name: &str) -> io::Result<Box<dyn Write + Send>> {
+        self.target(name)?;
         let file = OpenOptions::new().append(true).open(self.part(name))?;
         Ok(PartWriter::boxed(file))
     }
@@ -352,6 +381,120 @@ mod tests {
         // The second run finds both files finished.
         let again = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
         assert_eq!((again.copied, again.resumed), (0, 2));
+    }
+
+    /// T10-197: language files go below the folder under their paths; a second choice of the folder copies only what is missing, and
+    /// a piece left in a folder of them is gone on with.
+    #[test]
+    fn language_files_are_copied_into_their_folders_and_a_second_run_copies_only_what_is_missing() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        write(from.path(), "Sam/All_PC_01.gro", b"archive");
+        write(
+            from.path(),
+            "Sam/content/seriousSAM2/Locales/rus/Game.tbl",
+            b"table",
+        );
+        write(
+            from.path(),
+            "Sam/Content/SeriousSam2/Locales/rus/Content/SeriousSam2/Sounds/a.wav",
+            b"RIFFvoice",
+        );
+        write(
+            from.path(),
+            "Sam/Content/SeriousSam2/Models/a.mdl",
+            b"model",
+        );
+        let source = FsSource::new(from.path());
+        let out = to.path().join("game-data");
+        // Before: the player imported the archives only (as 0.1.2 and before did).
+        write(&out, "All_PC_01.gro", b"archive");
+        let dest = FsDest::new(&out);
+        let p = plan(&source).unwrap();
+        let report = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+        assert_eq!((report.copied, report.resumed), (2, 1));
+        assert_eq!(
+            fs::read(out.join("content/seriousSAM2/Locales/rus/Game.tbl")).unwrap(),
+            b"table"
+        );
+        assert_eq!(
+            fs::read(out.join("Content/SeriousSam2/Locales/rus/Content/SeriousSam2/Sounds/a.wav"))
+                .unwrap(),
+            b"RIFFvoice"
+        );
+        assert!(!out.join("Content/SeriousSam2/Models").exists());
+        assert!(dest.has_unfinished(), "the marker, until the check passes");
+        dest.finish().unwrap();
+        let again = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+        assert_eq!((again.copied, again.resumed), (0, 3));
+        assert!(
+            !dest.has_unfinished(),
+            "nothing was written, so no marker came back"
+        );
+        // The game finds the copy as it finds the install.
+        let loose = ss2_vfs::LooseLanguageFiles::scan(&out).unwrap();
+        assert_eq!(loose.file_count(), 2);
+        assert_eq!(loose.languages(), ["rus"]);
+    }
+
+    #[test]
+    fn a_language_file_cut_off_in_a_folder_is_gone_on_with() {
+        let from = tempfile::tempdir().unwrap();
+        let to = tempfile::tempdir().unwrap();
+        let whole = pattern("Game.tbl", 5_000);
+        write(from.path(), "All_PC_01.gro", b"archive");
+        write(
+            from.path(),
+            "Content/SeriousSam2/Locales/rus/Game.tbl",
+            &whole,
+        );
+        write(to.path(), "All_PC_01.gro", b"archive");
+        write(
+            to.path(),
+            "Content/SeriousSam2/Locales/rus/Game.tbl.part",
+            &whole[..2_000],
+        );
+        let source = FsSource::new(from.path());
+        let dest = FsDest::new(to.path());
+        let p = plan(&source).unwrap();
+        let report = copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+        assert_eq!((report.copied, report.continued), (1, 1));
+        assert_eq!(report.bytes_copied, 3_000);
+        assert_eq!(
+            fs::read(to.path().join("Content/SeriousSam2/Locales/rus/Game.tbl")).unwrap(),
+            whole
+        );
+        assert!(
+            !to.path()
+                .join("Content/SeriousSam2/Locales/rus/Game.tbl.part")
+                .exists()
+        );
+    }
+
+    /// T10-197: the destination refuses a name that could leave its folder, whatever the plan said.
+    #[test]
+    fn the_destination_never_writes_outside_its_folder() {
+        let outer = tempfile::tempdir().unwrap();
+        let inside = outer.path().join("game-data");
+        let dest = FsDest::new(&inside);
+        for bad in [
+            "../x.tbl",
+            "a/../../x.tbl",
+            "/abs.tbl",
+            "c:x.tbl",
+            "a\\b.tbl",
+            "",
+        ] {
+            assert!(dest.create(bad).is_err(), "{bad:?}");
+            assert!(dest.append(bad).is_err(), "{bad:?}");
+            assert!(dest.read_part(bad, 0).is_err(), "{bad:?}");
+            assert!(dest.commit(bad).is_err(), "{bad:?}");
+            assert_eq!(dest.len(bad), None);
+            assert_eq!(dest.part_len(bad), None);
+            dest.abandon(bad);
+        }
+        assert!(!outer.path().join("x.tbl").exists() && !outer.path().join("x.tbl.part").exists());
+        assert!(!inside.join("x.tbl.part").exists());
     }
 
     #[test]

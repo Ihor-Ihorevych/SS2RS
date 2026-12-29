@@ -3349,6 +3349,7 @@ dependencies = [
 name = "ss2-import"
 version = "0.1.3"
 dependencies = [
+ "ss2-vfs",
  "tempfile",
 ]
 

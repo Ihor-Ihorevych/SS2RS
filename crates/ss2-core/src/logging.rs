@@ -72,6 +72,16 @@ mod android {
     }
 }
 
+/// One `info` record from a crate that has no `tracing` of its own (`ss2-vfs`): what was found at a mount, for the log of the run.
+pub fn note(message: &str) {
+    tracing::info!("{message}");
+}
+
+/// One `warn` record from a crate that has no `tracing` of its own (`ss2-vfs`): something skipped that the player may ask about.
+pub fn warn(message: &str) {
+    tracing::warn!("{message}");
+}
+
 /// Logging for tests: `warn` by default, output captured by the test harness.
 pub fn init_for_tests() -> bool {
     let filter = EnvFilter::try_from_env(LOG_ENV).unwrap_or_else(|_| EnvFilter::new("warn"));

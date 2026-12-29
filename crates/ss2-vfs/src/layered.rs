@@ -12,6 +12,8 @@ use crate::{DirEntry, EntryKind, ReadSeek, Stat, Vfs, VfsPath};
 struct Layer {
     name: String,
     vfs: Box<dyn Vfs>,
+    /// A layer of files that may be bad (T10-197): what it cannot give is read from the layers below.
+    soft: bool,
 }
 
 /// Several [`Vfs`] layers presented as one. **The most recently mounted layer wins**.
@@ -19,6 +21,8 @@ struct Layer {
 /// - A file present in several layers comes from the topmost one.
 /// - Lookup falls back to a lower layer when the path is absent. Other errors from the active
 ///   layers are returned to the caller.
+/// - A **soft** layer ([`LayeredVfs::mount_soft`]) is one whose files may be unreadable or damaged (the loose files of an edition
+///   that lie beside the archives): where it fails to give a file it has, the layers below give theirs instead.
 /// - A directory is the union of that directory in every layer where it is a directory, so
 ///   listings merge; a name present in several layers appears once.
 /// - If the topmost layer that knows a path has a **file** there, that file shadows a directory
@@ -44,6 +48,18 @@ impl LayeredVfs {
         self.layers.push(Layer {
             name: name.into(),
             vfs: Box::new(layer),
+            soft: false,
+        });
+    }
+
+    /// [`mount`](Self::mount) for a layer that may fail (T10-197): where it has a file and cannot give it (an I/O error, a
+    /// damaged file), or cannot say what it has, the layers below answer instead of the error reaching the caller. A layer
+    /// that simply does not have the path is not a failure, as for any layer.
+    pub fn mount_soft(&mut self, name: impl Into<String>, layer: impl Vfs + 'static) {
+        self.layers.push(Layer {
+            name: name.into(),
+            vfs: Box::new(layer),
+            soft: true,
         });
     }
 
@@ -94,14 +110,48 @@ impl LayeredVfs {
 
     /// The topmost layer that has anything at `path`, with what it has there.
     fn find(&self, path: &VfsPath) -> Result<Option<(&Layer, Stat)>> {
-        for layer in self.layers.iter().rev() {
+        Ok(self
+            .find_below(path, self.layers.len())?
+            .map(|(_, layer, stat)| (layer, stat)))
+    }
+
+    /// The topmost layer among the first `count` that has anything at `path`, with its index and what it has there.
+    fn find_below(&self, path: &VfsPath, count: usize) -> Result<Option<(usize, &Layer, Stat)>> {
+        for (index, layer) in self.layers[..count].iter().enumerate().rev() {
             match layer.vfs.stat(path) {
-                Ok(stat) => return Ok(Some((layer, stat))),
+                Ok(stat) => return Ok(Some((index, layer, stat))),
                 Err(Error::NotFound(_)) => {}
+                // A soft layer that cannot say is as good as one that has nothing.
+                Err(_) if layer.soft => {}
                 Err(error) => return Err(error),
             }
         }
         Ok(None)
+    }
+
+    /// Run `get` on the topmost layer that has a file at `path`; when that layer is soft and fails, on the one below it, and so on.
+    fn file_from<T>(
+        &self,
+        path: &VfsPath,
+        get: impl Fn(&dyn Vfs, &VfsPath) -> Result<T>,
+    ) -> Result<T> {
+        let mut count = self.layers.len();
+        loop {
+            match self.find_below(path, count)? {
+                Some((
+                    index,
+                    layer,
+                    Stat {
+                        kind: EntryKind::File,
+                        ..
+                    },
+                )) => match get(layer.vfs.as_ref(), path) {
+                    Err(_) if layer.soft => count = index,
+                    other => return other,
+                },
+                _ => return Err(Error::NotFound(path.to_string())),
+            }
+        }
     }
 }
 
@@ -120,30 +170,12 @@ impl Vfs for LayeredVfs {
 
     fn open(&self, path: &VfsPath) -> Result<Box<dyn ReadSeek>> {
         let path = self.effective(path)?;
-        match self.find(path)? {
-            Some((
-                layer,
-                Stat {
-                    kind: EntryKind::File,
-                    ..
-                },
-            )) => layer.vfs.open(path),
-            _ => Err(Error::NotFound(path.to_string())),
-        }
+        self.file_from(path, |layer, path| layer.open(path))
     }
 
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>> {
         let path = self.effective(path)?;
-        match self.find(path)? {
-            Some((
-                layer,
-                Stat {
-                    kind: EntryKind::File,
-                    ..
-                },
-            )) => layer.vfs.read(path),
-            _ => Err(Error::NotFound(path.to_string())),
-        }
+        self.file_from(path, |layer, path| layer.read(path))
     }
 
     fn list(&self, dir: &VfsPath) -> Result<Vec<DirEntry>> {
@@ -171,6 +203,7 @@ impl Vfs for LayeredVfs {
                     }
                 }
                 Err(Error::NotFound(_)) => {}
+                Err(_) if layer.soft => {}
                 Err(e) => return Err(e),
             }
         }
@@ -193,6 +226,54 @@ mod tests {
 
     fn mem(files: &[(&str, &str)]) -> MemoryVfs {
         MemoryVfs::from_files(files.iter().map(|(n, d)| (*n, d.as_bytes()))).unwrap()
+    }
+
+    /// T10-197: a soft layer that has a file and cannot give it leaves the answer to the layers below; a hard one does not.
+    #[test]
+    fn a_soft_layer_that_fails_gives_way_to_the_layers_below() {
+        use std::io::Read;
+        /// Says it has every file and fails to give any.
+        struct Broken;
+        impl Vfs for Broken {
+            fn stat(&self, _: &VfsPath) -> Result<Stat> {
+                Ok(Stat {
+                    kind: EntryKind::File,
+                    size: 3,
+                })
+            }
+            fn open(&self, _: &VfsPath) -> Result<Box<dyn ReadSeek>> {
+                Err(Error::invalid("test file", "damaged"))
+            }
+            fn list(&self, _: &VfsPath) -> Result<Vec<DirEntry>> {
+                Err(Error::invalid("test folder", "damaged"))
+            }
+        }
+        let mut soft = LayeredVfs::new();
+        soft.mount("base", mem(&[("a.txt", "base a")]));
+        soft.mount_soft("loose", Broken);
+        assert_eq!(soft.read(&p("a.txt")).unwrap(), b"base a");
+        let mut text = String::new();
+        soft.open(&p("a.txt"))
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert_eq!(text, "base a");
+        assert_eq!(
+            soft.stat(&p("a.txt")).unwrap().size,
+            3,
+            "what the layer says it has"
+        );
+        assert_eq!(names(&soft, ""), [("a.txt".to_owned(), EntryKind::File)]);
+        // Nothing below: the failure is the answer.
+        let mut alone = LayeredVfs::new();
+        alone.mount_soft("loose", Broken);
+        assert!(alone.read(&p("b.txt")).is_err());
+        // A hard layer reports its failure, as before.
+        let mut hard = LayeredVfs::new();
+        hard.mount("base", mem(&[("a.txt", "base a")]));
+        hard.mount("broken", Broken);
+        assert!(hard.read(&p("a.txt")).is_err());
+        assert!(hard.list(&p("")).is_err());
     }
 
     fn names(v: &LayeredVfs, dir: &str) -> Vec<(String, EntryKind)> {

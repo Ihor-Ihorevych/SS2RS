@@ -10,7 +10,7 @@ use std::path::Path;
 
 use ss2_core::{Error, Result};
 
-use crate::{ArchiveVfs, LayeredVfs};
+use crate::{ArchiveVfs, LOOSE_LANGUAGE_LAYER, LayeredVfs, LooseLanguageFiles};
 
 /// One run of the name: text (compared case-insensitively) or a number (compared by value).
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -73,10 +73,15 @@ pub fn archive_load_order(names: impl IntoIterator<Item = String>) -> Vec<String
 }
 
 /// Mount every `*.gro` file directly inside `dir` (case-insensitive extension) as one
-/// [`LayeredVfs`], in [`archive_load_order`]. Sub-folders and other files are ignored.
+/// [`LayeredVfs`], in [`archive_load_order`]. Sub-folders and other files are ignored, except the loose language files below
+/// `Content/SeriousSam2/` (below).
 ///
 /// Archive indexes are reused from `SS2RS/archive-index` under the user's OS cache directory
 /// when available. Missing, stale or unreadable indexes are rebuilt from the archives.
+///
+/// The loose files of a language edition beside the archives (`Content/SeriousSam2/Locales/`, texts, fonts, voices and films;
+/// [`is_language_file`](crate::is_language_file) says which) are mounted over the archives as one soft layer, so a damaged one falls
+/// back to the archive's file (T10-197). Nothing else loose is read.
 ///
 /// Strict on purpose: if **any** archive is unreadable or corrupt the whole mount fails, because
 /// silently skipping a patch would serve the wrong version of files.
@@ -109,6 +114,12 @@ pub fn mount_install(dir: impl AsRef<Path>) -> Result<LayeredVfs> {
     for name in archive_load_order(names) {
         let archive = ArchiveVfs::from_cached_file(&dir.join(&name), cache_dir.as_deref())?;
         vfs.mount(name, archive);
+    }
+    // T10-197: the loose files of a language edition lie beside the archives and are read over them. An install of the English game
+    // has none, gets no layer, and is read exactly as before.
+    if let Some(loose) = LooseLanguageFiles::scan(dir) {
+        ss2_core::logging::note(&loose.summary());
+        vfs.mount_soft(LOOSE_LANGUAGE_LAYER, loose);
     }
     Ok(vfs)
 }
