@@ -242,6 +242,11 @@ impl ImportFlow {
         }
     }
 
+    /// The language the screens speak in (T10-195).
+    pub(crate) fn set_strings(&mut self, strings: ss2_ui::l10n::StringTable) {
+        self.screen.set_strings(strings);
+    }
+
     /// Name the quit button.
     pub(crate) fn set_quit_label(&mut self, label: &'static str) {
         self.screen.set_quit_label(label);
@@ -531,10 +536,11 @@ impl ImportFlow {
     /// be read, those copies are removed and the page offers to try again, which writes them anew (a finished file of the right
     /// size is otherwise skipped, so a damaged one would stay for ever).
     fn refuse(&mut self, verdict: Verdict) {
-        let mut message = verdict.headline;
+        // The sentences are said one by one, since the screen matches whole sentences (T10-195).
+        let mut message = self.screen.say(&verdict.headline);
         for line in verdict.lines.iter().take(3) {
             message.push(' ');
-            message.push_str(line.trim());
+            message.push_str(&self.screen.say(line.trim()));
         }
         if !self.in_place && !verdict.damaged.is_empty() {
             let removed = FsDest::new(&self.dest_dir).remove_damaged(&verdict.damaged);

@@ -14,6 +14,7 @@ pub mod geometry;
 pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
+pub mod import_texts;
 pub mod l10n;
 mod menu_strings;
 pub mod own_text;
@@ -26,6 +27,8 @@ pub mod menu_skin;
 pub use menu::*;
 #[cfg(test)]
 mod about_tests;
+#[cfg(test)]
+mod census_tests;
 pub mod coop_addr;
 pub mod coop_menu;
 #[cfg(test)]

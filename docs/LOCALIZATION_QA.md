@@ -3,7 +3,7 @@
 - **Roadmap task:** T12-013 (`roadmap/T12-qa-release.md`), issue #347
 - **Status:** procedure. The engine reads translation tables and language folders and has a Language row
   (T10-011, T10-085), but the retail install ships no table: the per-language part needs a pack, or the German
-  texts the install and the build have (and, for our own texts, the Russian of the build, T10-194).
+  texts the install and the build have (and, for our own texts and the original's labels, the Russian of the build, T10-194, T10-195: the build carries German and Russian lines for the original's own keys, `orig_deu.txt` and `orig_rus.txt`, which an install's table overrides).
 - **Evidence rule:** only text, CSV or numbers that you produced yourself. No game files, no screenshots
   of game art, no game text (see [TRIAGE.md](TRIAGE.md) section 8 and [PARITY.md](PARITY.md) section 2).
 
@@ -106,6 +106,8 @@ Menu screens are described in `docs/re/rsc-ctl.md` by category, not by name:
 - level and model descriptions (`.dsc`), and the mod list (`.nfo`).
 
 Run the pass on one screen of each category first. Then run all screens of the language.
+
+For German and Russian of the build (T10-195) the pass has one more check: a screen reads in one language. Take a still of the main menu, each options page, the pause menu, the co-op host and join pages and, on a phone, the import screens (welcome, picking, copying, a failure); what is still English must be a level, character or weapon name, a name the player typed, or a system's own error words. A new text that stays English is a lookup without a line in `orig_*.txt`, `own_*.txt` or `import_texts.rs`; the census tests (`census_tests.rs`, the options and import tests) fail for it.
 
 ## 6. How to record and triage
 

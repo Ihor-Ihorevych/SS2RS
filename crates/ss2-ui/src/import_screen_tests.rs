@@ -536,3 +536,91 @@ fn every_button_label_is_centred_on_its_own_button() {
         }
     }
 }
+
+/// T10-195: the screens of the import read in the chosen language, whole: every button is said in it, the welcome text is not cut, nothing is too long or
+/// off the canvas, and a screen with no table reads as before.
+#[test]
+fn the_screens_read_in_german_and_in_russian_and_in_english_without_a_table() {
+    use crate::l10n::own_table;
+    let english: Vec<String> = every_view()
+        .into_iter()
+        .map(|view| {
+            let mut s = ImportScreen::new(None, true);
+            s.set_access(AccessState::Needed);
+            s.show(view);
+            drawn_text(&s)
+        })
+        .collect();
+    for (folder, letters) in [("deu", "ÄÖÜäöüß"), ("rus", "")] {
+        let strings = own_table(folder);
+        for (i, view) in every_view().into_iter().enumerate() {
+            for access in [
+                AccessState::NotApplicable,
+                AccessState::Needed,
+                AccessState::Granted,
+            ] {
+                for can_type in [false, true] {
+                    let mut s = ImportScreen::new(None, can_type);
+                    s.set_strings(strings.clone());
+                    s.set_access(access);
+                    s.show(view.clone());
+                    let list = s.draw();
+                    let shown = drawn_text(&s);
+                    for run in &list.texts {
+                        let text = run.text.to_string();
+                        assert!(text.chars().count() <= 200, "{folder} {text:?}");
+                        assert!(
+                            run.pos.y >= 0.0 && run.pos.y + run.size <= CANVAS_H,
+                            "{folder} {text:?}"
+                        );
+                        for c in text.chars() {
+                            let ok = c.is_ascii()
+                                || letters.contains(c)
+                                || (folder == "rus" && ('\u{410}'..='\u{44f}').contains(&c))
+                                || "\u{2022}".contains(c);
+                            assert!(ok, "{folder}: {c:?} in {text:?}");
+                        }
+                        assert!(!text.ends_with(" ..."), "{folder} cut off: {text}");
+                    }
+                    // Every button says its words in the language: the screen's own words are no English any more.
+                    for (label, _) in s.buttons() {
+                        let said = s.say(label);
+                        assert_ne!(said, label, "{folder}: {label} is not translated");
+                        assert!(
+                            list.texts.iter().any(|t| t.text == said),
+                            "{folder}: {said} is not drawn"
+                        );
+                    }
+                    if folder == "rus" {
+                        assert!(
+                            shown.chars().any(|c| ('\u{410}'..='\u{44f}').contains(&c)),
+                            "{shown}"
+                        );
+                    }
+                    let _ = (i, &english);
+                }
+            }
+        }
+    }
+    // With no table the screen reads as it did.
+    let mut s = ImportScreen::new(None, true);
+    s.set_access(AccessState::Needed);
+    s.show(every_view().remove(0));
+    assert_eq!(drawn_text(&s), english[0]);
+}
+
+/// T10-195: the sentences the screen is given (a failure's message and its hint) are said in the language when they are ours, and an unknown one stays.
+#[test]
+fn a_sentence_with_a_hole_is_said_with_its_hole_filled() {
+    use crate::l10n::own_table;
+    let mut s = ImportScreen::new(None, true);
+    s.set_strings(own_table("rus"));
+    let said = s.say(
+        "Not copied, because the engine does not read them: Bin (the original's Windows programs), 3 more.",
+    );
+    assert!(!said.starts_with("Not copied"), "{said}");
+    assert!(said.contains("Bin ("), "{said}");
+    assert!(!said.contains("Windows programs"), "{said}");
+    assert!(!said.contains("3 more"), "{said}");
+    assert_eq!(s.say("Some text of the system"), "Some text of the system");
+}

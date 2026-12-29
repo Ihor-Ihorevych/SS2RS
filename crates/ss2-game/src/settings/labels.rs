@@ -122,6 +122,24 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
     a_word.then(|| format!("SS2RSOptions.Word.{}", shown.replace(' ', "")))
 }
 
+/// The word of the language row that asks for the language of the install or the system, and the key of our line for it.
+/// The key of the output device row's first word.
+const SYSTEM_DEFAULT_KEY: &str = "SS2RSOptions.Word.SystemDefault";
+
+const LANGUAGE_AUTO: (&str, &str) = ("auto", "SS2RSOptions.Word.Auto");
+
+/// A language by its own name (T10-195): what the language row shows for the folder `folder` (`deu`, `rus`, `enu`; the word `english` too). `None` for
+/// a folder this build knows no name for, which keeps its folder name. The stored value stays the folder name, so an options file
+/// written before still reads.
+pub fn language_name(folder: &str) -> Option<&'static str> {
+    match folder.to_ascii_lowercase().as_str() {
+        "english" | "enu" | "eng" | "en" => Some("English"),
+        "deu" | "ger" | "de" => Some("Deutsch"),
+        "rus" | "ru" => Some("Русский"),
+        _ => None,
+    }
+}
+
 /// The key of the caption of the page titled `title` (the titles [`super::options_hub`] gives): the original's, or ours for the pages it has no screen for;
 /// `None` for a title this module does not know.
 pub fn page_key(title: &str) -> Option<&'static str> {
@@ -162,12 +180,34 @@ pub fn localize(
             .words_of(&id)
             .into_iter()
             .filter_map(|(word, shown)| {
+                // The language row names each language in its own words; only "Auto" is ours to say.
+                if id == super::LANGUAGE_ROW {
+                    let text = match language_name(&word) {
+                        Some(name) => name.to_owned(),
+                        None if word == LANGUAGE_AUTO.0 => {
+                            translate(&format!("{}={shown}", LANGUAGE_AUTO.1))
+                        }
+                        None => return None,
+                    };
+                    return (text != shown).then_some((word, text));
+                }
                 let key = word_key(&id, &word, &shown)?;
                 let text = translate(&format!("{key}={shown}"));
                 (text != shown).then_some((word, text))
             })
             .collect();
         screen.set_value_labels(&id, labels);
+    }
+    // The output device row shows the system's names for its devices as they are; only its first word is ours to say.
+    let said = translate(&format!(
+        "{SYSTEM_DEFAULT_KEY}={}",
+        super::SYSTEM_DEFAULT_DEVICE
+    ));
+    if said != super::SYSTEM_DEFAULT_DEVICE {
+        screen.set_value_labels(
+            super::OUTPUT_DEVICE_ROW,
+            vec![(super::SYSTEM_DEFAULT_DEVICE.to_owned(), said)],
+        );
     }
     if let Some(hub) = hub {
         let buttons = &mut hub.buttons;

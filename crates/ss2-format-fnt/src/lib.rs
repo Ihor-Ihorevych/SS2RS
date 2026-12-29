@@ -663,15 +663,20 @@ mod tests {
         use ss2_vfs::{Vfs, VfsPath};
         let dir = ss2_testkit::require_game_data!();
         let vfs = ss2_vfs::mount_install(&dir).unwrap();
-        let table = include_str!("../../ss2-ui/src/own_rus.txt");
-        let letters: std::collections::BTreeSet<char> = table
-            .lines()
-            .skip(1)
+        // T10-195: and the lines of ours for the original's own keys (`orig_rus.txt`), which carry the import screens' texts and the menu rows too.
+        let tables = [
+            include_str!("../../ss2-ui/src/own_rus.txt"),
+            include_str!("../../ss2-ui/src/orig_rus.txt"),
+        ];
+        let letters: std::collections::BTreeSet<char> = tables
+            .iter()
+            .flat_map(|table| table.lines().skip(1))
             .filter_map(|line| line.split_once('='))
             // The two characters of a line break written as text.
             .flat_map(|(_, text)| text.replace("\\n", "").chars().collect::<Vec<_>>())
             .collect();
         assert!(letters.contains(&'Ж'), "the table was read");
+        assert!(!letters.contains(&'Ё') && !letters.contains(&'Ъ'));
         for name in [
             "seriouszurich_hd",
             "seriousverdana_hd",
@@ -684,6 +689,30 @@ mod tests {
                 .filter(|&&c| !font.has_glyph(u32::from(c)))
                 .collect();
             assert_eq!(gaps, "", "{name}");
+        }
+        // The German lines use no letter beyond ASCII and the umlauts and the sharp s.
+        let german: std::collections::BTreeSet<char> = [
+            include_str!("../../ss2-ui/src/own_deu.txt"),
+            include_str!("../../ss2-ui/src/orig_deu.txt"),
+        ]
+        .iter()
+        .flat_map(|table| table.lines().skip(1))
+        .filter_map(|line| line.split_once('='))
+        .flat_map(|(_, text)| text.chars().collect::<Vec<_>>())
+        .collect();
+        assert!(german.contains(&'ü'), "the table was read");
+        for name in [
+            "seriouszurich_hd",
+            "seriousverdana_hd",
+            "seriousverdana_menu",
+        ] {
+            let path = VfsPath::new(&format!("content/serioussam2/fonts/{name}.fnt")).unwrap();
+            let font = Font::from_bytes(&vfs.read(&path).unwrap()).unwrap();
+            let gaps: String = german
+                .iter()
+                .filter(|&&c| !font.has_glyph(u32::from(c)))
+                .collect();
+            assert_eq!(gaps, "", "German, {name}");
         }
     }
 
