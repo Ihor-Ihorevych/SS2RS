@@ -3504,7 +3504,13 @@ fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
     assert!(a.pending_carry.is_none(), "backed out of");
     a.pending_carry = Some(PlayerCarry::default());
     a.start_loading("no-such-level");
-    until_picking(&mut a);
+    // T09-913: a level that was coming with what the player carried goes to the main menu when it fails, not the list.
+    let until = Instant::now() + Duration::from_secs(20);
+    while matches!(a.phase, Some(Phase::Loading(_))) {
+        assert!(Instant::now() < until, "the load never failed");
+        a.advance(0.01);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(a.pending_carry.is_none(), "failed");
 }
 
