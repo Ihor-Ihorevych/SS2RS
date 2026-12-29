@@ -9,6 +9,7 @@
 #
 # Needs Linux with KVM and the Android SDK (ANDROID_HOME) with its command line tools; downloads the emulator and one system
 # image (about 1 GB). Made for a throwaway machine: it makes a virtual device named `ss2rs` and replaces an old one.
+# T03-143: the touches of this script do not depend on the main menu's Back, the update question or the permission dialog of Android 6 to 10 changed there.
 set -Eeuo pipefail
 
 arguments=("$@")

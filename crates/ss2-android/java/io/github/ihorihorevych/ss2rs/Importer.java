@@ -36,6 +36,8 @@ public final class Importer {
     private static final String TAG = "SS2RS";
     private static final int REQUEST_TREE = 0x55A2;
     private static final String FRAGMENT_TAG = "ss2rs-folder-picker";
+    /** The read permission of Android 6 to 10 was asked for once (T03-143). */
+    private static final String ASKED_READ = "asked-read-storage";
 
     /** idle | waiting | picked\t<uri> | cancelled | error\t<message>. */
     private static String pick = "idle";
@@ -498,8 +500,7 @@ public final class Importer {
                                 activity.startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION));
                             }
                         } else {
-                            activity.requestPermissions(
-                                    new String[] {android.Manifest.permission.READ_EXTERNAL_STORAGE}, 0x55A3);
+                            askForTheReadPermission(activity);
                         }
                     } catch (Throwable t) {
                         Log.w(TAG, "the storage permission page could not be shown", t);
@@ -511,6 +512,35 @@ public final class Importer {
             Log.w(TAG, "the storage permission page could not be shown", t);
             return describe(t);
         }
+    }
+
+    /**
+     * Android 6 to 10: ask for the read permission, or, when the player has chosen "Don't ask again" (the system then shows nothing and
+     * answers "no" at once), open the app's own page in the system's settings and say what to switch on there (T03-143). Called on the
+     * UI thread. Every request is remembered. After one, shouldShowRequestPermissionRationale is true while the player has only denied
+     * (the dialog comes again) and false once they chose "Don't ask again" (the dialog would not come): then the settings page opens.
+     * The first ever request always shows the dialog.
+     */
+    private static void askForTheReadPermission(Activity activity) {
+        String permission = android.Manifest.permission.READ_EXTERNAL_STORAGE;
+        android.content.SharedPreferences prefs = activity.getSharedPreferences("ss2rs-import", Context.MODE_PRIVATE);
+        boolean askedBefore = prefs.getBoolean(ASKED_READ, false);
+        if (askedBefore && !activity.shouldShowRequestPermissionRationale(permission)) {
+            try {
+                activity.startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + activity.getPackageName())));
+                android.widget.Toast.makeText(activity, "Open Permissions and allow Storage, then come back.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Log.w(TAG, "the app's settings page did not open", t);
+                android.widget.Toast.makeText(activity,
+                        "Open Settings, Apps, this app, Permissions, and allow Storage.",
+                        android.widget.Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        prefs.edit().putBoolean(ASKED_READ, true).apply();
+        activity.requestPermissions(new String[] {permission}, 0x55A3);
     }
 
     /** Free bytes where path is (or where its nearest existing parent is), or -1 when unknown. */

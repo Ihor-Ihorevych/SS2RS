@@ -41,6 +41,8 @@ pub enum Question {
     ContinuePlaying,
     /// There is a newer version of the game (T12-029): asked by the host over the main menu ([`crate::Menu::ask`]).
     UpdateGame,
+    /// T03-143: the same on a phone, where the game only opens the download and the player installs the file over the game.
+    UpdateGameOnPhone,
     /// The new version is in place (T12-029): asked by the host over the main menu.
     RestartProgram,
 }
@@ -74,6 +76,11 @@ impl Question {
                 "Your score will be frozen until the end of this level.",
             ],
             Question::UpdateGame => &["A new version of SS2RS is out.", "Download it now?"],
+            Question::UpdateGameOnPhone => &[
+                "A new version of SS2RS is out.",
+                "To install it, open the downloaded file; your saves and settings are kept.",
+                "Download it now?",
+            ],
             Question::RestartProgram => &["The new version is ready.", "Restart the game now?"],
             Question::DeleteProfile => &[
                 "Are you sure you want to delete this player?",

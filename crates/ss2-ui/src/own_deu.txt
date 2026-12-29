@@ -136,6 +136,7 @@ SS2RSPanel.Defaults=Standard
 SS2RSPanel.Back=Zurück
 SS2RSMenu.LeaveCoop=Spiel verlassen?
 SS2RSMenu.UpdateGame=Es gibt eine neue Version von SS2RS. Jetzt herunterladen?
+SS2RSMenu.UpdateGameOnPhone=Es gibt eine neue Version von SS2RS. Zum Installieren die heruntergeladene Datei öffnen; Spielstände und Einstellungen bleiben erhalten. Jetzt herunterladen?
 SS2RSMenu.RestartProgram=Die neue Version ist bereit. Spiel jetzt neu starten?
 SS2RSMenu.LeaveHosted=Verlassen? Das beendet das Spiel für alle.
 SS2RSMsg.JoinNone=Keine Netzwerkadresse gefunden: Beitritt mit der IP-Adresse dieses PCs und dem Port {port}
