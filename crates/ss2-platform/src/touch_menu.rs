@@ -218,6 +218,10 @@ impl MenuTouch {
                 if mode == Mode::Pressed {
                     self.out(MenuAction::Cursor(at), &mut out);
                     self.out(MenuAction::LeftDown, &mut out);
+                } else if mode == Mode::Deferred && !ctx.right_click {
+                    // T03-146: the press waits, but the thing under the finger shows it is the one: the cursor is there, as a
+                    // mouse over it would be (a row of an options page takes the focus), and nothing is pressed yet.
+                    self.out(MenuAction::Cursor(at), &mut out);
                 }
             }
             TouchPhase::Moved => {
@@ -759,9 +763,10 @@ mod tests {
         };
         // Down the page: nothing was pressed, nothing is taken back, the page follows the finger.
         let mut t = MenuTouch::default();
-        assert!(
-            t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page)
-                .is_empty(),
+        // (T03-146: the cursor is under it at once, so that the row shows it is the one, as it does under a mouse.)
+        assert_eq!(
+            t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page),
+            vec![MenuAction::Cursor(p(500.0, 600.0))],
             "no press yet"
         );
         let moved = t.event(1, TouchPhase::Moved, p(502.0, 500.0), 0.1, page);
