@@ -2933,14 +2933,18 @@ impl WorldGpu {
             &self.skinned,
         );
         let aspect = size.0 as f32 / size.1.max(1) as f32;
+        // The haze's far clip plane (RFC 0013 amendment 73): the projection is cut there, so every pass of the world that
+        // reads the camera uniform stops at it, and so does the cull below. The sky is drawn around the eye (it is a
+        // small cube) and is not cut; the weapon pass has a camera of its own.
+        let clipped = camera.view_projection_clipped(aspect, self.fog.and_then(|f| f.clip));
         // Culls the static instances (T03-046) and the skinned draws below (T04-048).
-        let frustum = Frustum::from_camera(camera, aspect);
+        let frustum = Frustum::from_camera_clipped(camera, aspect, self.fog.and_then(|f| f.clip));
         let view_limit = (camera.position, self.view_distance);
         self.lod.begin_frame(camera, aspect, self.view_distance);
         self.update_levels(queue);
         self.write_pending_palettes(device, &frustum, view_limit);
         let mut uniform = [0f32; 32];
-        uniform[..16].copy_from_slice(&camera.view_projection(aspect).to_cols_array());
+        uniform[..16].copy_from_slice(&clipped.to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
         uniform[20..23].copy_from_slice(&camera.position.to_array());
         if let Some(fog) = self.fog {
@@ -2969,12 +2973,10 @@ impl WorldGpu {
             |m| m,
             Quat::IDENTITY,
         );
-        self.debug_lines
-            .update_camera(queue, camera.view_projection(aspect));
+        self.debug_lines.update_camera(queue, clipped);
         let mut particle_fog = [0f32; 16];
         particle_fog.copy_from_slice(&uniform[16..32]);
-        self.particles
-            .update_camera(queue, camera.view_projection(aspect), &particle_fog);
+        self.particles.update_camera(queue, clipped, &particle_fog);
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.

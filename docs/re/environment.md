@@ -253,6 +253,28 @@ T01-416 confirmed `gfuUseSimpleShader` never calls the fog-arming functions itse
 
 **Renderer note (not actioned by this task, clean-room: this task's own author specced this exact topic):** `crates/ss2-render/src/context.rs`'s `set_fog` doc comment ("The sky is never fogged") and the already-closed `T04-042` ("the sky unfogged") encode the now-superseded default. A smooth, depth-graded per-vertex fog term applied to the sky mesh — the treatment one might reach for after T01-428 alone — would *not* match the original either: the original's own sky fog, when armed, is a flat colour override, not a gradient. A T04 follow-up revisiting this should pick deliberately between replacing the sky draw with the frame's fog colour outright whenever fog is active (closest to the original's own, somewhat crude result), leaving the sky permanently unfogged (the simplest, currently-shipped choice), or a graded departure (an improvement over the original, not a match) — and should cite this spec update when making that call, not re-derive it.
 
+### What lies past the haze's far clip: the sky is a view of its own (T04-145)
+
+Read for T04-145 (decompiled `Engine.dll`, read-only, nothing copied; **medium**). The far clip that T01-415 found (the combined `.10`
+pulls the main view's far plane in when it is above 0) meets the sky like this:
+
+- **The sky is not in the main view.** `CSimpleBackgroundViewerRenderable::AddToRendering` makes a second view for it: the main
+  view's projection with only the clip distances set (near 0.01; the far is the main view's *before* the haze pulled it in, since
+  it is made while the frame is collected and the haze acts when the main view executes), no colour clear, and the depth range
+  0.9 to 1 while the main view gets 0 to 0.9. So the far clip cuts the world and not the sky, which shows behind the cut.
+- **The cut is filled with the haze colour only through the haze colour's alpha.** After the sky view has drawn, its `Execute`
+  fills the whole screen with the main view's combined fog colour (the packed colour `shaEnableFog` was given, alpha in the
+  top byte), blended with the first blend type above "off" (500 + 1: the blend table's entry is source alpha against its inverse, read
+  from the shipped `Engine.dll`'s data). The alpha is therefore the strength of that fill: 0 leaves the sky as it is, 255 is the
+  flat colour of T01-429. The four levels whose haze pulls the plane in (`1_7_city_metropolis` 2,000 m against the fog's 4,000,
+  `2_5_land_of_giants` 450 against 800, `3_1_chifang_suburbs` and `3_2_chifang_city` 500 against 1,460) have haze colours with
+  alpha 0 (the colour is listed with six digits in `environment-levels.md`; the small `3_1` haze is the exception and covers a
+  box of 17 x 9 x 18 m), so by this reading the original shows **the sky, unfogged, behind the cut** there: the fog at the cut is
+  still 40 to 60 % and the scenery ends there, as it does in our picture with the sky fog off.
+- This also says what the "sky fog" reading of T01-429 is for: a haze with alpha 255 fills the sky with its colour, one with alpha 0 does
+  not. Our sky-fog option is all or nothing and stays off by default; reading the alpha for it is left as a follow-up (not
+  verified against the running original).
+
 ## Bloom: `CBloomEntity`
 
 `CBloomEntity` (34 in 33 worlds: 0 in 26, 1 in 32, 2 in 1; record `CBloomProperties`): `.1` → `CBloomRenderable`. The renderable copies the record: colour `.1` → `.3`, box `.2`-`.4` → `.1`, `.5` → `.2` (edge fade, 0 to 100), `.16` → `.13` (0 to 1), `.6` → `.4` (0.3 to 1.535), `.8` → `.6` (0.5 to 6), `.13` → `.12` (0.657, 1, 1.5), `.9` → `.7` (texture pointer, **null in all 34**, no bloom mask), `.10`/`.11`/`.18`/`.19`/`.20` → constants (1, 1, 0, 0, 1). `.2`-`.4` of the record (96 to 10,000) are a box size as in the haze. Colours are stored ARGB, for example `0xff463c26` in the village world and `0xff1b1b1b` in a deathmatch level.

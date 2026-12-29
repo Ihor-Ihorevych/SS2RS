@@ -101,6 +101,23 @@ impl Camera {
         self.projection_matrix(aspect) * self.view_matrix()
     }
 
+    /// [`Camera::view_projection`] with a perspective projection's far plane pulled in to `far` (RFC 0013 amendment 73,
+    /// the haze's far clip): depth stays reverse-Z (near is `1`, `far` is `0`) and what lies past `far` along the view
+    /// axis is clipped. An orthographic camera, a `far` that is not finite or not beyond the near plane, and `None`
+    /// give [`Camera::view_projection`] unchanged.
+    pub fn view_projection_clipped(&self, aspect: f32, far: Option<f32>) -> Mat4 {
+        let mut projection = self.projection_matrix(aspect);
+        if let (Projection::Perspective { near, .. }, Some(far)) = (self.projection, far)
+            && far.is_finite()
+            && far > near
+        {
+            // Depth is `-A + B / d` at view distance `d`: 1 at the near plane and 0 at `far`.
+            projection.z_axis.z = near / (far - near);
+            projection.w_axis.z = near * far / (far - near);
+        }
+        projection * self.view_matrix()
+    }
+
     /// `true` if every value is finite, the rotation is (nearly) normalized and the projection
     /// parameters are in range. Extraction code may assert this in debug builds; renderers must
     /// reject (not draw with) an invalid camera instead of producing NaN matrices.
@@ -186,6 +203,24 @@ mod tests {
             depth_of(proj, -1.0) > depth_of(proj, -10.0),
             "closer is larger"
         );
+    }
+
+    #[test]
+    fn a_clipped_perspective_maps_the_far_plane_to_zero_depth() {
+        let cam = Camera::default();
+        let proj = cam.view_projection_clipped(1.0, Some(500.0));
+        assert!((depth_of(proj, -0.1) - 1.0).abs() < 1e-5, "near -> 1");
+        assert!(depth_of(proj, -500.0).abs() < 1e-5, "far -> 0");
+        assert!(depth_of(proj, -499.0) > 0.0, "inside the far plane");
+        assert!(depth_of(proj, -501.0) < 0.0, "past it, clipped");
+        let open = cam.view_projection(1.0);
+        for far in [None, Some(f32::NAN), Some(f32::INFINITY), Some(0.05)] {
+            assert_eq!(cam.view_projection_clipped(1.0, far), open, "{far:?}");
+        }
+        // The sides are the same.
+        let clip = proj * Vec4::new(1.0, 0.0, -1.0, 1.0);
+        let wide = open * Vec4::new(1.0, 0.0, -1.0, 1.0);
+        assert!((clip.x - wide.x).abs() < 1e-6 && (clip.w - wide.w).abs() < 1e-6);
     }
 
     #[test]

@@ -130,6 +130,7 @@ fn fog_fades_each_blend_the_way_it_can_take_it() {
         near: 1.0,
         far: 2.0,
         strength: 1.0,
+        clip: None,
     }))
     .unwrap();
     for (blend, color) in [

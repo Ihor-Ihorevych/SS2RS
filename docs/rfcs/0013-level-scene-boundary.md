@@ -1553,6 +1553,25 @@ under it, one for ever. The scene knew the later shapes of a breakable placement
   compressed formats. They are not among the `decoded`. Nothing else changes for the app: `create_texture` takes the same
   `TextureData`, and `Renderer::native_block_compression` says whether the game's own formats are read, as before.
 
+### Amendment 73: the haze's far clip (T04-145)
+
+In the original the haze's `.10`, averaged like its colour, pulls the main view's far clip plane in (`environment.md`, T01-415):
+nothing past it is drawn. The scene carried `.10` nowhere and the projection has an infinite far plane.
+
+- `HazeVolume::clip: f32`: the haze's `.10` (below 0 counts as 0, which means none); `validate` refuses a clip that is not
+  finite or is below 0. `LevelScene::fog_at` averages it with the weights of near and far and divides it by the sum of the
+  fades when that is below 1, as for far.
+- `ss2_render_api::Fog::clip: Option<f32>`: that average when it is above 0, else `None`; `validate` refuses one that is
+  not finite or not above 0. `None` leaves every frame exactly as it was.
+- `Camera::view_projection_clipped(aspect, far)` is `view_projection` with a perspective projection's far plane at `far`
+  (still reverse-Z); an orthographic camera, or a `far` that is not finite or not beyond the near plane, gives
+  `view_projection`. `Frustum::from_camera_clipped(camera, aspect, far)` is the matching frustum with six planes.
+- `Renderer` takes the clip from the fog it was given (`set_fog`) and uses the clipped projection and frustum for the
+  world pass, its particles and its debug lines, so the static and animated instances, the crumbs, the water and the
+  refraction are cut by the plane and skipped by the cull. The sky is not cut (in the original it is a view of its own, with
+  the clip distances of the frame before the haze pulled the plane in, `environment.md`), and the weapon pass has its own
+  camera. No wire or save format changes.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
