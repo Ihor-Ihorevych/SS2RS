@@ -122,6 +122,19 @@ impl CoopApp {
     /// # Errors
     /// The port cannot be bound or the host address cannot be resolved.
     pub(crate) fn start(args: &CoopArgs, level: &str) -> Result<Self, String> {
+        Self::start_at(args, level, None)
+    }
+
+    /// [`CoopApp::start`] for a client whose host's address was looked up already (`remote`, T08-145): no name is resolved here, and
+    /// the connection's time starts now.
+    ///
+    /// # Errors
+    /// The port cannot be bound or no socket can be opened.
+    pub(crate) fn start_at(
+        args: &CoopArgs,
+        level: &str,
+        remote: Option<std::net::SocketAddr>,
+    ) -> Result<Self, String> {
         let clock = AppClock::new();
         let players = args.max_players.unwrap_or_else(coop_net::max_players);
         let seats = coop_net::seats_for(players, args.dedicated);
@@ -130,11 +143,19 @@ impl CoopApp {
                 port: *port,
                 rt: coop_net::app_host(*port, &args.password, seats)?,
             },
-            CoopRole::Client { addr } => Live::Client {
-                addr: addr.clone(),
-                rt: coop_net::app_client(addr, &args.name, &args.password, clock.now_us())?
-                    .manual_adopt(),
-            },
+            CoopRole::Client { addr } => {
+                let now = clock.now_us();
+                let rt = match remote {
+                    Some(remote) => {
+                        coop_net::app_client_at(remote, &args.name, &args.password, now)?
+                    }
+                    None => coop_net::app_client(addr, &args.name, &args.password, now)?,
+                };
+                Live::Client {
+                    addr: addr.clone(),
+                    rt: rt.manual_adopt(),
+                }
+            }
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
         let host_note = match &live {
@@ -797,6 +818,43 @@ pub(crate) fn requested() -> Option<&'static CoopArgs> {
 #[cfg(test)]
 #[path = "coop_app_tests.rs"]
 mod tests;
+
+/// T08-145: where the Cancel button of the wait for a host stands, canvas units. It is a finger's size: a touch player has no
+/// Escape key.
+pub(crate) fn cancel_rect() -> ss2_ui::Rect {
+    use ss2_ui::{CANVAS_H, CANVAS_W, Rect};
+    Rect {
+        x: CANVAS_W / 2.0 - 220.0,
+        y: CANVAS_H * 0.66,
+        w: 440.0,
+        h: 120.0,
+    }
+}
+
+/// T08-145: the way out of the wait for a host (the connection, the host's choice of a level): a button to press or tap, and a line
+/// under it that names the keys. `label` and `hint` are said in the player's language already.
+pub(crate) fn draw_cancel(list: &mut ss2_ui::DrawList, label: &str, hint: &str) {
+    use ss2_ui::{CANVAS_W, Color, Quad, TextAlign, TextRun, Vec2};
+    let rect = cancel_rect();
+    list.quads.push(Quad {
+        rect,
+        color: Color([0.35, 0.08, 0.05, 0.9]),
+    });
+    let line = |y: f32, text: &str, size: f32| TextRun {
+        pos: Vec2 {
+            x: CANVAS_W / 2.0,
+            y,
+        },
+        text: text.to_owned().into(),
+        size,
+        color: Color([1.0, 0.9, 0.5, 1.0]),
+        align: TextAlign::Center,
+        wrap: None,
+        spans: Vec::new(),
+    };
+    list.texts.push(line(rect.y + 34.0, label, 48.0));
+    list.texts.push(line(rect.y + rect.h + 36.0, hint, 34.0));
+}
 
 /// Draw `text` over the screen: on a black picture when `cover` (no world to show yet), else on a strip. A `\n` starts another line
 /// (T08-087: the host's banner has the router's answer on a second one, in smaller type).

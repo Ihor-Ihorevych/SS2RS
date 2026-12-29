@@ -528,6 +528,29 @@ pub(crate) fn host_for<T: Transport>(
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }
 
+/// The address to join among those a name resolved to (T08-145). A host listens on IPv4 (`0.0.0.0`) and `localhost` or a name with an
+/// AAAA record may give `::1` or an IPv6 address first, which no host answers: an IPv4 address wins, the first one otherwise.
+pub(crate) fn prefer_ipv4(found: &[SocketAddr]) -> Option<SocketAddr> {
+    found
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or(found.first())
+        .copied()
+}
+
+/// The address `addr` (`HOST:PORT`) stands for, resolved here and now (it may take a while on a slow resolver; the menu's join
+/// resolves on a thread, [`crate::coop_resolve`]).
+///
+/// # Errors
+/// The address does not resolve.
+fn resolve_now(addr: &str) -> Result<SocketAddr, String> {
+    let found: Vec<SocketAddr> = addr
+        .to_socket_addrs()
+        .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
+        .collect();
+    prefer_ipv4(&found).ok_or_else(|| format!("--connect: {addr:?} has no address"))
+}
+
 /// The client's runtime joining the host at `addr` (`HOST:PORT`).
 ///
 /// # Errors
@@ -537,17 +560,7 @@ pub fn udp_client(
     name: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<UdpTransport>>, String> {
-    let found: Vec<SocketAddr> = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
-        .collect();
-    // A host listens on IPv4 (`0.0.0.0`), and `localhost` may resolve to `::1` first: IPv4 wins.
-    let remote = found
-        .iter()
-        .find(|a| a.is_ipv4())
-        .or(found.first())
-        .copied()
-        .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
+    let remote = resolve_now(addr)?;
     let mut transport =
         client_socket(remote).map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = transport.connect_to(remote);
@@ -597,11 +610,20 @@ pub fn app_client(
             now_us,
         ));
     }
-    let remote: SocketAddr = addr
-        .to_socket_addrs()
-        .map_err(|e| format!("--connect: cannot resolve {addr:?}: {e}"))?
-        .next()
-        .ok_or_else(|| format!("--connect: {addr:?} has no address"))?;
+    app_client_at(resolve_now(addr)?, name, password, now_us)
+}
+
+/// [`app_client`] for a host whose address is known (the menu's join looks a name up on a thread first, T08-145). The connection's
+/// clock starts here, so a slow lookup does not use up the time the host has to answer.
+///
+/// # Errors
+/// No socket could be opened.
+pub fn app_client_at(
+    remote: SocketAddr,
+    name: &str,
+    password: &str,
+    now_us: u64,
+) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
     let mut udp =
         client_socket(remote).map_err(|e| format!("--connect: cannot open a UDP socket: {e}"))?;
     let server = udp.connect_to(remote);

@@ -19,7 +19,9 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
 **From the menu.** Main menu, MULTIPLAYER. The screens are the original's (T10-150): Enter or a click chooses, Esc goes back one screen.
 
 - *CREATE NEW MATCH* opens SESSION SETTINGS: difficulty, most players (2 to 8), port (default 25600) and your name, then
-  SELECT LEVEL; choosing a level starts hosting. Under the settings the screen lists the addresses the others
+  SELECT LEVEL; choosing a level opens the port first and then loads the level. If the port cannot be opened (another program has
+  it, or the system does not allow it) you stay on SESSION SETTINGS with "Cannot host on port N: it is in use or not allowed.
+  Choose another port." (T08-145). With `--host` the program still ends with its message. Under the settings the screen lists the addresses the others
   type, one `ADDRESS:PORT` per network interface of this PC (found without sending anything and without asking an outside
   service; an interface that has no route to a private network may be missing), and a note that play over the internet
   needs the router to forward the UDP port. When the game starts a banner repeats the address for the first 12 seconds and
@@ -36,7 +38,11 @@ code it says so ("not verified"). Architecture is in [`NETCODE.md`](NETCODE.md),
   remembered in `coop.toml` beside the settings file. A joining player does not pick a level: the host announces its level
   and the client loads it, and when the host changes level (exit, chapter change, restart) the clients follow with their
   seats (T08-049). If you join before the host has chosen, you see "Waiting for the host to choose the level...".
-- If the connection fails or ends, you return to MULTIPLAYER with the reason in words: "Could not resolve that address" or
+- A host's name (not a number) is looked up on a thread (T08-145): the screen says "Connecting to NAME..." and the window stays alive,
+  also on a slow connection. A name that has an IPv4 address is joined by it (a host listens on IPv4 only). CANCEL on that screen
+  (a tap; Escape, Back or B also work), at any time until the host's level is chosen, goes back to SPECIFY SERVER with the address you
+  typed. A name nobody knows gives "Cannot find NAME. Check the address.".
+- If the connection fails or ends, you return to MULTIPLAYER with the reason in words: "Cannot find NAME. Check the address." or
   the sentence of the table "When something goes wrong" (section 6). SPECIFY SERVER still has the address you used.
 
 **From the command line.**
@@ -252,7 +258,10 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
 | Address: empty / port 0 / port 99999 / `a:` | explained at once on the form | unchanged |
 | Address `a:b:c` | accepted, then "Could not resolve" | at once: "That is not an address. Use HOST or HOST:PORT, like 192.168.1.20:25600" |
 | Address without a port | port 25600 | same; a bare IPv6 address now gets its brackets (it used to read `:25600` as part of it) |
-| Host name that does not exist | "Could not resolve that address..." | unchanged |
+| Host name that does not exist | "Could not resolve that address..." | "Cannot find NAME. Check the address." (T08-145; the lookup runs on a thread, 20 s at most, and can be cancelled) |
+| Too many wrong passwords (host's lockout) | asked for the password again as if it were a plain wrong one | "Too many wrong passwords. Try again in N seconds." (T08-145; the host's text is unchanged) |
+| Port to host cannot be opened (menu) | a game that looked hosted but was a single player game | stays on SESSION SETTINGS: "Cannot host on port N: it is in use or not allowed. Choose another port." (T08-145) |
+| Connection trouble while the pause menu is up | not shown | the strip ("Reconnecting to the host...", "Lost the host") is drawn over the pause menu too (T08-145) |
 
 - **"Connecting..." forever.** The packets do not arrive: a firewall (allow `ss2-app`, UDP), a wrong address or port, the router
   not forwarding UDP, or the host not running yet. On one PC try `127.0.0.1`. A different build usually gives a refusal, but a

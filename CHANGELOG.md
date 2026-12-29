@@ -35,6 +35,11 @@ mod author.
 - Android 8 to 10: "Allow access to all files" opens the app's page in the phone's settings when the phone no longer shows its own question (you had chosen "Don't ask again"). Before, the button seemed to do nothing.
 - Android: the question that offers a new version says that you then open the downloaded file to install it over the game, and that your saves and settings are kept.
 - Android: the Back button at the main menu goes to "Quit", and from there asks "Are you serious?". Before, it did nothing.
+- Co-op: hosting from the menu on a port that cannot be opened now says so at once ("Cannot host on port N: it is in use or not allowed. Choose another port.") and keeps you on the settings. Before, you were put into a game that looked hosted but that nobody could join.
+- Co-op: joining a host by name no longer freezes the game while the name is looked up (on a phone it could freeze it for many seconds). The screen says "Connecting to ..." and has a Cancel button to tap, which brings you back to the Join form with the address you typed. A name nobody knows says "Cannot find NAME. Check the address.".
+- Co-op: a host name that has both an IPv6 and an IPv4 address (`localhost` on Windows, for example) is joined by its IPv4 address, the one hosts listen on. Before, it could wait ten seconds and then say "No answer".
+- Co-op: the strip that says "Reconnecting to the host..." or "Lost the host" is also drawn over the pause menu, which a phone opens by itself when you leave the game for a moment.
+- Co-op: when a host locks you out after too many wrong passwords, the game says "Too many wrong passwords. Try again in N seconds." and no longer asks for the password again as if you had mistyped it.
 - The warning on the single player settings page stays between the buttons and the line under it on a phone or a high-resolution screen, where its letters cannot get smaller: a long text now ends in an ellipsis instead of running over that line.
 - Android: the game starts on phones without Vulkan (it then draws with OpenGL). Before, it closed at once there.
 - Android: when the game cannot start or has to stop, it says why. Before, it just closed, and after some errors it had to be opened twice.
