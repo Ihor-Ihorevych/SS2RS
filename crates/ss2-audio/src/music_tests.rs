@@ -114,7 +114,11 @@ fn a_looped_track_that_fails_is_tried_once_more_and_then_counted_as_lost() {
         rig.play(256);
         rig.player.update(&rig.engine, &slots);
     }
-    assert_eq!(rig.player.voice(0), seen.last().copied(), "and no more tries");
+    assert_eq!(
+        rig.player.voice(0),
+        seen.last().copied(),
+        "and no more tries"
+    );
     assert_eq!(rig.player.stats().lost, 1);
     // A new track for the slot starts afresh.
     let better = [slot("music/a.ogg", 2, 1.0)];

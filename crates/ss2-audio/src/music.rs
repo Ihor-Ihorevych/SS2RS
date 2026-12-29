@@ -167,7 +167,10 @@ impl MusicPlayer {
                     .failed
                     .unwrap_or_else(|| "the voice ended".to_owned());
                 if p.retried {
-                    tracing::warn!("music: {} failed again ({why}); that slot is silent", p.path);
+                    tracing::warn!(
+                        "music: {} failed again ({why}); that slot is silent",
+                        p.path
+                    );
                     p.lost = true;
                 } else {
                     tracing::warn!("music: {} failed ({why}); trying once more", p.path);

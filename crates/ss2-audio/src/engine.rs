@@ -43,6 +43,7 @@ use crate::device::{
     CpalBackend, DeviceCounters, DeviceHealth, DeviceRequest, NullDevice, OpenedDevice,
     OutputBackend,
 };
+use crate::device_list::DeviceList;
 use crate::mixer::{Mixer, MixerConfig, MixerStats, SampleBuffer};
 use crate::resample::Resampler;
 use crate::ring::{RingWriter, frame_ring};
@@ -258,8 +259,8 @@ pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    /// Lists the output devices that can be chosen.
-    devices: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Lists the output devices that can be chosen (kept for a few seconds, `crate::device_list`).
+    devices: DeviceList,
 }
 
 impl AudioEngine {
@@ -279,7 +280,7 @@ impl AudioEngine {
     /// As [`start_default`](Self::start_default).
     pub fn start_default_on(cfg: EngineConfig, device: Option<String>) -> Result<Self> {
         let mut engine = Self::start_on(cfg, device, || Box::new(CpalBackend::new()))?;
-        engine.devices = Box::new(CpalBackend::output_device_names);
+        engine.devices = DeviceList::new(Arc::new(CpalBackend::output_device_names));
         Ok(engine)
     }
 
@@ -291,7 +292,7 @@ impl AudioEngine {
         let backend = device.backend();
         let mut engine = Self::start(cfg, move || Box::new(backend) as Box<dyn OutputBackend>)?;
         let device = device.clone();
-        engine.devices = Box::new(move || device.device_names());
+        engine.devices = DeviceList::new(Arc::new(move || device.device_names()));
         Ok(engine)
     }
 
@@ -357,7 +358,7 @@ impl AudioEngine {
             tx,
             shared,
             thread: Some(thread),
-            devices: Box::new(Vec::new),
+            devices: DeviceList::new(Arc::new(Vec::new)),
         })
     }
 
@@ -558,9 +559,10 @@ impl AudioEngine {
     }
 
     /// The output devices that can be chosen: the host's for a real engine, a null device's own for a headless one, none
-    /// for one on a backend of the caller's. Asks the system every time.
+    /// for one on a backend of the caller's. The system is asked the first time, and again when the answer is 3 s old, on a
+    /// thread of its own that the caller waits for 30 ms at the most (T06-091): the options screen does not stop for a slow host.
     pub fn output_devices(&self) -> Vec<String> {
-        (self.devices)()
+        self.devices.get()
     }
 
     /// Play on the device named `device` (`None`: the system's default), reopening the stream if that is another choice;

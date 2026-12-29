@@ -8,13 +8,14 @@
 //! `docs/MUSIC.md`) is `stream` (Ogg Vorbis read from the archive a packet at a time on one worker thread, looped, seekable) and `music` (the player that keeps one
 //! stream voice per slot of the game's music state machine in step with it). The rest of the track is not built.
 
+mod adapt;
 pub mod bank;
 pub mod compare;
 pub mod decode;
 pub mod device;
+mod device_list;
 pub mod engine;
 pub mod game_audio;
-mod adapt;
 mod held;
 mod mix_block;
 pub mod mixer;

@@ -313,13 +313,19 @@ fn a_suspended_stream_voice_takes_nothing_and_goes_on_from_the_same_frame() {
     }
     std::thread::sleep(Duration::from_millis(50));
     let status = handle.status();
-    assert_eq!(status.consumed_frames, consumed, "a held voice takes nothing");
+    assert_eq!(
+        status.consumed_frames, consumed,
+        "a held voice takes nothing"
+    );
     assert_eq!(
         mixer.voice_state(voice).unwrap().position,
         held_at,
         "and does not move"
     );
-    assert_eq!(status.decoded_frames, decoded, "so the worker has nothing to do");
+    assert_eq!(
+        status.decoded_frames, decoded,
+        "so the worker has nothing to do"
+    );
     assert_eq!(mixer.stats().stream_underruns, 0);
     mixer.set_suspended(false);
     let after = render(&mut mixer, 1_024);

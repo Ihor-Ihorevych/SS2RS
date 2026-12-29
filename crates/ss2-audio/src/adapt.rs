@@ -135,8 +135,16 @@ mod tests {
         assert_eq!(smaller_buffer(2048, 512, 301.0, true), Some(1024));
         assert_eq!(smaller_buffer(1024, 512, 301.0, true), Some(512));
         assert_eq!(smaller_buffer(2048, 512, 301.0, false), None, "audible");
-        assert_eq!(smaller_buffer(2048, 512, 100.0, true), None, "not quiet yet");
+        assert_eq!(
+            smaller_buffer(2048, 512, 100.0, true),
+            None,
+            "not quiet yet"
+        );
         assert_eq!(smaller_buffer(512, 512, 9_999.0, true), None, "the base");
-        assert_eq!(smaller_buffer(700, 512, 301.0, true), Some(512), "not below the base");
+        assert_eq!(
+            smaller_buffer(700, 512, 301.0, true),
+            Some(512),
+            "not below the base"
+        );
     }
 }
