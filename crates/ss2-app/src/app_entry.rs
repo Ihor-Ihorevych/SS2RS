@@ -27,6 +27,7 @@ use crate::item_render::{ItemDraws, ItemModelCache};
 use crate::late_steps::LateSteps;
 use crate::level_preload::{self, PlayStep};
 use crate::level_session::{TextureUpload, upload_world};
+use crate::loading_screen::FingerAnswer;
 use crate::load_ahead::{self, LoadAhead, Plan, Prepared, STALL, Take};
 use crate::load_ahead_plans as plans;
 use crate::puppet_render::{PuppetDraws, PuppetModelCache};
@@ -696,6 +697,8 @@ impl super::App {
         }
         // A release still ends what was held on the screen before the menu came.
         let loading = matches!(self.phase, Some(super::Phase::Loading(_)));
+        // T03-146: a finger is a press when it lifts in its place, and a drag along the description scrolls it.
+        let mut tapped = false;
         if loading || self.entering() {
             let at = match *input {
                 InputEvent::Touch { x, y, .. } => Vec2 { x, y },
@@ -705,8 +708,24 @@ impl super::App {
             if self.loading_screen.scroll_event(input, at) {
                 return true;
             }
+            if let InputEvent::Touch { id, phase, x, y } = *input {
+                let slop = self.touch_slop() / self.canvas().map_or(1.0, |canvas| canvas.scale);
+                match self
+                    .loading_screen
+                    .finger(id, phase, at.unwrap_or(Vec2 { x, y }), slop)
+                {
+                    FingerAnswer::Ignored => {}
+                    FingerAnswer::Taken => return true,
+                    FingerAnswer::Tap => tapped = true,
+                }
+            }
         }
-        if self.start_key != StartKey::Asked || !self.entering() || !is_press(input) {
+        if tapped {
+            // Only a level that asks for it is started by a tap; one that still loads takes it and does nothing.
+            if self.start_key != StartKey::Asked || !self.entering() {
+                return true;
+            }
+        } else if self.start_key != StartKey::Asked || !self.entering() || !is_press(input) {
             return false;
         }
         self.start_key = StartKey::Off;

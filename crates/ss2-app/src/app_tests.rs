@@ -3749,6 +3749,33 @@ fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
     assert!(a.start_key == entry::StartKey::Asked);
 }
 
+/// T03-146: a finger put down on the loading screen starts nothing, not even to scroll the description: the level starts when it
+/// lifts without having moved.
+#[test]
+fn a_finger_on_the_loading_screen_starts_the_level_when_it_lifts_in_place() {
+    use ss2_platform_api::TouchPhase::{Ended, Moved, Started};
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Asked;
+    let touch = |phase, x, y| PlatformEvent::Input(InputEvent::Touch { id: 1, phase, x, y });
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(a.start_key == entry::StartKey::Asked, "landing starts nothing");
+    // A drag along the description: it scrolls, and the lift starts nothing either.
+    assert!(a.start_event(&touch(Moved, 100.0, 300.0)));
+    assert!(a.start_event(&touch(Ended, 100.0, 300.0)));
+    assert!(a.start_key == entry::StartKey::Asked, "a drag is no tap");
+    // A tap starts it when it lifts.
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(a.start_event(&touch(Moved, 102.0, 101.0)));
+    assert!(a.start_key == entry::StartKey::Asked);
+    assert!(a.start_event(&touch(Ended, 102.0, 101.0)));
+    assert!(a.start_key == entry::StartKey::Off, "the lift starts the level");
+}
+
 /// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.
 #[test]
 fn what_gathered_while_a_level_was_entered_is_dropped() {
