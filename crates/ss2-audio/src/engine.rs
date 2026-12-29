@@ -207,6 +207,7 @@ enum Command {
     Pause(VoiceId, bool),
     Stop(VoiceId, f32),
     StopAll(f32),
+    StopLevel(f32),
     Update(VoiceId, VoiceUpdate),
     Listener(Listener),
     BusVolume(Bus, f32),
@@ -476,6 +477,12 @@ impl AudioEngine {
     /// Stop every voice (a level ended), each fading out over `fade_ms`. Voices started after this call are not affected.
     pub fn stop_all(&self, fade_ms: f32) {
         self.send(|_| Command::StopAll(fade_ms));
+    }
+
+    /// Stop every voice but the interface's (a level ended: the click of the very command that ended it is not the level's), each fading
+    /// out over `fade_ms`. Voices started after this call are not affected (T06-091).
+    pub fn stop_level(&self, fade_ms: f32) {
+        self.send(|_| Command::StopLevel(fade_ms));
     }
 
     /// How many voices were asked for and have not ended (T03-108).
@@ -841,6 +848,7 @@ impl Engine {
             Command::Pause(voice, paused) => self.mixer.set_paused(voice, paused),
             Command::Stop(voice, fade) => self.mixer.stop(voice, fade),
             Command::StopAll(fade) => self.mixer.stop_all(fade),
+            Command::StopLevel(fade) => self.mixer.stop_level(fade),
             Command::Update(voice, update) => {
                 let _ = self.mixer.update_voice(voice, &update);
             }

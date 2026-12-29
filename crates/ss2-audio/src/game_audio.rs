@@ -250,10 +250,10 @@ impl GameAudio {
         self.bank.wait_idle(timeout)
     }
 
-    /// A level ended: every voice fades out over `fade`, the level's sounds are dropped (the engine forgets the samples) and the music is
+    /// A level ended: every voice but the interface's fades out over `fade`, the level's sounds are dropped (the engine forgets the samples) and the music is
     /// forgotten with them. Ids resolved before this are dead afterwards.
     pub fn end_level(&mut self, fade: Duration) {
-        self.engine.stop_all(ms(fade));
+        self.engine.stop_level(ms(fade));
         self.held.clear();
         self.bank.clear();
         self.music = None;
@@ -265,7 +265,7 @@ impl GameAudio {
     /// The same level begins again (T02-049): every voice fades out over `fade` and the music is forgotten, as at
     /// [`Self::end_level`], but the sounds that were read stay, and the ids resolved before go on standing for them.
     pub fn stop_level(&mut self, fade: Duration) {
-        self.engine.stop_all(ms(fade));
+        self.engine.stop_level(ms(fade));
         self.held.clear();
         self.music = None;
         if let Some(player) = &mut self.player {

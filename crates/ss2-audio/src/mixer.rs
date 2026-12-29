@@ -571,6 +571,20 @@ impl Mixer {
         }
     }
 
+    /// Stop every voice but the interface's, each fading out over `fade_ms` milliseconds (at least the declick time): a level ends,
+    /// and the click of the command that ended it is not the level's (T06-091).
+    pub fn stop_level(&mut self, fade_ms: f32) {
+        let ids: Vec<VoiceId> = self
+            .voices
+            .iter()
+            .filter(|(_, v)| v.params.bus != Bus::Ui)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.stop(id, fade_ms);
+        }
+    }
+
     /// Whether the voice is playing (including virtualized or fading out).
     pub fn is_playing(&self, voice: VoiceId) -> bool {
         self.voices.contains_key(&voice)
