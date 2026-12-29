@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-29
+
 ### Added
 
 - Android: the on-screen keyboard types Russian (a second page of letters, "абв", with Ё and Ъ left out; a Russian game starts on it), has a "paste" key that pastes what you copied, and its "cancel" key is now in the top corner, away from the page key. Its keys are at least 7 mm on your phone and kept off the screen's edge, and a name box moves up above it so you see what you type.
