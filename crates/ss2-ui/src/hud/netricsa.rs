@@ -204,9 +204,31 @@ pub struct NetricsaPage {
     moved: [f32; 2],
     /// Set while a pad is in use.
     pad: Option<PadPrompts>,
+    /// The clock at the last [`Self::refresh_due`].
+    refreshed: f32,
+    /// What the frame's drawing would otherwise work out again (T10-196): the statistic rows, the wrapped objectives and the
+    /// wrapped description. Each is dropped when its content changes and rebuilt when the font or the width does.
+    stat_rows: Option<Vec<(String, String)>>,
+    list_rows: Option<(Fit, Vec<Row>)>,
+    desc_rows: Option<(Fit, Vec<String>)>,
+    /// How many times each was built, for the tests.
+    #[cfg(test)]
+    built: [u32; 3],
+}
+
+/// What a wrapped text depends on besides its words: the font (by where it is) and the room in texels.
+type Fit = (usize, i32, u32);
+
+fn fit_of(font: Option<&BitmapFont>, room: f32) -> Fit {
+    (
+        font.map_or(0, |f| std::ptr::from_ref(f) as usize),
+        font.map_or(0, BitmapFont::line_height),
+        room.to_bits(),
+    )
 }
 
 /// One wrapped line of the list; `None` text is the space between two objectives.
+#[derive(Clone, Debug, PartialEq)]
 struct Row {
     text: Option<String>,
     dimmed: bool,
@@ -273,6 +295,12 @@ impl NetricsaPage {
             clock: 0.0,
             moved: [f32::MIN; 2],
             pad: None,
+            refreshed: 0.0,
+            stat_rows: None,
+            list_rows: None,
+            desc_rows: None,
+            #[cfg(test)]
+            built: [0; 3],
         }
     }
 
@@ -280,6 +308,8 @@ impl NetricsaPage {
     #[must_use]
     pub fn with_level(mut self, level: NetricsaLevel) -> Self {
         self.level = level;
+        self.stat_rows = None;
+        self.desc_rows = None;
         self
     }
 
@@ -287,7 +317,34 @@ impl NetricsaPage {
     #[must_use]
     pub fn with_strings(mut self, strings: StringTable) -> Self {
         self.strings = strings;
+        self.stat_rows = None;
         self
+    }
+
+    /// Put what the page tells now where it was (a co-op level goes on while the page is open, T10-196): the objectives and
+    /// the level's numbers are these, and the scroll positions, the left box that was chosen and the clock stay. Only what
+    /// changed is wrapped again.
+    pub fn refresh(&mut self, objectives: Vec<ObjectiveLine>, level: NetricsaLevel) {
+        if self.objectives != objectives {
+            self.objectives = objectives;
+            self.list_rows = None;
+        }
+        if self.level != level {
+            if self.level.description != level.description {
+                self.desc_rows = None;
+            }
+            self.level = level;
+            self.stat_rows = None;
+        }
+    }
+
+    /// Whether `every` seconds of the page's clock have passed since the last time this said so (or since it opened).
+    pub fn refresh_due(&mut self, every: f32) -> bool {
+        let due = self.clock - self.refreshed >= every;
+        if due {
+            self.refreshed = self.clock;
+        }
+        due
     }
 
     /// Show the pad's buttons (`Some`, while a pad is in use) or the keyboard's on the button bar.
@@ -304,6 +361,12 @@ impl NetricsaPage {
     #[must_use]
     pub fn objectives(&self) -> &[ObjectiveLine] {
         &self.objectives
+    }
+
+    /// What the page tells of the level now.
+    #[must_use]
+    pub fn level(&self) -> &NetricsaLevel {
+        &self.level
     }
 
     /// The first line shown.
@@ -352,7 +415,26 @@ impl NetricsaPage {
         self.desc_first = to as usize;
     }
 
-    fn rows(&self, font: Option<&BitmapFont>, room: f32) -> Vec<Row> {
+    fn rows(&mut self, font: Option<&BitmapFont>, room: f32) -> Vec<Row> {
+        let fit = fit_of(font, room);
+        match self.list_rows.take() {
+            Some((was, rows)) if was == fit => rows,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.built[1] += 1;
+                }
+                self.wrapped_objectives(font, room)
+            }
+        }
+    }
+
+    /// Put the rows [`Self::rows`] gave back, to be kept for the next frame.
+    fn keep_rows(&mut self, font: Option<&BitmapFont>, room: f32, rows: Vec<Row>) {
+        self.list_rows = Some((fit_of(font, room), rows));
+    }
+
+    fn wrapped_objectives(&self, font: Option<&BitmapFont>, room: f32) -> Vec<Row> {
         // `room` is in texels of the list's font.
         let mut rows = Vec::new();
         for (i, objective) in self.objectives.iter().enumerate() {
@@ -588,7 +670,16 @@ impl NetricsaPage {
         if !self.description {
             // The rows do not scroll, so bigger letters end where the box does (T10-185).
             let middle = bx + bw * 0.5;
-            let rows = statistic_rows(&self.level, &self.strings);
+            let rows = match self.stat_rows.take() {
+                Some(rows) => rows,
+                None => {
+                    #[cfg(test)]
+                    {
+                        self.built[0] += 1;
+                    }
+                    statistic_rows(&self.level, &self.strings)
+                }
+            };
             let count = rows.len().max(1) as f32;
             let spacing = (STAT_SPACING * g.max(1.0)).min((bh - 2.0 * FIT_MARGIN) / count);
             let line = line_pitch(font);
@@ -600,13 +691,13 @@ impl NetricsaPage {
             }
             let lowest = bh - FIT_MARGIN - spacing * (count - 0.5);
             let mut y = by + STAT_TOP.min(lowest);
-            for (label, value) in rows {
+            for (label, value) in &rows {
                 let at = |x: f32| m.point(x, y - line * g / 2.0);
                 text(
                     m,
                     out,
                     font,
-                    &label,
+                    label,
                     at(middle),
                     LIST_SCALE * g,
                     HAlign::Right,
@@ -616,7 +707,7 @@ impl NetricsaPage {
                     m,
                     out,
                     font,
-                    &value,
+                    value,
                     at(middle + STAT_GAP),
                     LIST_SCALE * g,
                     HAlign::Left,
@@ -624,15 +715,27 @@ impl NetricsaPage {
                 );
                 y += spacing;
             }
+            self.stat_rows = Some(rows);
             return;
         }
         let (x, y) = (bx + DESC_MARGIN, by + DESC_MARGIN);
         let (w, h) = (bw - 2.0 * DESC_MARGIN, bh - 2.0 * DESC_MARGIN);
         let room = rect_of(m, 0.0, 0.0, w, 0.0).w / m.len(LIST_SCALE * g);
-        let mut rows = Vec::new();
-        wrap(font, room, &self.level.description, |line| {
-            rows.push(line.trim_end().to_owned());
-        });
+        let fit = fit_of(font, room);
+        let rows = match self.desc_rows.take() {
+            Some((was, rows)) if was == fit => rows,
+            _ => {
+                #[cfg(test)]
+                {
+                    self.built[2] += 1;
+                }
+                let mut rows = Vec::new();
+                wrap(font, room, &self.level.description, |line| {
+                    rows.push(line.trim_end().to_owned());
+                });
+                rows
+            }
+        };
         let lines = ((h / pitch) as usize).max(1);
         self.desc_max = rows.len().saturating_sub(lines);
         self.desc_first = self.desc_first.min(self.desc_max);
@@ -656,6 +759,7 @@ impl NetricsaPage {
             (self.desc_first > 0, self.desc_first < self.desc_max),
             Area::Description,
         );
+        self.desc_rows = Some((fit, rows));
     }
 
     /// The right box: the title and the objectives.
@@ -721,6 +825,7 @@ impl NetricsaPage {
             let offset = (h - thumb) * self.first as f32 / self.max_first as f32;
             out.quad(rect_of(m, tx, ty + offset, 3.0, thumb), THUMB);
         }
+        self.keep_rows(font, room, rows);
     }
 
     /// The scroll arrows of one text area: up where it was scrolled down, down where it goes on. `(x, top, bottom)`
@@ -1547,5 +1652,109 @@ mod tests {
         assert_eq!(shown(&mut page), [HudImage::NetricsaKeyTab]);
         page.set_pad(None);
         assert_eq!(shown(&mut page), keys);
+    }
+
+    /// A frame of the page with one font, so that its place (a cache key) is the same from frame to frame.
+    fn frame_with(page: &mut NetricsaPage, f: &BitmapFont, window: (u32, u32)) -> HudFrame {
+        let m = HudMetrics::new(window.0, window.1).unwrap();
+        let res = HudResources {
+            numbers: Some(f),
+            messages: Some(f),
+            image_size: &|_| None,
+        };
+        let mut out = HudFrame::default();
+        page.draw(&m, &res, &mut out);
+        out
+    }
+
+    /// T10-196: the wrapped lines and the statistic rows are made once, and again only when their content or the width changes.
+    #[test]
+    fn nothing_is_wrapped_again_while_the_content_and_the_width_stay() {
+        let f = font();
+        let mut page = NetricsaPage::new(objectives(6)).with_level(level());
+        let first = texts(&frame_with(&mut page, &f, (1280, 720)));
+        assert_eq!(page.built, [1, 1, 0], "the statistics and the list");
+        let again = texts(&frame_with(&mut page, &f, (1280, 720)));
+        assert_eq!(page.built, [1, 1, 0], "nothing is made again");
+        assert_eq!(first, again);
+        // The description is wrapped when the left box shows it.
+        page.toggle_left();
+        frame_with(&mut page, &f, (1280, 720));
+        frame_with(&mut page, &f, (1280, 720));
+        assert_eq!(page.built, [1, 1, 1]);
+        page.toggle_left();
+        frame_with(&mut page, &f, (1280, 720));
+        assert_eq!(
+            page.built,
+            [1, 1, 1],
+            "the statistics were kept while the description showed"
+        );
+        // A window of another shape has its own width.
+        frame_with(&mut page, &f, (1920, 720));
+        assert_eq!(page.built[1], 2);
+        // Only what changed is made again.
+        let mut moved = level();
+        moved.kills += 1;
+        page.refresh(objectives(6), moved);
+        frame_with(&mut page, &f, (1920, 720));
+        assert_eq!(
+            page.built,
+            [2, 2, 1],
+            "the numbers changed, the words did not"
+        );
+        page.refresh(objectives(7), page.level.clone());
+        frame_with(&mut page, &f, (1920, 720));
+        assert_eq!(page.built, [2, 3, 1]);
+    }
+
+    /// T10-196: a refreshed page shows the new numbers and objectives and keeps the box that was chosen and the scroll places.
+    #[test]
+    fn a_refresh_keeps_the_box_and_the_scroll_and_shows_the_new_numbers() {
+        let mut page = NetricsaPage::new(objectives(12)).with_level(level());
+        draw(&mut page, false);
+        page.scroll(3);
+        page.toggle_left();
+        draw(&mut page, false);
+        page.scroll_description(2);
+        draw(&mut page, false);
+        let (first, desc) = (page.first_line(), page.description_line());
+        assert!(first > 0 && desc > 0);
+        let mut later = level();
+        later.kills = 99;
+        later.secrets = 3;
+        later.playing_seconds = 3800;
+        page.refresh(objectives(13), later);
+        draw(&mut page, false);
+        assert!(page.shows_description(), "the box that was chosen");
+        assert_eq!(page.first_line(), first);
+        assert_eq!(page.description_line(), desc);
+        assert_eq!(page.objectives().len(), 13);
+        page.toggle_left();
+        draw(&mut page, false);
+        let rows = statistic_rows(&page.level, &page.strings);
+        for value in ["99", "3/4", "01:03:20"] {
+            assert!(rows.iter().any(|(_, v)| v == value), "{value} in {rows:?}");
+        }
+        assert_eq!(
+            page.stat_rows.as_deref(),
+            Some(&rows[..]),
+            "and the page draws these"
+        );
+    }
+
+    #[test]
+    fn the_refresh_is_due_once_a_second_of_the_pages_clock() {
+        let mut page = NetricsaPage::new(Vec::new());
+        assert!(!page.refresh_due(1.0));
+        page.tick(0.6);
+        assert!(!page.refresh_due(1.0));
+        page.tick(0.6);
+        assert!(page.refresh_due(1.0));
+        assert!(
+            !page.refresh_due(1.0),
+            "and then not again until a second has passed"
+        );
+        page.tick(1.0);
+        assert!(page.refresh_due(1.0));
     }
 }

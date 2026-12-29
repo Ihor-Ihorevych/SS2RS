@@ -159,6 +159,11 @@ impl App {
         let Some(Phase::Playing(playing)) = &self.phase else {
             return;
         };
+        // T10-196: not while dead, as in a co-op game, which closes the page on a death: the respawn and game-over prompts
+        // are drawn over it ("Press fire to respawn") while the fire key does something else there.
+        if !playing.session.vitals().is_alive() {
+            return;
+        }
         let lines = objective_lines(playing.session.gameplay(), self.hud.strings());
         let level = level_info(
             &playing.session,
@@ -172,6 +177,35 @@ impl App {
         // What was held (a walking key) must not stay held while the world stands.
         self.controls.release_all();
         self.drop_held_scope();
+    }
+
+    /// While the page is open over a co-op level, which goes on behind it (the others play on, the host's world runs), the
+    /// page does not stay as it was when it opened (T10-196): the HUD's numbers behind it are read again each frame, and
+    /// once a second the objectives and the statistics (kills, score, secrets, playing time) are put on it afresh, with
+    /// the scroll places and the box that was chosen kept. What a guest's copy of the session does not know (it is the host
+    /// that counts some of it) shows as the guest has it.
+    pub(super) fn refresh_netricsa_in_co_op(&mut self) {
+        if self.coop.is_none() || !self.netricsa_open() {
+            return;
+        }
+        let Some(Phase::Playing(playing)) = &mut self.phase else {
+            return;
+        };
+        let vertical = self.state.settings.vertical_weapons_list;
+        playing.hud_state =
+            super::hud_state_of(playing, self.levels.vfs(), None, vertical, &self.crosshair);
+        if !self.hud.netricsa_refresh_due(REFRESH_SECONDS) {
+            return;
+        }
+        let lines = objective_lines(playing.session.gameplay(), self.hud.strings());
+        let level = level_info(
+            &playing.session,
+            self.levels.shown_name(&playing.level_id).as_str(),
+            self.levels.description_of(&playing.level_id),
+            self.levels.par_seconds(&playing.level_id),
+            self.hud.strings(),
+        );
+        self.hud.refresh_netricsa(lines, level);
     }
 
     /// Give the open page the buttons of the device in use.
@@ -275,6 +309,8 @@ impl App {
     }
 }
 
+/// Seconds between two refreshes of the open page in a co-op level.
+const REFRESH_SECONDS: f32 = 1.0;
 /// Lines a wheel notch scrolls.
 const WHEEL_LINES: i32 = 3;
 /// Lines the page keys scroll.

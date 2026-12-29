@@ -698,9 +698,8 @@ impl Show {
         for line in lines {
             let center = text.x + text.w / 2.0;
             // The bar is as wide as the line is estimated to be, with a margin.
-            let half = (line.chars().count() as f32 * size * movie_subtitles::CHAR_WIDTH + 12.0)
-                * unit
-                / 2.0;
+            let half =
+                (movie_subtitles::width(&line, size) + movie_subtitles::BAR_PAD) * unit / 2.0;
             if style.background_alpha > 0.0 {
                 frame.quad(
                     Rect {

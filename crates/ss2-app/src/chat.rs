@@ -111,8 +111,10 @@ impl Chat {
     }
 
     /// What the player said could not be sent.
-    pub(crate) fn not_sent(&mut self) {
-        self.note("Not sent: the host does not answer.");
+    pub(crate) fn not_sent(&mut self, strings: &ss2_ui::l10n::StringTable) {
+        // T10-196: in the player's language, as the sentence's key (`SS2RSMsg.ChatNotSent`) has a line for.
+        let text = ss2_ui::own_text::say(strings, "Not sent: the host does not answer.");
+        self.note(&text);
     }
 
     /// Let `dt` seconds pass.
@@ -187,6 +189,23 @@ mod tests {
             .map(|q| q.rect.y + q.rect.h)
             .fold(0.0, f32::max);
         assert!(bottom <= 815.0, "the box ends at {bottom}");
+    }
+
+    /// T10-196: the note that a line did not get through is in the player's language (its key had lines; the note was English).
+    #[test]
+    fn the_not_sent_note_is_in_the_players_language() {
+        let mut chat = Chat::default();
+        chat.not_sent(&ss2_ui::l10n::StringTable::new());
+        assert_eq!(texts(&chat), ["Not sent: the host does not answer."]);
+        let mut chat = Chat::default();
+        chat.not_sent(&ss2_ui::l10n::own_table("deu"));
+        assert_eq!(
+            texts(&chat),
+            ["Nicht gesendet: Der Gastgeber antwortet nicht."]
+        );
+        let mut chat = Chat::default();
+        chat.not_sent(&ss2_ui::l10n::own_table("rus"));
+        assert_eq!(texts(&chat), ["Не отправлено: хост не отвечает."]);
     }
 
     #[test]

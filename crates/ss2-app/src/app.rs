@@ -95,7 +95,6 @@ use crate::vis_things::VisThings;
 use crate::wizard_scene::{ImportOffer, Outcome, SceneMaker, WizardScene};
 use crate::{profiling, screenshot};
 use ss2_game::save_game::SaveGame;
-use ss2_ui::hud::messages::Talker;
 use ss2_ui::side_actions::Side;
 use ss2_ui::statistics_screen::StatisticsSound;
 
@@ -249,6 +248,15 @@ fn level_sounds(
             }
         }
     }
+}
+
+/// What a `ClearConversation` does, for a scene the player cut short (T10-196): the line on show and the ones waiting go, the
+/// Netricsa icon's lines with them, and the voices stop in the middle of the word. **Stand-in:** the original's scripts decide
+/// what a user break clears (they get the `UserBreak` event); that no script of a level clears it is not known.
+fn stop_the_conversation(sound: &mut AppAudio, hud: &mut HudView, playing: &mut Playing) {
+    playing.said.clear();
+    hud.clear_conversation();
+    sound.clear_speech(&mut playing.sounds);
 }
 
 /// The host's events that have no queue of their own, on a client (a host has none). The playing frame takes them, and so
@@ -2225,7 +2233,7 @@ impl App {
                     self.game.gameplay.difficulty = session.game_mode().rules().difficulty();
                     let said =
                         ss2_ui::own_text::say(self.hud.strings(), "Game loaded").into_owned();
-                    self.hud.say(Talker::Netricsa, &said, 2.0);
+                    self.hud.note(&said, 2.0);
                     debris.restore(pieces, self.game.video.max_debris);
                     // T09-875: the rest of a conversation is said again.
                     session.gameplay_mut().say_again(spoken);
@@ -2234,7 +2242,7 @@ impl App {
                     tracing::warn!("cannot load the saved game: {e}");
                     let text = format!("Cannot load: {e}");
                     let said = ss2_ui::own_text::say(self.hud.strings(), &text).into_owned();
-                    self.hud.say(Talker::Netricsa, &said, 4.0);
+                    self.hud.note(&said, 4.0);
                 }
             }
         }
@@ -3623,6 +3631,12 @@ impl App {
 
     /// The places the team marked and the other players' names (T08-044), over the picture that fills `area`. They
     /// are where the player's own view has them, so a scene, which is seen from elsewhere, has none (T09-869).
+    /// Whether the co-op overlays (the deaths, name tags, pings, chat, "Watching", score table) are drawn: over the level, not over
+    /// the statistics screen that ends it (T10-196; with the menu's skin they were not drawn there, without it they were).
+    fn shows_co_op_overlays(&self) -> bool {
+        self.state.scene == Scene::Playing && self.level_end.is_none()
+    }
+
     fn draw_team_marks(&mut self, area: ss2_ui::Rect) {
         if self.cutscene_is_view() {
             return;
@@ -3660,6 +3674,8 @@ impl App {
                 .camera_user_break(current.entity);
             if playing.session.gameplay().current_camera().is_none() {
                 playing.cutscene_lock.skipped();
+                // T10-196: the scene was cut short, so what its people were still saying is not left to go on over the game.
+                stop_the_conversation(&mut self.sound, &mut self.hud, playing);
             }
         }
     }
@@ -3929,6 +3945,9 @@ impl App {
         // T10-158: a single-player game also stands behind the console, as in the original.
         let console = self.console_holds_the_world();
         let standing = self.state.scene == Scene::Playing && (self.netricsa_open() || console);
+        // T10-196: while the sound waits (the window lost its focus) the conversation's lines wait with their voices.
+        self.hud
+            .hold_lines(self.coop.is_some() && !self.window_focused);
         let mut follow_level: Option<String> = None;
         let mut client_end: Option<String> = None; // T09-269
         let mut level_over: Option<LevelOver> = None; // T09-913
@@ -4024,6 +4043,11 @@ impl App {
                     playing,
                     dt,
                 );
+                // T10-196: the voices of the lines said meanwhile are heard (or wait with the sound), so the lines age
+                // with them and are not left to show one after another on the way back; the flashes and pickups of the
+                // time under the screen are dropped.
+                drop(playing.session.take_player_hits());
+                self.hud.under_a_screen(dt);
                 if self.state.scene != Scene::Playing {
                     let fights = playing.session.take_combat_fx();
                     if let Some(vfs) = self.levels.vfs() {
@@ -4112,7 +4136,7 @@ impl App {
                     && let Some(coop) = &mut self.coop
                     && !coop.say(&mut playing.session, &text)
                 {
-                    self.chat.not_sent();
+                    self.chat.not_sent(self.hud.strings());
                 }
                 // T09-892: the reload key; a client's host does it to his copy of these weapons as well.
                 if self.controls.take_reload()
@@ -4819,6 +4843,10 @@ impl App {
                 frame_stats::step(&mut self.stats, "aim and HUD state", &mut step);
             }
             _ => {}
+        }
+        // T10-196: a co-op level goes on behind Netricsa's page, which is kept up to date.
+        if standing {
+            self.refresh_netricsa_in_co_op();
         }
         if let Some(over) = level_over {
             self.finish_level(over);
@@ -6246,22 +6274,26 @@ impl App {
             let hint = ss2_ui::own_text::say(strings, "Esc or Back also cancels");
             crate::coop_app::draw_cancel(&mut self.draw_list, &label, &hint);
         }
+        // T10-196: none of the co-op overlays (the deaths, the name tags, the pings, the chat, "Watching", the score table) is
+        // drawn over the statistics screen that ends the level, with or without the menu's skin.
+        let in_play = self.shows_co_op_overlays();
         // T09-775: the team's deaths.
-        if self.state.scene == Scene::Playing
+        if in_play
             && let Some(Phase::Playing(playing)) = &self.phase
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
             // T08-120: not under the score table, which says who is dead and is drawn over them.
             if self.scoreboard.is_empty() {
+                // T10-196: where the system leaves the screen clear (a phone's cut-out), clear of the power-up column.
                 playing
                     .team_notes
-                    .draw(&mut self.draw_list, metrics.visible_area());
+                    .draw(&mut self.draw_list, metrics.clear_area());
             }
             self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);
         }
         // T08-061 begin: the watched teammate's name and the switch keys.
-        if self.state.scene == Scene::Playing
+        if in_play
             && let Some(lines) = &self.spectating
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {
@@ -6273,7 +6305,7 @@ impl App {
         }
         // T08-061 end.
         // T08-048: the co-op scoreboard.
-        if self.state.scene == Scene::Playing
+        if in_play
             && !self.scoreboard.is_empty()
             && let Some(metrics) = crate::window_metrics(window_px.0, window_px.1)
         {

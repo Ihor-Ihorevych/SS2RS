@@ -390,6 +390,30 @@ impl HudView {
         }
     }
 
+    /// Put what the open page tells now on it, keeping where it is scrolled and the box chosen (T10-196, co-op).
+    pub(crate) fn refresh_netricsa(
+        &mut self,
+        objectives: Vec<ObjectiveLine>,
+        level: NetricsaLevel,
+    ) {
+        if let Some(page) = &mut self.page {
+            page.refresh(objectives, level);
+        }
+    }
+
+    /// What the open page tells of the level (tests).
+    #[cfg(test)]
+    pub(crate) fn netricsa_level(&self) -> Option<&NetricsaLevel> {
+        self.page.as_ref().map(ss2_ui::hud::NetricsaPage::level)
+    }
+
+    /// Whether the open page is due for [`Self::refresh_netricsa`] (`every` seconds of its own clock have passed).
+    pub(crate) fn netricsa_refresh_due(&mut self, every: f32) -> bool {
+        self.page
+            .as_mut()
+            .is_some_and(|page| page.refresh_due(every))
+    }
+
     /// Show the pad's buttons on the open page, or the keyboard's.
     pub(crate) fn set_netricsa_pad(&mut self, pad: Option<ss2_ui::hud::PadPrompts>) {
         if let Some(page) = &mut self.page {
@@ -523,6 +547,18 @@ impl HudView {
     /// The install's strings, for every text the HUD writes itself (T10-011).
     pub(crate) fn set_strings(&mut self, strings: StringTable) {
         self.strings = strings;
+        self.set_hand_labels();
+    }
+
+    /// The words of the choose-left and sprint lines, in the language in force (T10-196).
+    fn set_hand_labels(&mut self) {
+        let say = |tagged: &str| self.strings.translate(tagged).into_owned();
+        let labels = [
+            say(CHOOSE_LEFT_TEXT),
+            say(SPRINT_ALWAYS_TEXT[0]),
+            say(SPRINT_ALWAYS_TEXT[1]),
+        ];
+        self.hud.set_hand_labels(&labels[0], &labels[1], &labels[2]);
     }
 
     /// The strings the HUD reads its texts from.
@@ -574,6 +610,22 @@ impl HudView {
         self.hud.messages.say(talker, &text, stay);
     }
 
+    /// The sound is held (the window lost its focus) or goes on: the conversation waits with it (T10-196, `Hud::hold_lines`).
+    pub(crate) fn hold_lines(&mut self, held: bool) {
+        self.hud.hold_lines(held);
+    }
+
+    /// A screen covers a game that goes on (co-op, T10-196): see `Hud::under_a_screen`.
+    pub(crate) fn under_a_screen(&mut self, dt: f32) {
+        self.hud.under_a_screen(dt);
+    }
+
+    /// A short line of the app's own (a game loaded, one that could not be saved): at once and in a place of its own, so it
+    /// does not wait behind a conversation nor push the script's lines out of their queue (T10-196).
+    pub(crate) fn note(&mut self, text: &str, stay: f32) {
+        self.hud.note(text, stay);
+    }
+
     /// A script cleared the conversation: the line on show and the ones waiting go.
     pub(crate) fn clear_conversation(&mut self) {
         self.hud.messages.clear();
@@ -582,7 +634,9 @@ impl HudView {
     /// Whether a line is on show (T09-913, for tests).
     #[cfg(test)]
     pub(crate) fn has_a_line(&self) -> bool {
-        self.hud.messages.shown().is_some() || self.hud.messages.waiting() > 0
+        self.hud.messages.shown().is_some()
+            || self.hud.messages.waiting() > 0
+            || self.hud.shown_note().is_some()
     }
 
     /// The player picked something up.
@@ -700,12 +754,24 @@ impl HudView {
             self.effects_set = true;
             self.hud.set_effects(assets.text_effects.clone());
         }
-        if let Some(c) = state.crosshair
-            && state.visible
-            && assets.crosshair_loadable(c.index)
-        {
-            assets.ensure_crosshair(renderer, vfs, c.index);
-        }
+        // T10-196: a chosen crosshair with no picture is drawn as the default one, or as a plain cross, not left out.
+        let fallback;
+        let state = match state.crosshair {
+            Some(c) if state.visible => {
+                let usable = assets.usable_crosshair(renderer, vfs, c.index);
+                if usable == Some(c.index) {
+                    state
+                } else {
+                    let mut changed = state.clone();
+                    if let (Some(shown), Some(index)) = (&mut changed.crosshair, usable) {
+                        shown.index = index;
+                    }
+                    fallback = changed;
+                    &fallback
+                }
+            }
+            _ => state,
+        };
         let size_of = |image| assets.image_size(image);
         let res = assets.resources(&size_of);
         // T03-008: the HUD lies inside the window less the strips a notch or rounded corners cover.
@@ -930,6 +996,13 @@ pub(crate) const RESPAWN_PROMPT: &str = "ETRSGamePlayerRespawn=Press fire to res
 /// What the pickup line says in place of the amount when the player can take no more of the item
 /// (`ETRSHudElement.PickedItem.MaxLimit`).
 pub(crate) const PICKED_ITEM_FULL: &str = "ETRSHudElement.PickedItem.MaxLimit=full";
+/// What is written while the left hand's weapon is chosen, and when the sprint switch is set, off and on (T10-196: they have keys of our
+/// own, with a line in German and in Russian).
+pub(crate) const CHOOSE_LEFT_TEXT: &str = "SS2RSHud.ChooseLeft=Choose left weapon";
+pub(crate) const SPRINT_ALWAYS_TEXT: [&str; 2] = [
+    "SS2RSHud.SprintOff=Sprint always: OFF",
+    "SS2RSHud.SprintOn=Sprint always: ON",
+];
 /// The text of the saving element (`ETRSSavingHudElement.Saving`).
 pub(crate) const SAVING_MESSAGE: &str = "ETRSSavingHudElement.Saving=Saving...";
 

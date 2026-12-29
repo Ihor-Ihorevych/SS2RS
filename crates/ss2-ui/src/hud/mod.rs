@@ -70,9 +70,9 @@ const WHITE: Color = Color([1.0, 1.0, 1.0, 1.0]);
 const MESSAGE_CENTER: (f32, f32) = (320.0, 386.0);
 const MESSAGE_BOX: (f32, f32) = (400.0, 60.0);
 const MESSAGE_SCALE: f32 = 0.175;
-/// What the HUD writes while the left hand's weapon is chosen; the original gives this text no key.
+/// What the HUD writes while the left hand's weapon is chosen, and what the sprint switch says, off and on (T09-892), in English: the
+/// original gives these texts no key; the app puts the player's language in with [`Hud::set_hand_labels`] (T10-196).
 const CHOOSE_LEFT: &str = "Choose left weapon";
-/// What the sprint switch says, off and on (T09-892).
 const SPRINT_ALWAYS: [&str; 2] = ["Sprint always: OFF", "Sprint always: ON"];
 /// Seconds that is written.
 pub const SPRINT_ALWAYS_STAY: f32 = 3.0;
@@ -82,6 +82,12 @@ const PICKUP_CENTER: (f32, f32) = (320.0, 280.0);
 const PICKUP_SCALE: f32 = 0.225;
 /// Seconds the "Saving..." text stays after a save (`CSavingHudElement`).
 pub const SAVING_STAY: f32 = 1.0;
+/// The notes the app tells the player (a game loaded, one that could not be saved, T10-196): where they are centred, how wide
+/// the line may be and its font scale. **Chosen:** between the pickup line and the conversation's box, so that a note neither
+/// waits behind a conversation nor takes a script's line's place.
+const NOTE_CENTER: (f32, f32) = (320.0, 330.0);
+const NOTE_WIDTH: f32 = 480.0;
+const NOTE_SCALE: f32 = 0.16;
 /// Where the "Saving..." text is drawn: the element's position is (50, 100); its text is centred a little to the right.
 const SAVING_CENTER: (f32, f32) = (90.0, 100.0);
 const SAVING_SCALE: f32 = 0.13;
@@ -519,8 +525,12 @@ pub struct Hud {
     choose_left: Option<f32>,
     /// What the sprint switch was set to and the seconds since, while that is written ([`Self::sprint_always`]).
     sprint_always: Option<(bool, f32)>,
+    /// The words of the choose-left and sprint lines in the player's language: choose left, sprint off, sprint on.
+    hand_labels: [String; 3],
     /// The "Saving..." text while it is up: its text and the seconds since the save (`CSavingHudElement`).
     saving: Option<(String, f32)>,
+    /// The app's note while it is up: its text, the seconds since it was told and how long it stays (T10-196).
+    note: Option<(String, f32, f32)>,
     /// Seconds since the last life was added and whether the score gave it (`en_tmLifeAdded`,
     /// `en_bLifeAddedByScore`): the lives icon and the score pulse from it.
     life_added: Option<(f32, bool)>,
@@ -551,7 +561,13 @@ impl Hud {
             extra_life: None,
             choose_left: None,
             sprint_always: None,
+            hand_labels: [
+                CHOOSE_LEFT.to_owned(),
+                SPRINT_ALWAYS[0].to_owned(),
+                SPRINT_ALWAYS[1].to_owned(),
+            ],
             saving: None,
+            note: None,
             life_added: None,
             flash_clock: 0.0,
             last: [None; SHAKING],
@@ -559,6 +575,15 @@ impl Hud {
             subtitle: AccessibilitySettings::default().subtitle_style([1.0; 3]),
             status_palette: None,
         }
+    }
+
+    /// The texts of the "Choose left weapon" line and of the sprint switch's two lines in the player's language (T10-196).
+    pub fn set_hand_labels(&mut self, choose_left: &str, sprint_off: &str, sprint_on: &str) {
+        self.hand_labels = [
+            choose_left.to_owned(),
+            sprint_off.to_owned(),
+            sprint_on.to_owned(),
+        ];
     }
 
     /// The colours that say how much health or air is left, for a player who sees some colours alike (T10-010b);
@@ -582,6 +607,7 @@ impl Hud {
         self.choose_left = None;
         self.sprint_always = None;
         self.saving = None;
+        self.note = None;
         self.life_added = None;
         self.last = [None; SHAKING];
         self.since = [SHAKE_END; SHAKING];
@@ -663,6 +689,30 @@ impl Hud {
         self.saving = Some((text.to_owned(), 0.0));
     }
 
+    /// The app tells the player something short (a game was loaded, or could not be saved): `text` for `stay` seconds, at once, in
+    /// a place of its own. A note does not wait for the conversation's lines, does not take their place and drops none of
+    /// them; a newer note replaces the older one.
+    pub fn note(&mut self, text: &str, stay: f32) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let stay = if stay.is_finite() && stay > 0.0 {
+            stay
+        } else {
+            messages::DEFAULT_STAY
+        };
+        self.note = Some((text.to_owned(), 0.0, stay));
+    }
+
+    /// The note on show and its opacity.
+    #[must_use]
+    pub fn shown_note(&self) -> Option<(&str, f32)> {
+        self.note
+            .as_ref()
+            .map(|(text, age, stay)| (text.as_str(), messages::fade(*age, *stay)))
+    }
+
     /// Seconds the extra life message lasts: its effect file's, or the pickup line's stand-in.
     fn extra_life_stay(&self) -> f32 {
         self.effects
@@ -679,6 +729,24 @@ impl Hud {
         self.effects = effects;
     }
 
+    /// The sound is held (a lost focus) or goes on: the conversation waits with it ([`MessageLog::hold`]).
+    pub fn hold_lines(&mut self, held: bool) {
+        self.messages.hold(held);
+    }
+
+    /// A screen covers the game while it goes on (a co-op level under the pause menu or Netricsa's page, T10-196): the
+    /// conversation ages as its voices go on, so no line is left to show for its whole stay after the speech is over, and
+    /// what flashed, was picked up or earned under the screen is dropped, not shown on the way back.
+    pub fn under_a_screen(&mut self, dt: f32) {
+        let dt = if dt.is_finite() { dt.max(0.0) } else { 0.0 };
+        self.messages.update(dt);
+        self.pickup.clear();
+        // The flashes' limiter keeps time by this clock.
+        self.damage.update(dt);
+        self.damage.clear();
+        self.extra_life = None;
+    }
+
     /// Advance `dt` seconds with this frame's values: ages the lines and flashes and starts the shake of every
     /// number that changed (the first value seen does not shake).
     pub fn update(&mut self, dt: f32, state: &HudState) {
@@ -691,6 +759,12 @@ impl Hud {
             *age += dt;
             if *age >= SAVING_STAY {
                 self.saving = None;
+            }
+        }
+        if let Some((_, age, stay)) = &mut self.note {
+            *age += dt;
+            if *age >= *stay {
+                self.note = None;
             }
         }
         if let Some((age, _)) = &mut self.life_added {
@@ -791,6 +865,7 @@ impl Hud {
                 // the save message shows as the conversation line does.
                 self.conversation_line(&m, res, out);
                 self.saving_line(&m, res, out);
+                self.note_line(&m, res, out);
             }
             return;
         }
@@ -1165,11 +1240,31 @@ impl Hud {
         res: &HudResources<'_>,
         out: &mut HudFrame,
     ) {
-        if (res.image_size)(HudImage::Crosshair(c.index)).is_none() {
-            return;
-        }
         let side = (m.window.1 * c.size).max(20.0);
         let centre = m.center();
+        if (res.image_size)(HudImage::Crosshair(c.index)).is_none() {
+            // T10-196: no picture to draw (its file is missing or did not load, and so is the default's): a plain cross, so that
+            // the player still has something to aim by.
+            let thick = (side * 0.08).max(2.0);
+            let (gap, arm) = (side * 0.14, side * 0.36);
+            for (x, y, w, h) in [
+                (-gap - arm, -thick / 2.0, arm, thick),
+                (gap, -thick / 2.0, arm, thick),
+                (-thick / 2.0, -gap - arm, thick, arm),
+                (-thick / 2.0, gap, thick, arm),
+            ] {
+                out.quad(
+                    Rect {
+                        x: centre.x + x,
+                        y: centre.y + y,
+                        w,
+                        h,
+                    },
+                    c.color,
+                );
+            }
+            return;
+        }
         out.image(
             HudImage::Crosshair(c.index),
             Rect {
@@ -1188,6 +1283,30 @@ impl Hud {
         self.extra_life_line(m, res, out);
         self.choose_left_line(m, res, out);
         self.saving_line(m, res, out);
+        self.note_line(m, res, out);
+    }
+
+    /// The app's note (T10-196): a small line of its own, in the conversation's font, that fades in and out.
+    fn note_line(&self, m: &HudMetrics, res: &HudResources<'_>, out: &mut HudFrame) {
+        let Some((text, opacity)) = self.shown_note() else {
+            return;
+        };
+        paragraph(
+            m,
+            out,
+            text,
+            &Look {
+                font: res.messages,
+                center: NOTE_CENTER,
+                width: NOTE_WIDTH,
+                scale: NOTE_SCALE,
+                stretch: [1.0, 1.0],
+                color: [1.0, 1.0, 1.0, opacity],
+                shadow: Color([0.0, 0.0, 0.0, 1.0]),
+                background: None,
+                letters: None,
+            },
+        );
     }
 
     /// `CSavingHudElement`: the text at (50, 100) of the canvas, one second, in a small font. Stand-in: the
@@ -1243,8 +1362,10 @@ impl Hud {
         // One line for both: the one written last.
         let sprint = self
             .sprint_always
-            .map(|(on, age)| (SPRINT_ALWAYS[usize::from(on)], age));
-        let choose = self.choose_left.map(|age| (CHOOSE_LEFT, age));
+            .map(|(on, age)| (self.hand_labels[1 + usize::from(on)].as_str(), age));
+        let choose = self
+            .choose_left
+            .map(|age| (self.hand_labels[0].as_str(), age));
         let (Some((text, age)), Some(fx)) = (
             sprint
                 .into_iter()

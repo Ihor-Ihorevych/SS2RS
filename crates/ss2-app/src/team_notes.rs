@@ -13,6 +13,10 @@ use ss2_game::play::DeathCause;
 use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, DrawList, Rect, TextAlign, TextRun, Vec2};
 
+/// Where the first line stands, in the HUD's 640 by 480 units: right of the power-up bars (they end at about 115) and the
+/// "Saving..." text (about 170), at the height where the stack begins.
+const LEFT: f32 = 176.0;
+const TOP: f32 = 100.0;
 /// The most lines at once.
 const MAX_LINES: usize = 6;
 /// How long a line stays, seconds, and how long it then takes to go.
@@ -145,14 +149,16 @@ impl TeamNotes {
             .map(|(text, age)| (text.as_str(), ((STAY + FADE - age) / FADE).clamp(0.0, 1.0)))
     }
 
-    /// Draws the lines over the picture at the original's place, (20, 130) of a 640 by 480 screen.
+    /// Draws the lines over the picture, in `area`, the part of the window the system leaves clear (not under a phone's cut-out).
+    /// **Stand-in:** the original's place is (20, 130) of a 640 by 480 screen, but there the power-up stack, which starts at
+    /// (4, 100) and grows down, lies under the lines: they stand to the right of its bars and the "Saving..." text, at (176, 100).
     pub(crate) fn draw(&self, list: &mut DrawList, area: Rect) {
         const SIZE: f32 = 30.0;
         for (i, (text, alpha)) in self.shown().enumerate() {
             list.texts.push(TextRun {
                 pos: Vec2 {
-                    x: area.x + area.h * 20.0 / 480.0,
-                    y: area.y + area.h * 130.0 / 480.0 + i as f32 * SIZE * 1.2,
+                    x: area.x + area.h * LEFT / 480.0,
+                    y: area.y + area.h * TOP / 480.0 + i as f32 * SIZE * 1.2,
                 },
                 text: text.to_owned().into(),
                 size: SIZE,
@@ -184,6 +190,32 @@ mod tests {
         assert!((notes.shown().next().unwrap().1 - 0.5).abs() < 0.01);
         notes.update(1.0, []);
         assert_eq!(notes.shown().count(), 0);
+    }
+
+    #[test]
+    fn the_lines_stand_in_the_clear_area_and_right_of_the_power_up_column() {
+        let mut notes = TeamNotes::default();
+        notes.tell("Ann died".into());
+        let draw = |area: Rect| {
+            let mut list = DrawList::default();
+            notes.draw(&mut list, area);
+            list.texts[0].pos
+        };
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        // A cut-out takes 200 units at the left: the line moves with the area it is given.
+        let cut = Rect {
+            x: 200.0,
+            w: 1720.0,
+            ..whole
+        };
+        assert_eq!(draw(cut).x - draw(whole).x, 200.0);
+        // The power-up bars end at about 115 of 640 units: 115/480 of the height.
+        assert!(draw(whole).x > 1080.0 * 115.0 / 480.0, "clear of the bars");
     }
 
     #[test]

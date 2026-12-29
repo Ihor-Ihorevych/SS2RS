@@ -43,6 +43,9 @@ pub const DEFAULT_STAY: f32 = 4.0;
 pub const PICKUP_STAY: f32 = 2.0;
 /// Lines kept waiting; the oldest is dropped beyond this.
 pub const MAX_QUEUED: usize = 8;
+/// Seconds a line said while the sound is held (a lost focus) may wait for it to come back: the mixer drops a one-shot
+/// that waited this long (`ss2_audio::STALE_HELD_MS`), so its voice never comes and its line must not show late.
+pub const HELD_LINE_STALE: f32 = 2.0;
 
 /// A line being shown.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +79,15 @@ pub fn fade(age: f32, stay: f32) -> f32 {
 pub struct MessageLog {
     queue: VecDeque<(Talker, String, f32)>,
     shown: Option<Shown>,
+    /// While the sound is held: the seconds so far and the lines said meanwhile, each with the seconds at which it was said.
+    held: Option<Held>,
+}
+
+/// The lines said while the sound is held (T10-196).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Held {
+    elapsed: f32,
+    lines: Vec<(f32, Talker, String, f32)>,
 }
 
 impl MessageLog {
@@ -90,14 +102,56 @@ impl MessageLog {
         } else {
             DEFAULT_STAY
         };
+        if let Some(held) = &mut self.held {
+            // The voice of this line waits too (or is dropped, if the wait is long): the line is not shown yet.
+            if held.lines.len() >= MAX_QUEUED {
+                held.lines.remove(0);
+            }
+            held.lines
+                .push((held.elapsed, talker, text.to_owned(), stay));
+            return;
+        }
+        self.enqueue(talker, text.to_owned(), stay);
+    }
+
+    fn enqueue(&mut self, talker: Talker, text: String, stay: f32) {
         if self.queue.len() >= MAX_QUEUED {
             self.queue.pop_front();
         }
-        self.queue.push_back((talker, text.to_owned(), stay));
+        self.queue.push_back((talker, text, stay));
+    }
+
+    /// The sound is held (`true`: the window lost its focus) or goes on again. While it is held the shown line does not
+    /// age and none starts, as the voice that goes with it waits where it is; a line said meanwhile waits too, and when the
+    /// sound is back it is shown only if its voice has not waited [`HELD_LINE_STALE`] seconds (the mixer drops it then).
+    pub fn hold(&mut self, held: bool) {
+        match (held, self.held.is_some()) {
+            (true, false) => self.held = Some(Held::default()),
+            (false, true) => {
+                let Some(held) = self.held.take() else {
+                    return;
+                };
+                for (at, talker, text, stay) in held.lines {
+                    if held.elapsed - at <= HELD_LINE_STALE {
+                        self.enqueue(talker, text, stay);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether the lines are held (the sound is).
+    pub fn is_held(&self) -> bool {
+        self.held.is_some()
     }
 
     /// Advance `dt` seconds: age the shown line, end it when its stay is over, start the next one.
     pub fn update(&mut self, dt: f32) {
+        if let Some(held) = &mut self.held {
+            held.elapsed += dt.max(0.0);
+            return;
+        }
         if let Some(shown) = &mut self.shown {
             shown.age += dt.max(0.0);
             if shown.age >= shown.stay {
@@ -130,6 +184,9 @@ impl MessageLog {
     pub fn clear(&mut self) {
         self.queue.clear();
         self.shown = None;
+        if let Some(held) = &mut self.held {
+            held.lines.clear();
+        }
     }
 }
 
