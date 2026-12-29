@@ -11,7 +11,8 @@
 //!   mixer never learns the device's rate, the resampler converts at the end. Sources at other rates are converted by the mixer.
 //! * **Mix-ahead.** The thread keeps the ring filled to a target latency (40 ms by default) by rendering blocks of 256 frames and wakes
 //!   about twice per block. A device that runs dry (an *underrun*) makes the target longer by 10 ms, up to a cap, so a slow machine
-//!   settles on a latency that does not crackle.
+//!   settles on a latency that does not crackle. It gives a step back after every 30 s without an underrun, and an underrun while the
+//!   sound is held (a loading screen, a pause) or in the first second after it comes back does not count (T06-091, `crate::adapt`).
 //! * **Device loss and change.** Each tick the backend says whether the device is alive. When it is lost (unplugged, driver reset,
 //!   stalled) the engine closes it and keeps the mixer running **by the wall clock into nothing**, so one-shot voices still end
 //!   on time and loops stay in place, and tries to open the default device again with a growing delay (0.25 s up to 5 s). A new device
@@ -37,6 +38,7 @@ use std::time::{Duration, Instant};
 use ss2_audio_api::{Bus, Listener, PlayParams, SoundId, VoiceId, VoiceUpdate};
 use ss2_core::{Error, Result};
 
+use crate::adapt::{self, Moment};
 use crate::device::{
     CpalBackend, DeviceCounters, DeviceHealth, DeviceRequest, NullDevice, OpenedDevice,
     OutputBackend,
@@ -605,6 +607,9 @@ struct OpenSink {
     fade_total: usize,
     underruns_seen: u64,
     last_bump: Instant,
+    /// Late calls of the system seen so far, and the number up to which they were not to count (the sound was held).
+    late_seen: u64,
+    late_skip: u64,
     /// When the device's counters were last written to the log, and what they were then (underruns, callbacks, late calls).
     last_report: Instant,
     reported: (u64, u64, u64),
@@ -630,6 +635,15 @@ struct Engine {
     shared: Arc<Shared>,
     sink: Sink,
     latency_ms: f32,
+    /// What the mix-ahead gives its steps back down to: the configured one, or what the open device needs at the least.
+    latency_floor_ms: f32,
+    /// When the device last ran dry or the mix-ahead last gave a step back: the quiet time is counted from it.
+    quiet_since: Instant,
+    /// When the system last called for sound too late, or the device buffer last changed.
+    late_quiet_since: Instant,
+    /// The sound is held (the engine was told to suspend it), and since when it is not, if it has been.
+    held: bool,
+    resumed_at: Option<Instant>,
     /// The output device the player chose; `None` is the system's default.
     wanted: Option<String>,
     /// Close the device and open it again at the next tick, and why.
@@ -678,6 +692,11 @@ impl Engine {
                 last: Instant::now(),
             },
             latency_ms: cfg.latency_ms,
+            latency_floor_ms: cfg.latency_ms,
+            quiet_since: Instant::now(),
+            late_quiet_since: Instant::now(),
+            held: false,
+            resumed_at: None,
             wanted: None,
             reopen: None,
             device_buffer: cfg.device_buffer_frames,
@@ -829,7 +848,13 @@ impl Engine {
                 let _ = self.mixer.set_listener(&listener);
             }
             Command::BusVolume(bus, volume) => self.mixer.set_bus_volume(bus, volume),
-            Command::Suspend(on) => self.mixer.set_suspended(on),
+            Command::Suspend(on) => {
+                if self.held && !on {
+                    self.resumed_at = Some(Instant::now());
+                }
+                self.held = on;
+                self.mixer.set_suspended(on);
+            }
             Command::Environment(preset) => self.mixer.set_environment(preset),
             Command::VoiceAttenuation(a) => self.mixer.set_voice_attenuation(a),
             Command::MaxVoices(n) => self.mixer.set_max_voices(n),
@@ -892,14 +917,44 @@ impl Engine {
 
     /// A system that keeps calling for audio too late gets a device with twice the buffer: mixing further ahead does not help a
     /// callback that does not run. One late call does not count, nor what happens while the device is starting up.
+    ///
+    /// A late call while the sound is held or has just come back does not count, and a buffer that grew goes back to half after five
+    /// quiet minutes, while the sound is held (T06-091, `crate::adapt`).
     fn adapt_buffer(&mut self) {
-        let Sink::Open(sink) = &self.sink else {
+        let moment = self.moment();
+        let held = self.held;
+        let Sink::Open(sink) = &mut self.sink else {
             return;
         };
         let Some(frames) = sink.info.buffer_frames else {
             return;
         };
-        let late = self.shared.counters.late.load(Ordering::Relaxed) - sink.reported.2;
+        let now = Instant::now();
+        let late_now = self.shared.counters.late.load(Ordering::Relaxed);
+        if late_now > sink.late_seen {
+            sink.late_seen = late_now;
+            self.late_quiet_since = now;
+            if !moment.counts() {
+                sink.late_skip = late_now;
+            }
+        }
+        if self.reopen.is_none()
+            && let Some(smaller) = adapt::smaller_buffer(
+                self.device_buffer,
+                self.cfg.device_buffer_frames,
+                now.duration_since(self.late_quiet_since).as_secs_f64(),
+                held,
+            )
+        {
+            tracing::info!(
+                "audio: no late call from the system for a long time; opening the device with a buffer of {smaller} frames again"
+            );
+            self.device_buffer = smaller;
+            self.late_quiet_since = now;
+            self.reopen = Some("a smaller buffer is enough again");
+            return;
+        }
+        let late = late_now - sink.reported.2.max(sink.late_skip);
         // A device that gave less than it was asked for has no more to give.
         if frames >= self.cfg.max_device_buffer_frames
             || frames < self.device_buffer
@@ -909,6 +964,7 @@ impl Engine {
             return;
         }
         self.device_buffer = (frames * 2).min(self.cfg.max_device_buffer_frames);
+        self.late_quiet_since = now;
         tracing::info!(
             "audio: the system called for sound too late {late} times; opening the device with a buffer of {} frames",
             self.device_buffer
@@ -916,9 +972,27 @@ impl Engine {
         self.reopen = Some("a bigger buffer is needed");
     }
 
+    /// What `crate::adapt` needs to know of the output now.
+    fn moment(&self) -> Moment {
+        let now = Instant::now();
+        Moment {
+            since_open_s: match &self.sink {
+                Sink::Open(sink) => now.duration_since(sink.opened_at).as_secs_f64(),
+                Sink::Closed { .. } => 0.0,
+            },
+            held: self.held,
+            since_resume_s: self
+                .resumed_at
+                .filter(|_| !self.held)
+                .map(|t| now.duration_since(t).as_secs_f64()),
+        }
+    }
+
     /// An underrun lengthens the mix-ahead by 10 ms (at most once per half second, and not in the first half second after opening,
-    /// when the device is still starting up).
+    /// when the device is still starting up, nor while the sound is held or in the second after it came back, T06-091), and it gives
+    /// 10 ms back after every 30 s in which the device did not run dry.
     fn adapt_latency(&mut self) {
+        let moment = self.moment();
         let Sink::Open(sink) = &mut self.sink else {
             return;
         };
@@ -926,15 +1000,29 @@ impl Engine {
         let now = Instant::now();
         if underruns > sink.underruns_seen {
             sink.underruns_seen = underruns;
-            let settled = now.duration_since(sink.opened_at) > Duration::from_millis(500);
-            if settled
-                && now.duration_since(sink.last_bump) > Duration::from_millis(500)
-                && self.latency_ms < self.cfg.max_latency_ms
-            {
-                self.latency_ms = (self.latency_ms + 10.0).min(self.cfg.max_latency_ms);
-                sink.last_bump = now;
-                tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
+            self.quiet_since = now;
+            if moment.counts() {
+                let raised = adapt::after_underrun(
+                    self.latency_ms,
+                    self.cfg.max_latency_ms,
+                    now.duration_since(sink.last_bump).as_secs_f64(),
+                );
+                if raised != self.latency_ms {
+                    self.latency_ms = raised;
+                    sink.last_bump = now;
+                    tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
+                }
             }
+        }
+        let lowered = adapt::after_quiet(
+            self.latency_ms,
+            self.latency_floor_ms,
+            now.duration_since(self.quiet_since).as_secs_f64(),
+        );
+        if lowered != self.latency_ms {
+            self.latency_ms = lowered;
+            self.quiet_since = now;
+            tracing::info!("audio: no underrun for a while; mix-ahead is back to {lowered} ms");
         }
         // A line every ten seconds in which the device ran dry says how often, whatever the mix-ahead did about it.
         if now.duration_since(sink.last_report) >= Duration::from_secs(UNDERRUN_REPORT_SECS) {
@@ -1135,11 +1223,13 @@ impl Engine {
                 / 1000.0) as usize)
                 .max(64);
             // A device may empty its whole buffer, two periods of what was asked for, before it calls: that much has to be ready.
+            self.latency_floor_ms = self.cfg.latency_ms;
             if let Some(frames) = info.buffer_frames {
                 let at_once = 2000.0 * frames as f32 / info.sample_rate as f32;
-                self.latency_ms = self
-                    .latency_ms
+                self.latency_floor_ms = self
+                    .latency_floor_ms
                     .max((at_once + LATENCY_MARGIN_MS).min(self.cfg.max_latency_ms));
+                self.latency_ms = self.latency_ms.max(self.latency_floor_ms);
             }
             self.opens += 1;
             let now = Instant::now();
@@ -1153,6 +1243,8 @@ impl Engine {
                 fade_total,
                 underruns_seen: 0,
                 last_bump: now,
+                late_seen: counters.late.load(Ordering::Relaxed),
+                late_skip: counters.late.load(Ordering::Relaxed),
                 last_report: now,
                 // The counters run on over a lost device: what was before is not this one's.
                 reported: (

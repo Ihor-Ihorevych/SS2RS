@@ -368,6 +368,45 @@ fn underruns_lengthen_the_mix_ahead_a_step_at_a_time_up_to_a_cap() {
     engine.shutdown();
 }
 
+/// T06-091: a level load (the sound is held) and the second after it is over starve the mixer thread on a phone: that must not leave
+/// the mix-ahead at its cap for the rest of the session.
+#[test]
+fn underruns_while_the_sound_is_held_and_just_after_do_not_lengthen_the_mix_ahead() {
+    let counters = Arc::new(Mutex::new(None));
+    let for_backend = Arc::clone(&counters);
+    let engine = AudioEngine::start(EngineConfig::default(), move || {
+        Box::new(Starving {
+            counters: for_backend,
+            _reader: None,
+        })
+    })
+    .unwrap();
+    assert!(engine.wait_ready(Duration::from_secs(5)));
+    let bump = || {
+        let c = counters.lock().unwrap().clone().unwrap();
+        c.underruns.fetch_add(1, Ordering::Relaxed);
+    };
+    std::thread::sleep(Duration::from_millis(700));
+    engine.set_suspended(true);
+    std::thread::sleep(Duration::from_millis(100));
+    for _ in 0..4 {
+        bump();
+        std::thread::sleep(Duration::from_millis(600));
+    }
+    assert_eq!(engine.status().latency_ms, 40.0, "held: not counted");
+    engine.set_suspended(false);
+    std::thread::sleep(Duration::from_millis(100));
+    bump();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(engine.status().latency_ms, 40.0, "just back: not counted");
+    // A second after the sound is back, the machine's load counts again.
+    std::thread::sleep(Duration::from_millis(1_100));
+    bump();
+    wait_for(2.0, "10 ms more", || engine.status().latency_ms == 50.0);
+    assert!(engine.status().underruns >= 6);
+    engine.shutdown();
+}
+
 /// A device that opens with the buffer it is asked for and remembers each opening; a test counts its late calls.
 #[derive(Clone, Default)]
 struct Buffered {

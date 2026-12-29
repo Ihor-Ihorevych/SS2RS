@@ -14,6 +14,7 @@ pub mod decode;
 pub mod device;
 pub mod engine;
 pub mod game_audio;
+mod adapt;
 mod held;
 mod mix_block;
 pub mod mixer;
