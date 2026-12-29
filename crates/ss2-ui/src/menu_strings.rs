@@ -993,7 +993,11 @@ mod tests {
     fn a_line_about_a_save_is_said_in_russian() {
         let table = crate::l10n::own_table("rus");
         let said = |line| detail_text(&table, line);
-        assert_eq!(said("NORMAL   played 1:02:03"), "NORMAL   сыграно 1:02:03");
+        // T10-195: the difficulty's word is the original's key, now said in Russian too.
+        assert_eq!(
+            said("NORMAL   played 1:02:03"),
+            "НОРМАЛЬНЫЙ   сыграно 1:02:03"
+        );
         assert_eq!(said("score 12500"), "очки 12500");
         assert_eq!(said("kills 3/40   secrets 1/4"), "убито 3/40   секреты 1/4");
         assert_eq!(said("played 5 min ago"), "сыграно 5 мин. назад");

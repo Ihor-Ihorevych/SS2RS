@@ -822,10 +822,11 @@ impl MenuSkin {
             shaped(370.0, 15.0, 225.0, 75.0),
             WHITE,
         );
+        // The hub's caption is the original's `OPTIONS`; a page's title was said when the page was built (T10-195).
         let caption = if view.caption.is_empty() {
             self.say("Options", "OPTIONS")
         } else {
-            Cow::Borrowed(view.caption.as_str())
+            self.say("Options", view.caption.as_str())
         };
         Self::page_caption(out, zurich, &caption);
 

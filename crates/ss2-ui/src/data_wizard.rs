@@ -416,7 +416,8 @@ impl DataWizard {
         if text.starts_with(OWN_TAG) {
             self.say(text)
         } else {
-            text.to_owned()
+            // The reasons the start gives (`ss2_vfs::WizardReason`) are sentences of `import_texts`.
+            crate::own_text::say(&self.strings, text).into_owned()
         }
     }
 

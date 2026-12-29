@@ -138,10 +138,8 @@ impl WizardScene {
     ) -> Self {
         // Before there is game data only our own strings can be read, in the system's language.
         let mut wizard = wizard;
-        wizard.set_strings(crate::strings::load(
-            None,
-            &crate::strings::locale(None, ""),
-        ));
+        let strings = crate::strings::load(None, &crate::strings::locale(None, ""));
+        wizard.set_strings(strings.clone());
         let answerer: Answerer = Arc::new(move |command| {
             Host::new(&ss2_vfs::SystemEnvironment, store.clone(), unix_now()).answer(command)
         });
@@ -161,6 +159,7 @@ impl WizardScene {
                     offer.can_type_path,
                     system_validator(),
                 );
+                flow.set_strings(strings);
                 flow.set_quit_label(offer.quit_label);
                 flow.set_finder(crate::import_flow::system_finder());
                 Self::with_import(wizard, answerer, opener, flow)

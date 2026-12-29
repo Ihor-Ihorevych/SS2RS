@@ -536,8 +536,10 @@ fn a_phone_is_offered_no_window_to_choose() {
 /// words that read the same in a language and in English are named here.
 #[test]
 fn every_row_the_original_has_no_box_for_is_said_in_german_and_in_russian() {
-    const SAME_GERMAN: [&str; 10] = [
+    const SAME_GERMAN: [&str; 12] = [
         "Normal",
+        "Optimal",
+        "CONTROLLER",
         "Ultra",
         "Gamma",
         "Bloom",
@@ -581,8 +583,8 @@ fn every_row_the_original_has_no_box_for_is_said(folder: &str, same: &[&str]) {
     for tab in 0..english.screen().tab_names().len() {
         for row in english.screen().rows_in(tab) {
             let other = said.screen().row(&row.id).unwrap();
-            let named = labels::row_key(&row.id).is_some();
-            if !named && other.label == row.label && !same.contains(&row.label.as_str()) {
+            // T10-195: a row of the original's own boxes reads in the language too (its key is the original's).
+            if other.label == row.label && !same.contains(&row.label.as_str()) {
                 missing.push(format!("ROW {} | {}", row.id, row.label));
             }
             let hint = ss2_ui::say_menu(&own, "Panel", row.hint);
@@ -595,16 +597,116 @@ fn every_row_the_original_has_no_box_for_is_said(folder: &str, same: &[&str]) {
                 };
                 if own.translate(&format!("{key}={shown}")) == shown
                     && !same.contains(&shown.as_str())
-                    && !key.contains(".Option")
                 {
                     missing.push(format!("WORD {key} | {shown}"));
                 }
             }
         }
     }
+    // The pages of the hub and the buttons under the rows.
+    let (hub, said_hub) = (english.hub().unwrap(), said.hub().unwrap());
+    for (before, after) in hub.pages.iter().zip(&said_hub.pages) {
+        if before.title == after.title && !same.contains(&before.title.as_str()) {
+            missing.push(format!("PAGE {}", before.title));
+        }
+    }
+    for (before, after) in [
+        (&hub.buttons.auto_detect, &said_hub.buttons.auto_detect),
+        (&hub.buttons.defaults, &said_hub.buttons.defaults),
+        (&hub.buttons.apply, &said_hub.buttons.apply),
+        (&hub.buttons.back, &said_hub.buttons.back),
+    ] {
+        if before == after {
+            missing.push(format!("BUTTON {before}"));
+        }
+    }
     missing.sort();
     missing.dedup();
     assert!(missing.is_empty(), "{folder}:\n{}", missing.join("\n"));
+}
+
+/// T10-195: the language row shows each language in its own words ("Deutsch", "Русский", "English"), the stored value stays the folder's name.
+#[test]
+fn the_language_row_names_each_language_in_its_own_words() {
+    use ss2_game::settings::labels;
+    let shown = |locale: &str, language: &str| {
+        let game = GameSettings {
+            language: language.to_owned(),
+            ..GameSettings::default()
+        };
+        let p = panel(
+            &game,
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            None,
+            true,
+            &ss2_ui::l10n::own_table(locale),
+            &crate::options::NetShown {
+                languages: &["deu".to_owned(), "rus".to_owned(), "xyz".to_owned()],
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: false,
+            },
+        )
+        .unwrap();
+        let screen = p.screen();
+        (
+            screen.display_value(LANGUAGE_ROW).unwrap(),
+            screen.pending(LANGUAGE_ROW).unwrap().to_owned(),
+        )
+    };
+    for locale in ["deu", "rus", "enu"] {
+        assert_eq!(
+            shown(locale, "deu"),
+            ("Deutsch".to_owned(), "deu".to_owned())
+        );
+        assert_eq!(
+            shown(locale, "rus"),
+            ("Русский".to_owned(), "rus".to_owned())
+        );
+        let (name, stored) = shown(locale, "xyz");
+        assert_eq!(stored, "xyz");
+        assert!(
+            name.eq_ignore_ascii_case("xyz"),
+            "an unknown folder keeps its name: {name}"
+        );
+    }
+    assert_eq!(labels::language_name("DEU"), Some("Deutsch"));
+    assert_eq!(labels::language_name("english"), Some("English"));
+    assert_eq!(labels::language_name("xyz"), None);
+}
+
+/// T10-195: the output device row's first word is said in the language; the names of the system's devices stay as the system gives them.
+#[test]
+fn the_output_device_row_says_its_first_word_in_the_language() {
+    for (folder, word) in [("deu", "Systemstandard"), ("rus", "Системное")] {
+        let p = panel(
+            &GameSettings::default(),
+            &[(1920, 1080)],
+            &KeyMap::standard(),
+            &KeyMap::standard(),
+            None,
+            true,
+            &ss2_ui::l10n::own_table(folder),
+            &crate::options::NetShown {
+                languages: &[],
+                prefs: &crate::coop_lan::CoopPrefs::default(),
+                net_graph: false,
+                hosting: false,
+            },
+        )
+        .unwrap();
+        let shown = p
+            .screen()
+            .display_value(ss2_game::settings::OUTPUT_DEVICE_ROW)
+            .unwrap();
+        assert_eq!(shown, word);
+        assert_eq!(
+            p.screen().pending(ss2_game::settings::OUTPUT_DEVICE_ROW),
+            Some(ss2_game::settings::SYSTEM_DEFAULT_DEVICE)
+        );
+    }
 }
 
 /// T03-129: "no limit" in a phone's older options file was nobody's choice.

@@ -29,8 +29,11 @@ fn split_tagged(tagged: &str) -> Option<(&str, &str)> {
     Some((key, default))
 }
 
-/// Our own strings (the `SS2RS*` keys) in the languages this build carries: no table of an install has them, and the
-/// first-run wizard shows before there is an install. `locale` is a folder name of the original's kind (`deu`, `rus`).
+/// Our own strings (the `SS2RS*` keys) and our lines for the original's own keys in the languages this build carries: no table of an
+/// install has them, and the first-run wizard shows before there is an install. `locale` is a folder name of the original's kind (`deu`,
+/// `rus`). The original's keys (`orig_deu.txt`, `orig_rus.txt`, T10-195) are the labels, headings and messages the original's own
+/// screens and HUD write, for which the retail install has no table; a table of the install is read over ours
+/// (`ss2-app`'s `strings.rs`), so for the same key its text wins.
 /// **Stand-in:** German and Russian only (T10-194): German is the one language the retail install has a folder for, Russian is
 /// the one a player asked for; every other language reads English. Both were written from the English texts, and no native
 /// speaker has read the Russian.
@@ -40,8 +43,10 @@ pub fn own_table(locale: &str) -> StringTable {
     let locale = locale.to_ascii_lowercase();
     if locale.starts_with("de") {
         table.add_table(include_str!("own_deu.txt"));
+        table.add_table(include_str!("orig_deu.txt"));
     } else if locale.starts_with("ru") {
         table.add_table(include_str!("own_rus.txt"));
+        table.add_table(include_str!("orig_rus.txt"));
     }
     table
 }
@@ -262,6 +267,95 @@ mod tests {
         ] {
             assert!(russian[key].contains(kept), "{key}");
         }
+    }
+
+    /// The holes of a line: `{name}` places and the `%1`, `%2` of the original's notifications, sorted.
+    fn marks(text: &str) -> Vec<String> {
+        let mut found: Vec<String> = text
+            .split('{')
+            .skip(1)
+            .filter_map(|part| part.split_once('}').map(|(name, _)| format!("{{{name}}}")))
+            .collect();
+        for mark in ["%1", "%2", "%s", "%d"] {
+            for _ in 0..text.matches(mark).count() {
+                found.push(mark.to_owned());
+            }
+        }
+        found.sort();
+        found
+    }
+
+    fn lines(text: &'static str) -> std::collections::BTreeMap<&'static str, &'static str> {
+        text.lines()
+            .filter_map(|line| line.split_once('='))
+            .collect()
+    }
+
+    /// The lines of ours for the original's own keys (T10-195): German and Russian have the same keys, each with the holes and line breaks
+    /// of the other, and only letters the fonts of the menu and the HUD have (`docs/re/fnt.md`).
+    #[test]
+    fn the_originals_keys_have_german_and_russian_lines_with_the_same_marks() {
+        let german = lines(include_str!("orig_deu.txt"));
+        let russian = lines(include_str!("orig_rus.txt"));
+        assert!(german.len() > 200, "{}", german.len());
+        let missing: Vec<_> = german
+            .keys()
+            .filter(|k| !russian.contains_key(*k))
+            .collect();
+        let extra: Vec<_> = russian
+            .keys()
+            .filter(|k| !german.contains_key(*k))
+            .collect();
+        assert!(missing.is_empty(), "no Russian line: {missing:?}");
+        assert!(extra.is_empty(), "no German line: {extra:?}");
+        let lacks = "ЁёЪ\u{2013}\u{2014}\u{2026}\u{2018}\u{2019}\u{201c}\u{201d}\u{201e}\u{2116}\u{b0}\u{ab}\u{bb}";
+        // Names and words that read the same in Russian as in English.
+        let same = ["HUD.Netricsa.Lite"];
+        for (key, text) in &russian {
+            assert!(!text.trim().is_empty() && *text == text.trim_end(), "{key}");
+            assert_eq!(marks(text), marks(german[key]), "{key}");
+            assert_eq!(
+                text.matches("\\n").count(),
+                german[key].matches("\\n").count(),
+                "{key}"
+            );
+            for c in text.chars() {
+                let letter = c.is_ascii() || ('\u{410}'..='\u{44f}').contains(&c);
+                assert!(letter && !lacks.contains(c), "{key}: {c:?}");
+            }
+            let russian_letter = text.chars().any(|c| ('\u{410}'..='\u{44f}').contains(&c));
+            assert!(
+                russian_letter || same.contains(key),
+                "{key} is not translated"
+            );
+        }
+        // The German of ours has no other letter than the fonts have (T10-195: "„" has none, so a line uses plain quotes).
+        let own_german = lines(include_str!("own_deu.txt"));
+        for (key, text) in german.iter().chain(&own_german) {
+            for c in text.chars() {
+                assert!(c.is_ascii() || "ÄÖÜäöüß".contains(c), "{key}: {c:?}");
+            }
+        }
+    }
+
+    /// T10-195: the original's keys and ours come in one table per language, and a table of the install read over it wins for the keys it has.
+    #[test]
+    fn a_language_has_both_our_own_keys_and_the_original_s() {
+        for locale in ["deu", "rus"] {
+            let table = own_table(locale);
+            let a_menu_row = "MainMenu.lnkSinglePlayer.Name=SINGLE PLAYER";
+            let ours = "SS2RSWizard.Title=Find Serious Sam 2";
+            assert_ne!(table.translate(a_menu_row), "SINGLE PLAYER", "{locale}");
+            assert_ne!(table.translate(ours), "Find Serious Sam 2", "{locale}");
+            let mut over = table.clone();
+            over.add_table("1\nMainMenu.lnkSinglePlayer.Name=ONE PLAYER\n");
+            assert_eq!(over.translate(a_menu_row), "ONE PLAYER");
+            assert_eq!(over.translate(ours), table.translate(ours));
+        }
+        assert_eq!(
+            own_table("fra").translate("MainMenu.lnkSinglePlayer.Name=SINGLE PLAYER"),
+            "SINGLE PLAYER"
+        );
     }
 
     #[test]
