@@ -5,7 +5,7 @@ An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious 
 new server-authoritative co-op netcode. PC first (Windows, then Linux and macOS); an
 Android build exists and is experimental.
 
-> **Status: beta (0.1.3).** The single-player campaign and co-op can be played with your own copy of the game; rough edges are
+> **Status: beta (0.1.4).** The single-player campaign and co-op can be played with your own copy of the game; rough edges are
 > listed in the repository's README. What is left is in the [roadmap](roadmap/README.md).
 
 This site is built from the `docs/` folder of the repository, so every page here is a normal

@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-30
+
 ### Added
 
 - Touch screens: each button and the move stick can be made smaller or bigger on its own. Options, Game options, Controls, MOVE AND RESIZE BUTTONS (it was MOVE TOUCH BUTTONS): tap a control, then tap - or +, or pinch it with two fingers; DONE keeps the sizes and RESET puts everything back.
