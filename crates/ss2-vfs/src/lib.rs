@@ -36,6 +36,7 @@ mod loose;
 mod loose_language;
 mod memory;
 mod modcheck;
+mod modfiles;
 mod modinstall;
 mod modload;
 mod mods;
@@ -73,6 +74,10 @@ pub use modcheck::{
     Lint, ModCheckEnv, ModFinding, ModLayer, ModReport, ModSpec, ModSummary, ModUnderTest,
     ReferenceReader, check_install_mods, check_install_mods_with, check_mods, check_mods_with,
     installed_mod_names,
+};
+pub use modfiles::{
+    MAX_MOD_DESCRIPTOR, MAX_MOD_THUMBNAIL, MODS_FOLDER, is_mod_path, is_native_module_file,
+    mod_thumbnail_path, native_modules_of,
 };
 pub use modinstall::{
     DescriptorSource, InstalledMod, InstalledMods, ModProblem, MountedArchive, MountedMods,

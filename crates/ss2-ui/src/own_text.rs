@@ -225,6 +225,8 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.NoMovies", "No movies."),
     ("SS2RSMsg.NoDemos", "No demos."),
     ("SS2RSMsg.NoMods", "No mods are installed."),
+    ("SS2RSMsg.NoModsPhone", crate::slot_screen::NO_MODS_PHONE),
+    ("SS2RSMsg.NoModsPc", crate::slot_screen::NO_MODS_PC),
     ("SS2RSMsg.NoSaves", "No saved games."),
     ("SS2RSMsg.Damaged", "Damaged save"),
     ("SS2RSMsg.OtherVersionSave", "Save of another version"),

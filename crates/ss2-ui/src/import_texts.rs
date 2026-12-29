@@ -134,7 +134,30 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSImport.SkipBin", "the original's Windows programs"),
     (
         "SS2RSImport.SkipContent",
-        "mods, the PC installer and profiles",
+        "the editor files, loose levels and profiles",
+    ),
+    // The mods an import leaves behind (T03-061); `ss2_import::plan::LeftReason::text` has the English.
+    (
+        "SS2RSImport.SkipModNative",
+        "a mod that needs program code this game cannot run",
+    ),
+    ("SS2RSImport.SkipModNone", "a mod without an archive"),
+    (
+        "SS2RSImport.SkipModBad",
+        "a mod whose .mod file cannot be used",
+    ),
+    ("SS2RSImport.SkipModMany", "a mod with too many files"),
+    (
+        "SS2RSImport.SkipModName",
+        "a mod with a file name that cannot be copied safely",
+    ),
+    (
+        "SS2RSImport.SkipModSpace",
+        "a mod that does not fit the storage",
+    ),
+    (
+        "SS2RSImport.SkipModFailed",
+        "a mod that could not be copied",
     ),
     ("SS2RSImport.SkipHelp", "the manual"),
     ("SS2RSImport.SkipTemp", "scratch files"),

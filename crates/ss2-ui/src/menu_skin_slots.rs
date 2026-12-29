@@ -10,6 +10,8 @@ use crate::slot_screen::{SlotMode, SlotView, picture_rect};
 
 /// The most lines about a save that stand under its picture.
 const MAX_DETAILS: usize = 4;
+/// How wide, in characters of the small font, a hint under an empty list is broken.
+const HINT_COLUMNS: usize = 72;
 
 impl MenuSkin {
     /// Draw the save or load screen `view` into `out` (canvas units, appended).
@@ -84,6 +86,14 @@ impl MenuSkin {
                 middle,
                 PALE_BLUE,
             );
+            // What to do about it (T03-061), in lines under it.
+            if let Some(hint) = view.mode.nothing_to_do() {
+                let hint = self.say(page, hint);
+                for (i, line) in crate::notice::wrap(&hint, HINT_COLUMNS).iter().enumerate() {
+                    let y = y + 26.0 + 14.0 * i as f32;
+                    Self::text(out, verdana, small, line, 62.0, y, middle, PALE_BLUE);
+                }
+            }
         }
         let (arrow_x, last) = (
             370.0,

@@ -135,7 +135,45 @@ fn a_whole_import_from_a_tap_to_an_accepted_folder() {
         1_500_000
     );
     assert!(out.join("Patch_02_068.gro").is_file());
-    assert!(!out.join("Bin").exists() && !out.join("Content").exists());
+    // The mod of the install comes with it (T03-061); the programs do not.
+    assert_eq!(
+        std::fs::read(out.join("Content/Mod/x.gro")).unwrap().len(),
+        5
+    );
+    assert!(!out.join("Bin").exists());
+}
+
+#[test]
+fn a_mod_with_program_code_is_named_on_the_progress_page_and_not_copied() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = install();
+    source.text_file("Content/Native.mod", "MODULES = NativeGame ;");
+    source.file("Content/Native/Native.gro", 60_000);
+    let backend = TestBackend::new(Some(source));
+    let mut flow = flow_with(backend, dir.path(), accepting());
+    tap(&mut flow, "Choose game folder");
+    let mut seen_note = None;
+    let until = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < until {
+        let event = flow.poll();
+        if let ImportView::Copying(view) = flow.screen().view() {
+            seen_note = view.note.clone().or(seen_note);
+        }
+        if event != FlowEvent::None {
+            assert_eq!(event, FlowEvent::Accepted(dir.path().join("game-data")));
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let out = dir.path().join("game-data");
+    assert!(out.join("Content/Mod/x.gro").is_file());
+    assert!(!out.join("Content/Native").exists() && !out.join("Content/Native.mod").exists());
+    if let Some(note) = seen_note {
+        assert!(
+            note.contains("Native (a mod that needs program code this game cannot run)"),
+            "{note}"
+        );
+    }
 }
 
 #[test]
@@ -553,7 +591,6 @@ fn type_a_path_and_quit_are_events_for_the_scene() {
 fn the_left_behind_sentence_names_and_counts() {
     let plan = Plan {
         root_name: "x".into(),
-        files: Vec::new(),
         skipped: (0..8)
             .map(|i| ss2_import::plan::Skipped {
                 name: format!("n{i}"),
@@ -561,6 +598,7 @@ fn the_left_behind_sentence_names_and_counts() {
                 reason: "r",
             })
             .collect(),
+        ..Plan::default()
     };
     let text = left_behind(&plan).unwrap();
     assert!(
@@ -568,6 +606,30 @@ fn the_left_behind_sentence_names_and_counts() {
         "{text}"
     );
     assert!(!text.contains("n6"));
+    let with_mods = Plan {
+        mods_left: (0..4)
+            .map(|i| ss2_import::plan::LeftMod {
+                id: format!("m{i}"),
+                reason: ss2_import::plan::LeftReason::NoArchive,
+            })
+            .collect(),
+        skipped: Vec::new(),
+        ..Plan::default()
+    };
+    assert_eq!(
+        left_behind(&with_mods).unwrap(),
+        "Not copied, because the engine does not read them: m0 (a mod without an archive), m1 (a mod without an archive), m2 (a mod without an archive), m3 (a mod without an archive)."
+    );
+    // The mods come first, and the count covers both.
+    let both = Plan {
+        skipped: plan.skipped.clone(),
+        ..with_mods
+    };
+    let text = left_behind(&both).unwrap();
+    assert!(
+        text.contains("m3 (a mod without an archive), n0 (r), n1 (r)") && text.contains("6 more"),
+        "{text}"
+    );
     assert_eq!(
         left_behind(&Plan {
             skipped: Vec::new(),
@@ -730,7 +792,7 @@ fn the_import_screens_render_offscreen() {
                 detail: "1.1 GB of 3 GB (2 already there from before)".into(),
                 pace: "45 MB a second, about a minute left".into(),
                 current: "All_PC_02.gro".into(),
-                note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (mods, the PC installer and profiles), Sam2.log (a log of the PC game).".into()),
+                note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (the editor files, loose levels and profiles), Sam2.log (a log of the PC game).".into()),
             }),
         ),
         (
@@ -1071,6 +1133,25 @@ mod said_in_the_language {
                 assert_ne!(said, reason, "{folder}: {reason}");
             }
         }
+    }
+
+    /// T03-061: every reason a mod is left behind has a line in each language.
+    #[test]
+    fn every_reason_for_leaving_a_mod_behind_has_a_line() {
+        for reason in ss2_import::plan::LeftReason::all() {
+            let text = reason.text();
+            assert!(is_known(text), "no template for: {text}");
+            for folder in ["deu", "rus"] {
+                assert_ne!(say(&own_table(folder), text), text, "{folder}: {text}");
+            }
+        }
+        // And inside the sentence of the note, with the name of the mod kept.
+        let note = "Not copied, because the engine does not read them: Native (a mod that needs program code this game cannot run), Bin (the original's Windows programs).";
+        let said = say(&own_table("deu"), note);
+        assert!(
+            said.contains("Native (") && !said.contains("a mod that"),
+            "{said}"
+        );
     }
 
     /// The sentences written in `import_flow.rs` itself: every literal of a sentence, with its holes filled with something, is in the catalog.
