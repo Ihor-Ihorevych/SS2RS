@@ -1112,6 +1112,9 @@ struct App {
     pending_team: Vec<(String, PlayerCarry)>,
     /// T09-577: a chapter has begun, and the automatic save is to be made of it.
     autosave_due: bool,
+    /// T09-912: the game being played was begun from the list of "Custom Level", not from "New Game": it writes no automatic save,
+    /// which is the campaign's.
+    custom_run: bool,
     /// T10-045: the saved game to lay over the level being loaded (module `saves`).
     pending_load: Option<(SaveGame, ReadState)>,
     /// T10-094: the player profiles; `None` in a run that has no configuration folder to keep them in.
@@ -1556,6 +1559,7 @@ impl App {
             pending_carry: None,
             pending_team: Vec::new(),
             autosave_due: false,
+            custom_run: false,
             pending_load: None,
             profiles: None,
             profile_screen: None,
@@ -2423,6 +2427,7 @@ impl App {
         self.pending_carry = None;
         self.pending_team.clear();
         self.autosave_due = false;
+        self.custom_run = false;
         self.close_slots();
         self.forget_profile_pages();
         self.phase = None;
@@ -2490,6 +2495,7 @@ impl App {
         // T09-579: nothing of an earlier game.
         self.pending_carry = None;
         self.pending_team.clear();
+        self.custom_run = false;
         let entries = self.levels.entries();
         let first = entries
             .iter()
@@ -6253,7 +6259,13 @@ impl AppHandler for App {
             return self.control();
         }
         match event {
-            PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => self.exit = true,
+            PlatformEvent::Lifecycle(LifecycleEvent::CloseRequested) => {
+                // T09-912: the window is closed (Alt+F4, the X, a logoff): where the player stood is kept as on a phone. The
+                // write is waited for here; `exiting` waits for it too.
+                self.save_where_left_off();
+                crate::save_writer::flush();
+                self.exit = true;
+            }
             // T03-138: the phone is running short of memory: give back what can be done without.
             PlatformEvent::Lifecycle(LifecycleEvent::LowMemory) => self.low_memory(),
             PlatformEvent::Lifecycle(event @ LifecycleEvent::FocusChanged(focused)) => {

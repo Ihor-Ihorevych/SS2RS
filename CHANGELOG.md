@@ -31,6 +31,13 @@ mod author.
 - Android: a folder that holds only a zip, rar or 7z copy of the game now says so ("Unpack it first with a file manager, then choose the unpacked folder"), and the first page says the game's folder must be unpacked.
 - Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
+- "New Game" asks "Start a new game? Your automatic save will be replaced." when you have an automatic save of the campaign, and starts only on Yes (it opens on No). Before, a tap on a difficulty took your "Continue" place away without a word.
+- A level started from "Custom Level" no longer writes over the campaign's automatic save: "Continue" still goes on where your campaign was.
+- A game you host for co-op keeps its automatic saves in files of its own ("CO-OP AUTOSAVE" in the load list) and no longer takes the place of your single player's; finishing a hosted campaign removes only those. "Continue" does not offer them.
+- Closing the game's window on a PC (Alt+F4, the X, logging off) saves where you stood, as the phone does when you leave, and "Continue" goes on from there.
+- "Restart Level" on the game-over screen asks "Are you sure you want to restart this level?" first, as the original does for its restarts.
+- After the end of the campaign "Continue" no longer drops you into the last level's arena from a save you made there before the end (the save stays in the load list).
+- "Continue" goes to the next newest save when the newest one cannot be loaded, and tells you only when none can.
 - Android: the game starts on phones with memory pages of 16 KB, which some new models with Android 15 or later have. Before, it closed at once there.
 - Android 8 to 10: "Allow access to all files" opens the app's page in the phone's settings when the phone no longer shows its own question (you had chosen "Don't ask again"). Before, the button seemed to do nothing.
 - Android: the question that offers a new version says that you then open the downloaded file to install it over the game, and that your saves and settings are kept.

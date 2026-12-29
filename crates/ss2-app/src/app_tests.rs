@@ -881,7 +881,14 @@ fn restart_level_builds_a_fresh_session() {
         [tap(KeyCode::ArrowDown), tap(KeyCode::Enter)]
             .into_iter()
             .flatten(),
-    ); // "Restart Level": the level loads again (T02-021)
+    ); // "Restart Level": T09-912: asks first; "yes" (left of "no"), and the level loads again (T02-021)
+    assert!(a.menu.question().is_some(), "it asks first");
+    run_script(
+        &mut a,
+        [tap(KeyCode::ArrowLeft), tap(KeyCode::Enter)]
+            .into_iter()
+            .flatten(),
+    );
     until_playing(&mut a);
     assert_eq!(a.state.scene, Scene::Playing);
     assert!(!session(&a).game_over(), "a fresh session is never over");
@@ -4088,4 +4095,338 @@ fn a_scene_has_no_names_or_marks_of_the_players_own_view() {
     assert_eq!(drawn(&mut a), 0);
     world(&mut a, false);
     assert_eq!(drawn(&mut a), 3);
+}
+
+/// T09-912: the time a save file says it was written, set by hand so that an order of saves can be made without waiting.
+fn written_at(path: &std::path::Path, when: std::time::SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(when))
+        .unwrap();
+}
+
+/// T09-912: leave the game for the main menu the way "Quit" does.
+fn to_the_main_menu(a: &mut App) {
+    a.leave_game();
+    a.state.scene = Scene::Menu;
+    a.menu.open_main();
+}
+
+/// T09-912: "New Game" over the campaign's automatic save asks first; only "yes" starts a game, "no" keeps the save.
+#[test]
+fn a_new_game_asks_before_it_takes_over_the_automatic_save() {
+    let (mut a, dir) = playing_with_saves("new-game-asks");
+    crate::save_writer::flush();
+    let file = dir.join(saves::AUTO_SAVE);
+    assert!(file.exists());
+    let before = std::fs::read(&file).unwrap();
+    to_the_main_menu(&mut a);
+    assert!(a.menu.replaces_autosave());
+    let nav = |a: &mut App, n| a.dispatch(UiInput::Nav(n));
+    a.menu.open_single();
+    nav(&mut a, NavInput::Down);
+    nav(&mut a, NavInput::Activate);
+    assert_eq!(a.menu.screen(), ScreenId::Difficulty);
+    nav(&mut a, NavInput::Activate);
+    assert!(a.menu.question().is_some(), "it asks first");
+    assert!(a.phase.is_none(), "nothing started");
+    // "No" (the focus it opens on) keeps everything.
+    nav(&mut a, NavInput::Activate);
+    assert!(a.menu.question().is_none() && a.phase.is_none());
+    crate::save_writer::flush();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    // "Yes" starts the campaign.
+    nav(&mut a, NavInput::Activate);
+    nav(&mut a, NavInput::Left);
+    nav(&mut a, NavInput::Activate);
+    assert!(matches!(a.phase, Some(Phase::Loading(_))));
+    assert!(!a.custom_run);
+    drop_saves(&dir);
+}
+
+/// T09-912: without an automatic save there is nothing to lose and nothing is asked.
+#[test]
+fn a_new_game_without_an_automatic_save_asks_nothing() {
+    let (mut a, dir) = playing_with_saves("new-game-no-save");
+    crate::save_writer::flush();
+    let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
+    to_the_main_menu(&mut a);
+    assert!(!a.menu.replaces_autosave());
+    a.menu.open_single();
+    let nav = |a: &mut App, n| a.dispatch(UiInput::Nav(n));
+    nav(&mut a, NavInput::Activate);
+    assert_eq!(a.menu.screen(), ScreenId::Difficulty);
+    nav(&mut a, NavInput::Activate);
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "it starts");
+    drop_saves(&dir);
+}
+
+/// T09-912: a level picked on its own writes no automatic save: the campaign's stays as it was, and "Continue" still
+/// offers it.
+#[test]
+fn a_custom_level_leaves_the_campaigns_automatic_save_alone() {
+    let (mut a, dir) = playing_with_saves("custom-level");
+    crate::save_writer::flush();
+    let file = dir.join(saves::AUTO_SAVE);
+    assert!(file.exists());
+    let before = std::fs::read(&file).unwrap();
+    written_at(
+        &file,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+    );
+    to_the_main_menu(&mut a);
+    // As the set-up screen's "start game" does for a picked level.
+    a.pending_carry = None;
+    a.start_loading(TEST_ROOM_ID);
+    a.custom_run = true;
+    until_playing(&mut a);
+    a.autosave();
+    a.autosave_due = true;
+    a.advance(0.01);
+    a.autosave_next_level(TEST_ROOM_ID, PlayerCarry::default());
+    crate::save_writer::flush();
+    assert_eq!(std::fs::read(&file).unwrap(), before, "the same bytes");
+    let when = std::fs::metadata(&file).unwrap().modified().unwrap();
+    assert_eq!(
+        when,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+        "not written at all"
+    );
+    // "Continue" is the campaign's save.
+    to_the_main_menu(&mut a);
+    assert_eq!(a.continue_saves().next(), Some(file));
+    drop_saves(&dir);
+}
+
+/// T09-912: a loaded game of the campaign's automatic saves is the campaign again; a quick load in a custom level is not.
+#[test]
+fn a_custom_level_stays_one_through_a_quick_load_and_the_campaign_returns_with_its_save() {
+    let (mut a, dir) = playing_with_saves("custom-level-load");
+    crate::save_writer::flush();
+    a.custom_run = true;
+    a.quick_save();
+    crate::save_writer::flush();
+    a.quick_load();
+    assert!(a.custom_run, "a quick save of a custom level");
+    until_playing(&mut a);
+    let file = dir.join(saves::AUTO_SAVE);
+    assert!(a.load_save(Some(file)).is_ok());
+    assert!(!a.custom_run, "the campaign's save");
+    until_playing(&mut a);
+    to_the_main_menu(&mut a);
+    a.custom_run = true;
+    a.continue_game();
+    assert!(!a.custom_run, "from the menu a load is the campaign's");
+    drop_saves(&dir);
+    let _ = std::fs::remove_file(dir.join(saves::QUICK_SAVE));
+}
+
+fn host_args() -> crate::coop_runtime::CoopArgs {
+    crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Host { port: 0 },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    }
+}
+
+/// T09-912: a hosted game writes its own automatic saves, "Continue" does not offer them, and the end of the hosted
+/// campaign removes only them.
+#[test]
+fn a_hosted_game_has_automatic_saves_of_its_own() {
+    let (mut a, dir) = playing_with_saves("host-saves");
+    crate::save_writer::flush();
+    let single = dir.join(saves::AUTO_SAVE);
+    assert!(single.exists());
+    written_at(
+        &single,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+    );
+    let game = crate::level_session::GameData::from_vfs(Arc::new(ss2_vfs::MemoryVfs::new()));
+    a.levels = Arc::new(Levels::new(Some(game.unwrap())));
+    a.coop = Some(crate::coop_app::CoopApp::start(&host_args(), TEST_ROOM_ID).unwrap());
+    a.autosave();
+    a.save_where_left_off();
+    crate::save_writer::flush();
+    let (hosted, hosted_left) = (
+        dir.join(saves::COOP_AUTO_SAVE),
+        dir.join(saves::COOP_LEFT_OFF_SAVE),
+    );
+    assert!(hosted.exists() && hosted_left.exists());
+    assert!(!dir.join(saves::LEFT_OFF_SAVE).exists());
+    assert_eq!(
+        std::fs::metadata(&single).unwrap().modified().unwrap(),
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+        "the single player's save is untouched"
+    );
+    // The hosted ones are newer, and "Continue" does not take them.
+    assert_eq!(a.continue_saves().next(), Some(single.clone()));
+    // Its end removes its own.
+    a.finish_campaign();
+    crate::save_writer::flush();
+    assert!(!hosted.exists() && !hosted_left.exists());
+    assert!(single.exists(), "the single player's save stays");
+    drop_saves(&dir);
+}
+
+/// T09-912: closing the window in a game keeps where the player stood, and the write is done before the loop ends.
+#[test]
+fn closing_the_window_in_a_game_saves_where_the_player_left_off() {
+    let (mut a, dir) = playing_with_saves("close-saves");
+    crate::save_writer::flush();
+    let file = dir.join(saves::LEFT_OFF_SAVE);
+    assert!(!file.exists());
+    let report = run_script(&mut a, [LifecycleEvent::CloseRequested.into()]);
+    assert!(report.exited);
+    // No `crate::save_writer::flush()` here: it is on disk at the close.
+    assert!(file.exists(), "where the player left off");
+    assert!(ss2_game::save_game::SaveInfo::read(&file).is_ok());
+    let _ = std::fs::remove_file(&file);
+    drop_saves(&dir);
+}
+
+/// T09-912: a joined player's close writes nothing.
+#[test]
+fn closing_the_window_saves_nothing_for_a_client() {
+    let (mut a, dir) = playing_with_saves("close-no-save");
+    crate::save_writer::flush();
+    let file = dir.join(saves::LEFT_OFF_SAVE);
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    let report = run_script(&mut a, [LifecycleEvent::CloseRequested.into()]);
+    assert!(report.exited);
+    crate::save_writer::flush();
+    assert!(!file.exists() && !dir.join(saves::COOP_LEFT_OFF_SAVE).exists());
+    a.coop = None;
+    drop_saves(&dir);
+}
+
+/// T09-912: the game-over screen's Restart Level asks first, and only "yes" loads the level again.
+#[test]
+fn restart_level_on_the_game_over_screen_asks_first() {
+    let (mut a, dir) = playing_with_saves("restart-level-asks");
+    a.menu.open_game_over();
+    a.state.scene = Scene::Menu;
+    let nav = |a: &mut App, n| a.dispatch(UiInput::Nav(n));
+    nav(&mut a, NavInput::Down);
+    nav(&mut a, NavInput::Activate);
+    assert!(a.menu.question().is_some());
+    assert!(matches!(a.phase, Some(Phase::Playing(_))), "not restarted");
+    nav(&mut a, NavInput::Activate);
+    assert!(a.menu.question().is_none() && matches!(a.phase, Some(Phase::Playing(_))));
+    nav(&mut a, NavInput::Activate);
+    nav(&mut a, NavInput::Left);
+    nav(&mut a, NavInput::Activate);
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "restarted");
+    drop_saves(&dir);
+}
+
+/// T09-912: a save of the level the campaign ended in, made before the end, is not what "Continue" offers; one made later
+/// is, and none of the player's own saves is removed.
+#[test]
+fn continue_does_not_drop_into_the_arena_of_a_finished_campaign() {
+    let (mut a, dir) = playing_with_saves("campaign-end-continue");
+    crate::save_writer::flush();
+    a.quick_save();
+    crate::save_writer::flush();
+    let quick = dir.join(saves::QUICK_SAVE);
+    assert!(quick.exists());
+    a.finish_campaign();
+    assert!(quick.exists(), "the player's own save stays");
+    assert!(!dir.join(saves::AUTO_SAVE).exists());
+    assert_eq!(
+        std::fs::read_to_string(dir.join(saves::CAMPAIGN_END)).unwrap(),
+        TEST_ROOM_ID
+    );
+    assert_eq!(a.continue_saves().next(), None);
+    assert!(!a.menu.replaces_autosave());
+    // A save made after the end is a new game's.
+    let end = std::fs::metadata(dir.join(saves::CAMPAIGN_END))
+        .unwrap()
+        .modified()
+        .unwrap();
+    written_at(&quick, end + Duration::from_secs(5));
+    assert_eq!(a.continue_saves().next(), Some(quick.clone()));
+    let _ = std::fs::remove_file(&quick);
+    let _ = std::fs::remove_file(dir.join(saves::CAMPAIGN_END));
+    drop_saves(&dir);
+}
+
+/// T09-912: "Continue" goes past a newest file that cannot be read, to the newest that can.
+#[test]
+fn continue_passes_over_a_save_that_cannot_be_read() {
+    let (mut a, dir) = playing_with_saves("continue-unreadable");
+    crate::save_writer::flush();
+    let good = dir.join(saves::AUTO_SAVE);
+    written_at(
+        &good,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000),
+    );
+    // Newest: a file that is not a save; then a whole save of a level this game does not have.
+    let junk = dir.join("junk.ss2save");
+    std::fs::write(&junk, b"not a save").unwrap();
+    written_at(
+        &junk,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(3_000),
+    );
+    let mut other = SaveGame::read(&good).unwrap();
+    other.info.level_id = "no_such_level".to_string();
+    let missing = dir.join("missing.ss2save");
+    other.write(&missing).unwrap();
+    written_at(
+        &missing,
+        std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(2_000),
+    );
+    to_the_main_menu(&mut a);
+    assert!(
+        a.menu.screen() == ScreenId::MainContinue,
+        "Continue is offered"
+    );
+    assert_eq!(
+        a.continue_saves().collect::<Vec<_>>(),
+        vec![missing.clone(), good.clone()],
+        "the header of junk does not read"
+    );
+    a.continue_game();
+    assert!(
+        matches!(a.phase, Some(Phase::Loading(_))),
+        "the good one loads"
+    );
+    assert!(a.slots.is_none(), "nothing is said");
+    // With only the unreadable ones left, the player is told.
+    to_the_main_menu(&mut a);
+    std::fs::remove_file(&good).unwrap();
+    a.continue_game();
+    assert!(a.phase.is_none());
+    assert!(a.slots.is_some(), "the list opens with the reason");
+    let _ = std::fs::remove_file(&junk);
+    let _ = std::fs::remove_file(&missing);
+    drop_saves(&dir);
+}
+
+/// T09-912: a custom level played to the campaign's end is not the campaign: its end takes neither the campaign's automatic
+/// save away nor makes "Continue" skip it.
+#[test]
+fn the_end_of_a_custom_level_leaves_the_campaigns_save_and_continue_alone() {
+    let (mut a, dir) = playing_with_saves("custom-end");
+    crate::save_writer::flush();
+    let file = dir.join(saves::AUTO_SAVE);
+    assert!(file.exists());
+    a.custom_run = true;
+    a.finish_campaign();
+    crate::save_writer::flush();
+    assert!(file.exists(), "the campaign's save stays");
+    assert!(!dir.join(saves::CAMPAIGN_END).exists());
+    assert_eq!(a.continue_saves().next(), Some(file));
+    drop_saves(&dir);
 }

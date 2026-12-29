@@ -179,6 +179,16 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Popup",
+        "Are you sure you want to restart this level?\nAll progress in this level will be lost.",
+        "SS2RSMenu.RestartLevel",
+    ),
+    (
+        "Popup",
+        "Start a new game?\nYour automatic save will be replaced.",
+        "SS2RSMenu.NewGame",
+    ),
+    (
+        "Popup",
         "A change has been detected.\nDo you want to apply these settings now?",
         "VideoOptionsMenu.Changed",
     ),

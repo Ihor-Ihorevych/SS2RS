@@ -200,6 +200,8 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.QuickSave", "QUICK SAVE"),
     ("SS2RSMsg.AutoSave", "AUTOSAVE"),
     ("SS2RSMsg.LeftOff", "WHERE YOU LEFT OFF"),
+    ("SS2RSMsg.CoopAutoSave", "CO-OP AUTOSAVE"),
+    ("SS2RSMsg.CoopLeftOff", "CO-OP: WHERE YOU LEFT OFF"),
     ("SS2RSMsg.NoMovies", "No movies."),
     ("SS2RSMsg.NoDemos", "No demos."),
     ("SS2RSMsg.NoMods", "No mods are installed."),

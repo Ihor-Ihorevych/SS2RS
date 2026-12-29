@@ -5,6 +5,7 @@
 //! ([`PlaySession::load_state`]). The saves are files of our own in the platform's save folder.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::level_records::LevelRecords;
 use ss2_game::campaign::PlayerCarry;
@@ -25,6 +26,14 @@ pub(crate) const SAVE_EXTENSION: &str = "ss2save";
 pub(crate) const AUTO_SAVE: &str = "autosave.ss2save";
 /// The file written as the app goes to the background (T03-127).
 pub(crate) const LEFT_OFF_SAVE: &str = "left_off.ss2save";
+/// What a co-op host's game writes where a single player's writes [`AUTO_SAVE`] (T09-912): the campaign's own automatic
+/// save is not taken over by a game of a team.
+pub(crate) const COOP_AUTO_SAVE: &str = "coop_autosave.ss2save";
+/// What a co-op host's game writes where a single player's writes [`LEFT_OFF_SAVE`].
+pub(crate) const COOP_LEFT_OFF_SAVE: &str = "coop_left_off.ss2save";
+/// Written when a campaign ends (T09-912): it holds the id of the level the end came in, and its date is the end's. A save
+/// of that level made before it is a save of the dead boss's arena, which "Continue" no longer offers.
+pub(crate) const CAMPAIGN_END: &str = "campaign_end.txt";
 
 /// Seconds a "Game saved" line stays.
 const NOTE_SECONDS: f32 = 2.0;
@@ -105,6 +114,61 @@ pub(crate) fn other_mods_text(saved: &[String], now: &[String]) -> Option<String
     ))
 }
 
+/// Whether the header of the save at `path` (or of its backup, which a load takes then) reads and is of a layout this build
+/// loads: a file that fails it cannot be "Continue"d.
+fn header_reads(path: &Path) -> Option<SaveInfo> {
+    SaveInfo::read(path)
+        .or_else(|_| SaveInfo::read(&ss2_game::save_game::backup_path(path)))
+        .ok()
+        .filter(|info| info.check_format().is_ok())
+}
+
+/// The level the campaign ended in and when, if it has ended since the folder's saves were made (T09-912).
+fn campaign_end(dir: &Path) -> Option<(SystemTime, String)> {
+    let path = dir.join(CAMPAIGN_END);
+    let when = std::fs::metadata(&path).ok()?.modified().ok()?;
+    let level = std::fs::read_to_string(&path).ok()?;
+    Some((when, level.trim().to_string()))
+}
+
+/// The saves "Continue" may load, newest first (T09-912): not a co-op game's own automatic saves (a team's game is resumed
+/// by hosting it again, not by "Continue"), and not a save of the level a finished campaign ended in that was made before
+/// its end. What a player saved himself is never removed, only not offered here; the load list still has it. With
+/// `readable` only those whose header reads (or whose backup's does), the ones "Continue" is offered for; without, the
+/// others too, for a load that goes past them. The headers are read as the iterator is asked for them.
+fn offered_saves(dir: PathBuf, readable: bool) -> impl Iterator<Item = PathBuf> {
+    crate::save_writer::flush();
+    let end = campaign_end(&dir);
+    let mut found: Vec<(SystemTime, PathBuf)> = std::fs::read_dir(&dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|path| path.extension().is_some_and(|x| x == SAVE_EXTENSION))
+        .filter(|path| {
+            let name = path.file_name().and_then(|n| n.to_str());
+            name != Some(COOP_AUTO_SAVE) && name != Some(COOP_LEFT_OFF_SAVE)
+        })
+        .filter_map(|path| {
+            let written = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((written, path))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    found.into_iter().filter_map(move |(written, path)| {
+        let info = header_reads(&path);
+        if readable && info.is_none() {
+            return None;
+        }
+        let dead_arena = info.is_some_and(|info| {
+            end.as_ref().is_some_and(|(ended, level)| {
+                written <= *ended && info.level_id.eq_ignore_ascii_case(level)
+            })
+        });
+        (!dead_arena).then_some(path)
+    })
+}
+
 /// The save at `path` was damaged and the one before it is being loaded: said when its level is played.
 fn tell_of_backup(path: &Path) {
     crate::save_writer::report(
@@ -126,34 +190,61 @@ impl App {
         self.save_dir.as_ref().map(|dir| dir.join(name))
     }
 
-    /// The save written last (quick, automatic or a slot), what "Continue" loads.
-    fn newest_save(&self) -> Option<PathBuf> {
-        crate::save_writer::flush();
-        let dir = self.save_dir.as_ref()?;
-        std::fs::read_dir(dir)
-            .ok()?
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|path| path.extension().is_some_and(|x| x == SAVE_EXTENSION))
-            .filter_map(|path| {
-                let written = std::fs::metadata(&path).ok()?.modified().ok()?;
-                Some((written, path))
-            })
-            .max_by_key(|(written, _)| *written)
-            .map(|(_, path)| path)
+    /// The saves "Continue" may load, newest first: the save written last (quick, automatic or a slot) that can be read
+    /// ([`offered_saves`]).
+    pub(super) fn continue_saves(&self) -> impl Iterator<Item = PathBuf> + use<> {
+        offered_saves(self.save_dir.clone().unwrap_or_default(), true)
     }
 
-    /// The saves nobody asked for: the campaign's end removes them (T09-269).
+    /// The file of the automatic save at a level's start: a co-op host's game has its own, not the single player's
+    /// (T09-912).
+    fn auto_file(&self) -> &'static str {
+        if self.hosting_coop() {
+            COOP_AUTO_SAVE
+        } else {
+            AUTO_SAVE
+        }
+    }
+
+    /// The file of the save as the player leaves the game ([`Self::save_where_left_off`]), by the same rule.
+    fn left_off_file(&self) -> &'static str {
+        if self.hosting_coop() {
+            COOP_LEFT_OFF_SAVE
+        } else {
+            LEFT_OFF_SAVE
+        }
+    }
+
+    /// The saves nobody asked for, of the game that is played (a host's or a single player's): the campaign's end
+    /// removes them (T09-269). A level of "Custom Level" played to the end has no automatic save, and the campaign's is
+    /// not its own to remove (T09-912).
     pub(super) fn automatic_saves(&self) -> impl Iterator<Item = PathBuf> {
-        [AUTO_SAVE, LEFT_OFF_SAVE]
+        let automatic = (!self.custom_run).then(|| self.auto_file());
+        automatic
             .into_iter()
+            .chain([self.left_off_file()])
             .filter_map(|file| self.save_path(file))
     }
 
-    /// Offer "Continue" on the main menu if there is a save.
+    /// The campaign has ended in the level `level`: "Continue" no longer offers what was saved there before (T09-912).
+    pub(super) fn mark_campaign_end(&self, level: &str) {
+        if let Some(path) = self.save_path(CAMPAIGN_END) {
+            // Best effort: without the note "Continue" offers that save as it did before.
+            if let Err(e) = std::fs::write(&path, level) {
+                tracing::warn!(path = %path.display(), "cannot note the campaign's end: {e}");
+            }
+        }
+    }
+
+    /// Offer "Continue" on the main menu if there is a save, and make "New Game" ask first if it would replace the
+    /// campaign's automatic save.
     pub(super) fn refresh_continue(&mut self) {
-        let can = self.newest_save().is_some();
+        let can = self.continue_saves().next().is_some();
         self.menu.set_can_continue(can);
+        let replaces = self
+            .save_path(AUTO_SAVE)
+            .is_some_and(|path| header_reads(&path).is_some());
+        self.menu.set_replaces_autosave(replaces);
     }
 
     /// A short line on the HUD, and in the log.
@@ -241,10 +332,12 @@ impl App {
 
     /// As a level starts.
     pub(super) fn autosave(&mut self) {
+        // T09-912: a level picked on its own is not the campaign: it does not take over the campaign's automatic save.
         // T10-077: a client's own campaign is not where the host's game is.
         if self.save_dir.is_some()
+            && !self.custom_run
             && !self.is_coop_client()
-            && let Err(e) = self.write_save_with(AUTO_SAVE, "", true)
+            && let Err(e) = self.write_save_with(self.auto_file(), "", true)
         {
             tracing::warn!("no autosave: {e}");
             if e != NOT_NOW {
@@ -264,7 +357,7 @@ impl App {
         {
             return;
         }
-        match self.write_save_with(LEFT_OFF_SAVE, "", true) {
+        match self.write_save_with(self.left_off_file(), "", true) {
             Ok(()) => {}
             Err(e) if e == NOT_NOW => {}
             Err(e) => self.save_problem(&format!("The game was not saved: {e}")),
@@ -305,7 +398,11 @@ impl App {
     /// with what the player carries out, as the original's chapter save of a last chapter names
     /// the next level.
     pub(super) fn autosave_next_level(&mut self, id: &str, carry: PlayerCarry) {
-        let Some(path) = self.save_path(AUTO_SAVE) else {
+        // T09-912: as at a level's start, a level picked on its own leaves the campaign's save alone.
+        if self.custom_run {
+            return;
+        }
+        let Some(path) = self.save_path(self.auto_file()) else {
             return;
         };
         crate::save_writer::flush();
@@ -356,6 +453,11 @@ impl App {
             .ok_or_else(|| "there is no saved game".to_string())?;
         let (mut save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
+        // T09-912: a game of the campaign's automatic saves is the campaign again; any other save keeps a custom level's
+        // run as it was (what a save does not say cannot be asked of it).
+        let of_campaign = path
+            .file_name()
+            .is_some_and(|n| n == AUTO_SAVE || n == LEFT_OFF_SAVE);
         // T08-022c: a level this game does not have (a mod that is gone) must not end the game being played for a
         // picker that says nothing.
         if !self.levels.entries().iter().any(|entry| entry.id == id) {
@@ -367,8 +469,11 @@ impl App {
         if let Some(text) = other_mods_text(&save.info.mods, &self.mod_ids()) {
             crate::save_writer::report(&path, text);
         }
+        let custom_run =
+            self.custom_run && !of_campaign && matches!(self.phase, Some(Phase::Playing(_)));
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
+            self.custom_run = custom_run;
             self.pending_carry = Some(carry);
             self.pending_team = save.info.team;
             // T09-583: the campaign's own difficulty, not the settings'.
@@ -382,6 +487,7 @@ impl App {
             return Ok(());
         }
         let state = save.read_state().map_err(|e| e.to_string())?;
+        self.custom_run = custom_run;
         self.pending_carry = None;
         self.start_loading(&id);
         // It is read: the level loads with that much less in memory.
@@ -405,18 +511,28 @@ impl App {
         }
     }
 
-    /// "Continue" on the main menu.
+    /// "Continue" on the main menu: the newest save that loads. One that cannot be read is passed over for the one before it
+    /// (T09-912); the player is told only when none can be.
     pub(super) fn continue_game(&mut self) {
-        let path = self.newest_save();
-        if let Err(e) = self.load_save(path) {
-            tracing::warn!("cannot continue: {e}");
-            self.state.scene = Scene::Menu;
-            self.menu.open_main();
-            // The other saves, with the reason over them.
-            self.open_slots(SlotMode::Load);
-            if let Some(screen) = &mut self.slots {
-                screen.set_message(&format!("Cannot continue: {e}"));
+        let mut first_error = None;
+        // Also those that cannot be read: the reason the newest gives is what the player is told if none loads.
+        for path in offered_saves(self.save_dir.clone().unwrap_or_default(), false) {
+            match self.load_save(Some(path.clone())) {
+                Ok(()) => return,
+                Err(e) => {
+                    tracing::warn!(path = %path.display(), "cannot continue from it: {e}");
+                    first_error.get_or_insert(e);
+                }
             }
+        }
+        let e = first_error.unwrap_or_else(|| "there is no saved game".to_string());
+        tracing::warn!("cannot continue: {e}");
+        self.state.scene = Scene::Menu;
+        self.menu.open_main();
+        // The other saves, with the reason over them.
+        self.open_slots(SlotMode::Load);
+        if let Some(screen) = &mut self.slots {
+            screen.set_message(&format!("Cannot continue: {e}"));
         }
     }
 }
