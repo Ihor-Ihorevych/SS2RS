@@ -15,7 +15,12 @@
 //!   one-shot (it fades out and does not return) and virtualized otherwise (a looped or streamed voice keeps advancing, so it is in step when it
 //!   comes back). **`Priority::CRITICAL` voices are never limited**, and do not count against the limit. While a speech voice plays the
 //!   effects are lowered by `voice_attenuation`.
-//! * **Suspend** (`set_suspended`) fades the output (all but [`Bus::Ui`]) to silence and back without dropping voices.
+//! * **Suspend** (`set_suspended`, T06-091) fades the output (all but [`Bus::Ui`]) to silence and back. Once it is silent the voices
+//!   (streams too) are **held where they are** exactly as paused ones are, and go on from the same place when the output fades
+//!   back in: a pause menu, a lost focus or a phone in the background does not eat a line of speech. (The original takes its sounds
+//!   off the sound list in a pause, `docs/re/main-loop.md`.) A one-shot that is *started* while the output is held and has waited
+//!   [`STALE_HELD_MS`] without being heard is dropped, so that a game that goes on behind an unfocused window (co-op) does not
+//!   pile its sounds up; a loop waits as long as it takes.
 //! * **Environment reverb** (`set_environment`, T09-426): while the listener is in one of a level's environment boxes the effects and speech buses
 //!   (not the music or the interface) are also summed apart and fed to a small reverb (`crate::reverb`); the send level fades over half a second.
 //! * **Smooth**: gains change by a ramp across each block (and stops fade out), so nothing clicks.
@@ -248,6 +253,10 @@ impl Default for MixerConfig {
 /// The most voices that may exist at once (playing, virtualized or fading out).
 pub const MAX_VOICES_ALIVE: usize = 1024;
 
+/// How long a one-shot that was started while the output is suspended, and has not been heard, waits for the output to come back
+/// before it is dropped as out of date, in milliseconds (T06-091).
+pub const STALE_HELD_MS: f32 = 2_000.0;
+
 /// Counters of what the mixer did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct MixerStats {
@@ -306,6 +315,13 @@ struct Voice {
     paused: bool,
     /// The voice policy stopped it (past the limit, too quiet, or too many of the same sound): it fades out and is gone.
     cut: bool,
+    /// Frames it has been held by a suspend without ever having been mixed (T06-091).
+    waited: u64,
+}
+
+/// Whether the voice stands still in this block: it was paused, or the output is held and the voice is not the interface's.
+fn holds(v: &Voice, output_held: bool) -> bool {
+    v.paused || (output_held && v.params.bus != Bus::Ui)
 }
 
 impl Voice {
@@ -326,6 +342,7 @@ impl Voice {
             pause_asked: false,
             paused: false,
             cut: false,
+            waited: 0,
         }
     }
 }
@@ -554,6 +571,20 @@ impl Mixer {
         }
     }
 
+    /// Stop every voice but the interface's, each fading out over `fade_ms` milliseconds (at least the declick time): a level ends,
+    /// and the click of the command that ended it is not the level's (T06-091).
+    pub fn stop_level(&mut self, fade_ms: f32) {
+        let ids: Vec<VoiceId> = self
+            .voices
+            .iter()
+            .filter(|(_, v)| v.params.bus != Bus::Ui)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.stop(id, fade_ms);
+        }
+    }
+
     /// Whether the voice is playing (including virtualized or fading out).
     pub fn is_playing(&self, voice: VoiceId) -> bool {
         self.voices.contains_key(&voice)
@@ -614,8 +645,9 @@ impl Mixer {
         self.bus[bus_index(bus)]
     }
 
-    /// Fade the output to silence (the app is suspended or unfocused) or back, without dropping voices. The
-    /// interface bus is left alone: a pause menu's sounds are heard.
+    /// Fade the output to silence (the app is suspended or unfocused) or back. Once it is silent the voices wait where they are and
+    /// go on from there when it is back (T06-091, see the module documentation). The interface bus is left alone: a pause menu's
+    /// sounds are heard.
     pub fn set_suspended(&mut self, suspended: bool) {
         self.suspended = suspended;
     }
@@ -816,9 +848,11 @@ impl Mixer {
             stoppable: bool,
             sound: Option<SoundId>,
         }
+        // T06-091: the output has faded out and stays so: the voices (but the interface's) stand still, as paused ones do.
+        let output_held = self.suspended && suspend_from == 0.0;
         let mut spoken = false;
         for v in self.voices.values() {
-            if v.paused || v.cut || v.stop.is_some() {
+            if holds(v, output_held) || v.cut || v.stop.is_some() {
                 continue;
             }
             if v.params.bus == Bus::Voice && v.params.volume > VOICE_MIN_VOLUME {
@@ -834,7 +868,7 @@ impl Mixer {
         let mut candidates: Vec<Candidate> = Vec::with_capacity(self.voices.len());
         let mut doomed: BTreeMap<VoiceId, Gains> = BTreeMap::new();
         for (id, v) in &self.voices {
-            if v.paused {
+            if holds(v, output_held) {
                 continue;
             }
             if v.cut {
@@ -975,9 +1009,18 @@ impl Mixer {
         let (mut audible_count, mut virtual_count) = (0usize, 0usize);
         let mixer_rate = f64::from(self.cfg.sample_rate);
         let kernel = &self.kernel;
+        let stale_frames = self.ms_to_frames(STALE_HELD_MS);
+        let declick = self.ms_to_frames(self.cfg.declick_ms).max(1);
         for (id, v) in &mut self.voices {
-            if v.paused {
+            if holds(v, output_held) {
                 // Held: nothing is mixed and nothing moves; a stop still runs its course.
+                if !v.paused && v.fresh && !v.params.looped && v.stop.is_none() {
+                    // Started in the suspend and not heard: it is out of date after a while.
+                    v.waited += frames as u64;
+                    if v.waited > stale_frames {
+                        v.stop = Some((declick, declick));
+                    }
+                }
                 if let Some((left, _)) = v.stop.as_mut() {
                     *left = left.saturating_sub(frames as u64);
                     if *left == 0 {

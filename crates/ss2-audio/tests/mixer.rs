@@ -896,7 +896,7 @@ fn a_stop_without_a_fade_still_takes_the_declick_time() {
 }
 
 #[test]
-fn suspending_fades_to_silence_without_dropping_voices_and_resuming_brings_the_sound_back() {
+fn suspending_fades_to_silence_holds_the_voices_and_resuming_brings_the_sound_back() {
     let mut m = mixer_with(8);
     m.add_sound(id(1), constant(1.0, 480_000));
     let v = m.play(id(1), &PlayParams::sfx()).unwrap();
@@ -913,8 +913,8 @@ fn suspending_fades_to_silence_without_dropping_voices_and_resuming_brings_the_s
     let silent = render(&mut m, 4_800);
     assert!(silent.iter().all(|s| *s == 0.0), "silent while suspended");
     assert!(
-        m.is_playing(v) && m.voice_state(v).unwrap().position > before,
-        "the voice goes on"
+        m.is_playing(v) && m.voice_state(v).unwrap().position == before,
+        "the voice waits where it is (T06-091), as a paused one does"
     );
     m.set_suspended(false);
     let resume = render(&mut m, 480);
@@ -927,6 +927,95 @@ fn suspending_fades_to_silence_without_dropping_voices_and_resuming_brings_the_s
         near(render(&mut m, 480)[0], CENTRE, 1e-4),
         "back at full level"
     );
+}
+
+/// T06-091: a pause, a lost focus and a phone in the background must not eat a line of speech or a one-shot: the voices wait.
+#[test]
+fn a_one_shot_that_is_suspended_is_not_lost_it_ends_after_the_resume() {
+    let mut m = mixer_with(8);
+    // 0.2 s of a ramp, so that where it goes on can be told.
+    let ramp: Vec<f32> = (0..9_600).map(|n| n as f32 / 9_600.0).collect();
+    m.add_sound(id(1), SampleBuffer::new(RATE, 1, ramp).unwrap());
+    let v = m.play(id(1), &PlayParams::sfx()).unwrap();
+    render(&mut m, 480);
+    m.set_suspended(true);
+    render(&mut m, 480);
+    let held = m.voice_state(v).unwrap().position;
+    // Far more than its length passes, suspended.
+    for _ in 0..5 {
+        assert!(render(&mut m, 4_800).iter().all(|s| *s == 0.0));
+    }
+    assert!(m.is_playing(v), "still there");
+    assert_eq!(m.voice_state(v).unwrap().position, held, "and not moved");
+    m.set_suspended(false);
+    render(&mut m, 480);
+    let after = m.voice_state(v).unwrap().position;
+    assert!(
+        (after - held - 480.0).abs() < 1.0,
+        "it goes on from the same place: {held} then {after}"
+    );
+    render(&mut m, 9_600);
+    assert!(!m.is_playing(v), "and then ends");
+}
+
+/// T06-091: the interface bus is the one that is heard, and goes on, while the rest waits.
+#[test]
+fn an_interface_voice_goes_on_while_the_rest_is_held() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(1.0, 480_000));
+    let level = m.play(id(1), &PlayParams::sfx()).unwrap();
+    let ui = m.play(id(1), &PlayParams::ui()).unwrap();
+    render(&mut m, 480);
+    m.set_suspended(true);
+    render(&mut m, 4_800);
+    let (level_at, ui_at) = (
+        m.voice_state(level).unwrap().position,
+        m.voice_state(ui).unwrap().position,
+    );
+    render(&mut m, 4_800);
+    assert_eq!(m.voice_state(level).unwrap().position, level_at);
+    assert!(m.voice_state(ui).unwrap().position > ui_at + 4_000.0);
+}
+
+/// T06-091: a stop (a level that ends while the sound is held) still runs its course, so nothing is kept for ever.
+#[test]
+fn a_held_voice_that_is_stopped_still_ends() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(1.0, 480_000));
+    let v = m.play(id(1), &PlayParams::sfx()).unwrap();
+    render(&mut m, 480);
+    m.set_suspended(true);
+    render(&mut m, 4_800);
+    m.stop_all(100.0);
+    render(&mut m, 4_800);
+    assert!(!m.is_playing(v), "stopped while held");
+}
+
+/// T06-091: what starts while the sound is held and is never heard in time is dropped (a co-op game goes on behind a window
+/// that has lost the focus), but a loop waits for as long as it takes.
+#[test]
+fn what_starts_in_a_long_suspend_is_dropped_unless_it_loops() {
+    let mut m = mixer_with(8);
+    m.add_sound(id(1), constant(1.0, 480_000));
+    m.set_suspended(true);
+    render(&mut m, 4_800);
+    let shot = m.play(id(1), &PlayParams::sfx()).unwrap();
+    let looped = m.play(id(1), &PlayParams::sfx().looped()).unwrap();
+    for _ in 0..4 {
+        render(&mut m, 4_800); // 0.1 s each
+    }
+    assert!(
+        m.is_playing(shot) && m.is_playing(looped),
+        "a short wait keeps both"
+    );
+    for _ in 0..40 {
+        render(&mut m, 4_800);
+    }
+    assert!(!m.is_playing(shot), "four seconds on, the one-shot is gone");
+    assert!(m.is_playing(looped), "the loop waits");
+    m.set_suspended(false);
+    render(&mut m, 480);
+    assert!(render(&mut m, 480).iter().any(|s| *s != 0.0));
 }
 
 #[test]

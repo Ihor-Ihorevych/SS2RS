@@ -329,6 +329,70 @@ fn ending_a_level_stops_the_voices_and_drops_the_sounds() {
     assert!(r.audio.is_playing(voice));
 }
 
+fn placed(r: &Rig) -> usize {
+    r.audio
+        .sizes()
+        .into_iter()
+        .find(|(name, _)| *name == "audio voices placed")
+        .map(|(_, n)| n)
+        .unwrap()
+}
+
+/// T06-091: the table of placed voices is pruned once a frame (the listener's), not by every play, which asked the engine about
+/// each voice in it under the lock the engine's thread shares.
+#[test]
+fn the_placed_voices_are_pruned_once_a_frame_and_stay_bounded_between_frames() {
+    let mut r = rig(&[("beep.wav", tone(RATE, 96, 0.5))], BankConfig::default());
+    let id = r.audio.resources().sound("beep.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    r.audio.set_listener(&Listener::default()).unwrap();
+    for _ in 0..3 {
+        for _ in 0..20 {
+            r.audio.play(id, &PlayParams::sfx()).unwrap();
+        }
+        r.run(2_000);
+    }
+    assert_eq!(placed(&r), 60, "every play is noted, none asks the engine");
+    r.audio.set_listener(&Listener::default()).unwrap();
+    assert_eq!(placed(&r), 0, "the frame prunes the ones that ended");
+    // No frame at all (the menus): the table still does not grow without bound.
+    for _ in 0..5 {
+        for _ in 0..200 {
+            r.audio.play(id, &PlayParams::ui()).unwrap();
+        }
+        r.run(2_000);
+    }
+    assert!(placed(&r) < 700, "{}", placed(&r));
+}
+
+/// T06-091: leaving a level cut the click of the very command (an interface sound), which is not the level's.
+#[test]
+fn ending_a_level_leaves_the_interface_sounds_alone() {
+    let mut r = rig(
+        &[("loop.wav", tone(RATE, 4_800, 0.5))],
+        BankConfig::default(),
+    );
+    let id = r.audio.resources().sound("loop.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    let level = r.audio.play(id, &PlayParams::sfx().looped()).unwrap();
+    let ui = r.audio.play(id, &PlayParams::ui().looped()).unwrap();
+    r.run(5_000);
+    r.audio.end_level(Duration::from_millis(20));
+    r.run(10_000);
+    assert!(!r.audio.is_playing(level), "the level's voice is gone");
+    assert!(r.audio.is_playing(ui), "the click goes on");
+    // The same when the same level begins again.
+    let id = r.audio.resources().sound("loop.wav");
+    assert!(r.audio.wait_loaded(WAIT));
+    let again = r.audio.play(id, &PlayParams::sfx().looped()).unwrap();
+    r.run(2_000);
+    assert!(r.audio.is_playing(again));
+    r.audio.stop_level(Duration::from_millis(20));
+    r.run(10_000);
+    assert!(!r.audio.is_playing(again));
+    assert!(r.audio.is_playing(ui));
+}
+
 /// T02-049: the same level begins again: it is as silent as at a level's end, and what it had read plays at once.
 #[test]
 fn a_level_that_begins_again_is_silent_and_keeps_its_sounds() {

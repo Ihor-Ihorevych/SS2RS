@@ -285,6 +285,61 @@ fn a_paused_stream_voice_takes_nothing_and_resumes_where_it_was() {
     }
 }
 
+/// T06-091: a suspend (a pause, a lost focus) holds a streamed voice as a pause does: nothing is taken from the stream, the worker
+/// has nothing to decode once the queue is full, and the track goes on from the same frame.
+#[test]
+fn a_suspended_stream_voice_takes_nothing_and_goes_on_from_the_same_frame() {
+    let bytes = fixture("vorbis_stereo.ogg");
+    let mut reference = OggDecoder::open(source(&bytes)).unwrap();
+    let whole = reference.decode_all().unwrap();
+    let frames = whole.len() / 2;
+    let hub = StreamHub::new(StreamConfig::default()).unwrap();
+    let (reader, handle) = hub.open_source(source(&bytes), true);
+    wait_until("the queue to fill", || {
+        handle.status().queued_frames >= 8_192
+    });
+    let mut mixer = mixer();
+    let voice = mixer.play_stream_as(VoiceId(1), reader, &music()).unwrap();
+    render(&mut mixer, 1_024);
+    mixer.set_suspended(true);
+    render(&mut mixer, 1_024);
+    let held_at = mixer.voice_state(voice).unwrap().position;
+    let consumed = handle.status().consumed_frames;
+    // Long enough for the worker to fill the queue and then be idle.
+    std::thread::sleep(Duration::from_millis(100));
+    let decoded = handle.status().decoded_frames;
+    for _ in 0..4 {
+        assert!(render(&mut mixer, 4_096).iter().all(|s| *s == 0.0));
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    let status = handle.status();
+    assert_eq!(
+        status.consumed_frames, consumed,
+        "a held voice takes nothing"
+    );
+    assert_eq!(
+        mixer.voice_state(voice).unwrap().position,
+        held_at,
+        "and does not move"
+    );
+    assert_eq!(
+        status.decoded_frames, decoded,
+        "so the worker has nothing to do"
+    );
+    assert_eq!(mixer.stats().stream_underruns, 0);
+    mixer.set_suspended(false);
+    let after = render(&mut mixer, 1_024);
+    let from = held_at as usize;
+    // Past the fade-in (441 frames) the track is the file from where it was held.
+    for f in 512..1_024 {
+        let k = (from + f) % frames;
+        assert!(
+            (after[f * 2] - whole[k * 2] * CENTRE).abs() < 1e-5,
+            "frame {f} after the suspend"
+        );
+    }
+}
+
 #[test]
 fn a_file_that_is_missing_or_not_ogg_fails_and_its_voice_ends() {
     let hub = StreamHub::new(StreamConfig::default()).unwrap();
