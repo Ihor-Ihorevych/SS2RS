@@ -1,5 +1,6 @@
 # Sourced by apk_in_an_emulator.sh, whose functions it uses, with the app open on its first page: an Xbox gamepad (T03-128).
 # shellcheck shell=bash
+# T03-145: the app's "gamepad <id>: <name> (...)" line carries the layout and the axes now; the grep below wants only "gamepad .*Xbox".
 
 # Android's own tool makes a device of the kernel's, so everything between a real pad and the app is in it but the radio.
 # The numbers are the kernel's: 1 is a key, 3 an axis, 0 the end of a message.

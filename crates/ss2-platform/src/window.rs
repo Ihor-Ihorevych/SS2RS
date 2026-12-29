@@ -425,7 +425,13 @@ pub fn run(config: &WindowConfig, app: &mut dyn PlatformApp) -> Result<(), Platf
     event_loop.set_control_flow(ControlFlow::Poll);
     // A machine without gamepad support (or one where the system library will not start) just has no pads.
     let mappings = std::env::var("SDL_GAMECONTROLLERCONFIG").ok();
-    let gamepads = GamepadSource::new(GamepadConfig::default(), mappings.as_deref()).ok();
+    let gamepads = match GamepadSource::new(GamepadConfig::default(), mappings.as_deref()) {
+        Ok(source) => Some(source),
+        Err(error) => {
+            tracing::warn!("no gamepads will be read: {error}");
+            None
+        }
+    };
     let mut driver = Driver {
         config,
         app,
@@ -637,7 +643,13 @@ impl Driver<'_> {
             && android_pads::pad_button(code).is_some()
             && let Some(source) = &mut self.gamepads
         {
-            source.missed_button();
+            // The library took it from the queue before the pad reader could: it is told from here (T03-145).
+            let events =
+                source.missed_key(code, event.state == ElementState::Pressed, event.repeat);
+            if !events.is_empty() {
+                crate::awake::somebody_is_here();
+                self.deliver_input(event_loop, events);
+            }
             return;
         }
         if let PhysicalKey::Code(code) = event.physical_key
