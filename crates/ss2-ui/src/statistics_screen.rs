@@ -640,7 +640,10 @@ mod tests {
                 y: b.y + 1.0,
             };
             screen.handle(UiInput::PointerPressed(p));
-            assert!(screen.handle(UiInput::PointerReleased(p)), "the button leaves");
+            assert!(
+                screen.handle(UiInput::PointerReleased(p)),
+                "the button leaves"
+            );
         });
         // Without a finger Esc leaves, as before; and a screen that does not wait lets Back go on as it did.
         assert!(screen.handle(UiInput::Nav(NavInput::Back)));

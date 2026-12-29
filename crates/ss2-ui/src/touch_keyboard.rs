@@ -158,9 +158,18 @@ impl TouchKeyboard {
         self.page
     }
 
+    /// Show `page` (for a still picture of one).
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+    }
+
     /// The letters the keyboard opens on: Cyrillic for a game played in Russian, else Latin.
     pub fn set_home(&mut self, cyrillic: bool) {
-        self.home = if cyrillic { Page::Cyrillic } else { Page::Latin };
+        self.home = if cyrillic {
+            Page::Cyrillic
+        } else {
+            Page::Latin
+        };
         self.page = self.first_page();
     }
 
@@ -729,7 +738,10 @@ mod tests {
         let least = finger::units_of_mm(finger::LEAST_MM, 446.0, 1220.0 / 1080.0);
         assert!((press - 116.6).abs() < 0.5, "{press}");
         let before = TouchKeyboard::area(SCREEN);
-        assert!((before.h - 0.46 * 1080.0).abs() < 1e-3, "no finger, no change");
+        assert!(
+            (before.h - 0.46 * 1080.0).abs() < 1e-3,
+            "no finger, no change"
+        );
         let k = TouchKeyboard::default();
         let plain = k.cells(SCREEN);
         assert!(plain[0].0.h < least, "the old rows were under 7 mm");
@@ -737,12 +749,20 @@ mod tests {
             let area = TouchKeyboard::area(SCREEN);
             let cells = k.cells(SCREEN);
             for (r, key) in &cells {
-                assert!(r.h >= least - 1e-3, "{key:?} is {} units, 7 mm are {least}", r.h);
+                assert!(
+                    r.h >= least - 1e-3,
+                    "{key:?} is {} units, 7 mm are {least}",
+                    r.h
+                );
             }
             // The bottom row stands off the edge by the room for the home swipe, the outer keys off the sides.
             let bottom = cells.iter().map(|(r, _)| r.y + r.h).fold(0.0, f32::max);
             let screen_bottom = SCREEN.y + SCREEN.h;
-            assert!(screen_bottom - bottom >= 0.35 * press, "{}", screen_bottom - bottom);
+            assert!(
+                screen_bottom - bottom >= 0.35 * press,
+                "{}",
+                screen_bottom - bottom
+            );
             let (left, right) = cells.iter().fold((f32::MAX, f32::MIN), |(l, r), (c, _)| {
                 (l.min(c.x), r.max(c.x + c.w))
             });

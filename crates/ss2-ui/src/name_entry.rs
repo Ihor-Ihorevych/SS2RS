@@ -308,7 +308,10 @@ mod tests {
             let top = TouchKeyboard::top(CANVAS_H);
             let view = entry.view();
             for rect in [view.panel, view.field, view.ok, view.cancel] {
-                assert!(rect.y + rect.h <= top, "{rect:?} is under the keyboard at {top}");
+                assert!(
+                    rect.y + rect.h <= top,
+                    "{rect:?} is under the keyboard at {top}"
+                );
             }
             assert!(view.panel.y >= 0.0);
             // What is on the box is still where the box says: the buttons answer there.

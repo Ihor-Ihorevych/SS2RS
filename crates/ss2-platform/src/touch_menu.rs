@@ -425,13 +425,13 @@ mod tests {
             t.event(1, TouchPhase::Started, p(100.0, 100.0), 0.0, LIST);
             t.event(1, TouchPhase::Moved, p(100.0, 130.0), 0.05, LIST)
         };
-        assert_eq!(
-            scrolled(&moved(None)),
-            30.0,
-            "30 pixels are a scroll at 24"
-        );
+        assert_eq!(scrolled(&moved(None)), 30.0, "30 pixels are a scroll at 24");
         assert_eq!(scrolled(&moved(Some(40.0))), 0.0, "and a roll at 40");
-        assert_eq!(scrolled(&moved(Some(f32::NAN))), 30.0, "nonsense changes nothing");
+        assert_eq!(
+            scrolled(&moved(Some(f32::NAN))),
+            30.0,
+            "nonsense changes nothing"
+        );
         assert_eq!(scrolled(&moved(Some(0.0))), 30.0);
     }
 

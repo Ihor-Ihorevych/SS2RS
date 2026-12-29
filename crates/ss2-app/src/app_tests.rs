@@ -3792,7 +3792,10 @@ fn a_finger_on_the_loading_screen_starts_the_level_when_it_lifts_in_place() {
     a.start_key = entry::StartKey::Asked;
     let touch = |phase, x, y| PlatformEvent::Input(InputEvent::Touch { id: 1, phase, x, y });
     assert!(a.start_event(&touch(Started, 100.0, 100.0)));
-    assert!(a.start_key == entry::StartKey::Asked, "landing starts nothing");
+    assert!(
+        a.start_key == entry::StartKey::Asked,
+        "landing starts nothing"
+    );
     // A drag along the description: it scrolls, and the lift starts nothing either.
     assert!(a.start_event(&touch(Moved, 100.0, 300.0)));
     assert!(a.start_event(&touch(Ended, 100.0, 300.0)));
@@ -3802,7 +3805,10 @@ fn a_finger_on_the_loading_screen_starts_the_level_when_it_lifts_in_place() {
     assert!(a.start_event(&touch(Moved, 102.0, 101.0)));
     assert!(a.start_key == entry::StartKey::Asked);
     assert!(a.start_event(&touch(Ended, 102.0, 101.0)));
-    assert!(a.start_key == entry::StartKey::Off, "the lift starts the level");
+    assert!(
+        a.start_key == entry::StartKey::Off,
+        "the lift starts the level"
+    );
 }
 
 /// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.

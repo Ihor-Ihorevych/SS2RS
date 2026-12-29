@@ -209,7 +209,8 @@ impl App {
     pub(super) fn keyboard_tick(&mut self, dt: f32) {
         let up = self.keyboard_screen().is_some();
         // T03-146: a server's address and a port are Latin; a name and a chat line may be in Russian.
-        let latin = (self.coop_screen.as_ref()).is_some_and(ss2_ui::coop_menu::CoopMenu::typing_latin_only);
+        let latin =
+            (self.coop_screen.as_ref()).is_some_and(ss2_ui::coop_menu::CoopMenu::typing_latin_only);
         self.keyboard.set_latin_only(latin);
         if !up {
             self.keyboard.reset();

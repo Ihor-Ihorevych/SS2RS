@@ -248,12 +248,20 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
-/// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen.
+/// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen, `ru` on the Russian letters and
+/// `sym` on the marks (T03-146); with `SS2_TOUCH=1` and `SS2_PPI` it is the keyboard of that display, made for a finger.
 fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
-    std::env::var("SS2_SHOT_KEYBOARD").ok()?;
+    use ss2_ui::touch_keyboard::{Page, TouchKeyboard};
+    let which = std::env::var("SS2_SHOT_KEYBOARD").ok()?;
     let screen = crate::window_metrics(size.0, size.1)?.visible_area();
+    let mut keyboard = TouchKeyboard::default();
+    match which.as_str() {
+        "ru" => keyboard.set_home(true),
+        "sym" => keyboard.set_page(Page::Symbols),
+        _ => {}
+    }
     let mut list = DrawList::default();
-    ss2_ui::touch_keyboard::TouchKeyboard::default().draw(screen, &mut list);
+    keyboard.draw(screen, &mut list);
     Some(list)
 }
 

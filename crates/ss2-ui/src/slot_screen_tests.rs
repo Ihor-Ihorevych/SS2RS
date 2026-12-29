@@ -59,7 +59,10 @@ fn a_popup_over_the_saves_is_not_scrolled_by_a_finger() {
     assert!(screen.scrollable());
     nav(&mut screen, NavInput::Down);
     nav(&mut screen, NavInput::Activate);
-    assert!(screen.asking() && !screen.scrollable(), "the overwrite question");
+    assert!(
+        screen.asking() && !screen.scrollable(),
+        "the overwrite question"
+    );
 }
 
 #[test]

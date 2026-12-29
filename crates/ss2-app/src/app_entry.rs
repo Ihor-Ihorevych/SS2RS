@@ -27,9 +27,9 @@ use crate::item_render::{ItemDraws, ItemModelCache};
 use crate::late_steps::LateSteps;
 use crate::level_preload::{self, PlayStep};
 use crate::level_session::{TextureUpload, upload_world};
-use crate::loading_screen::FingerAnswer;
 use crate::load_ahead::{self, LoadAhead, Plan, Prepared, STALL, Take};
 use crate::load_ahead_plans as plans;
+use crate::loading_screen::FingerAnswer;
 use crate::puppet_render::{PuppetDraws, PuppetModelCache};
 use crate::viewmodel::ViewModelCache;
 
