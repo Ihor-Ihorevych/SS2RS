@@ -68,6 +68,9 @@ pub const DEFAULT_MUSIC_VOLUME: f32 = 0.8;
 /// Voice ids from here up are "played" sounds that could not be: the engine counts up from 1 and never gets near.
 const REFUSED_VOICE_BASE: u64 = 1 << 62;
 
+/// How many placed voices a play lets pile up before it prunes the table itself (T06-091): the frame does it when there is one.
+const PLACED_PRUNE_AT: usize = 256;
+
 fn ms(duration: Duration) -> f32 {
     duration.as_secs_f32() * 1000.0
 }
@@ -160,8 +163,16 @@ impl GameAudio {
         }
     }
 
+    /// Forget the placed voices that have ended.
+    fn prune_placed(&mut self) {
+        let engine = &self.engine;
+        self.placed.retain(|v, _| engine.is_playing(*v));
+    }
+
     /// Start the plays whose files have arrived.
     fn start_held(&mut self) {
+        // Once a frame (T06-091): a play used to do this, asking the engine about every voice in the table under its lock.
+        self.prune_placed();
         let Self {
             engine,
             bank,
@@ -250,10 +261,10 @@ impl GameAudio {
         self.bank.wait_idle(timeout)
     }
 
-    /// A level ended: every voice fades out over `fade`, the level's sounds are dropped (the engine forgets the samples) and the music is
+    /// A level ended: every voice but the interface's fades out over `fade`, the level's sounds are dropped (the engine forgets the samples) and the music is
     /// forgotten with them. Ids resolved before this are dead afterwards.
     pub fn end_level(&mut self, fade: Duration) {
-        self.engine.stop_all(ms(fade));
+        self.engine.stop_level(ms(fade));
         self.held.clear();
         self.bank.clear();
         self.music = None;
@@ -265,7 +276,7 @@ impl GameAudio {
     /// The same level begins again (T02-049): every voice fades out over `fade` and the music is forgotten, as at
     /// [`Self::end_level`], but the sounds that were read stay, and the ids resolved before go on standing for them.
     pub fn stop_level(&mut self, fade: Duration) {
-        self.engine.stop_all(ms(fade));
+        self.engine.stop_level(ms(fade));
         self.held.clear();
         self.music = None;
         if let Some(player) = &mut self.player {
@@ -334,8 +345,10 @@ impl GameAudio {
         // The engine refuses a sound it has not been given (still loading, failed, streamed, dropped): silent, not an error.
         match self.engine.play(sound, params) {
             Ok(voice) => {
-                let engine = &self.engine;
-                self.placed.retain(|v, _| engine.is_playing(*v));
+                // The frame prunes the table (`start_held`); this is only for a time with no frame (the menus).
+                if self.placed.len() >= PLACED_PRUNE_AT {
+                    self.prune_placed();
+                }
                 let position = params.spatial.map(|s| s.position);
                 self.placed.insert(voice, (sound, position));
                 Ok(voice)

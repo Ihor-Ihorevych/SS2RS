@@ -113,7 +113,16 @@ pub trait OutputBackend {
     fn drains_by_itself(&self) -> bool {
         true
     }
+
+    /// How to list the names of the output devices that can be asked for, from any thread; `None` when the backend cannot say. The
+    /// engine uses it to see that a chosen device that was not there at the start is there now (T06-091).
+    fn device_lister(&self) -> Option<DeviceLister> {
+        None
+    }
 }
+
+/// A way to list the names of the output devices (see [`OutputBackend::device_lister`]).
+pub type DeviceLister = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 // ------------------------------------------------------------------------------------------------------------------------
 // The null device
@@ -367,6 +376,11 @@ impl OutputBackend for NullBackend {
 
     fn drains_by_itself(&self) -> bool {
         self.device.lock().realtime
+    }
+
+    fn device_lister(&self) -> Option<DeviceLister> {
+        let device = self.device.clone();
+        Some(Arc::new(move || device.device_names()))
     }
 }
 

@@ -14,8 +14,10 @@
 //! * a movie file that is missing or cannot be decoded is skipped with a log line, never an error.
 //!
 //! **Time.** The picture clock follows the audio's play position when the movie has sound (it holds at the start
-//! until the sound is running, for at most a second) and the frame times otherwise, so picture and sound stay together.
-//! A window that lost focus stops the clock and the sound.
+//! until the sound is heard, for at most a second) and the frame times otherwise, so picture and sound stay together.
+//! The position is what is *heard*, not what the mixer has played: the mix-ahead and the output's own delay
+//! ([`output_lead`]) are taken off it, and a voice-over line is started that much before its cue so that it is heard
+//! when the cue's subtitle appears (T06-091). A window that lost focus stops the clock and the sound.
 //!
 //! **Pictures.** Each picture is written into one texture that the movie keeps ([`ss2_render::Renderer::update_image`]);
 //! a new image is made only for the first picture of a movie.
@@ -107,19 +109,46 @@ struct MovieSound {
     paused: bool,
     /// The volume last sent.
     gain: f32,
+    /// The furthest the heard position has been (it never goes back, whatever the lead does).
+    heard: f64,
+}
+
+/// How long the movie's sound takes to get from the mixer to the ears, in seconds: the mix-ahead the engine keeps plus the
+/// output's own delay (T06-091).
+pub(crate) fn output_lead(latency_ms: f32, output_delay_ms: Option<f32>) -> f64 {
+    let ms = |v: f32| {
+        if v.is_finite() {
+            f64::from(v.max(0.0))
+        } else {
+            0.0
+        }
+    };
+    (ms(latency_ms) + output_delay_ms.map_or(0.0, ms)) / 1000.0
+}
+
+/// Seconds of a movie's sound that have been heard: the frames the mixer has played, less the `lead` they are still on their way
+/// (never below zero, never less than `before`). `None` while nothing has been heard yet.
+pub(crate) fn heard_seconds(played_frames: u64, rate: u32, lead: f64, before: f64) -> Option<f64> {
+    if rate == 0 {
+        return None;
+    }
+    let heard = played_frames as f64 / f64::from(rate) - lead.max(0.0);
+    (heard > 0.0).then(|| heard.max(before))
 }
 
 impl MovieSound {
-    /// Seconds of the movie's sound the mixer has played; `None` before it has started or when the stream is not
-    /// running (failed or over).
-    fn position(&self) -> Option<f64> {
+    /// Seconds of the movie's sound that were heard, `lead` seconds behind what the mixer has played ([`output_lead`]); `None`
+    /// before it is heard or when the stream is not running (failed or over).
+    fn position(&mut self, lead: f64) -> Option<f64> {
         let status = self.handle.status();
         let (rate, _) = status.format?;
-        if status.failed.is_some() || status.ended || rate == 0 {
+        if status.failed.is_some() || status.ended {
             return None;
         }
         let played = status.consumed_frames.saturating_sub(status.window_frames);
-        (played > 0).then(|| played as f64 / f64::from(rate))
+        let heard = heard_seconds(played, rate, lead, self.heard)?;
+        self.heard = heard;
+        Some(heard)
     }
 }
 
@@ -475,6 +504,7 @@ impl Show {
                         handle,
                         paused: false,
                         gain: 0.0,
+                        heard: 0.0,
                     });
                 }
                 Err(e) => tracing::warn!("movie sound not played: {e}"),
@@ -536,7 +566,11 @@ impl Show {
                 return true;
             }
         }
-        self.advance_clock(dt);
+        let lead = env.audio.as_deref().map_or(0.0, |audio| {
+            let status = audio.engine().status();
+            output_lead(status.latency_ms, status.output_delay_ms)
+        });
+        self.advance_clock(dt, lead);
         self.level = fade_level(self.skip);
         self.volume = env.volume.clamp(0.0, 1.0);
         let heard = self.level * self.volume;
@@ -550,7 +584,7 @@ impl Show {
             };
             let _ = audio.engine().update_voice(sound.voice, &update);
         }
-        self.start_voices(env);
+        self.start_voices(env, lead);
         if self.play.update(self.clock) {
             self.upload(env);
         }
@@ -558,8 +592,8 @@ impl Show {
         self.play.is_finished(self.clock) || self.clock > seconds + 2.0
     }
 
-    fn advance_clock(&mut self, dt: f64) {
-        let heard = self.sound.as_ref().and_then(MovieSound::position);
+    fn advance_clock(&mut self, dt: f64, lead: f64) {
+        let heard = self.sound.as_mut().and_then(|sound| sound.position(lead));
         match heard {
             Some(position) if !self.audio_started => {
                 self.audio_started = true;
@@ -576,13 +610,15 @@ impl Show {
         }
     }
 
-    /// Start the voice-over of every subtitle cue the clock has reached.
-    fn start_voices(&mut self, env: &mut MovieEnv<'_>) {
+    /// Start the voice-over of every subtitle cue the clock will have reached when the voice is heard, `lead` seconds on
+    /// (the subtitle shows at the cue's time by the clock, which is what is heard).
+    fn start_voices(&mut self, env: &mut MovieEnv<'_>, lead: f64) {
+        let due = self.clock + lead;
         while let Some(cue) = self.subtitles.get(self.next_voice) {
-            if cue.start > self.clock {
+            if cue.start > due {
                 break;
             }
-            let late = self.clock - cue.start;
+            let late = due - cue.start;
             if let (Some(Some(sound)), Some(audio)) =
                 (self.voices.get(self.next_voice), env.audio.as_deref_mut())
                 && late <= VOICE_LATE

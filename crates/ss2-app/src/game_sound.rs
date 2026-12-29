@@ -1179,7 +1179,7 @@ impl AppAudio {
         }
     }
 
-    /// The window gained or lost focus: a lost focus silences everything (voices keep their places).
+    /// The window gained or lost focus: a lost focus silences everything (voices wait where they are and go on when it is back, T06-091).
     pub(crate) fn set_focus(&mut self, focused: bool) {
         self.focused = focused;
         // Silence now: an app in the background draws no frames, and `sync` runs in one (T03-008). Coming back is
@@ -1542,10 +1542,11 @@ impl AppAudio {
             for contact in &touched {
                 sounds.contacts.play(audio, vfs, contact);
             }
+            let gameplay = session.gameplay();
+            sounds.enemies.mark_big(gameplay);
             for request in &said {
                 sounds.enemies.say(audio, vfs, request);
             }
-            let gameplay = session.gameplay();
             sounds.enemies.lines(audio, vfs, gameplay, &broke);
             sounds
                 .enemies

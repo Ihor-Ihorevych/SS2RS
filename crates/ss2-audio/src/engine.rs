@@ -11,7 +11,8 @@
 //!   mixer never learns the device's rate, the resampler converts at the end. Sources at other rates are converted by the mixer.
 //! * **Mix-ahead.** The thread keeps the ring filled to a target latency (40 ms by default) by rendering blocks of 256 frames and wakes
 //!   about twice per block. A device that runs dry (an *underrun*) makes the target longer by 10 ms, up to a cap, so a slow machine
-//!   settles on a latency that does not crackle.
+//!   settles on a latency that does not crackle. It gives a step back after every 30 s without an underrun, and an underrun while the
+//!   sound is held (a loading screen, a pause) or in the first second after it comes back does not count (T06-091, `crate::adapt`).
 //! * **Device loss and change.** Each tick the backend says whether the device is alive. When it is lost (unplugged, driver reset,
 //!   stalled) the engine closes it and keeps the mixer running **by the wall clock into nothing**, so one-shot voices still end
 //!   on time and loops stay in place, and tries to open the default device again with a growing delay (0.25 s up to 5 s). A new device
@@ -37,10 +38,12 @@ use std::time::{Duration, Instant};
 use ss2_audio_api::{Bus, Listener, PlayParams, SoundId, VoiceId, VoiceUpdate};
 use ss2_core::{Error, Result};
 
+use crate::adapt::{self, Moment};
 use crate::device::{
     CpalBackend, DeviceCounters, DeviceHealth, DeviceRequest, NullDevice, OpenedDevice,
     OutputBackend,
 };
+use crate::device_list::DeviceList;
 use crate::mixer::{Mixer, MixerConfig, MixerStats, SampleBuffer};
 use crate::resample::Resampler;
 use crate::ring::{RingWriter, frame_ring};
@@ -205,6 +208,7 @@ enum Command {
     Pause(VoiceId, bool),
     Stop(VoiceId, f32),
     StopAll(f32),
+    StopLevel(f32),
     Update(VoiceId, VoiceUpdate),
     Listener(Listener),
     BusVolume(Bus, f32),
@@ -255,8 +259,8 @@ pub struct AudioEngine {
     tx: Sender<Command>,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
-    /// Lists the output devices that can be chosen.
-    devices: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Lists the output devices that can be chosen (kept for a few seconds, `crate::device_list`).
+    devices: DeviceList,
 }
 
 impl AudioEngine {
@@ -276,7 +280,7 @@ impl AudioEngine {
     /// As [`start_default`](Self::start_default).
     pub fn start_default_on(cfg: EngineConfig, device: Option<String>) -> Result<Self> {
         let mut engine = Self::start_on(cfg, device, || Box::new(CpalBackend::new()))?;
-        engine.devices = Box::new(CpalBackend::output_device_names);
+        engine.devices = DeviceList::new(Arc::new(CpalBackend::output_device_names));
         Ok(engine)
     }
 
@@ -288,7 +292,7 @@ impl AudioEngine {
         let backend = device.backend();
         let mut engine = Self::start(cfg, move || Box::new(backend) as Box<dyn OutputBackend>)?;
         let device = device.clone();
-        engine.devices = Box::new(move || device.device_names());
+        engine.devices = DeviceList::new(Arc::new(move || device.device_names()));
         Ok(engine)
     }
 
@@ -354,7 +358,7 @@ impl AudioEngine {
             tx,
             shared,
             thread: Some(thread),
-            devices: Box::new(Vec::new),
+            devices: DeviceList::new(Arc::new(Vec::new)),
         })
     }
 
@@ -476,6 +480,12 @@ impl AudioEngine {
         self.send(|_| Command::StopAll(fade_ms));
     }
 
+    /// Stop every voice but the interface's (a level ended: the click of the very command that ended it is not the level's), each fading
+    /// out over `fade_ms`. Voices started after this call are not affected (T06-091).
+    pub fn stop_level(&self, fade_ms: f32) {
+        self.send(|_| Command::StopLevel(fade_ms));
+    }
+
     /// How many voices were asked for and have not ended (T03-108).
     pub fn live_voices(&self) -> usize {
         lock(&self.shared.live).voices.len()
@@ -549,9 +559,10 @@ impl AudioEngine {
     }
 
     /// The output devices that can be chosen: the host's for a real engine, a null device's own for a headless one, none
-    /// for one on a backend of the caller's. Asks the system every time.
+    /// for one on a backend of the caller's. The system is asked the first time, and again when the answer is 3 s old, on a
+    /// thread of its own that the caller waits for 30 ms at the most (T06-091): the options screen does not stop for a slow host.
     pub fn output_devices(&self) -> Vec<String> {
-        (self.devices)()
+        self.devices.get()
     }
 
     /// Play on the device named `device` (`None`: the system's default), reopening the stream if that is another choice;
@@ -605,6 +616,9 @@ struct OpenSink {
     fade_total: usize,
     underruns_seen: u64,
     last_bump: Instant,
+    /// Late calls of the system seen so far, and the number up to which they were not to count (the sound was held).
+    late_seen: u64,
+    late_skip: u64,
     /// When the device's counters were last written to the log, and what they were then (underruns, callbacks, late calls).
     last_report: Instant,
     reported: (u64, u64, u64),
@@ -630,6 +644,15 @@ struct Engine {
     shared: Arc<Shared>,
     sink: Sink,
     latency_ms: f32,
+    /// What the mix-ahead gives its steps back down to: the configured one, or what the open device needs at the least.
+    latency_floor_ms: f32,
+    /// When the device last ran dry or the mix-ahead last gave a step back: the quiet time is counted from it.
+    quiet_since: Instant,
+    /// When the system last called for sound too late, or the device buffer last changed.
+    late_quiet_since: Instant,
+    /// The sound is held (the engine was told to suspend it), and since when it is not, if it has been.
+    held: bool,
+    resumed_at: Option<Instant>,
     /// The output device the player chose; `None` is the system's default.
     wanted: Option<String>,
     /// Close the device and open it again at the next tick, and why.
@@ -638,6 +661,14 @@ struct Engine {
     device_buffer: u32,
     /// The log has said that the chosen device cannot be used.
     missing_logged: bool,
+    /// The device that plays is the default one because the chosen one could not be opened (T06-091): the engine looks every few
+    /// seconds for the chosen one to be there, and when it is the device is opened again.
+    on_fallback: bool,
+    /// The question to the system whether the chosen device is there, asked on a thread of its own, and when to ask next.
+    probe: Option<Receiver<bool>>,
+    next_probe: Instant,
+    /// How many times the engine went back to look and found the chosen device unusable all the same (the pause between looks grows).
+    probes_failed: u32,
     /// Commands applied so far (compared with the sequence numbers of the voices).
     applied: u64,
     block: Vec<f32>,
@@ -678,10 +709,19 @@ impl Engine {
                 last: Instant::now(),
             },
             latency_ms: cfg.latency_ms,
+            latency_floor_ms: cfg.latency_ms,
+            quiet_since: Instant::now(),
+            late_quiet_since: Instant::now(),
+            held: false,
+            resumed_at: None,
             wanted: None,
             reopen: None,
             device_buffer: cfg.device_buffer_frames,
             missing_logged: false,
+            on_fallback: false,
+            probe: None,
+            next_probe: Instant::now(),
+            probes_failed: 0,
             applied: 0,
             block: vec![0.0; cfg.block_frames * 2],
             around: vec![0.0; cfg.block_frames * 2 * (MAX_PAIRS - 1)],
@@ -822,6 +862,7 @@ impl Engine {
             Command::Pause(voice, paused) => self.mixer.set_paused(voice, paused),
             Command::Stop(voice, fade) => self.mixer.stop(voice, fade),
             Command::StopAll(fade) => self.mixer.stop_all(fade),
+            Command::StopLevel(fade) => self.mixer.stop_level(fade),
             Command::Update(voice, update) => {
                 let _ = self.mixer.update_voice(voice, &update);
             }
@@ -829,7 +870,13 @@ impl Engine {
                 let _ = self.mixer.set_listener(&listener);
             }
             Command::BusVolume(bus, volume) => self.mixer.set_bus_volume(bus, volume),
-            Command::Suspend(on) => self.mixer.set_suspended(on),
+            Command::Suspend(on) => {
+                if self.held && !on {
+                    self.resumed_at = Some(Instant::now());
+                }
+                self.held = on;
+                self.mixer.set_suspended(on);
+            }
             Command::Environment(preset) => self.mixer.set_environment(preset),
             Command::VoiceAttenuation(a) => self.mixer.set_voice_attenuation(a),
             Command::MaxVoices(n) => self.mixer.set_max_voices(n),
@@ -838,6 +885,9 @@ impl Engine {
                 if device != self.wanted {
                     self.wanted = device;
                     self.missing_logged = false;
+                    self.on_fallback = false;
+                    self.probe = None;
+                    self.probes_failed = 0;
                     self.reopen = Some("another output device was chosen");
                 }
             }
@@ -881,6 +931,7 @@ impl Engine {
                 self.adapt_buffer();
                 self.adapt_latency();
                 self.fill();
+                self.look_for_the_chosen_device();
             }
             Sink::Closed { .. } => {
                 self.run_without_device();
@@ -892,14 +943,44 @@ impl Engine {
 
     /// A system that keeps calling for audio too late gets a device with twice the buffer: mixing further ahead does not help a
     /// callback that does not run. One late call does not count, nor what happens while the device is starting up.
+    ///
+    /// A late call while the sound is held or has just come back does not count, and a buffer that grew goes back to half after five
+    /// quiet minutes, while the sound is held (T06-091, `crate::adapt`).
     fn adapt_buffer(&mut self) {
-        let Sink::Open(sink) = &self.sink else {
+        let moment = self.moment();
+        let held = self.held;
+        let Sink::Open(sink) = &mut self.sink else {
             return;
         };
         let Some(frames) = sink.info.buffer_frames else {
             return;
         };
-        let late = self.shared.counters.late.load(Ordering::Relaxed) - sink.reported.2;
+        let now = Instant::now();
+        let late_now = self.shared.counters.late.load(Ordering::Relaxed);
+        if late_now > sink.late_seen {
+            sink.late_seen = late_now;
+            self.late_quiet_since = now;
+            if !moment.counts() {
+                sink.late_skip = late_now;
+            }
+        }
+        if self.reopen.is_none()
+            && let Some(smaller) = adapt::smaller_buffer(
+                self.device_buffer,
+                self.cfg.device_buffer_frames,
+                now.duration_since(self.late_quiet_since).as_secs_f64(),
+                held,
+            )
+        {
+            tracing::info!(
+                "audio: no late call from the system for a long time; opening the device with a buffer of {smaller} frames again"
+            );
+            self.device_buffer = smaller;
+            self.late_quiet_since = now;
+            self.reopen = Some("a smaller buffer is enough again");
+            return;
+        }
+        let late = late_now - sink.reported.2.max(sink.late_skip);
         // A device that gave less than it was asked for has no more to give.
         if frames >= self.cfg.max_device_buffer_frames
             || frames < self.device_buffer
@@ -909,6 +990,7 @@ impl Engine {
             return;
         }
         self.device_buffer = (frames * 2).min(self.cfg.max_device_buffer_frames);
+        self.late_quiet_since = now;
         tracing::info!(
             "audio: the system called for sound too late {late} times; opening the device with a buffer of {} frames",
             self.device_buffer
@@ -916,9 +998,27 @@ impl Engine {
         self.reopen = Some("a bigger buffer is needed");
     }
 
+    /// What `crate::adapt` needs to know of the output now.
+    fn moment(&self) -> Moment {
+        let now = Instant::now();
+        Moment {
+            since_open_s: match &self.sink {
+                Sink::Open(sink) => now.duration_since(sink.opened_at).as_secs_f64(),
+                Sink::Closed { .. } => 0.0,
+            },
+            held: self.held,
+            since_resume_s: self
+                .resumed_at
+                .filter(|_| !self.held)
+                .map(|t| now.duration_since(t).as_secs_f64()),
+        }
+    }
+
     /// An underrun lengthens the mix-ahead by 10 ms (at most once per half second, and not in the first half second after opening,
-    /// when the device is still starting up).
+    /// when the device is still starting up, nor while the sound is held or in the second after it came back, T06-091), and it gives
+    /// 10 ms back after every 30 s in which the device did not run dry.
     fn adapt_latency(&mut self) {
+        let moment = self.moment();
         let Sink::Open(sink) = &mut self.sink else {
             return;
         };
@@ -926,15 +1026,29 @@ impl Engine {
         let now = Instant::now();
         if underruns > sink.underruns_seen {
             sink.underruns_seen = underruns;
-            let settled = now.duration_since(sink.opened_at) > Duration::from_millis(500);
-            if settled
-                && now.duration_since(sink.last_bump) > Duration::from_millis(500)
-                && self.latency_ms < self.cfg.max_latency_ms
-            {
-                self.latency_ms = (self.latency_ms + 10.0).min(self.cfg.max_latency_ms);
-                sink.last_bump = now;
-                tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
+            self.quiet_since = now;
+            if moment.counts() {
+                let raised = adapt::after_underrun(
+                    self.latency_ms,
+                    self.cfg.max_latency_ms,
+                    now.duration_since(sink.last_bump).as_secs_f64(),
+                );
+                if raised != self.latency_ms {
+                    self.latency_ms = raised;
+                    sink.last_bump = now;
+                    tracing::info!("audio underrun: mix-ahead is now {} ms", self.latency_ms);
+                }
             }
+        }
+        let lowered = adapt::after_quiet(
+            self.latency_ms,
+            self.latency_floor_ms,
+            now.duration_since(self.quiet_since).as_secs_f64(),
+        );
+        if lowered != self.latency_ms {
+            self.latency_ms = lowered;
+            self.quiet_since = now;
+            tracing::info!("audio: no underrun for a while; mix-ahead is back to {lowered} ms");
         }
         // A line every ten seconds in which the device ran dry says how often, whatever the mix-ahead did about it.
         if now.duration_since(sink.last_report) >= Duration::from_secs(UNDERRUN_REPORT_SECS) {
@@ -958,6 +1072,58 @@ impl Engine {
             }
             sink.last_report = now;
             sink.reported = (underruns, callbacks, late);
+        }
+    }
+
+    /// While the sound plays on the default device because the chosen one could not be opened, look every few seconds (on a thread of
+    /// its own: listing the devices can take a while, and this is the mixer thread) whether the chosen one is there now, and open the
+    /// device again when it is. A device that is listed and still cannot be opened is looked for less and less often, so this cannot
+    /// turn into a loop of reopening (T06-091).
+    fn look_for_the_chosen_device(&mut self) {
+        if !self.on_fallback || self.reopen.is_some() {
+            return;
+        }
+        let Some(wanted) = self.wanted.clone() else {
+            self.on_fallback = false;
+            return;
+        };
+        let now = Instant::now();
+        if let Some(answer) = &self.probe {
+            match answer.try_recv() {
+                Ok(true) => {
+                    self.probe = None;
+                    self.probes_failed += 1;
+                    tracing::info!(
+                        "audio: the chosen output device {wanted:?} is there; opening it"
+                    );
+                    self.reopen = Some("the chosen output device is there again");
+                }
+                Ok(false) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.probe = None;
+                    self.next_probe = now + adapt::probe_pause(self.probes_failed);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if now < self.next_probe {
+            return;
+        }
+        let Some(lister) = self.backend.device_lister() else {
+            // A backend that cannot say has no chosen device to wait for.
+            self.on_fallback = false;
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("ss2-audio-devices".to_owned())
+            .spawn(move || {
+                let _ = tx.send(lister().contains(&wanted));
+            });
+        if started.is_ok() {
+            self.probe = Some(rx);
+        } else {
+            self.next_probe = now + adapt::probe_pause(self.probes_failed);
         }
     }
 
@@ -1072,6 +1238,7 @@ impl Engine {
         let mut last_error = String::new();
         // The chosen device first, then the default.
         let mut wanted_error = None;
+        let mut fell_back = false;
         let fallback = self.wanted.is_some().then_some(None);
         'devices: for device in std::iter::once(self.wanted.clone()).chain(fallback) {
             for &buffer_frames in sizes {
@@ -1092,6 +1259,7 @@ impl Engine {
                                 "the chosen output device cannot be used ({error}); playing on the default"
                             );
                         }
+                        fell_back = device.is_none() && self.wanted.is_some();
                         result = Some((writer, info));
                         break 'devices;
                     }
@@ -1135,14 +1303,23 @@ impl Engine {
                 / 1000.0) as usize)
                 .max(64);
             // A device may empty its whole buffer, two periods of what was asked for, before it calls: that much has to be ready.
+            self.latency_floor_ms = self.cfg.latency_ms;
             if let Some(frames) = info.buffer_frames {
                 let at_once = 2000.0 * frames as f32 / info.sample_rate as f32;
-                self.latency_ms = self
-                    .latency_ms
+                self.latency_floor_ms = self
+                    .latency_floor_ms
                     .max((at_once + LATENCY_MARGIN_MS).min(self.cfg.max_latency_ms));
+                self.latency_ms = self.latency_ms.max(self.latency_floor_ms);
             }
             self.opens += 1;
             let now = Instant::now();
+            self.on_fallback = fell_back;
+            self.probe = None;
+            if fell_back {
+                self.next_probe = now + adapt::probe_pause(self.probes_failed);
+            } else if self.wanted.is_some() {
+                self.probes_failed = 0;
+            }
             self.sink = Sink::Open(Box::new(OpenSink {
                 writer,
                 resamplers,
@@ -1153,6 +1330,8 @@ impl Engine {
                 fade_total,
                 underruns_seen: 0,
                 last_bump: now,
+                late_seen: counters.late.load(Ordering::Relaxed),
+                late_skip: counters.late.load(Ordering::Relaxed),
                 last_report: now,
                 // The counters run on over a lost device: what was before is not this one's.
                 reported: (

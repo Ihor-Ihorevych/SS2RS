@@ -22,7 +22,7 @@
 //! heard, by loudness); a death cry stays where
 //! the puppet died once its body is gone from the game. Footsteps, the sounds of animation events and the rest of the enemy audio are T06-016.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use ss2_audio_api::{Audio, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
@@ -80,6 +80,9 @@ pub(crate) struct EnemyAudio {
     speaking: BTreeMap<EntityId, Speaking>,
     /// Whether each puppet seen so far is evil (the global ranges differ).
     evil: BTreeMap<EntityId, bool>,
+    /// The boss the level registered and the characters a script gave a health bar (`macMarkAsMiniBoss`): their cries rank
+    /// [`Priority::HIGH`] (T06-091), refreshed by [`Self::mark_big`] every frame.
+    big: BTreeSet<EntityId>,
     /// The sound ranges a parameter file sets, by file (lower case).
     ranges: BTreeMap<String, PuppetSoundOverrides>,
     rng: SoundRng,
@@ -105,10 +108,25 @@ impl EnemyAudio {
             voices: Vec::new(),
             speaking: BTreeMap::new(),
             evil: BTreeMap::new(),
+            big: BTreeSet::new(),
             ranges: BTreeMap::new(),
             rng: SoundRng::new(0x000E_4E31_u32),
             roster: None,
         }
+    }
+
+    /// Note who is a boss or a big enemy now: the registered boss, and every living puppet a script marked as a mini-boss. Their cries
+    /// are ranked [`Priority::HIGH`], so that the sound count option, which drops the lowest ranked sounds for good, does not take
+    /// the cry of a boss behind footsteps (T06-091).
+    pub(crate) fn mark_big(&mut self, gameplay: &GameplayWorld) {
+        self.big.clear();
+        self.big.extend(gameplay.boss().map(|(id, _)| id));
+        self.big.extend(
+            gameplay
+                .alive_puppets()
+                .filter(|p| p.script.mini_boss)
+                .map(|p| p.entity),
+        );
     }
 
     /// [`Self::prepare`] when the level's puppets changed since the last call (a spawner made one): a new kind of enemy is asked for ahead too.
@@ -332,7 +350,12 @@ impl EnemyAudio {
         range: (f32, f32),
     ) -> bool {
         let u = self.rng.next_f32();
-        let mut params = alt.params(u).with_priority(Priority::NORMAL);
+        let priority = if self.big.contains(&entity) {
+            Priority::HIGH
+        } else {
+            Priority::NORMAL
+        };
+        let mut params = alt.params(u).with_priority(priority);
         if position.is_finite() {
             params.spatial = Some(Spatial {
                 position,

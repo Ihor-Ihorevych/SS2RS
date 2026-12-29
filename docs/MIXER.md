@@ -13,7 +13,7 @@ speed; see "Resampling"), a **bus**, a **priority**, optional **looping** (the c
 - a **spatial** voice is attenuated **linearly** from `min_distance` (full volume) to `max_distance` (silent) and panned by where it is relative to the listener (the listener's right is `forward x up`; there is no front-back cue). The linear curve is
   a placeholder: the original game's curves are T01-034 / T06-003.
 - gains change by a **ramp across each block**, a new voice fades in over its first block, a stop fades out (`stop(voice, fade_ms)`, never shorter than the declick time, 10 ms by default), and **suspend** (`set_suspended`) fades the output to silence and back over the declick
-  time **without dropping voices**: nothing clicks (tested at half way through each ramp, in blocks smaller than the ramp too).
+  time **without dropping voices**: nothing clicks (tested at half way through each ramp, in blocks smaller than the ramp too). Once the output is silent the voices (but the interface bus's) are **held where they are**, as paused ones are, and go on from there with the fade-in (T06-091); a one-shot that starts during a suspend and is not heard for 2 s is dropped.
 
 ## Resampling (T06-027)
 

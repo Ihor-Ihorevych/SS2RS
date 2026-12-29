@@ -10,7 +10,9 @@
 //! * holds and releases the voice when the slot is paused or resumed (a held voice takes nothing from its stream, so a track picks
 //!   up exactly where it was);
 //! * sets the voice's volume to the slot's gain every frame (the mixer ramps it across each block);
-//! * says which slots' tracks played to their end (a track that does not loop), so the game can move on.
+//! * says which slots' tracks played to their end (a track that does not loop), so the game can move on;
+//! * notices a looped track whose stream failed (T06-091): it is started once more, and when that fails too it is logged once and
+//!   counted in [`MusicStats::lost`] (the slot stays silent until the game starts another track in it).
 //!
 //! Several slots have a voice at once (the crossfade is two voices, each fading by its own gain, the outgoing one still playing until
 //! the game holds it); each costs its stream's queue of half a second of decoded audio (172 KiB for stereo) and nothing else while it is
@@ -69,6 +71,8 @@ pub struct MusicStats {
     pub decoded_frames: u64,
     /// Blocks in which the mixer found a stream dry, in all streams still alive.
     pub underruns: u64,
+    /// Slots whose looped track is gone for good (its stream failed, and so did the second try).
+    pub lost: usize,
 }
 
 struct Playing {
@@ -78,6 +82,12 @@ struct Playing {
     paused: bool,
     looped: bool,
     ended_reported: bool,
+    /// The track's path, to start it again.
+    path: String,
+    /// The second try has been made (T06-091).
+    retried: bool,
+    /// The looped track's voice is gone and the second try is too: the slot is silent.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -149,6 +159,34 @@ impl MusicPlayer {
                 p.ended_reported = true;
                 ended.push(index);
             }
+            if p.looped && !p.lost && !engine.is_playing(p.voice) {
+                // A looped track does not end: its voice is gone because its stream failed.
+                let why = p
+                    .handle
+                    .status()
+                    .failed
+                    .unwrap_or_else(|| "the voice ended".to_owned());
+                if p.retried {
+                    tracing::warn!(
+                        "music: {} failed again ({why}); that slot is silent",
+                        p.path
+                    );
+                    p.lost = true;
+                } else {
+                    tracing::warn!("music: {} failed ({why}); trying once more", p.path);
+                    let path = p.path.clone();
+                    match Self::start(&self.hub, &self.vfs, engine, &path, want) {
+                        Some(mut again) => {
+                            again.retried = true;
+                            state.playing = Some(again);
+                        }
+                        None => {
+                            p.retried = true;
+                            p.lost = true;
+                        }
+                    }
+                }
+            }
         }
         ended
     }
@@ -207,6 +245,9 @@ impl MusicPlayer {
                     paused: want.paused,
                     looped: want.looped,
                     ended_reported: false,
+                    path: path.to_owned(),
+                    retried: false,
+                    lost: false,
                 })
             }
             Err(e) => {
@@ -234,6 +275,7 @@ impl MusicPlayer {
             let status = p.handle.status();
             stats.streams += 1;
             stats.held += usize::from(p.paused);
+            stats.lost += usize::from(p.lost);
             stats.buffered_bytes += p.handle.buffered_bytes();
             stats.decoded_frames += status.decoded_frames;
             stats.underruns += status.underruns;
