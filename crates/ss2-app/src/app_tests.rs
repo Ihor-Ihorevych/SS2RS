@@ -3527,6 +3527,22 @@ fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
     assert!(a.pending_carry.is_none(), "failed");
 }
 
+/// T03-146: with a finger the Back swipe does not take the player out of the campaign's next level while it loads (a thumb that
+/// drifts in from the edge); the Escape key of a PC does, as it did.
+#[test]
+fn a_back_swipe_does_not_leave_the_loading_of_the_campaigns_next_level_for_a_finger() {
+    let mut a = app();
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading(TEST_ROOM_ID);
+    a.touch_prefs.enabled = true;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "still loading");
+    assert!(a.pending_carry.is_some() && a.state.scene == Scene::Playing);
+    a.touch_prefs.enabled = false;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.pending_carry.is_none() && a.state.scene == Scene::Menu);
+}
+
 /// T09-855: a joined player whose level cannot be read leaves the game.
 #[test]
 fn a_co_op_client_that_cannot_load_the_level_leaves_the_game() {
