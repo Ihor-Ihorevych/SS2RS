@@ -1,10 +1,15 @@
-//! The keyboard on the screen for a phone (T10-153, our own look): the lower part of the screen, five rows of ten.
+//! The keyboard on the screen for a phone (T10-153, our own look): the lower part of the screen, five rows.
 //!
-//! The Android window of this app has no system keyboard, so every text field uses this one. The first page has the letters,
-//! the digits and what an address needs (`. : / -`), the other one the rest of ASCII. Shift is for one letter.
+//! The Android window of this app has no system keyboard, so every text field uses this one. It has three pages: the Latin
+//! letters with the digits and what an address needs (`. : / -`), the Russian letters (T03-146) and the rest of ASCII; the page
+//! key goes round them. Shift is for one letter.
 //!
 //! A key works when the finger lands, so fast typing with two thumbs loses nothing; Backspace repeats while it is held. The
 //! owner asks [`TouchKeyboard::press`] what a finger typed and feeds it on as the keyboard events it already understands.
+//!
+//! For a finger (the touch controls on, [`crate::finger`]) a row is as tall as a thumb needs, the bottom row stands off the
+//! edge where the system's home swipe begins and the outer keys off the sides where its Back swipe begins (T03-146); the
+//! screens that show a text field above it ask [`TouchKeyboard::top`] where it begins.
 //!
 //! A gamepad works it too (T10-012b): a focus walks the keys ([`TouchKeyboard::move_focus`]) and
 //! [`TouchKeyboard::press_focus`] types the one it is on.
@@ -12,10 +17,12 @@
 use std::borrow::Cow;
 
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
+use crate::finger;
 use crate::geometry::{Rect, Vec2};
 use ss2_core::input::NavInput;
 
-/// The share of the screen's height the keyboard takes, from the bottom: a text field in the middle stays visible.
+/// The share of the screen's height the keyboard takes, from the bottom: a text field in the middle stays visible. (For a
+/// finger the rows are made as tall as a thumb needs instead, up to [`MOST`].)
 const HEIGHT: f32 = 0.46;
 /// Room around the keys, canvas units.
 const MARGIN: f32 = 10.0;
@@ -25,6 +32,13 @@ const GAP: f32 = 8.0;
 const ROW: f32 = 10.0;
 /// How long Backspace is held before it repeats, and how often then, seconds.
 const REPEAT: (f32, f32) = (0.45, 0.07);
+/// The most of the screen's height a keyboard made for a finger takes: past it the rows give way (the field being typed in
+/// must stay in view above it).
+const MOST: f32 = 0.62;
+/// For a finger: room under the bottom row and beside the outer keys, as a share of the least height a thumb needs
+/// ([`finger::press`]), about 3 mm. The system's home swipe begins at the bottom edge and its Back swipe at the side edges
+/// (T03-146): a thumb that lands on an edge key must not be taken for either.
+const SAFE: f32 = 0.4;
 
 /// What a finger typed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +51,8 @@ pub enum Typed {
     Enter,
     /// The text is dropped.
     Close,
+    /// The clipboard's text goes in (T03-146); the field takes what it takes of it.
+    Paste,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,17 +62,43 @@ enum Key {
     Page,
 }
 
-/// The two pages of characters, a row a line; the third row stands between Shift and Backspace.
-const PAGES: [[&str; 4]; 2] = [
-    ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm"],
-    ["1234567890", "!?@#&()'\",", "+=*%$_;[]~", "<>|\\^{}"],
-];
+/// The pages of keys.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Page {
+    /// The Latin letters.
+    #[default]
+    Latin,
+    /// The Russian letters, without `Ё` and `Ъ`: a font of the game lacks each of them (`docs/re/fnt.md`).
+    Cyrillic,
+    /// The marks.
+    Symbols,
+}
+
+/// The digits of the top row.
+const DIGITS: &str = "1234567890";
+/// The three rows of letters of each page, a row a line; the third stands between Shift and Backspace.
+const LATIN: [&str; 3] = ["qwertyuiop", "asdfghjkl-", "zxcvbnm"];
+const CYRILLIC: [&str; 3] = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"];
+const SYMBOLS: [&str; 3] = ["!?@#&()'\",", "+=*%$_;[]~", "<>|\\^{}"];
+
+/// How big the keyboard is for a screen: the whole keyboard and the room round the keys, canvas units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shape {
+    height: f32,
+    top: f32,
+    bottom: f32,
+    side: f32,
+}
 
 /// The keyboard.
 #[derive(Clone, Debug, Default)]
 pub struct TouchKeyboard {
     shift: bool,
-    symbols: bool,
+    page: Page,
+    /// The letters it opens on: Latin, or Cyrillic where the game is played in Russian.
+    home: Page,
+    /// The field takes no Cyrillic letter (an address, a port): the page is not offered.
+    latin_only: bool,
     /// The fingers on it.
     held: Vec<(u64, Key)>,
     /// Seconds until a held Backspace works again.
@@ -66,10 +108,35 @@ pub struct TouchKeyboard {
 }
 
 impl TouchKeyboard {
+    /// How big it is on a screen `screen_h` canvas units high. Without a finger ([`finger::press`]) it is what it was: 46 % of
+    /// the screen with room of 10 units around the keys. For a finger a row is as tall as [`finger::LEAST_MM`] (7 mm) and the
+    /// keyboard no taller than [`MOST`] of the screen, with the safe room under it and beside it.
+    fn shape(screen_h: f32) -> Shape {
+        let Some(press) = finger::press() else {
+            return Shape {
+                height: screen_h * HEIGHT,
+                top: MARGIN,
+                bottom: MARGIN,
+                side: MARGIN,
+            };
+        };
+        let base = (screen_h * HEIGHT - 2.0 * MARGIN) / 5.0;
+        let safe = press * SAFE;
+        let want = (press * finger::LEAST_MM / finger::AIM_MM).max(base);
+        let most = (screen_h * MOST - MARGIN - safe) / 5.0;
+        let cell = want.min(most);
+        Shape {
+            height: 5.0 * cell + MARGIN + safe,
+            top: MARGIN,
+            bottom: safe,
+            side: safe.max(MARGIN),
+        }
+    }
+
     /// What the keyboard covers of `screen`.
     #[must_use]
     pub fn area(screen: Rect) -> Rect {
-        let h = screen.h * HEIGHT;
+        let h = Self::shape(screen.h).height;
         Rect {
             x: screen.x,
             y: screen.y + screen.h - h,
@@ -78,54 +145,135 @@ impl TouchKeyboard {
         }
     }
 
+    /// How far down a screen `screen_h` units high the keyboard begins: what a text field shown over it must stay above
+    /// (T03-146).
+    #[must_use]
+    pub fn top(screen_h: f32) -> f32 {
+        screen_h - Self::shape(screen_h).height
+    }
+
+    /// The page that shows now.
+    #[must_use]
+    pub fn page(&self) -> Page {
+        self.page
+    }
+
+    /// Show `page` (for a still picture of one).
+    pub fn set_page(&mut self, page: Page) {
+        self.page = page;
+    }
+
+    /// The letters the keyboard opens on: Cyrillic for a game played in Russian, else Latin.
+    pub fn set_home(&mut self, cyrillic: bool) {
+        self.home = if cyrillic {
+            Page::Cyrillic
+        } else {
+            Page::Latin
+        };
+        self.page = self.first_page();
+    }
+
+    /// Whether the field being typed in takes Latin letters only (a server's address, a port): the Cyrillic page is not
+    /// offered then, and a field that was Cyrillic is Latin again. A new field starts on its first page.
+    pub fn set_latin_only(&mut self, on: bool) {
+        if self.latin_only != on {
+            self.latin_only = on;
+            self.page = self.first_page();
+            self.shift = false;
+        }
+    }
+
+    /// The page a field starts on.
+    fn first_page(&self) -> Page {
+        if self.latin_only {
+            Page::Latin
+        } else {
+            self.home
+        }
+    }
+
+    /// The pages the page key goes round, in order, from the first.
+    fn order(&self) -> Vec<Page> {
+        if self.latin_only {
+            return vec![Page::Latin, Page::Symbols];
+        }
+        let other = if self.home == Page::Cyrillic {
+            Page::Latin
+        } else {
+            Page::Cyrillic
+        };
+        vec![self.home, other, Page::Symbols]
+    }
+
+    /// The page the page key leads to.
+    fn next_page(&self) -> Page {
+        let order = self.order();
+        let at = order.iter().position(|p| *p == self.page).unwrap_or(0);
+        order[(at + 1) % order.len()]
+    }
+
     /// Every key: how many letters wide it is and what it does.
     fn rows(&self) -> [Vec<(f32, Key)>; 5] {
-        let page = PAGES[usize::from(self.symbols)];
+        let (page, longest) = match self.page {
+            Page::Latin => (LATIN, 10.0),
+            Page::Cyrillic => (CYRILLIC, 11.0),
+            Page::Symbols => (SYMBOLS, 10.0),
+        };
+        let width = ROW / longest;
         let letters = |row: &str| -> Vec<(f32, Key)> {
             row.chars()
                 .map(|c| {
-                    let c = if self.shift {
-                        c.to_ascii_uppercase()
+                    let c = if self.shift && c.is_alphabetic() {
+                        c.to_uppercase().next().unwrap_or(c)
                     } else {
                         c
                     };
-                    (1.0, Key::Type(Typed::Char(c)))
+                    (width, Key::Type(Typed::Char(c)))
                 })
                 .collect()
         };
-        let mut fourth = letters(page[3]);
-        fourth.insert(0, (1.5, Key::Shift));
-        fourth.push((1.5, Key::Type(Typed::Backspace)));
+        // The digits and, far from the page key and from Enter, the key that drops the text: eleven keys.
+        let narrow = ROW / 11.0;
+        let mut first: Vec<(f32, Key)> = DIGITS
+            .chars()
+            .map(|c| (narrow, Key::Type(Typed::Char(c))))
+            .collect();
+        first.push((narrow, Key::Type(Typed::Close)));
+        let mut fourth = letters(page[2]);
+        let side = (ROW - fourth.len() as f32 * width) / 2.0;
+        fourth.insert(0, (side, Key::Shift));
+        fourth.push((side, Key::Type(Typed::Backspace)));
         let char = |w, c| (w, Key::Type(Typed::Char(c)));
+        // A name in Russian has a hyphen and a comma; the colon and the slash are for addresses, which are Latin.
+        let (one, two) = if self.page == Page::Cyrillic {
+            ('-', ',')
+        } else {
+            (':', '/')
+        };
         let fifth = vec![
-            (1.5, Key::Type(Typed::Close)),
-            (1.3, Key::Page),
-            char(0.9, ':'),
-            char(0.9, '/'),
+            (1.4, Key::Page),
+            (1.2, Key::Type(Typed::Paste)),
+            char(0.9, one),
+            char(0.9, two),
             char(2.6, ' '),
             char(0.9, '.'),
-            (1.9, Key::Type(Typed::Enter)),
+            (2.1, Key::Type(Typed::Enter)),
         ];
-        [
-            letters(page[0]),
-            letters(page[1]),
-            letters(page[2]),
-            fourth,
-            fifth,
-        ]
+        [first, letters(page[0]), letters(page[1]), fourth, fifth]
     }
 
     /// Every key's cell (the gaps are part of it) on `screen`.
     fn cells(&self, screen: Rect) -> Vec<(Rect, Key)> {
         let area = Self::area(screen);
-        let unit = (area.w - 2.0 * MARGIN) / ROW;
-        let h = (area.h - 2.0 * MARGIN) / 5.0;
-        let mut cells = Vec::with_capacity(47);
+        let shape = Self::shape(screen.h);
+        let unit = (area.w - 2.0 * shape.side) / ROW;
+        let h = (area.h - shape.top - shape.bottom) / 5.0;
+        let mut cells = Vec::with_capacity(48);
         for (i, row) in self.rows().into_iter().enumerate() {
-            let mut x = area.x + MARGIN;
+            let mut x = area.x + shape.side;
             for (width, key) in row {
                 let w = width * unit;
-                let y = area.y + MARGIN + i as f32 * h;
+                let y = area.y + shape.top + i as f32 * h;
                 cells.push((Rect { x, y, w, h }, key));
                 x += w;
             }
@@ -173,7 +321,7 @@ impl TouchKeyboard {
                 None
             }
             Key::Page => {
-                self.symbols = !self.symbols;
+                self.page = self.next_page();
                 None
             }
             Key::Type(typed) => {
@@ -266,10 +414,18 @@ impl TouchKeyboard {
         n
     }
 
-    /// Back to the letters, for the next text.
+    /// Every finger lifted: the app lost the focus, or the keyboard went away with a finger on it.
+    pub fn release_all(&mut self) {
+        self.held.clear();
+    }
+
+    /// Back to the letters, for the next text. A finger that was on a key is let go of: a held Backspace must not go on
+    /// deleting in the next field.
     pub fn reset(&mut self) {
-        (self.shift, self.symbols) = (false, false);
+        self.shift = false;
+        self.page = self.first_page();
         self.focus = None;
+        self.release_all();
     }
 
     /// Draw it over `screen`.
@@ -282,7 +438,7 @@ impl TouchKeyboard {
             });
         };
         let area = Self::area(screen);
-        quad(area.x, area.y, area.w, area.h, [0.035, 0.03, 0.055, 0.94]);
+        quad(area.x, area.y, area.w, area.h, [0.035, 0.03, 0.055, 1.0]);
         quad(area.x, area.y, area.w, 4.0, [1.0, 0.5, 0.1, 1.0]);
         let rows = self.rows();
         let focused = self
@@ -294,6 +450,7 @@ impl TouchKeyboard {
             let face = match key {
                 _ if on => [1.0, 0.78, 0.2, 1.0],
                 Key::Type(Typed::Enter) => [0.85, 0.3, 0.04, 1.0],
+                Key::Type(Typed::Close) => [0.4, 0.07, 0.07, 1.0],
                 Key::Type(Typed::Char(_)) => [0.13, 0.14, 0.24, 1.0],
                 _ => [0.07, 0.07, 0.13, 1.0],
             };
@@ -320,9 +477,14 @@ impl TouchKeyboard {
                 Key::Type(Typed::Backspace) => "delete".into(),
                 Key::Type(Typed::Enter) => "ENTER".into(),
                 Key::Type(Typed::Close) => "cancel".into(),
+                Key::Type(Typed::Paste) => "paste".into(),
                 Key::Shift => "shift".into(),
-                Key::Page if self.symbols => "abc".into(),
-                Key::Page => "!?#".into(),
+                // The page it leads to.
+                Key::Page => match self.next_page() {
+                    Page::Latin => "abc".into(),
+                    Page::Cyrillic => "\u{430}\u{431}\u{432}".into(),
+                    Page::Symbols => "!?#".into(),
+                },
             };
             let size = if label.chars().count() == 1 {
                 46.0
@@ -373,6 +535,17 @@ mod tests {
         typed
     }
 
+    /// Put a finger (id 1) on the key `wanted` and leave it there.
+    fn tap_down(k: &mut TouchKeyboard, wanted: Key) -> Option<Typed> {
+        let cells = k.cells(SCREEN);
+        let (r, _) = cells.iter().find(|(_, key)| *key == wanted).expect("a key");
+        let at = Vec2 {
+            x: r.x + r.w / 2.0,
+            y: r.y + r.h / 2.0,
+        };
+        k.press(1, at, SCREEN).expect("on the keyboard")
+    }
+
     #[test]
     fn an_address_is_typed_on_the_first_page() {
         let mut k = TouchKeyboard::default();
@@ -385,10 +558,14 @@ mod tests {
     #[test]
     fn every_printable_ascii_character_can_be_typed() {
         let mut have = std::collections::BTreeSet::new();
-        for (shift, symbols) in [(false, false), (true, false), (false, true)] {
+        for (shift, page) in [
+            (false, Page::Latin),
+            (true, Page::Latin),
+            (false, Page::Symbols),
+        ] {
             let k = TouchKeyboard {
                 shift,
-                symbols,
+                page,
                 ..TouchKeyboard::default()
             };
             have.extend(
@@ -412,10 +589,12 @@ mod tests {
         assert_eq!(k.press_focus(), Some(Typed::Char('w')));
         k.move_focus(NavInput::Up);
         assert_eq!(k.press_focus(), Some(Typed::Char('2')));
-        // Left from the first key goes to the last, and down and up wrap round the rows.
+        // Left from the first key goes to the last (the key that drops the text ends the top row), and down and up wrap round
+        // the rows.
         k.move_focus(NavInput::Left);
+        assert_eq!(k.press_focus(), Some(Typed::Char('1')));
         k.move_focus(NavInput::Left);
-        assert_eq!(k.press_focus(), Some(Typed::Char('0')));
+        assert_eq!(k.press_focus(), Some(Typed::Close));
         k.move_focus(NavInput::Up);
         assert_eq!(k.press_focus(), Some(Typed::Enter));
         k.move_focus(NavInput::Down);
@@ -435,6 +614,178 @@ mod tests {
         assert!(!list.quads.iter().any(white));
     }
 
+    /// T03-146: Russian is typed on a page of its own, with capitals, a hyphen and a comma, and without the two letters a font of
+    /// the game lacks.
+    #[test]
+    fn the_russian_page_types_the_letters_and_leaves_out_the_two_a_font_lacks() {
+        let mut k = TouchKeyboard::default();
+        // Latin, then Russian, then the marks, and round.
+        assert_eq!(tap(&mut k, Key::Page), None);
+        assert_eq!(k.page, Page::Cyrillic);
+        let letters = |k: &TouchKeyboard| -> String {
+            k.cells(SCREEN)
+                .into_iter()
+                .filter_map(|(_, key)| match key {
+                    Key::Type(Typed::Char(c)) if c.is_alphabetic() => Some(c),
+                    _ => None,
+                })
+                .collect()
+        };
+        let small = letters(&k);
+        let all: String = ('\u{430}'..='\u{44f}').collect();
+        let mut have: Vec<char> = small.chars().collect();
+        have.sort_unstable();
+        // Every letter of the alphabet but \u{44a} (the hard sign) is a key, and \u{451} is none.
+        let want: Vec<char> = all.chars().filter(|c| *c != '\u{44a}').collect();
+        assert_eq!(have, want);
+        assert!(!small.contains('\u{451}') && !small.contains('\u{44a}'));
+        assert_eq!(
+            tap(&mut k, Key::Type(Typed::Char('\u{439}'))),
+            Some(Typed::Char('\u{439}'))
+        );
+        // One capital.
+        assert_eq!(tap(&mut k, Key::Shift), None);
+        assert_eq!(
+            tap(&mut k, Key::Type(Typed::Char('\u{42f}'))),
+            Some(Typed::Char('\u{42f}'))
+        );
+        assert_eq!(letters(&k), small, "small again");
+        // A hyphen and a comma are on it; the colon and the slash (addresses) are not.
+        for c in ['-', ',', '.', ' '] {
+            tap(&mut k, Key::Type(Typed::Char(c)));
+        }
+        assert!(
+            !k.cells(SCREEN)
+                .iter()
+                .any(|(_, key)| matches!(key, Key::Type(Typed::Char(':' | '/'))))
+        );
+        assert_eq!(tap(&mut k, Key::Page), None);
+        assert_eq!(k.page, Page::Symbols);
+        assert_eq!(tap(&mut k, Key::Page), None);
+        assert_eq!(k.page, Page::Latin);
+    }
+
+    /// T03-146: a game in Russian opens on the Russian letters, with the Latin ones one tap away; a field that takes only
+    /// Latin letters (an address) has no Russian page, and the next field starts on the home page again.
+    #[test]
+    fn the_home_page_follows_the_language_and_an_address_stays_latin() {
+        let mut k = TouchKeyboard::default();
+        k.set_home(true);
+        assert_eq!(k.page, Page::Cyrillic);
+        tap(&mut k, Key::Page);
+        assert_eq!(k.page, Page::Latin, "the Latin letters are one tap away");
+        tap(&mut k, Key::Page);
+        assert_eq!(k.page, Page::Symbols);
+        tap(&mut k, Key::Page);
+        assert_eq!(k.page, Page::Cyrillic);
+        k.reset();
+        assert_eq!(k.page, Page::Cyrillic);
+        // An address: Latin and the marks only.
+        k.set_latin_only(true);
+        assert_eq!(k.page, Page::Latin);
+        tap(&mut k, Key::Page);
+        assert_eq!(k.page, Page::Symbols);
+        tap(&mut k, Key::Page);
+        assert_eq!(k.page, Page::Latin);
+        k.reset();
+        assert_eq!(k.page, Page::Latin);
+        // The next field is a name again.
+        k.set_latin_only(false);
+        assert_eq!(k.page, Page::Cyrillic);
+        k.set_home(false);
+        assert_eq!(k.page, Page::Latin);
+    }
+
+    /// T03-146: the key that drops all the text is as far from the page key (and from Enter) as the keyboard allows, so
+    /// that a thumb that slips while it changes the page cannot lose a long address; the paste key types what it says.
+    #[test]
+    fn the_key_that_drops_the_text_is_far_from_the_page_key_and_enter() {
+        let k = TouchKeyboard::default();
+        let cells = k.cells(SCREEN);
+        let of = |wanted: Key| cells.iter().find(|(_, key)| *key == wanted).unwrap().0;
+        let (close, page, enter) = (
+            of(Key::Type(Typed::Close)),
+            of(Key::Page),
+            of(Key::Type(Typed::Enter)),
+        );
+        let middle = |r: Rect| (r.x + r.w / 2.0, r.y + r.h / 2.0);
+        for other in [page, enter] {
+            let (a, b) = (middle(close), middle(other));
+            let apart = (a.0 - b.0).hypot(a.1 - b.1);
+            assert!(apart > 3.0 * close.h, "{close:?} is near {other:?}");
+        }
+        // It is a corner: nothing is above it or to its right.
+        assert!(
+            cells
+                .iter()
+                .all(|(r, _)| r.y + 1.0 >= close.y && r.x <= close.x + 1.0)
+        );
+        let mut k = TouchKeyboard::default();
+        assert_eq!(
+            tap(&mut k, Key::Type(Typed::Paste)),
+            Some(Typed::Paste),
+            "a paste key is there"
+        );
+    }
+
+    /// T03-146: for a finger every row is as tall as the project's least size for a thumb, the bottom row stands off the edge
+    /// and the outer keys off the sides, and the keyboard leaves room for the field above it; without a finger nothing is as it
+    /// was changed but the keys.
+    #[test]
+    fn for_a_finger_the_rows_are_seven_millimetres_and_off_the_edges() {
+        // A phone of 446 pixels to the inch with a canvas of 1.13 pixels to the unit: 7.5 mm are 116 units.
+        let press = finger::units_of_mm(finger::AIM_MM, 446.0, 1220.0 / 1080.0);
+        let least = finger::units_of_mm(finger::LEAST_MM, 446.0, 1220.0 / 1080.0);
+        assert!((press - 116.6).abs() < 0.5, "{press}");
+        let before = TouchKeyboard::area(SCREEN);
+        assert!(
+            (before.h - 0.46 * 1080.0).abs() < 1e-3,
+            "no finger, no change"
+        );
+        let k = TouchKeyboard::default();
+        let plain = k.cells(SCREEN);
+        assert!(plain[0].0.h < least, "the old rows were under 7 mm");
+        finger::with_press(Some(press), || {
+            let area = TouchKeyboard::area(SCREEN);
+            let cells = k.cells(SCREEN);
+            for (r, key) in &cells {
+                assert!(
+                    r.h >= least - 1e-3,
+                    "{key:?} is {} units, 7 mm are {least}",
+                    r.h
+                );
+            }
+            // The bottom row stands off the edge by the room for the home swipe, the outer keys off the sides.
+            let bottom = cells.iter().map(|(r, _)| r.y + r.h).fold(0.0, f32::max);
+            let screen_bottom = SCREEN.y + SCREEN.h;
+            assert!(
+                screen_bottom - bottom >= 0.35 * press,
+                "{}",
+                screen_bottom - bottom
+            );
+            let (left, right) = cells.iter().fold((f32::MAX, f32::MIN), |(l, r), (c, _)| {
+                (l.min(c.x), r.max(c.x + c.w))
+            });
+            assert!(left - SCREEN.x >= 0.35 * press && SCREEN.x + SCREEN.w - right >= 0.35 * press);
+            // It does not take more than the share of the screen, and the field over it is told where it begins.
+            assert!(area.h <= 0.62 * SCREEN.h + 1e-3);
+            assert!((TouchKeyboard::top(SCREEN.h) - area.y).abs() < 1e-3);
+            // A finger on the bottom edge is still on a key.
+            let mut k = TouchKeyboard::default();
+            let edge = Vec2 {
+                x: SCREEN.x + SCREEN.w / 2.0,
+                y: SCREEN.y + SCREEN.h - 1.0,
+            };
+            assert_eq!(k.press(1, edge, SCREEN), Some(Some(Typed::Char(' '))));
+        });
+        // A very dense screen is held to the share, the rows giving way.
+        finger::with_press(Some(300.0), || {
+            let area = TouchKeyboard::area(SCREEN);
+            assert!(area.h <= 0.62 * SCREEN.h + 1e-3, "{}", area.h);
+        });
+        assert_eq!(TouchKeyboard::area(SCREEN), before);
+    }
+
     #[test]
     fn shift_is_for_one_letter() {
         let mut k = TouchKeyboard::default();
@@ -451,9 +802,9 @@ mod tests {
 
     #[test]
     fn the_rows_are_full_and_stay_on_the_screen() {
-        for symbols in [false, true] {
+        for page in [Page::Latin, Page::Cyrillic, Page::Symbols] {
             let k = TouchKeyboard {
-                symbols,
+                page,
                 ..TouchKeyboard::default()
             };
             for row in k.rows() {
@@ -468,13 +819,41 @@ mod tests {
         let mut k = TouchKeyboard::default();
         assert_eq!(k.press(1, Vec2 { x: 900.0, y: 300.0 }, SCREEN), None);
         assert!(!k.owns(1));
+        // The corner at the bottom left is the page key's, the one at the top right drops the text.
         let corner = Vec2 {
             x: SCREEN.x + 1.0,
             y: 1079.0,
         };
+        assert_eq!(k.press(1, corner, SCREEN), Some(None));
+        assert_eq!(k.page, Page::Cyrillic);
+        k.release(1);
+        let top = TouchKeyboard::area(SCREEN);
+        let corner = Vec2 {
+            x: SCREEN.x + SCREEN.w - 1.0,
+            y: top.y + 1.0,
+        };
         assert_eq!(k.press(1, corner, SCREEN), Some(Some(Typed::Close)));
         assert!(k.owns(1));
         k.release(1);
+        assert!(!k.owns(1));
+    }
+
+    /// T03-146: a finger still on Backspace when the keyboard goes away (the field closed, the app lost the focus) must not
+    /// delete in the next field.
+    #[test]
+    fn a_held_backspace_does_not_go_on_after_a_reset() {
+        let mut k = TouchKeyboard::default();
+        assert_eq!(
+            tap_down(&mut k, Key::Type(Typed::Backspace)),
+            Some(Typed::Backspace)
+        );
+        assert!(k.owns(1));
+        k.reset();
+        assert!(!k.owns(1), "the finger is let go of");
+        assert_eq!((0..60).map(|_| k.tick(1.0 / 60.0)).sum::<usize>(), 0);
+        // And a lost focus lets go of it as well.
+        tap_down(&mut k, Key::Type(Typed::Backspace));
+        k.release_all();
         assert!(!k.owns(1));
     }
 

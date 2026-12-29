@@ -12,6 +12,8 @@ mod author.
 
 ### Added
 
+- Android: the on-screen keyboard types Russian (a second page of letters, "абв", with Ё and Ъ left out; a Russian game starts on it), has a "paste" key that pastes what you copied, and its "cancel" key is now in the top corner, away from the page key. Its keys are at least 7 mm on your phone and kept off the screen's edge, and a name box moves up above it so you see what you type.
+- Android: on the loading screen of a level a tap starts the game when your finger lifts, and dragging up or down scrolls the description.
 - Palms, trees, mushrooms and the big cage shake when a shot breaks them, and what is left of a tree sways on, as in the original.
 - Klodovik the parrot beats his wings and looks about where he waits to be picked up, as in the original (before, he hung there stiff).
 - The cans a vending machine throws rattle as they fly, and go quiet where they land (also for a co-op guest).
@@ -29,6 +31,11 @@ mod author.
 
 ### Fixed
 
+- Android: the Back swipe from the side of the screen no longer fires while you type on the on-screen keyboard, and no longer throws you out of the next level's loading screen or out of a co-op game while its statistics wait for the host (the "leave the game" button still does).
+- Android: a popup over the profile or save list no longer counts as a list you scroll, so a thumb that rolls on YES or OK still presses it, and a tap may stray 8 dp (a size that follows the screen's density) and still be a tap.
+- Android: on the options page a tap on the name of a volume or count row only selects the row (the arrows and the track change it), and the row under a finger shows it is the one.
+- On the screens drawn plainly (the first-run page where you type the game's folder, and menus before the game's files are found) the words of the screen behind were drawn on top of the on-screen keyboard's keys, and the developer console had the same fault. The keyboard (and console) now cover them, and the keyboard's panel is opaque.
+- Android: a held "delete" on the on-screen keyboard stops when the keyboard goes away or the game loses focus, instead of going on.
 - Android: a swipe or the Back button during the copy of the game's files no longer throws the copy away: the screen asks "Stop the copy?" first (Stop or Go on), and Escape on a PC does the same.
 - Android: a folder that holds only a zip, rar or 7z copy of the game now says so ("Unpack it first with a file manager, then choose the unpacked folder"), and the first page says the game's folder must be unpacked.
 - The sound waits with the game: in the pause menu, on Netricsa's page, in the console, with the window out of focus or the phone in the background, a line of speech or a sound that was playing is held where it was and goes on when you come back, instead of ending unheard while its subtitle stays on.

@@ -2863,6 +2863,13 @@ impl App {
                 // The worker finishes on its own; its result is dropped.
                 // T09-855: a joined player has no level list to go back to: it leaves the game.
                 // T09-913: the campaign's next level is not given up for a list that has no way back to what the player carries.
+                // T03-146: with a finger the Back swipe is not a decision to leave (a thumb that drifts in from the edge): it does
+                // nothing here, the level is a few seconds from being read, and there is a way out when it asks for a tap. A
+                // PC's Escape is.
+                Some(Phase::Loading(_))
+                    if input == UiInput::Nav(NavInput::Back)
+                        && next_level_loads
+                        && self.touch_prefs.enabled => {}
                 Some(Phase::Loading(_))
                     if input == UiInput::Nav(NavInput::Back) && next_level_loads =>
                 {
@@ -6352,17 +6359,6 @@ impl App {
         }
         let (rendered, picture) = {
             profiling::profile_scope!("render");
-            if let Some(overlay) = &dev_overlay
-                && world.is_none()
-                && !skinned
-                && !movie_shown
-                && !loading_shown
-            {
-                // The plain list is drawn as it is: the overlay goes into it.
-                self.draw_list.quads.extend(overlay.quads.iter().copied());
-                self.draw_list.texts.extend(overlay.texts.iter().cloned());
-                self.draw_list.titles.extend(overlay.titles.iter().cloned());
-            }
             if let Some(renderer) = self
                 .renderer
                 .as_mut()
@@ -6384,6 +6380,7 @@ impl App {
                 world.is_some(),
                 self.hud.frame(),
                 screen,
+                &self.draw_list,
                 dev_overlay.as_ref(),
             );
             let rendered = self

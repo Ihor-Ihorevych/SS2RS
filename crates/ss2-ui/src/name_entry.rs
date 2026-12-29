@@ -50,13 +50,28 @@ fn stretched(x: f32, y: f32, w: f32, h: f32) -> Rect {
     }
 }
 
-/// The box, the text field and the two buttons.
+/// The room kept between the box and the keyboard that stands under it, canvas units.
+const KEYBOARD_ROOM: f32 = 10.0;
+
+/// The box, the text field and the two buttons. For a finger the keyboard on the screen is taller than the original's text
+/// popup leaves room for (T03-146): the whole popup, buttons included, moves up to stand over it.
 fn places() -> (Rect, Rect, Rect, Rect) {
+    let panel = stretched(130.0, 180.0, 380.0, 130.0);
+    let ok = crate::finger::taller(stretched(170.0, 266.0, 130.0, 26.0));
+    let cancel = crate::finger::taller(stretched(340.0, 266.0, 130.0, 26.0));
+    let lift = if crate::finger::on() {
+        let bottom = (panel.y + panel.h).max(ok.y + ok.h);
+        let room = crate::touch_keyboard::TouchKeyboard::top(CANVAS_H) - KEYBOARD_ROOM;
+        (room - bottom).min(0.0).max(KEYBOARD_ROOM - panel.y)
+    } else {
+        0.0
+    };
+    let up = |r: Rect| Rect { y: r.y + lift, ..r };
     (
-        stretched(130.0, 180.0, 380.0, 130.0),
-        stretched(160.0, 222.0, 320.0, 26.0),
-        crate::finger::taller(stretched(170.0, 266.0, 130.0, 26.0)),
-        crate::finger::taller(stretched(340.0, 266.0, 130.0, 26.0)),
+        up(panel),
+        up(stretched(160.0, 222.0, 320.0, 26.0)),
+        up(ok),
+        up(cancel),
     )
 }
 
@@ -277,6 +292,37 @@ mod tests {
         let mut entry = NameEntry::new("", "x");
         typed(&mut entry, "a\nb\tc");
         assert_eq!(entry.text(), "abc");
+    }
+
+    /// T03-146: for a finger the whole popup, its field and buttons, stands above the keyboard on the screen, which is as tall as
+    /// a thumb needs; without a finger it is where the original has it.
+    #[test]
+    fn for_a_finger_the_popup_stands_above_the_keyboard() {
+        use crate::touch_keyboard::TouchKeyboard;
+        let entry = NameEntry::new("Jungle", "Jungle");
+        let plain = entry.view();
+        assert_eq!(plain.panel.y, 180.0 * SY, "the original's place");
+        // 446 pixels to the inch, 1.13 pixels to the unit.
+        let press = crate::finger::units_of_mm(crate::finger::AIM_MM, 446.0, 1220.0 / 1080.0);
+        crate::finger::with_press(Some(press), || {
+            let top = TouchKeyboard::top(CANVAS_H);
+            let view = entry.view();
+            for rect in [view.panel, view.field, view.ok, view.cancel] {
+                assert!(
+                    rect.y + rect.h <= top,
+                    "{rect:?} is under the keyboard at {top}"
+                );
+            }
+            assert!(view.panel.y >= 0.0);
+            // What is on the box is still where the box says: the buttons answer there.
+            let ui = |i| WizardInput::Ui(i);
+            let mut entry = NameEntry::new("Jungle", "Jungle");
+            entry.handle(ui(UiInput::PointerPressed(centre(view.ok))));
+            assert_eq!(
+                entry.handle(ui(UiInput::PointerReleased(centre(view.ok)))),
+                NameAnswer::Accepted("Jungle".into())
+            );
+        });
     }
 
     #[test]

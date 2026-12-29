@@ -312,8 +312,19 @@ while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
 With the touch controls on, every text field brings up a keyboard of our own over the lower part of the screen
 (`ss2_ui::touch_keyboard`, `app_keyboard.rs`): the address of a co-op game, the names of players, profiles and saves, the data
 folder and the chat, which has a CHAT button in a co-op game. ENTER takes the text, "cancel" drops it, a held "delete"
-repeats. It types ASCII; other scripts need the system keyboard, which this kind of Android window does not give (T03-021).
-To see it on a PC: `SS2_SHOT_KEYBOARD=1 SS2_SHOT_COOP=address ss2-app --screenshot main out.png --size 2400x1080`.
+repeats. It types Latin and, since T03-146, Russian (a page of ЙЦУКЕН letters; Ё and Ъ are left out because the game's fonts lack them,
+and a game in Russian starts on that page); the page key cycles the pages, a "paste" key pastes the clipboard (up to 400 characters,
+the same read as the co-op address paste), and "cancel" stands in the top-right corner, far from the page key. The address and port
+of a co-op game take Latin only. Other scripts still need the system keyboard (T03-021). With a finger (the touch controls on) the
+keys are at least 7 mm high, and the keyboard keeps about 3 mm off the bottom and the sides, so that the Back swipe (whose exclusion
+strips cover the lower 200 dp of both edges, kept on while the keyboard is up) does not take a key; the popup that asks for a name
+stands above it. Names are limited by characters (not bytes) in the interface, a long Russian name is clipped at a character
+boundary by `ClientConfig::new` and the discovery packet, and the letters the font lacks are drawn as stand-in letters (T10-169),
+so the wire and the saves are unchanged. The password field shows what is typed, as before. For a finger the loading screen's
+tap starts the level on the lift (a drag scrolls the description), Back does nothing while the campaign's next level loads or
+while a co-op guest's statistics wait for the host (the button leaves), and the slop of a tap is 8 dp. Not tried on a phone.
+To see it on a PC: `SS2_SHOT_KEYBOARD=1 SS2_SHOT_COOP=address ss2-app --screenshot main out.png --size 2400x1080`
+(`SS2_SHOT_KEYBOARD=ru` or `sym` for the other pages; `SS2_TOUCH=1 SS2_PPI=446` makes it the phone's).
 
 ## GPU notes (Mali)
 

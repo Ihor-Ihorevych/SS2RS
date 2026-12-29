@@ -3609,6 +3609,19 @@ fn a_direction_let_go_under_a_movie_is_let_go() {
     assert_eq!(a.dpad_xy.1, 0.0);
 }
 
+/// T03-146: with the name popup over the save list a thumb that rolls on a button is no scroll: the list is not scrollable then.
+#[test]
+fn the_save_list_is_not_scrolled_by_a_finger_while_a_popup_is_over_it() {
+    let mut a = app();
+    a.open_slots(ss2_ui::slot_screen::SlotMode::Save);
+    assert!(a.menu_context().scrollable);
+    let mut screen = a.slots.take().unwrap();
+    screen.handle(UiInput::Nav(NavInput::Activate));
+    assert!(screen.naming());
+    a.slots = Some(screen);
+    assert!(!a.menu_context().scrollable);
+}
+
 /// T09-855: the quick load from over the save list closes it, whether there is a quick save or not.
 #[test]
 fn a_quick_load_over_the_save_list_closes_it() {
@@ -3638,6 +3651,22 @@ fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(a.pending_carry.is_none(), "failed");
+}
+
+/// T03-146: with a finger the Back swipe does not take the player out of the campaign's next level while it loads (a thumb that
+/// drifts in from the edge); the Escape key of a PC does, as it did.
+#[test]
+fn a_back_swipe_does_not_leave_the_loading_of_the_campaigns_next_level_for_a_finger() {
+    let mut a = app();
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading(TEST_ROOM_ID);
+    a.touch_prefs.enabled = true;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "still loading");
+    assert!(a.pending_carry.is_some() && a.state.scene == Scene::Playing);
+    a.touch_prefs.enabled = false;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.pending_carry.is_none() && a.state.scene == Scene::Menu);
 }
 
 /// T09-855: a joined player whose level cannot be read leaves the game.
@@ -3873,6 +3902,39 @@ fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
     });
     assert!(!a.start_event(&tap));
     assert!(a.start_key == entry::StartKey::Asked);
+}
+
+/// T03-146: a finger put down on the loading screen starts nothing, not even to scroll the description: the level starts when it
+/// lifts without having moved.
+#[test]
+fn a_finger_on_the_loading_screen_starts_the_level_when_it_lifts_in_place() {
+    use ss2_platform_api::TouchPhase::{Ended, Moved, Started};
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Asked;
+    let touch = |phase, x, y| PlatformEvent::Input(InputEvent::Touch { id: 1, phase, x, y });
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(
+        a.start_key == entry::StartKey::Asked,
+        "landing starts nothing"
+    );
+    // A drag along the description: it scrolls, and the lift starts nothing either.
+    assert!(a.start_event(&touch(Moved, 100.0, 300.0)));
+    assert!(a.start_event(&touch(Ended, 100.0, 300.0)));
+    assert!(a.start_key == entry::StartKey::Asked, "a drag is no tap");
+    // A tap starts it when it lifts.
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(a.start_event(&touch(Moved, 102.0, 101.0)));
+    assert!(a.start_key == entry::StartKey::Asked);
+    assert!(a.start_event(&touch(Ended, 102.0, 101.0)));
+    assert!(
+        a.start_key == entry::StartKey::Off,
+        "the lift starts the level"
+    );
 }
 
 /// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.

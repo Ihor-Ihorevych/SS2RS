@@ -145,6 +145,14 @@ impl MenuTouch {
         }
     }
 
+    /// How far a finger may stray from where it landed and still be still (a tap), window pixels: the display's own slop
+    /// (T03-146), where the default is 24 whatever the density. Not a number, or under 1: unchanged.
+    pub fn set_slop(&mut self, pixels: f32) {
+        if pixels.is_finite() && pixels >= 1.0 {
+            self.config.gesture.slop = pixels;
+        }
+    }
+
     /// Whether no finger is down. (A coasting list does not count.)
     pub fn is_empty(&self) -> bool {
         self.finger.is_none()
@@ -210,6 +218,10 @@ impl MenuTouch {
                 if mode == Mode::Pressed {
                     self.out(MenuAction::Cursor(at), &mut out);
                     self.out(MenuAction::LeftDown, &mut out);
+                } else if mode == Mode::Deferred && !ctx.right_click {
+                    // T03-146: the press waits, but the thing under the finger shows it is the one: the cursor is there, as a
+                    // mouse over it would be (a row of an options page takes the focus), and nothing is pressed yet.
+                    self.out(MenuAction::Cursor(at), &mut out);
                 }
             }
             TouchPhase::Moved => {
@@ -400,6 +412,27 @@ mod tests {
                 }
             })
             .sum()
+    }
+
+    /// T03-146: the slop is the display's: 30 pixels of a dense one are a tap where 24 are a scroll of a sparse one.
+    #[test]
+    fn the_slop_is_set_by_the_display() {
+        let moved = |slop: Option<f32>| {
+            let mut t = MenuTouch::default();
+            if let Some(slop) = slop {
+                t.set_slop(slop);
+            }
+            t.event(1, TouchPhase::Started, p(100.0, 100.0), 0.0, LIST);
+            t.event(1, TouchPhase::Moved, p(100.0, 130.0), 0.05, LIST)
+        };
+        assert_eq!(scrolled(&moved(None)), 30.0, "30 pixels are a scroll at 24");
+        assert_eq!(scrolled(&moved(Some(40.0))), 0.0, "and a roll at 40");
+        assert_eq!(
+            scrolled(&moved(Some(f32::NAN))),
+            30.0,
+            "nonsense changes nothing"
+        );
+        assert_eq!(scrolled(&moved(Some(0.0))), 30.0);
     }
 
     #[test]
@@ -730,9 +763,10 @@ mod tests {
         };
         // Down the page: nothing was pressed, nothing is taken back, the page follows the finger.
         let mut t = MenuTouch::default();
-        assert!(
-            t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page)
-                .is_empty(),
+        // (T03-146: the cursor is under it at once, so that the row shows it is the one, as it does under a mouse.)
+        assert_eq!(
+            t.event(1, TouchPhase::Started, p(500.0, 600.0), 0.0, page),
+            vec![MenuAction::Cursor(p(500.0, 600.0))],
             "no press yet"
         );
         let moved = t.event(1, TouchPhase::Moved, p(502.0, 500.0), 0.1, page);

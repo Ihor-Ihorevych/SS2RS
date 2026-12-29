@@ -91,7 +91,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     // empty name), `taken` (a name in use) and `full` (no room for another) show the popups over it; `settings` the page of the player's settings
     // (T10-095, `SS2_SHOT_PROFILES_LINK=n` focuses the nth link, `settings_name` opens the name popup over it).
     if let Ok(what) = std::env::var("SS2_SHOT_PROFILES") {
-        return profiles_shot(&what, &mut renderer, &mut view, out);
+        return profiles_shot(&what, &mut renderer, &mut view, size, out);
     }
     // A diagnostic: `SS2_SHOT_COOP=hub`, `hosts`, `empty`, `session`, `levels`, `character`, `address` or `problem` draws that multiplayer
     // screen over made-up games (T10-150); `marks` the places a team marked (T09-012) and
@@ -106,6 +106,19 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     // changed and the warning shown.
     if let Ok(what) = std::env::var("SS2_SHOT_SETUP") {
         return setup_shot(&what, &mut renderer, &mut view, &strings, out);
+    }
+    // A diagnostic (T03-146): `SS2_SHOT_WIZARD=path` draws the first-run wizard on the page where a folder path is typed, which is drawn
+    // as a plain list (before there is any game data); with `SS2_SHOT_KEYBOARD` the keyboard is over it, as on a phone.
+    if std::env::var("SS2_SHOT_WIZARD").is_ok() {
+        use ss2_ui::data_wizard::{DataWizard, WizardInput};
+        let mut wizard = DataWizard::new(None);
+        wizard.set_candidates(Vec::new());
+        wizard.handle(WizardInput::Ui(UiInput::Nav(NavInput::Activate)));
+        wizard.handle(WizardInput::Text(
+            "/storage/emulated/0/Download/SeriousSam2".into(),
+        ));
+        let image = plain_image(&mut renderer, &wizard.draw(), size);
+        return save_png(out, &image.map_err(|e| e.to_string())?);
     }
     // A diagnostic: `SS2_SHOT_STATISTICS=1` draws the level-end statistics, counted through, over made-up numbers.
     if std::env::var("SS2_SHOT_STATISTICS").is_ok() {
@@ -228,7 +241,7 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         menu.handle(UiInput::Nav(NavInput::Up));
         menu.handle(UiInput::Nav(NavInput::Activate));
     }
-    let mut list = menu.draw();
+    let list = menu.draw();
     // A diagnostic: `SS2_SHOT_CONSOLE=1` opens the developer console over the screen, with the frame-rate overlay on and
     // `help` run (T10-007b).
     let overlay = keyboard_overlay(size).or(std::env::var("SS2_SHOT_CONSOLE")
@@ -239,21 +252,32 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
         let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
         renderer.render_frame_to_image(&frame, theme::BACKGROUND)
     } else {
-        if let Some(overlay) = &overlay {
-            list.quads.extend(overlay.quads.iter().copied());
-            list.texts.extend(overlay.texts.iter().cloned());
+        // The overlay lies over the list's words too (a list draws all its quads, then all its text): a frame keeps the order.
+        match &overlay {
+            Some(overlay) => {
+                let frame = crate::dev_console::over(&crate::dev_console::frame_of(&list), overlay);
+                renderer.render_frame_to_image(&frame, theme::BACKGROUND)
+            }
+            None => renderer.render_to_image(&list, theme::BACKGROUND),
         }
-        renderer.render_to_image(&list, theme::BACKGROUND)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
 
-/// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen.
+/// A diagnostic: `SS2_SHOT_KEYBOARD=1` draws the keyboard of a phone (T10-153) over the screen, `ru` on the Russian letters and
+/// `sym` on the marks (T03-146); with `SS2_TOUCH=1` and `SS2_PPI` it is the keyboard of that display, made for a finger.
 fn keyboard_overlay(size: (u32, u32)) -> Option<DrawList> {
-    std::env::var("SS2_SHOT_KEYBOARD").ok()?;
+    use ss2_ui::touch_keyboard::{Page, TouchKeyboard};
+    let which = std::env::var("SS2_SHOT_KEYBOARD").ok()?;
     let screen = crate::window_metrics(size.0, size.1)?.visible_area();
+    let mut keyboard = TouchKeyboard::default();
+    match which.as_str() {
+        "ru" => keyboard.set_home(true),
+        "sym" => keyboard.set_page(Page::Symbols),
+        _ => {}
+    }
     let mut list = DrawList::default();
-    ss2_ui::touch_keyboard::TouchKeyboard::default().draw(screen, &mut list);
+    keyboard.draw(screen, &mut list);
     Some(list)
 }
 
@@ -477,9 +501,25 @@ fn coop_shot(
         let frame = crate::dev_console::with_overlay(view.frame(), overlay.as_ref());
         renderer.render_frame_to_image(&frame, theme::BACKGROUND)
     } else {
-        renderer.render_to_image(&list, theme::BACKGROUND)
+        plain_image(renderer, &list, size)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)
+}
+
+/// A plain list as a picture, with the keyboard of `SS2_SHOT_KEYBOARD` over it when that is set: the keyboard comes after the
+/// list's words (a list draws all its quads, then all its text), as in the window (T03-146).
+fn plain_image(
+    renderer: &mut Renderer,
+    list: &DrawList,
+    size: (u32, u32),
+) -> Result<ImageRgba8, ss2_render::RenderError> {
+    match keyboard_overlay(size) {
+        Some(overlay) => {
+            let frame = crate::dev_console::over(&crate::dev_console::frame_of(list), &overlay);
+            renderer.render_frame_to_image(&frame, theme::BACKGROUND)
+        }
+        None => renderer.render_to_image(list, theme::BACKGROUND),
+    }
 }
 
 /// The profile list over made-up profiles, with the popup `what` names over it.
@@ -487,6 +527,7 @@ fn profiles_shot(
     what: &str,
     renderer: &mut Renderer,
     view: &mut MenuView,
+    size: (u32, u32),
     out: &Path,
 ) -> Result<(), String> {
     use ss2_ui::data_wizard::WizardInput;
@@ -549,7 +590,7 @@ fn profiles_shot(
     let image = if view.build_profiles(&screen.view(), 0.25) {
         renderer.render_frame_to_image(view.frame(), theme::BACKGROUND)
     } else {
-        renderer.render_to_image(&list, theme::BACKGROUND)
+        plain_image(renderer, &list, size)
     };
     save_png(out, &image.map_err(|e| e.to_string())?)
 }
