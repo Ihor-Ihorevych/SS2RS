@@ -17,6 +17,15 @@
 //! [`MeshCull`] (`Renderer::set_mesh_cull`); the quality setting
 //! [`QualitySettings::view_distance`](crate::quality::QualitySettings) multiplies the distances, so the highest
 //! settings never cull nearer than the original does.
+//!
+//! **What a lower setting may take away (T04-183).** The distances are the level author's: they were chosen so that
+//! architecture is not seen to go. A lower quality level (`view_distance` below 1, a `lod_bias` above 0 that makes
+//! [`cull_factor`] exceed 1) shortens them to save work, and that saving is only fair for small things: a whole
+//! building that vanishes at half its distance leaves a hole to the sky. So the shortening is weighed by the world
+//! size of the thing (the diagonal of its box times its stretch): [`shortening_share`] is 1 below
+//! [`SHORTEN_FULL_BELOW`] metres, 0 above [`SHORTEN_NONE_ABOVE`] metres and eases between. A big thing keeps the
+//! distance its level gives it and its fade; raising (a bias below 0, a `view_distance` above 1) is not weighed and
+//! stays as it was, and at the default (bias 0, view distance 1) nothing is shortened, so nothing changes.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 
@@ -27,6 +36,45 @@ pub const DEFAULT_FADE_LENGTH: f32 = 10.0;
 
 /// A distance at or above this is "no limit" (the files use a very large sentinel).
 pub const NO_LIMIT: f32 = 1.0e30;
+
+/// A thing smaller than this (metres, the diagonal of its box in the world) is cut as near as the quality level says.
+pub const SHORTEN_FULL_BELOW: f32 = 4.0;
+
+/// A thing bigger than this (metres, as above) is never cut nearer than its level says; between the two the quality
+/// level's shortening eases out.
+pub const SHORTEN_NONE_ABOVE: f32 = 12.0;
+
+/// How much of a quality level's shortening of the cull distance a thing of world `size` (the diagonal of its box in
+/// metres) gets: 1 below [`SHORTEN_FULL_BELOW`], 0 above [`SHORTEN_NONE_ABOVE`], a smooth step between (never rising
+/// with the size). A size that is not a number counts as small (1: today's cut); an endless one as big.
+pub fn shortening_share(size: f32) -> f32 {
+    if size.is_nan() {
+        return 1.0;
+    }
+    let t =
+        ((size - SHORTEN_FULL_BELOW) / (SHORTEN_NONE_ABOVE - SHORTEN_FULL_BELOW)).clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// The `view_distance` option a thing with `share` of the shortening ([`shortening_share`]) is cut by: the option
+/// itself below 1 for a thing with the whole share, 1 for one with none. A raised option (1 or more) stays.
+pub fn eased_view_distance(view_distance: f32, share: f32) -> f32 {
+    if view_distance >= 1.0 {
+        view_distance
+    } else {
+        view_distance + (1.0 - view_distance) * (1.0 - share.clamp(0.0, 1.0))
+    }
+}
+
+/// The [`cull_factor`] a thing with `share` of the shortening is cut by: the factor above 1 for a thing with the
+/// whole share, 1 for one with none. A factor of 1 or less (a finer setting) stays.
+pub fn eased_cull_factor(factor: f32, share: f32) -> f32 {
+    if factor <= 1.0 {
+        factor
+    } else {
+        factor - (factor - 1.0) * (1.0 - share.clamp(0.0, 1.0))
+    }
+}
 
 /// What a model brings to the cull test (one per model; every mesh of every level of it is tagged with it).
 #[derive(Clone, Debug, PartialEq)]
@@ -82,9 +130,10 @@ impl VisBox {
 }
 
 /// Whether the group of each of `boxes` is drawn from `eye`, into `drawn`: the eye is nearer to the box, and to every
-/// box it is nested in, than that box's cull distance times the `view_distance` option. The distance is cut at once,
-/// without a fade. `scale` multiplies the measured distance: the view's zoom times the quality bias's
-/// [`cull_factor`], the latter never above 1, so that no setting cuts a group nearer than the level says.
+/// box it is nested in, than that box's cull distance times the `view_distance` option (an option below 1 only for a
+/// small box: [`shortening_share`] of its diagonal). The distance is cut at once, without a fade. `scale` multiplies the
+/// measured distance: the view's zoom times the quality bias's [`cull_factor`], the latter never above 1, so that no
+/// setting cuts a group nearer than the level says.
 pub fn vis_groups_drawn(
     boxes: &[VisBox],
     eye: Vec3,
@@ -101,6 +150,8 @@ pub fn vis_groups_drawn(
     let near = |b: &VisBox| {
         b.cull.is_none_or(|cull| {
             let distance = b.distance(eye) * scale;
+            // A group is usually a building: a big box keeps its distance whatever the option says (T04-183).
+            let view = eased_view_distance(view, shortening_share((b.half * 2.0).length()));
             distance.is_nan() || distance < limit(cull) * view
         })
     };
@@ -159,17 +210,20 @@ fn limit(v: f32) -> f32 {
 impl MeshCull {
     /// How opaque a placement is drawn: 1 whole, 0 not at all, in between while it fades out.
     ///
-    /// `scaled` is the distance to its box times the view's zoom and [`cull_factor`]; `stretch` its largest scale
-    /// factor; `own` what the placement itself says; `view_distance` the quality option (a multiplier on the cull
-    /// distances, 1 for the original's own). A NaN distance draws it whole.
+    /// `near` is the distance to its box times the view's zoom; `stretch` its largest scale factor; `own` what the
+    /// placement itself says; `bias_factor` the quality bias's [`cull_factor`] and `view_distance` the quality option
+    /// (a multiplier on the cull distances, 1 for the original's own). The two make the distances shorter when the
+    /// quality is low, but only as far as [`shortening_share`] of the placement's world size lets them; a bias
+    /// below 0 and an option above 1 reach every placement. A NaN distance draws it whole.
     pub fn opacity(
         &self,
-        scaled: f32,
+        near: f32,
         stretch: f32,
         own: PlacementCull,
+        bias_factor: f32,
         view_distance: f32,
     ) -> f32 {
-        if scaled.is_nan() {
+        if near.is_nan() {
             return 1.0;
         }
         let s = if stretch.is_finite() && stretch > 0.0 {
@@ -182,6 +236,14 @@ impl MeshCull {
         } else {
             1.0
         };
+        let share = shortening_share((self.bounds.max - self.bounds.min).length() * s);
+        let view = eased_view_distance(view, share);
+        let bias = if bias_factor.is_finite() && bias_factor > 0.0 {
+            bias_factor
+        } else {
+            1.0
+        };
+        let scaled = near * eased_cull_factor(bias, share);
         let own_cull = own.cull.map_or(f32::INFINITY, limit);
         let object = (limit(self.object_cull) * s).min(own_cull) * view;
         let mesh = (limit(self.cull) * s).min(own_cull) * view;
@@ -214,12 +276,12 @@ mod tests {
     fn a_model_is_whole_then_fades_over_its_last_metres_then_gone() {
         let k = kleer();
         let none = PlacementCull::default();
-        assert_eq!(k.opacity(0.0, 1.0, none, 1.0), 1.0);
-        assert_eq!(k.opacity(139.9, 1.0, none, 1.0), 1.0);
-        assert!((k.opacity(145.0, 1.0, none, 1.0) - 0.5).abs() < 1e-6);
-        assert!(k.opacity(149.9, 1.0, none, 1.0) > 0.0);
-        assert_eq!(k.opacity(150.0, 1.0, none, 1.0), 0.0);
-        assert_eq!(k.opacity(5000.0, 1.0, none, 1.0), 0.0);
+        assert_eq!(k.opacity(0.0, 1.0, none, 1.0, 1.0), 1.0);
+        assert_eq!(k.opacity(139.9, 1.0, none, 1.0, 1.0), 1.0);
+        assert!((k.opacity(145.0, 1.0, none, 1.0, 1.0) - 0.5).abs() < 1e-6);
+        assert!(k.opacity(149.9, 1.0, none, 1.0, 1.0) > 0.0);
+        assert_eq!(k.opacity(150.0, 1.0, none, 1.0, 1.0), 0.0);
+        assert_eq!(k.opacity(5000.0, 1.0, none, 1.0, 1.0), 0.0);
     }
 
     #[test]
@@ -229,7 +291,7 @@ mod tests {
         let mut last = 1.0;
         for i in 0..20_000 {
             let d = i as f32 * 0.01;
-            let a = k.opacity(d, 1.0, PlacementCull::default(), 1.0);
+            let a = k.opacity(d, 1.0, PlacementCull::default(), 1.0, 1.0);
             assert!(a <= last + 1e-6, "{d}");
             if d < 140.0 {
                 assert_eq!(a, 1.0, "{d}");
@@ -244,13 +306,13 @@ mod tests {
         let k = kleer();
         let none = PlacementCull::default();
         // Twice the size: culled twice as far, fading over twice the length.
-        assert!(k.opacity(299.0, 2.0, none, 1.0) > 0.0);
-        assert_eq!(k.opacity(300.0, 2.0, none, 1.0), 0.0);
-        assert_eq!(k.opacity(279.0, 2.0, none, 1.0), 1.0);
-        assert!((k.opacity(290.0, 2.0, none, 1.0) - 0.5).abs() < 1e-6);
+        assert!(k.opacity(299.0, 2.0, none, 1.0, 1.0) > 0.0);
+        assert_eq!(k.opacity(300.0, 2.0, none, 1.0, 1.0), 0.0);
+        assert_eq!(k.opacity(279.0, 2.0, none, 1.0, 1.0), 1.0);
+        assert!((k.opacity(290.0, 2.0, none, 1.0, 1.0) - 0.5).abs() < 1e-6);
         // Nonsense counts as 1.
-        assert!(k.opacity(149.0, f32::NAN, none, 1.0) > 0.0);
-        assert_eq!(k.opacity(150.0, 0.0, none, 1.0), 0.0);
+        assert!(k.opacity(149.0, f32::NAN, none, 1.0, 1.0) > 0.0);
+        assert_eq!(k.opacity(150.0, 0.0, none, 1.0, 1.0), 0.0);
     }
 
     #[test]
@@ -260,28 +322,28 @@ mod tests {
             cull: Some(40.0),
             fade_length: Some(20.0),
         };
-        assert_eq!(k.opacity(19.0, 1.0, own, 1.0), 1.0);
-        assert!((k.opacity(30.0, 1.0, own, 1.0) - 0.5).abs() < 1e-6);
-        assert_eq!(k.opacity(40.0, 1.0, own, 1.0), 0.0);
+        assert_eq!(k.opacity(19.0, 1.0, own, 1.0, 1.0), 1.0);
+        assert!((k.opacity(30.0, 1.0, own, 1.0, 1.0) - 0.5).abs() < 1e-6);
+        assert_eq!(k.opacity(40.0, 1.0, own, 1.0, 1.0), 0.0);
         // A longer own distance does not lengthen the mesh's.
         let long = PlacementCull {
             cull: Some(900.0),
             fade_length: None,
         };
-        assert_eq!(k.opacity(150.0, 1.0, long, 1.0), 0.0);
+        assert_eq!(k.opacity(150.0, 1.0, long, 1.0, 1.0), 0.0);
         // A zero fade length cuts without a fade.
         let hard = PlacementCull {
             cull: Some(40.0),
             fade_length: Some(0.0),
         };
-        assert_eq!(k.opacity(39.9, 1.0, hard, 1.0), 1.0);
-        assert_eq!(k.opacity(40.0, 1.0, hard, 1.0), 0.0);
+        assert_eq!(k.opacity(39.9, 1.0, hard, 1.0, 1.0), 1.0);
+        assert_eq!(k.opacity(40.0, 1.0, hard, 1.0, 1.0), 0.0);
         // An own distance of nothing is the mesh's.
         let unset = PlacementCull {
             cull: Some(f32::NAN),
             fade_length: None,
         };
-        assert_eq!(k.opacity(100.0, 1.0, unset, 1.0), 1.0);
+        assert_eq!(k.opacity(100.0, 1.0, unset, 1.0, 1.0), 1.0);
     }
 
     #[test]
@@ -289,23 +351,23 @@ mod tests {
         let mut k = kleer();
         k.object_cull = 100.0;
         let none = PlacementCull::default();
-        assert_eq!(k.opacity(99.9, 1.0, none, 1.0), 1.0);
-        assert_eq!(k.opacity(100.0, 1.0, none, 1.0), 0.0);
+        assert_eq!(k.opacity(99.9, 1.0, none, 1.0, 1.0), 1.0);
+        assert_eq!(k.opacity(100.0, 1.0, none, 1.0, 1.0), 0.0);
         // No limit: the sentinel of the files.
         k.object_cull = 3.0e38;
         k.cull = 3.0e38;
-        assert_eq!(k.opacity(1.0e6, 1.0, none, 1.0), 1.0);
+        assert_eq!(k.opacity(1.0e6, 1.0, none, 1.0, 1.0), 1.0);
     }
 
     #[test]
     fn the_view_distance_option_multiplies_the_distance() {
         let k = kleer();
         let none = PlacementCull::default();
-        assert_eq!(k.opacity(200.0, 1.0, none, 2.0), 1.0);
-        assert_eq!(k.opacity(300.0, 1.0, none, 2.0), 0.0);
-        assert_eq!(k.opacity(100.0, 1.0, none, 0.5), 0.0);
+        assert_eq!(k.opacity(200.0, 1.0, none, 1.0, 2.0), 1.0);
+        assert_eq!(k.opacity(300.0, 1.0, none, 1.0, 2.0), 0.0);
+        assert_eq!(k.opacity(100.0, 1.0, none, 1.0, 0.5), 0.0);
         // Nonsense is the original's own.
-        assert!(k.opacity(149.0, 1.0, none, f32::NAN) > 0.0);
+        assert!(k.opacity(149.0, 1.0, none, 1.0, f32::NAN) > 0.0);
     }
 
     #[test]
@@ -396,5 +458,219 @@ mod tests {
         let flat = Mat4::from_scale(Vec3::new(1.0, 0.0, 1.0));
         let d = box_distance(Vec3::new(3.0, 4.0, 0.0), &flat, &flat.inverse(), &b);
         assert!(d.is_finite());
+    }
+
+    /// A building: 30 m wide, a diagonal of about 52 m, the authored distance 300 m and a fade of 10 m.
+    fn building() -> MeshCull {
+        MeshCull {
+            cull: 300.0,
+            fade_length: 10.0,
+            object_cull: NO_LIMIT,
+            bounds: Aabb::new(Vec3::new(-15.0, 0.0, -15.0), Vec3::new(15.0, 30.0, 15.0)),
+        }
+    }
+
+    /// What the cull distance of a placement was before T04-183: both quality shortenings applied to everything.
+    fn old_opacity(
+        m: &MeshCull,
+        near: f32,
+        stretch: f32,
+        own: PlacementCull,
+        bias_factor: f32,
+        view: f32,
+    ) -> f32 {
+        let scaled = near * bias_factor;
+        let own_cull = own.cull.map_or(f32::INFINITY, limit);
+        let object = (limit(m.object_cull) * stretch).min(own_cull) * view;
+        let mesh = (limit(m.cull) * stretch).min(own_cull) * view;
+        if scaled >= object || scaled >= mesh {
+            return 0.0;
+        }
+        let fade = own
+            .fade_length
+            .map_or(limit(m.fade_length) * stretch, limit);
+        if fade > 0.0 && fade.is_finite() && scaled > mesh - fade {
+            ((mesh - scaled) / fade).clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
+    }
+
+    #[test]
+    fn a_big_placement_keeps_its_authored_distance_and_fade_on_the_lower_levels() {
+        let b = building();
+        let none = PlacementCull::default();
+        // Medium (bias 1, option 0.8) and Low (bias 2, option 0.6) as the presets give them.
+        for (bias, view) in [(1.0, 0.8), (2.0, 0.6), (3.0, 0.5)] {
+            let f = cull_factor(bias);
+            assert_eq!(b.opacity(0.0, 1.0, none, f, view), 1.0);
+            assert_eq!(b.opacity(150.0, 1.0, none, f, view), 1.0, "{bias}");
+            assert_eq!(b.opacity(289.0, 1.0, none, f, view), 1.0, "{bias}");
+            assert!(
+                (b.opacity(295.0, 1.0, none, f, view) - 0.5).abs() < 1e-5,
+                "{bias}"
+            );
+            assert_eq!(b.opacity(300.0, 1.0, none, f, view), 0.0, "{bias}");
+            // What the placement itself says still shortens it.
+            let own = PlacementCull {
+                cull: Some(100.0),
+                fade_length: None,
+            };
+            assert_eq!(b.opacity(89.0, 1.0, own, f, view), 1.0);
+            assert_eq!(b.opacity(100.0, 1.0, own, f, view), 0.0);
+        }
+        // A small model of the same distance is still cut nearer: Medium 150 m * 0.8 / sqrt 2.
+        let k = kleer();
+        let f = cull_factor(1.0);
+        assert_eq!(k.opacity(70.0, 1.0, none, f, 0.8), 1.0);
+        assert_eq!(k.opacity(85.0, 1.0, none, f, 0.8), 0.0);
+        assert_eq!(k.opacity(85.0, 1.0, none, 1.0, 1.0), 1.0);
+        // The same model stretched big (box diagonal 3.5 m * 6 = 21 m) keeps its distance, 6 times 150 m.
+        assert_eq!(k.opacity(830.0, 6.0, none, f, 0.8), 1.0);
+        assert_eq!(k.opacity(900.0, 6.0, none, f, 0.8), 0.0);
+    }
+
+    #[test]
+    fn the_share_is_whole_for_small_nothing_for_big_and_never_rises() {
+        assert_eq!(shortening_share(0.0), 1.0);
+        assert_eq!(shortening_share(SHORTEN_FULL_BELOW), 1.0);
+        assert_eq!(shortening_share(SHORTEN_NONE_ABOVE), 0.0);
+        assert_eq!(shortening_share(1.0e6), 0.0);
+        assert_eq!(shortening_share(f32::INFINITY), 0.0);
+        let mid = shortening_share((SHORTEN_FULL_BELOW + SHORTEN_NONE_ABOVE) * 0.5);
+        assert!((mid - 0.5).abs() < 1e-6, "{mid}");
+        let mut last = 1.0;
+        for i in 0..5000 {
+            let s = shortening_share(i as f32 * 0.01);
+            assert!((0.0..=1.0).contains(&s));
+            assert!(s <= last, "{i}");
+            last = s;
+        }
+        // Nonsense counts as small: today's cut.
+        assert_eq!(shortening_share(f32::NAN), 1.0);
+        assert_eq!(shortening_share(-3.0), 1.0);
+    }
+
+    #[test]
+    fn a_larger_placement_is_never_cut_nearer_than_a_smaller_one() {
+        // The same distance, the model stretched more and more: what is drawn only grows (the fade is
+        // in the model's space, so it is not compared: whether a placement is drawn at all is).
+        let k = kleer();
+        let none = PlacementCull::default();
+        for (bias, view) in [(1.0, 0.8), (2.0, 0.6)] {
+            let f = cull_factor(bias);
+            let mut last = false;
+            for i in 1..400 {
+                let stretch = i as f32 * 0.05;
+                let drawn = k.opacity(100.0, stretch, none, f, view) > 0.0;
+                assert!(drawn || !last, "{bias} {stretch}");
+                last = drawn;
+            }
+        }
+        // And the cut distance of one placement grows smoothly with its size: no jump past a metre of it.
+        let f = cull_factor(2.0);
+        let mut last_cut = 0.0f32;
+        for i in 0..2000 {
+            let stretch = 1.0 + i as f32 * 0.005;
+            // The nearest distance at which it is gone.
+            let (mut lo, mut hi) = (0.0f32, 5000.0f32);
+            for _ in 0..40 {
+                let mid = (lo + hi) * 0.5;
+                if k.opacity(mid, stretch, none, f, 0.6) > 0.0 {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            assert!(lo >= last_cut - 1e-2, "{stretch}");
+            last_cut = lo;
+        }
+    }
+
+    #[test]
+    fn the_default_quality_and_every_raised_one_are_what_they_were() {
+        let none = PlacementCull::default();
+        let own = PlacementCull {
+            cull: Some(60.0),
+            fade_length: Some(7.0),
+        };
+        let boxes = [
+            kleer(),
+            building(),
+            MeshCull {
+                bounds: Aabb::new(Vec3::splat(-6.0), Vec3::splat(6.0)),
+                ..kleer()
+            },
+        ];
+        // Bias 0, option 1: and a finer bias, a longer option: nothing a size could change.
+        for m in &boxes {
+            for (f, view) in [
+                (1.0, 1.0),
+                (cull_factor(-0.5), 1.0),
+                (cull_factor(-1.0), 1.5),
+                (1.0, 2.0),
+            ] {
+                for stretch in [0.5, 1.0, 1.7, 6.0] {
+                    for own in [none, own] {
+                        for i in 0..4000 {
+                            let near = i as f32 * 0.37;
+                            let new = m.opacity(near, stretch, own, f, view).to_bits();
+                            let old = old_opacity(m, near, stretch, own, f, view).to_bits();
+                            assert_eq!(new, old, "{near} {stretch} {f} {view}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_size_that_is_not_a_number_is_safe() {
+        let none = PlacementCull::default();
+        let f = cull_factor(1.0);
+        let mut k = kleer();
+        // An unusable box counts as small: today's cut, and no panic.
+        k.bounds = Aabb::new(Vec3::splat(f32::NAN), Vec3::splat(f32::NAN));
+        assert_eq!(k.opacity(70.0, 1.0, none, f, 0.8), 1.0);
+        assert_eq!(k.opacity(90.0, 1.0, none, f, 0.8), 0.0);
+        // An endless one counts as big.
+        k.bounds = Aabb::new(Vec3::splat(f32::NEG_INFINITY), Vec3::splat(f32::INFINITY));
+        assert_eq!(k.opacity(130.0, 1.0, none, f, 0.8), 1.0);
+        assert_eq!(k.opacity(150.0, 1.0, none, f, 0.8), 0.0);
+        // A nonsense stretch, bias factor or option never gives anything but a number in 0 to 1.
+        let k = building();
+        for stretch in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+            for f in [f32::NAN, f32::INFINITY, 0.0, -2.0, 1.0e30] {
+                for view in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
+                    let o = k.opacity(100.0, stretch, none, f, view);
+                    assert!((0.0..=1.0).contains(&o), "{stretch} {f} {view} {o}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_big_vis_group_keeps_its_distance_a_small_one_is_cut() {
+        let big = vis(Vec3::ZERO, Some(100.0), None);
+        let mut small = vis(Vec3::ZERO, Some(100.0), None);
+        small.half = Vec3::splat(1.0);
+        // 10 m past the big box's face (x = 10) and past the small one's (x = 1): 100 m * 0.6 = 60 m for the small.
+        let at = |b: &VisBox, x: f32, view: f32| drawn(&[*b], Vec3::new(x, 0.0, 0.0), 1.0, view)[0];
+        assert!(at(&big, 99.0, 0.6));
+        assert!(!at(&big, 111.0, 0.6));
+        assert!(at(&small, 58.0, 0.6));
+        assert!(!at(&small, 63.0, 0.6));
+        // The default, and an option above 1, as they were.
+        assert!(at(&small, 99.0, 1.0) && !at(&small, 102.0, 1.0));
+        assert!(at(&small, 150.0, 2.0) && !at(&small, 205.0, 2.0));
+        assert!(at(&big, 150.0, 2.0) && !at(&big, 215.0, 2.0));
+        // A nested group is judged box by box, each by its own size.
+        let boxes = [big, small];
+        let mut inner = boxes;
+        inner[1].parent = Some(0);
+        assert_eq!(
+            drawn(&inner, Vec3::new(80.0, 0.0, 0.0), 1.0, 0.6),
+            [true, false]
+        );
     }
 }

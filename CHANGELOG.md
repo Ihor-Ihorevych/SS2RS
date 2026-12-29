@@ -18,6 +18,7 @@ mod author.
 ### Fixed
 
 - Mods: when one mod a player chose is no longer in the game's folder, the others they chose still start (before, none did) and the game names the missing one. A damaged `mods.toml` is now said on screen instead of being skipped quietly, and a server says in its log which mods it plays and where that choice came from (`--mod` is in its `--help`).
+- On the Medium and Low graphics levels (the automatic ones for built-in graphics and most phones) whole buildings, big trees and tower blocks no longer vanish far too near, leaving holes to the sky (the back of the hall in the temple, the palace roofs, the city's building ring, the swamp's tree trunks): only small things are still dropped sooner, and big ones keep the distance the level gives them. The High and Ultra levels draw as before.
 
 ## [0.1.3] - 2026-12-29
 

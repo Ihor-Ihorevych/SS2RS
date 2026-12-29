@@ -20,6 +20,7 @@ use std::sync::Arc;
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_render_api::flares::Flare;
 use ss2_render_api::material_animation::{ShadeAnimation, ShadeFrame};
+use ss2_render_api::model_cull::shortening_share;
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{
     BlendLayers, CubeFace, Fog, MeshData, MeshVertex, SceneLight, TexelFormat, TextureData,
@@ -3848,12 +3849,20 @@ fn skinned_draw_visible(frustum: &Frustum, bounds: Aabb, transform: Mat4) -> boo
 const SKINNED_DRAW_DISTANCE: f32 = 200.0;
 
 /// Whether something whose world-space box is `bounds` is drawn at the option `view_distance` from `eye`: always at 1.0 or more, else only when
-/// the nearest point of the box is within [`SKINNED_DRAW_DISTANCE`] times the option.
+/// the nearest point of the box is within [`SKINNED_DRAW_DISTANCE`] times the option, a limit that grows with the size of the box until a
+/// big thing (a boss, a machine: [`shortening_share`] of its diagonal is 0) is never cut by the option (T04-183).
 fn within_view_distance(eye: Vec3, bounds: Aabb, view_distance: f32) -> bool {
     if view_distance.is_nan() || view_distance >= 1.0 {
         return true;
     }
-    let limit = SKINNED_DRAW_DISTANCE * view_distance.max(0.0);
+    // A big one (a boss, a machine) is not cut by a lowered option: the default culls nothing, and the lowered option
+    // takes only its `share` of that (T04-183). The limit runs from `200 m * option` for a small thing up to no limit
+    // for a big one, with the size in between.
+    let share = shortening_share((bounds.max - bounds.min).length());
+    if share <= 0.0 {
+        return true;
+    }
+    let limit = SKINNED_DRAW_DISTANCE * view_distance.max(0.0) / share;
     eye.clamp(bounds.min, bounds.max).distance_squared(eye) <= limit * limit
 }
 
@@ -4155,6 +4164,41 @@ mod skinned_culling_tests {
         let b = at(-150.0);
         assert!(within_view_distance(eye, b, 0.9));
         assert!(!within_view_distance(eye, b, 0.7));
+    }
+
+    #[test]
+    fn a_big_thing_keeps_the_default_distance_at_a_lowered_view_distance() {
+        let eye = Vec3::ZERO;
+        let sized = |edge: f32, z: f32| Aabb {
+            min: Vec3::new(-edge * 0.5, 0.0, z),
+            max: Vec3::new(edge * 0.5, edge, z + edge),
+        };
+        // 160 m out (past 200 m * 0.6, inside 200 m * 0.8 and 200 m): a boss of 20 m is drawn at every setting, a
+        // Kleer of 2 m only where the option allows; a thing of 6 m (diagonal 10 m) in between.
+        let boss = sized(20.0, -160.0);
+        let kleer = sized(2.0, -160.0);
+        for view in [0.5, 0.6, 0.8, 1.0, 2.0] {
+            assert!(within_view_distance(eye, boss, view), "{view}");
+        }
+        assert!(!within_view_distance(eye, kleer, 0.6));
+        assert!(within_view_distance(eye, kleer, 0.85));
+        // The default culls nothing, so a big thing is drawn at any distance at any option.
+        assert!(within_view_distance(eye, sized(20.0, -5000.0), 0.6));
+        // The distance a thing is cut at never shrinks as it grows.
+        let mut last = false;
+        for i in 0..200 {
+            let edge = 0.1 + i as f32 * 0.1;
+            let drawn = within_view_distance(eye, sized(edge, -170.0), 0.6);
+            assert!(drawn || !last, "{edge}");
+            last = drawn;
+        }
+        assert!(last);
+        // A big one that is not a number or endless is safe.
+        let odd = Aabb {
+            min: Vec3::splat(f32::NAN),
+            max: Vec3::splat(f32::NAN),
+        };
+        let _ = within_view_distance(eye, odd, 0.6);
     }
 
     #[test]
