@@ -599,9 +599,10 @@ impl LodState {
         }
         match &tag.cull {
             Some(c) => c.opacity(
-                distance * self.zoom * cull_factor(self.bias),
+                distance * self.zoom,
                 stretch,
                 own,
+                cull_factor(self.bias),
                 self.view_distance,
             ),
             None => 1.0,
@@ -940,6 +941,26 @@ mod tests {
         s.view_distance = 1.0;
         s.zoom = 0.5;
         assert!(drawn(&s, 198.0));
+    }
+
+    #[test]
+    fn a_big_building_is_not_cut_nearer_on_the_lower_quality_levels_a_small_prop_is() {
+        let mut building = model(300.0);
+        building.bounds = Aabb::new(Vec3::new(-15.0, 0.0, -15.0), Vec3::new(15.0, 30.0, 15.0));
+        let mut s = state_at(Vec3::new(0.0, 0.0, 0.0));
+        s.tag_mesh(0).cull = Some(building);
+        s.tag_mesh(1).cull = Some(model(300.0));
+        let drawn = |s: &LodState, mesh: u32, x: f32| !runs(s, mesh, &[at(x)], 0).is_empty();
+        // Medium and Low as the presets are: the building keeps its 300 m, the prop goes at 300 m * option / bias.
+        for (bias, view, prop_gone) in [(0.0, 1.0, 300.0), (1.0, 0.8, 175.0), (2.0, 0.6, 90.0)] {
+            s.bias = bias;
+            s.view_distance = view;
+            // `at` is the middle of the box; the building's box reaches 15 m nearer.
+            assert!(drawn(&s, 0, 300.0 + 15.0 - 20.0), "{bias} {view}");
+            assert!(!drawn(&s, 0, 300.0 + 15.0 + 1.0), "{bias} {view}");
+            assert!(drawn(&s, 1, prop_gone - 30.0), "{bias} {view}");
+            assert!(!drawn(&s, 1, prop_gone + 30.0), "{bias} {view}");
+        }
     }
 
     #[test]
