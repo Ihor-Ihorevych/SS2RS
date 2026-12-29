@@ -13,7 +13,6 @@ use ss2_game::play::{PlaySession, ReadState};
 use ss2_game::rules::GameMode as _;
 use ss2_game::save_game::{SaveDraft, SaveGame, SaveInfo, SaveProgress, SaveTotals};
 use ss2_game::weapon_switch::PlayerWeapons;
-use ss2_ui::hud::messages::Talker;
 use ss2_ui::slot_screen::SlotMode;
 
 use super::{App, Phase, Playing, Scene};
@@ -251,7 +250,7 @@ impl App {
     pub(super) fn note(&mut self, text: &str) {
         tracing::info!("{text}");
         let said = ss2_ui::own_text::say(self.hud.strings(), text).into_owned();
-        self.hud.say(Talker::Netricsa, &said, NOTE_SECONDS);
+        self.hud.note(&said, NOTE_SECONDS);
     }
 
     /// Write the game into the file `file` of the save folder, listed under `name` (empty: by its file name).
@@ -368,7 +367,7 @@ impl App {
     pub(super) fn save_problem(&mut self, text: &str) {
         tracing::warn!("{text}");
         let said = ss2_ui::own_text::say(self.hud.strings(), text).into_owned();
-        self.hud.say(Talker::Netricsa, &said, PROBLEM_SECONDS);
+        self.hud.note(&said, PROBLEM_SECONDS);
     }
 
     /// Tell the player what the save writer reported, once a level is being played.

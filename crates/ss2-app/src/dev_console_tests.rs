@@ -170,20 +170,95 @@ fn the_console_is_part_of_every_picture() {
     let overlay = dev.overlay().unwrap();
     let count = overlay.quads.len() + overlay.texts.len() + overlay.titles.len();
     let empty = UiFrame::new();
-    match picture(true, &empty, None, Some(&overlay)) {
+    match picture(true, &empty, None, &DrawList::default(), Some(&overlay)) {
         Picture::WorldFrame(frame) => assert_eq!(frame.commands().len(), count),
         _ => panic!("a world with an empty HUD still shows the console"),
     }
-    match picture(false, &empty, Some(&empty), Some(&overlay)) {
+    match picture(
+        false,
+        &empty,
+        Some(&empty),
+        &DrawList::default(),
+        Some(&overlay),
+    ) {
         Picture::Frame(frame) => assert_eq!(frame.commands().len(), count),
         _ => panic!("a screen shows the console"),
     }
-    assert!(matches!(picture(true, &empty, None, None), Picture::World));
-    // The plain list already carries the overlay.
     assert!(matches!(
-        picture(false, &empty, None, Some(&overlay)),
+        picture(true, &empty, None, &DrawList::default(), None),
+        Picture::World
+    ));
+    // The plain list, with nothing over it, is drawn as it is; with an overlay it is made a frame with the overlay after it.
+    assert!(matches!(
+        picture(false, &empty, None, &DrawList::default(), None),
         Picture::Plain
     ));
+    match picture(false, &empty, None, &DrawList::default(), Some(&overlay)) {
+        Picture::Frame(frame) => assert_eq!(frame.commands().len(), count),
+        _ => panic!("a plain screen shows the console too"),
+    }
+}
+
+/// T03-146: nothing of the screen behind is drawn over the keyboard: of a plain list's quads and text the keyboard's come last,
+/// so its keys cover the screen's words and its own labels are over its keys.
+#[test]
+fn a_plain_screens_words_are_not_drawn_over_the_keyboard() {
+    use ss2_render::UiCommand;
+    use ss2_ui::touch_keyboard::TouchKeyboard;
+    let screen = ss2_ui::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 2400.0,
+        h: 1080.0,
+    };
+    let mut keyboard = DrawList::default();
+    TouchKeyboard::default().draw(screen, &mut keyboard);
+    let area = TouchKeyboard::area(screen);
+    // A screen whose words run across the keyboard's place.
+    let mut under = DrawList::default();
+    under.quads.push(ss2_ui::draw::Quad {
+        rect: screen,
+        color: ss2_ui::Color([0.1; 4]),
+    });
+    under.texts.push(ss2_ui::draw::TextRun {
+        pos: ss2_ui::Vec2 {
+            x: 1200.0,
+            y: area.y + area.h / 2.0,
+        },
+        text: "Choose Game Folder...".into(),
+        size: 40.0,
+        color: ss2_ui::Color([1.0; 4]),
+        align: ss2_ui::TextAlign::Center,
+        wrap: None,
+        spans: Vec::new(),
+    });
+    let frame = match picture(false, &UiFrame::new(), None, &under, Some(&keyboard)) {
+        Picture::Frame(frame) => frame.into_owned(),
+        _ => panic!("a frame"),
+    };
+    let commands = frame.commands();
+    let words = commands
+        .iter()
+        .position(|c| matches!(c, UiCommand::Text(t) if &*t.text == "Choose Game Folder..."))
+        .expect("the screen's words");
+    // Every quad of the keyboard (its panel and keys) comes after the screen's words.
+    let first_key = commands
+        .iter()
+        .rposition(|c| matches!(c, UiCommand::Quad(q) if q.rect.y >= area.y))
+        .expect("keys");
+    let panel = commands
+        .iter()
+        .position(|c| matches!(c, UiCommand::Quad(q) if q.rect.y >= area.y - 1.0 && q.rect.w >= area.w - 1.0))
+        .expect("the panel");
+    assert!(words < panel && panel < first_key);
+    // No word of the screen after the panel.
+    assert!(
+        commands[panel..].iter().all(|c| match c {
+            UiCommand::Text(t) => &*t.text != "Choose Game Folder...",
+            _ => true,
+        }),
+        "the screen's words come after the keyboard's panel"
+    );
 }
 
 #[test]

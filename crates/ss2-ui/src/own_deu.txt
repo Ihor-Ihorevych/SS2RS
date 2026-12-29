@@ -572,3 +572,6 @@ SS2RSImport.HintUnsafe=Der Ordner enthält eine Datei, die das Spiel nicht kennt
 SS2RSImport.HintCancelled=Starte erneut, um fortzufahren: Bereits kopierte Dateien bleiben erhalten.
 SS2RSImport.HintWorker=Starte die App neu und versuche es erneut.
 SS2RSOptions.Word.SystemDefault=Systemstandard
+SS2RSHud.ChooseLeft=Linke Waffe wählen
+SS2RSHud.SprintOff=Dauersprint: AUS
+SS2RSHud.SprintOn=Dauersprint: AN

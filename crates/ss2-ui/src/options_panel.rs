@@ -723,6 +723,12 @@ impl OptionsPanel {
         } else {
             (CLICK_DOWN_FROM, CLICK_UP_FROM)
         };
+        // T03-146: a stray tap of a thumb must not raise a volume: with a finger a tap on the caption (or the value) of a slider
+        // only selects the row, and the track and the arrows change it. A choice or a switch still flips at a tap.
+        let slider = self
+            .screen
+            .row(self.screen.focused())
+            .is_some_and(|r| Self::slider_of(&r.kind).is_some());
         let input = if dx < down_from || self.focused_is_key() {
             NavInput::Activate
         } else if self.original && dx < rect.w * 0.735 {
@@ -734,6 +740,9 @@ impl OptionsPanel {
         } else {
             NavInput::Left
         };
+        if input == NavInput::Activate && slider && finger::on() {
+            return PanelOutcome::NONE;
+        }
         self.edit_row(input)
     }
 

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 use ss2_platform_api::{AppHandler, InputEvent, KeyCode, PlatformEvent};
+use ss2_ui::hud::messages::Talker;
 use ss2_ui::{ScreenId, UiInput};
 
 use super::tests::{app, grace_over, until_playing};
@@ -278,7 +279,8 @@ fn a_restart_that_cannot_be_made_says_why() {
     // The test room has no chapter.
     a.restart_chapter();
     assert!(shown(&a), "no chapter: a note");
-    a.hud.clear_conversation();
+    a.hud.reset();
+    assert!(!shown(&a));
     // A client.
     let args = crate::coop_runtime::CoopArgs {
         role: crate::coop_runtime::CoopRole::Client {
@@ -317,6 +319,31 @@ fn a_dead_co_op_player_has_netricsa_closed() {
     };
     assert!(!alive, "the player is dead");
     assert!(!a.netricsa_open(), "the page is closed");
+}
+
+/// T10-196: a player who is dead cannot open Netricsa's page: "Press fire to respawn" would be drawn over it, and the fire key
+/// would do something else there. A living one can.
+#[test]
+fn a_dead_player_does_not_open_netricsa() {
+    let (mut a, dir) = alone_with_saves("dead-netricsa");
+    a.toggle_netricsa();
+    assert!(a.netricsa_open(), "alive: it opens");
+    a.toggle_netricsa();
+    assert!(!a.netricsa_open());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("playing");
+    };
+    playing.session.hurt_by_world(1.0e6);
+    tick(&mut a);
+    tick(&mut a);
+    let alive = match &a.phase {
+        Some(Phase::Playing(p)) => p.session.vitals().is_alive(),
+        _ => panic!("playing"),
+    };
+    assert!(!alive, "the player is dead");
+    a.toggle_netricsa();
+    assert!(!a.netricsa_open(), "no page over the prompts");
+    drop_saves(&dir);
 }
 
 /// A key that is held down as the statistics come up (its repeats) does not leave them, and neither does one mashed in the

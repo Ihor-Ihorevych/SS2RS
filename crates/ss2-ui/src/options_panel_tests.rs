@@ -1118,6 +1118,47 @@ fn a_press_on_a_slider_sets_the_value_there_and_a_drag_follows_the_pointer() {
     }
 }
 
+/// T03-146: for a finger a tap on a slider's caption only selects the row; its track and arrows change it, and a choice still
+/// flips at a tap. With a mouse the caption steps the value up as it always did.
+#[test]
+fn a_tap_on_a_sliders_caption_only_selects_it_for_a_finger() {
+    for original in [false, true] {
+        let tap = |p: &mut OptionsPanel, share: f32| {
+            let rect = p.row_rect(0);
+            let at = Vec2 {
+                x: rect.x + rect.w * share,
+                y: rect.y + rect.h / 2.0,
+            };
+            p.handle(UiInput::PointerPressed(at));
+            p.handle(UiInput::PointerReleased(at));
+        };
+        // A mouse: the caption steps up.
+        let mut p = on_master(original);
+        tap(&mut p, 0.1);
+        assert_eq!(p.screen().pending("master"), Some("0.9"), "{original}");
+        // A finger: it selects, and the arrow and the track still work.
+        crate::finger::with_press(Some(110.0), || {
+            let mut p = on_master(original);
+            tap(&mut p, 0.1);
+            assert_eq!(p.screen().pending("master"), Some("0.8"), "{original}");
+            assert_eq!(p.screen().focused(), "master");
+            tap(&mut p, 0.93);
+            assert_eq!(p.screen().pending("master"), Some("0.9"), "{original}");
+            // A choice flips at a tap, as it did.
+            let mut p = panel();
+            p.set_original(original);
+            press(&mut p, NavInput::Down);
+            let rect = p.row_rect(0);
+            let at = Vec2 {
+                x: rect.x + rect.w * 0.1,
+                y: rect.y + rect.h / 2.0,
+            };
+            p.handle(UiInput::PointerPressed(at));
+            assert_eq!(p.screen().pending("size"), Some("1280x720"), "{original}");
+        });
+    }
+}
+
 #[test]
 fn in_the_originals_look_the_arrows_are_where_they_are_drawn() {
     let mut p = on_master(true);

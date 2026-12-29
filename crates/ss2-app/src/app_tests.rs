@@ -2391,6 +2391,37 @@ fn a_level_that_ends_under_the_pause_menu_shows_its_statistics() {
     assert!(a.level_end.is_none() && a.is_playing());
 }
 
+/// T10-196: a scene the player cuts short leaves no line of its conversation on the screen.
+#[test]
+fn a_skipped_scene_leaves_no_conversation_up() {
+    use ss2_ui::hud::Talker;
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.hud.say(Talker::Player, "still talking", 30.0);
+    a.hud.say(Talker::Netricsa, "and the next one", 30.0);
+    assert!(a.hud.has_a_line());
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("playing");
+    };
+    super::stop_the_conversation(&mut a.sound, &mut a.hud, playing);
+    assert!(!a.hud.has_a_line());
+    assert!(!AppAudio::has_a_line(&playing.sounds));
+}
+
+/// T10-196: the co-op overlays are not drawn over the statistics that end a level.
+#[test]
+fn the_co_op_overlays_are_not_drawn_over_the_statistics() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.movies_on = false;
+    assert!(a.shows_co_op_overlays());
+    a.level_over(None, None);
+    assert!(a.level_end.is_some());
+    assert!(!a.shows_co_op_overlays());
+}
+
 /// T10-047: "Single Player, New Game, Hard" keeps the difficulty and starts loading the campaign's first level.
 #[test]
 fn new_game_with_a_difficulty_sets_it_and_loads() {
@@ -2698,6 +2729,101 @@ fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {
     drop_saves(&host_dir);
 }
 
+/// T10-196: a conversation line said in a co-op game while a screen covers it ages with its voice (which is heard), and is
+/// not left to show for its whole stay one after another on the way back; with the window out of focus the voice waits,
+/// and so does the line.
+#[test]
+fn a_co_op_conversation_goes_on_behind_the_pause_menu_and_waits_with_a_held_sound() {
+    use ss2_ui::hud::Talker;
+    // The time a line waits for a held voice is the time the mixer waits before it drops such a voice.
+    assert_eq!(
+        ss2_ui::hud::messages::HELD_LINE_STALE * 1000.0,
+        ss2_audio::mixer::STALE_HELD_MS
+    );
+    let (mut a, dir) = playing_with_saves("lines-under");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.pause();
+    for i in 0..4 {
+        a.hud.say(Talker::Player, &format!("line {i}"), 2.0);
+    }
+    for _ in 0..140 {
+        a.advance(0.1);
+    }
+    assert!(!a.hud.has_a_line(), "the lines ran out with their voices");
+    // The window loses its focus: voices wait where they are, and so do the lines.
+    a.hud.say(Talker::Player, "waits", 2.0);
+    a.window_focused = false;
+    for _ in 0..140 {
+        a.advance(0.1);
+    }
+    assert!(a.hud.has_a_line(), "held with its voice");
+    a.window_focused = true;
+    for _ in 0..40 {
+        a.advance(0.1);
+    }
+    assert!(!a.hud.has_a_line());
+    drop_saves(&dir);
+}
+
+/// T10-196: Netricsa's page over a co-op level does not stay as it was opened: the statistics on it and the numbers of the HUD behind it
+/// are put right as the level goes on, and the box that was chosen stays.
+#[test]
+fn netricsas_page_in_a_co_op_level_follows_the_level_as_it_goes_on() {
+    let (mut a, dir) = playing_with_saves("page-follows");
+    let args = crate::coop_runtime::CoopArgs {
+        role: crate::coop_runtime::CoopRole::Client {
+            addr: "127.0.0.1:9".into(),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+    a.hud.open_netricsa(
+        Vec::new(),
+        super::netricsa::sample_level("x", String::new()),
+    );
+    a.hud.toggle_netricsa_left();
+    let Some(Phase::Playing(playing)) = &mut a.phase else {
+        panic!("playing");
+    };
+    playing.hud_state.score = Some(777);
+    assert_eq!(
+        a.hud.netricsa_level().map(|l| l.kills),
+        Some(37),
+        "the made-up numbers"
+    );
+    for _ in 0..14 {
+        a.advance(0.1);
+    }
+    assert!(a.netricsa_open(), "still open");
+    assert!(a.hud.netricsa_description(), "the chosen box stays");
+    let level = a.hud.netricsa_level().unwrap();
+    assert_eq!(
+        level.kills, 0,
+        "now the level's own numbers, not those it was opened with"
+    );
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("playing");
+    };
+    assert_ne!(
+        playing.hud_state.score,
+        Some(777),
+        "the HUD behind the page was read again"
+    );
+    drop_saves(&dir);
+}
+
 /// T08-113: "Game over" stays until the player rises, whether the word of it or the snapshot he is dead in comes first,
 /// and goes when he does although the word of that was lost with his connection.
 #[test]
@@ -2922,7 +3048,7 @@ fn a_game_saved_in_a_conversation_says_the_rest_of_it_when_loaded() {
     a.quick_load();
     until_playing(&mut a);
     assert!(
-        // After the app's own "Game loaded", which is queued first.
+        // The app's own "Game loaded" has a place of its own (T10-196): it does not hold the script's line back.
         until(&mut a, "the first line", 600),
         "the line that was on is said again: {}",
         said(&a)
@@ -3483,6 +3609,19 @@ fn a_direction_let_go_under_a_movie_is_let_go() {
     assert_eq!(a.dpad_xy.1, 0.0);
 }
 
+/// T03-146: with the name popup over the save list a thumb that rolls on a button is no scroll: the list is not scrollable then.
+#[test]
+fn the_save_list_is_not_scrolled_by_a_finger_while_a_popup_is_over_it() {
+    let mut a = app();
+    a.open_slots(ss2_ui::slot_screen::SlotMode::Save);
+    assert!(a.menu_context().scrollable);
+    let mut screen = a.slots.take().unwrap();
+    screen.handle(UiInput::Nav(NavInput::Activate));
+    assert!(screen.naming());
+    a.slots = Some(screen);
+    assert!(!a.menu_context().scrollable);
+}
+
 /// T09-855: the quick load from over the save list closes it, whether there is a quick save or not.
 #[test]
 fn a_quick_load_over_the_save_list_closes_it() {
@@ -3512,6 +3651,22 @@ fn a_level_that_is_not_coming_takes_its_carried_inventory_along() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert!(a.pending_carry.is_none(), "failed");
+}
+
+/// T03-146: with a finger the Back swipe does not take the player out of the campaign's next level while it loads (a thumb that
+/// drifts in from the edge); the Escape key of a PC does, as it did.
+#[test]
+fn a_back_swipe_does_not_leave_the_loading_of_the_campaigns_next_level_for_a_finger() {
+    let mut a = app();
+    a.pending_carry = Some(PlayerCarry::default());
+    a.start_loading(TEST_ROOM_ID);
+    a.touch_prefs.enabled = true;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(matches!(a.phase, Some(Phase::Loading(_))), "still loading");
+    assert!(a.pending_carry.is_some() && a.state.scene == Scene::Playing);
+    a.touch_prefs.enabled = false;
+    a.dispatch(UiInput::Nav(NavInput::Back));
+    assert!(a.pending_carry.is_none() && a.state.scene == Scene::Menu);
 }
 
 /// T09-855: a joined player whose level cannot be read leaves the game.
@@ -3747,6 +3902,39 @@ fn a_press_on_the_pause_menu_does_not_start_the_level_behind_it() {
     });
     assert!(!a.start_event(&tap));
     assert!(a.start_key == entry::StartKey::Asked);
+}
+
+/// T03-146: a finger put down on the loading screen starts nothing, not even to scroll the description: the level starts when it
+/// lifts without having moved.
+#[test]
+fn a_finger_on_the_loading_screen_starts_the_level_when_it_lifts_in_place() {
+    use ss2_platform_api::TouchPhase::{Ended, Moved, Started};
+    let mut a = app();
+    let Some(_gpu) = entering_room(&mut a) else {
+        return;
+    };
+    a.start_key = entry::StartKey::Wanted;
+    assert!(a.enter_step(None).unwrap() && a.entering());
+    a.start_key = entry::StartKey::Asked;
+    let touch = |phase, x, y| PlatformEvent::Input(InputEvent::Touch { id: 1, phase, x, y });
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(
+        a.start_key == entry::StartKey::Asked,
+        "landing starts nothing"
+    );
+    // A drag along the description: it scrolls, and the lift starts nothing either.
+    assert!(a.start_event(&touch(Moved, 100.0, 300.0)));
+    assert!(a.start_event(&touch(Ended, 100.0, 300.0)));
+    assert!(a.start_key == entry::StartKey::Asked, "a drag is no tap");
+    // A tap starts it when it lifts.
+    assert!(a.start_event(&touch(Started, 100.0, 100.0)));
+    assert!(a.start_event(&touch(Moved, 102.0, 101.0)));
+    assert!(a.start_key == entry::StartKey::Asked);
+    assert!(a.start_event(&touch(Ended, 102.0, 101.0)));
+    assert!(
+        a.start_key == entry::StartKey::Off,
+        "the lift starts the level"
+    );
 }
 
 /// T09-855: the mouse moved over the loading screen does not turn the view in the level's first frame.
@@ -4088,6 +4276,7 @@ fn a_scene_has_no_names_or_marks_of_the_players_own_view() {
         text: "Bo".into(),
         alpha: 1.0,
         health: 1.0,
+        over: 0.0,
     }];
     let drawn = |a: &mut App| {
         a.draw_list = Default::default();

@@ -346,7 +346,9 @@ impl StatisticsScreen {
         // T09-913: nothing leaves in the first moments; a click that began in them does not count when it ends later.
         let settled = self.age >= GRACE;
         match input {
-            UiInput::Nav(NavInput::Back) => settled,
+            // T03-146: a guest waiting for the host leaves the game by Back; with a finger the system's Back swipe is that too,
+            // and a thumb that drifts in from the edge must not throw the player out: the "leave the game" button is there.
+            UiInput::Nav(NavInput::Back) => settled && !(self.waiting && crate::finger::on()),
             UiInput::Nav(NavInput::Activate) => settled && !self.waiting,
             UiInput::PointerPressed(p) => {
                 self.pressed = settled && on(p);
@@ -622,6 +624,34 @@ mod tests {
             assert_eq!(screen.handle(UiInput::PointerReleased(p)), leaves);
         }
         assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+    }
+
+    /// T03-146: with a finger the Back swipe does not take a guest out of the game while it waits for the host; the button does.
+    #[test]
+    fn a_back_swipe_does_not_throw_a_waiting_guest_out_but_the_button_does() {
+        let mut screen = StatisticsScreen::new(stats(None));
+        screen.update(GRACE);
+        screen.wait_for_host();
+        crate::finger::with_press(Some(110.0), || {
+            assert!(!screen.handle(UiInput::Nav(NavInput::Back)));
+            let b = back();
+            let p = Vec2 {
+                x: b.x + 1.0,
+                y: b.y + 1.0,
+            };
+            screen.handle(UiInput::PointerPressed(p));
+            assert!(
+                screen.handle(UiInput::PointerReleased(p)),
+                "the button leaves"
+            );
+        });
+        // Without a finger Esc leaves, as before; and a screen that does not wait lets Back go on as it did.
+        assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+        let mut screen = StatisticsScreen::new(stats(None));
+        screen.update(GRACE);
+        crate::finger::with_press(Some(110.0), || {
+            assert!(screen.handle(UiInput::Nav(NavInput::Back)));
+        });
     }
 
     /// T09-913: a key held or mashed as the level ended does not skip the statistics unread.

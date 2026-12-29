@@ -9,18 +9,24 @@
 //!   names nobody and is always shown. **Stand-in:** the original's movie player has not been seen to read those
 //!   boxes; they are applied here because the player asked for that speaker's subtitles to be off.
 //! * **Wrapping.** A line longer than the text screen is broken at spaces so that it stays on the 640 unit wide
-//!   screen at the player's subtitle size (a word longer than the screen is cut). The width of a line is estimated
-//!   ([`CHAR_WIDTH`] of the size per character): there is no text measure at this level.
+//!   screen at the player's subtitle size (a word longer than the screen is cut). The width of a line is estimated by
+//!   `text_fit`, which knows a capital, a wide letter and a Cyrillic or CJK one from a narrow one (T10-196; a flat half of the
+//!   size per character was too narrow for capitals and cut a full line at the edges): there is no real text measure here.
 
 use ss2_game::entities::Speaker;
 use ss2_game::settings::SpeechSettings;
 use ss2_video::Cue;
 
-/// The width of one character as a share of the lettering's size (an estimate, as the bars behind the lines use).
-pub(crate) const CHAR_WIDTH: f32 = 0.5;
-
 /// The widest a subtitle line gets on the 640 unit text screen: a margin of 20 units at each side.
 pub(crate) const MAX_WIDTH: f32 = 600.0;
+
+/// What the bar behind a line is wider than the line, in the same units.
+pub(crate) const BAR_PAD: f32 = 12.0;
+
+/// How wide `line` is at lettering `size` (the estimate the bars and the wrapping use).
+pub(crate) fn width(line: &str, size: f32) -> f32 {
+    crate::text_fit::width(line, size)
+}
 
 /// Who speaks a cue, from the folder of its voice-over; `None` for a cue without one.
 pub(crate) fn speaker_of(sound: Option<&str>) -> Option<Speaker> {
@@ -39,38 +45,42 @@ pub(crate) fn is_written(cue: &Cue, speech: &SpeechSettings) -> bool {
     speaker_of(cue.sound.as_deref()).is_none_or(|speaker| speech.subtitles_of(speaker))
 }
 
-/// Break `text` into lines of at most `max_chars` characters at its spaces (its own line breaks stay). A word longer than
-/// a line is cut.
-pub(crate) fn wrap(text: &str, max_chars: usize) -> Vec<String> {
-    let max_chars = max_chars.max(1);
+/// Break `text` into lines that are at most `room` units wide at lettering `size` (by [`width`]), at its spaces (its own line
+/// breaks stay). A word wider than a line is cut where it no longer fits.
+pub(crate) fn wrap_to_width(text: &str, size: f32, room: f32) -> Vec<String> {
     let mut out = Vec::new();
     for paragraph in text.lines() {
         let mut line = String::new();
-        let mut len = 0usize;
         for word in paragraph.split_whitespace() {
-            let mut word: Vec<char> = word.chars().collect();
+            let mut word = word;
             // A word that cannot fit on a line of its own is cut into pieces that do.
-            while word.len() > max_chars {
-                if len > 0 {
+            while width(word, size) > room {
+                if !line.is_empty() {
                     out.push(std::mem::take(&mut line));
-                    len = 0;
                 }
-                let rest = word.split_off(max_chars);
-                out.push(word.iter().collect());
-                word = rest;
+                let mut cut = 0;
+                for (at, c) in word.char_indices() {
+                    let end = at + c.len_utf8();
+                    if cut > 0 && width(&word[..end], size) > room {
+                        break;
+                    }
+                    cut = end;
+                }
+                out.push(word[..cut].to_owned());
+                word = &word[cut..];
             }
-            if len > 0 && len + 1 + word.len() > max_chars {
+            if word.is_empty() {
+                continue;
+            }
+            if !line.is_empty() && width(&format!("{line} {word}"), size) > room {
                 out.push(std::mem::take(&mut line));
-                len = 0;
             }
-            if len > 0 {
+            if !line.is_empty() {
                 line.push(' ');
-                len += 1;
             }
-            line.extend(word.iter());
-            len += word.len();
+            line.push_str(word);
         }
-        if len > 0 {
+        if !line.is_empty() {
             out.push(line);
         }
     }
@@ -85,10 +95,11 @@ pub(crate) fn lines_at(
     speech: &SpeechSettings,
     size: f32,
 ) -> Vec<String> {
-    let max_chars = (MAX_WIDTH / (size.max(1.0) * CHAR_WIDTH)).floor() as usize;
+    let size = size.max(1.0);
+    let room = MAX_WIDTH - BAR_PAD;
     cues.iter()
         .filter(|c| c.start <= clock && clock < c.end && is_written(c, speech))
-        .flat_map(|c| wrap(&c.text, max_chars))
+        .flat_map(|c| wrap_to_width(&c.text, size, room))
         .collect()
 }
 
@@ -173,35 +184,35 @@ mod tests {
 
     #[test]
     fn wrapping_breaks_at_spaces_and_keeps_the_texts_own_breaks() {
-        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-        assert_eq!(wrap("one two three", 13), ["one two three"]);
-        assert_eq!(wrap("one two three", 12), ["one two", "three"]);
-        assert_eq!(wrap("ab\ncd ef", 20), ["ab", "cd ef"]);
-        assert_eq!(wrap("  spaced   out  ", 20), ["spaced out"]);
-        assert!(wrap("", 10).is_empty());
-        assert!(wrap("   ", 10).is_empty());
+        let wrap = |text: &str, room: f32| wrap_to_width(text, 22.0, room);
+        let w = |text: &str| width(text, 22.0);
+        assert_eq!(wrap("one two three", w("one two")), ["one two", "three"]);
+        assert_eq!(wrap("one two three", w("one two three")), ["one two three"]);
+        assert_eq!(wrap("ab\ncd ef", 1000.0), ["ab", "cd ef"]);
+        assert_eq!(wrap("  spaced   out  ", 1000.0), ["spaced out"]);
+        assert!(wrap("", 100.0).is_empty());
+        assert!(wrap("   ", 100.0).is_empty());
     }
 
     #[test]
-    fn a_word_longer_than_a_line_is_cut() {
-        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
-        assert_eq!(wrap("a abcdefghij b", 4), ["a", "abcd", "efgh", "ij b"]);
-    }
-
-    #[test]
-    fn no_wrapped_line_is_longer_than_the_limit_and_no_word_is_lost() {
+    fn no_wrapped_line_is_wider_than_the_room_and_no_word_is_lost() {
         let text = "Hi Sam! No no, don't look around. It's me, Netricsa; I have a lot of things to tell you about";
-        for max in [1usize, 2, 5, 10, 17, 40, 200] {
-            let lines = wrap(text, max);
-            assert!(lines.iter().all(|l| l.chars().count() <= max), "{max}");
+        for room in [30.0f32, 60.0, 120.0, 400.0, 2000.0] {
+            let lines = wrap_to_width(text, 22.0, room);
+            assert!(
+                lines
+                    .iter()
+                    .all(|l| width(l, 22.0) <= room || l.chars().count() == 1),
+                "{room}"
+            );
             let joined: String = lines.concat().replace(' ', "");
-            assert_eq!(joined, text.replace(' ', ""), "{max}");
+            assert_eq!(joined, text.replace(' ', ""), "{room}");
         }
     }
 
     #[test]
     fn bigger_lettering_wraps_sooner_and_stays_on_the_screen() {
-        let text = "x".repeat(10) + &" word".repeat(12);
+        let text = "x".repeat(10) + &" word".repeat(36);
         let all = SpeechSettings::default();
         let cues = [cue(0.0, 5.0, &text, None)];
         let medium = lines_at(&cues, 1.0, &all, 22.0);
@@ -209,8 +220,41 @@ mod tests {
         assert!(huge.len() > medium.len());
         for (lines, size) in [(&medium, 22.0f32), (&huge, 22.0 * 1.7)] {
             for line in lines {
-                assert!(line.chars().count() as f32 * size * CHAR_WIDTH <= MAX_WIDTH + 0.01);
+                assert!(width(line, size) + BAR_PAD <= MAX_WIDTH + 0.01);
             }
         }
+    }
+
+    /// T10-196: a long line of capitals, of Cyrillic and of wide letters is as wide as it is measured, and so a full line
+    /// is not cut at the screen's edges (half the size per character was too narrow for all three).
+    #[test]
+    fn a_long_russian_or_capital_line_stays_inside_the_text_screen() {
+        let russian = "Самурай Сэм, внимательно слушай: орды Ментала уже пересекли реку и идут к деревне, \
+                       а у нас совсем мало времени, чтобы закрыть ворота и разрушить мост";
+        let capitals = "WARNING THE BRIDGE WILL COLLAPSE IN TEN SECONDS GET OUT OF THERE NOW WITH EVERYTHING YOU CAN CARRY";
+        for text in [russian, capitals] {
+            for size in [22.0f32, 22.0 * 1.7] {
+                let lines = wrap_to_width(text, size, MAX_WIDTH - BAR_PAD);
+                assert!(lines.len() > 1, "{text}");
+                for line in &lines {
+                    assert!(width(line, size) + BAR_PAD <= MAX_WIDTH + 0.01, "{line}");
+                }
+                let words: Vec<_> = lines.iter().flat_map(|l| l.split(' ')).collect();
+                assert_eq!(
+                    words.join(" "),
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_word_wider_than_the_screen_is_cut_by_its_width() {
+        let word = "W".repeat(60);
+        let lines = wrap_to_width(&word, 22.0, 200.0);
+        assert!(lines.len() > 2);
+        assert!(lines.iter().all(|l| width(l, 22.0) <= 200.0));
+        assert_eq!(lines.concat(), word);
+        assert!(wrap_to_width("   ", 22.0, 200.0).is_empty());
     }
 }

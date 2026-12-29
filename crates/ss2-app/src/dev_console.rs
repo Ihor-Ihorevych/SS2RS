@@ -414,15 +414,20 @@ pub(crate) enum Picture<'a> {
     World,
     /// A screen's own frame (a menu, a movie, the loading screen).
     Frame(Cow<'a, UiFrame>),
-    /// The plain draw list, which already has the overlay in it.
+    /// The plain draw list, drawn as it is (nothing lies over it).
     Plain,
 }
 
-/// `world`: a level is drawn under `hud`; else `screen` is the frame of what shows, if it has one.
+/// `world`: a level is drawn under `hud`; else `screen` is the frame of what shows, if it has one, else `plain` is.
+///
+/// A plain list draws all its quads and then all its text, so what lies over it (the console, the touch keyboard) must not be
+/// pushed into it: the screen's own words would be drawn over the keys. With an overlay the list is made a frame (quads, then
+/// text, as it was) and the overlay follows it, quads and text, on top (T03-146).
 pub(crate) fn picture<'a>(
     world: bool,
     hud: &'a UiFrame,
     screen: Option<&'a UiFrame>,
+    plain: &DrawList,
     overlay: Option<&DrawList>,
 ) -> Picture<'a> {
     match screen {
@@ -431,8 +436,18 @@ pub(crate) fn picture<'a>(
         }
         _ if world => Picture::World,
         Some(screen) => Picture::Frame(with_overlay(screen, overlay)),
-        None => Picture::Plain,
+        None => match overlay {
+            Some(overlay) => Picture::Frame(Cow::Owned(over(&frame_of(plain), overlay))),
+            None => Picture::Plain,
+        },
     }
+}
+
+/// What a plain draw list draws, as a frame: its quads, then its text.
+pub(crate) fn frame_of(list: &DrawList) -> UiFrame {
+    let mut frame = UiFrame::new();
+    frame.push_draw_list(list);
+    frame
 }
 
 /// `frame`, with `overlay` drawn over it when there is one (borrowed when there is not).

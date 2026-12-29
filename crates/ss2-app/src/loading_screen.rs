@@ -125,6 +125,16 @@ impl Scroll {
         }
     }
 
+    /// A finger drags the text by `by` (the original's units, positive down the text): it follows the finger and stays where it
+    /// is let go (T03-146).
+    fn drag(&mut self, by: f32) {
+        if self.over > 0.0 {
+            self.at = (self.at + by).clamp(0.0, self.over);
+            self.to = self.at;
+            self.held = None;
+        }
+    }
+
     fn hold(&mut self, direction: f32, now: Instant) {
         self.press(direction);
         self.held = Some((direction, now));
@@ -146,6 +156,26 @@ impl Scroll {
         let way = passed.min(0.1) * SCROLL_SPEED;
         self.at += (self.to - self.at).clamp(-way, way);
     }
+}
+
+/// What a finger on the loading screen came to (T03-146).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FingerAnswer {
+    /// Not a finger of this screen's (one that landed before it, or that it does not follow).
+    Ignored,
+    /// The screen's: it scrolls the description or waits to see if it was a tap. Nothing starts.
+    Taken,
+    /// It landed and lifted without leaving its place: a tap.
+    Tap,
+}
+
+/// The finger that is down on the screen: where it landed and where it was last, canvas units.
+#[derive(Clone, Copy, Debug)]
+struct Finger {
+    id: u64,
+    start: Vec2,
+    last: Vec2,
+    dragged: bool,
 }
 
 /// The `NAME` of a level or of its loading model in the language of `strings`; its English text without a table.
@@ -171,6 +201,8 @@ pub(crate) struct LoadingScreen {
     model_picture: Option<ImageHandle>,
     arrow: Option<ImageHandle>,
     scroll: Scroll,
+    /// The finger down on the screen, if one is (T03-146).
+    touch: Option<Finger>,
     frame: UiFrame,
 }
 
@@ -227,6 +259,7 @@ impl LoadingScreen {
         self.leave(renderer);
         self.level = Some(id.to_string());
         self.scroll = Scroll::default();
+        self.touch = None;
         let Some(vfs) = levels.vfs() else {
             return;
         };
@@ -323,6 +356,55 @@ impl LoadingScreen {
     #[cfg(test)]
     pub(crate) fn arrow_held(&self) -> bool {
         self.scroll.held.is_some()
+    }
+
+    /// One report of a finger (T03-146). A finger that lands is not a press: the level starts when it **lifts** without having
+    /// left its place (`slop`, canvas units), so that a finger put down to scroll the description does not start it. One that
+    /// moves further drags the description (a text longer than its box; the arrows do the same), and lifts as nothing.
+    pub(crate) fn finger(
+        &mut self,
+        id: u64,
+        phase: TouchPhase,
+        at: Vec2,
+        slop: f32,
+    ) -> FingerAnswer {
+        match phase {
+            // The newest finger is the one that is followed.
+            TouchPhase::Started => {
+                self.touch = Some(Finger {
+                    id,
+                    start: at,
+                    last: at,
+                    dragged: false,
+                });
+                FingerAnswer::Taken
+            }
+            TouchPhase::Moved => {
+                let Some(finger) = self.touch.as_mut().filter(|f| f.id == id) else {
+                    return FingerAnswer::Ignored;
+                };
+                let (dx, dy) = (at.x - finger.start.x, at.y - finger.start.y);
+                finger.dragged |= dx.hypot(dy) > slop;
+                if finger.dragged {
+                    let step = at.y - finger.last.y;
+                    self.scroll.drag(-step / SY);
+                }
+                finger.last = at;
+                FingerAnswer::Taken
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                let Some(finger) = self.touch.filter(|f| f.id == id) else {
+                    return FingerAnswer::Ignored;
+                };
+                self.touch = None;
+                let tap = phase == TouchPhase::Ended && !finger.dragged;
+                if tap {
+                    FingerAnswer::Tap
+                } else {
+                    FingerAnswer::Taken
+                }
+            }
+        }
     }
 
     pub(crate) fn scroll_event(&mut self, input: &InputEvent, at: Option<Vec2>) -> bool {
@@ -699,6 +781,59 @@ mod tests {
         assert!(screen.scroll_event(&click(true), below));
         assert_eq!(screen.scroll.to, SCROLL_STEP);
         assert!(screen.scroll_event(&click(false), below));
+    }
+
+    /// T03-146: a finger put down on the loading screen starts nothing; it starts the level when it lifts in its place, and a drag
+    /// along the description scrolls it instead.
+    #[test]
+    fn a_finger_starts_the_level_on_lift_and_a_drag_scrolls_the_description() {
+        let at = |x: f32, y: f32| Vec2 { x, y };
+        let slop = 20.0;
+        let mut screen = LoadingScreen::default();
+        // Down, a shake, up: a tap, and only at the lift.
+        assert_eq!(
+            screen.finger(1, TouchPhase::Started, at(300.0, 500.0), slop),
+            FingerAnswer::Taken
+        );
+        assert_eq!(
+            screen.finger(1, TouchPhase::Moved, at(305.0, 497.0), slop),
+            FingerAnswer::Taken
+        );
+        assert_eq!(
+            screen.finger(1, TouchPhase::Ended, at(305.0, 497.0), slop),
+            FingerAnswer::Tap
+        );
+        assert_eq!(
+            screen.finger(1, TouchPhase::Ended, at(305.0, 497.0), slop),
+            FingerAnswer::Ignored,
+            "once"
+        );
+        // A long description, dragged up: it reads on, and the lift is no tap.
+        screen.scroll.over = 100.0;
+        screen.finger(2, TouchPhase::Started, at(300.0, 500.0), slop);
+        screen.finger(2, TouchPhase::Moved, at(300.0, 400.0), slop);
+        assert!(screen.scroll.at > 40.0, "{}", screen.scroll.at);
+        assert_eq!(screen.scroll.to, screen.scroll.at, "it stays where it is");
+        // A drag back over the place it began is a drag still.
+        screen.finger(2, TouchPhase::Moved, at(300.0, 500.0), slop);
+        assert_eq!(screen.scroll.at, 0.0);
+        assert_eq!(
+            screen.finger(2, TouchPhase::Ended, at(300.0, 500.0), slop),
+            FingerAnswer::Taken
+        );
+        // It never goes past the end of the text, and one the system took away is no tap.
+        screen.finger(3, TouchPhase::Started, at(300.0, 900.0), slop);
+        screen.finger(3, TouchPhase::Moved, at(300.0, 0.0), slop);
+        assert_eq!(screen.scroll.at, 100.0);
+        assert_eq!(
+            screen.finger(3, TouchPhase::Cancelled, at(300.0, 0.0), slop),
+            FingerAnswer::Taken
+        );
+        // A finger that landed before this screen is none of its business.
+        assert_eq!(
+            screen.finger(9, TouchPhase::Moved, at(1.0, 1.0), slop),
+            FingerAnswer::Ignored
+        );
     }
 
     #[test]
