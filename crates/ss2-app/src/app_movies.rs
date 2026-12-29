@@ -176,9 +176,17 @@ impl App {
         self.campaign_ending = false;
         if !was_client {
             crate::save_writer::flush();
+            // T09-912: only the automatic saves of the game that was played: a host's end leaves the single player's.
             for path in self.automatic_saves() {
                 let _ = std::fs::remove_file(ss2_game::save_game::backup_path(&path));
                 let _ = std::fs::remove_file(path);
+            }
+            // The saves the player made of that level are his own and stay; "Continue" does not offer them (T09-912).
+            // (Not for a custom level played to its end: that is not the campaign's.)
+            if let Some(Phase::Playing(playing)) = &self.phase
+                && !self.custom_run
+            {
+                self.mark_campaign_end(&playing.level_id);
             }
         }
         self.leave_game();

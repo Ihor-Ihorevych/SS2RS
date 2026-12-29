@@ -652,6 +652,10 @@ pub struct Menu {
     coop_role: CoopRole,
     /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
     score_frozen: bool,
+    /// An automatic save of the campaign is there, which a new game replaces: the new game asks first (T09-912).
+    replaces_autosave: bool,
+    /// The difficulty the new game that waits for its question was chosen at (T09-912).
+    new_game: u8,
     /// With a finger, the first item in view of a list that does not fit ([`crate::finger`], T03-106).
     scroll: usize,
     /// What a finger's drag left of a row.
@@ -684,6 +688,8 @@ impl Menu {
             question: None,
             coop_role: CoopRole::None,
             score_frozen: false,
+            replaces_autosave: false,
+            new_game: 0,
             scroll: 0,
             pan_rest: 0.0,
         };
@@ -694,6 +700,24 @@ impl Menu {
     /// Tell the menu whether the level's score is frozen already (the game-over screen's "Continue Playing").
     pub fn set_score_frozen(&mut self, frozen: bool) {
         self.score_frozen = frozen;
+    }
+
+    /// Tell the menu whether an automatic save of the campaign is there: a new game, which writes over it, asks first (T09-912).
+    pub fn set_replaces_autosave(&mut self, replaces: bool) {
+        self.replaces_autosave = replaces;
+    }
+
+    /// Whether a new game would replace an automatic save, and so asks first.
+    pub fn replaces_autosave(&self) -> bool {
+        self.replaces_autosave
+    }
+
+    /// Ask "Start a new game?" for a game that was chosen elsewhere (the set-up screen's start), at `difficulty` (an index of
+    /// the difficulty screen's rows). A "yes" comes back as [`MenuCommand::NewCampaign`].
+    pub fn ask_new_game(&mut self, difficulty: u8) {
+        self.new_game = difficulty;
+        self.pressed = None;
+        self.question = Some(Asked::new(Question::NewGame));
     }
 
     /// The difficulty in force, by its name in [`Settings::difficulty`]: the difficulty screen opens on it.
@@ -1070,6 +1094,8 @@ impl Menu {
                     match question {
                         Question::QuitProgram => self.perform(Action::Quit),
                         Question::RestartChapter => vec![MenuCommand::RestartChapter],
+                        Question::RestartLevel => vec![MenuCommand::RestartLevel],
+                        Question::NewGame => vec![MenuCommand::NewCampaign(self.new_game)],
                         Question::ContinuePlaying => vec![MenuCommand::ContinuePlaying],
                         Question::UpdateGame | Question::UpdateGameOnPhone => {
                             vec![MenuCommand::UpdateGame]
@@ -1240,7 +1266,15 @@ impl Menu {
                 self.question = Some(Asked::new(Question::ContinuePlaying));
                 Vec::new()
             }
-            Action::RestartLevel => vec![MenuCommand::RestartLevel],
+            // T09-912: the original asks first. A co-op client has nothing to restart: the app tells it so.
+            Action::RestartLevel => {
+                if self.coop_role == CoopRole::Client {
+                    return vec![MenuCommand::RestartLevel];
+                }
+                self.pressed = None;
+                self.question = Some(Asked::new(Question::RestartLevel));
+                Vec::new()
+            }
             Action::AskRestartChapter => {
                 // Only the host decides a restart in a co-op game (T09-241).
                 if self.coop_role != CoopRole::Client {
@@ -1249,7 +1283,13 @@ impl Menu {
                 }
                 Vec::new()
             }
-            Action::NewCampaign(difficulty) => vec![MenuCommand::NewCampaign(difficulty)],
+            Action::NewCampaign(difficulty) => {
+                if self.replaces_autosave {
+                    self.ask_new_game(difficulty);
+                    return Vec::new();
+                }
+                vec![MenuCommand::NewCampaign(difficulty)]
+            }
             Action::QuitToMenu => {
                 self.open_main();
                 vec![MenuCommand::QuitToMenu]
@@ -1744,9 +1784,88 @@ mod tests {
                 ..
             }
         ));
+        // T09-912: it asks first, on "No"; only "yes" restarts.
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert_eq!(
+            m.question().map(|q| q.lines),
+            Some(Question::RestartLevel.lines())
+        );
+        assert!(nav(&mut m, NavInput::Back).is_empty(), "Back is swallowed");
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert!(m.question().is_none(), "cancelled");
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Left);
         assert_eq!(
             nav(&mut m, NavInput::Activate),
             vec![MenuCommand::RestartLevel]
+        );
+    }
+
+    #[test]
+    fn a_co_op_client_s_restart_level_asks_nothing() {
+        let mut m = Menu::new(Settings::default());
+        m.open_game_over();
+        m.set_coop_role(CoopRole::Client);
+        nav(&mut m, NavInput::Down);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::RestartLevel]
+        );
+        assert!(m.question().is_none());
+    }
+
+    fn to_difficulty(m: &mut Menu) {
+        m.set_can_continue(true);
+        // "New Game" is the second row of the single player screen.
+        m.open_single();
+        nav(m, NavInput::Down);
+        assert!(nav(m, NavInput::Activate).is_empty());
+        assert_eq!(m.screen(), ScreenId::Difficulty);
+    }
+
+    /// T09-912: a new game over an automatic save asks first and starts only on "yes"; without a save it starts at once.
+    #[test]
+    fn a_new_game_over_an_automatic_save_asks_first() {
+        let mut m = Menu::new(Settings::default());
+        to_difficulty(&mut m);
+        // Without an automatic save: the difficulty screen opens on Normal and a game starts at once.
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::NewCampaign(2)]
+        );
+
+        let mut m = Menu::new(Settings::default());
+        to_difficulty(&mut m);
+        m.set_replaces_autosave(true);
+        nav(&mut m, NavInput::Down);
+        assert!(nav(&mut m, NavInput::Activate).is_empty(), "asks first");
+        assert_eq!(
+            m.question().map(|q| q.lines),
+            Some(Question::NewGame.lines())
+        );
+        // It opens on "No"; Back is swallowed; Enter cancels and the difficulty screen stays.
+        assert!(nav(&mut m, NavInput::Back).is_empty());
+        assert!(m.question().is_some());
+        assert!(nav(&mut m, NavInput::Activate).is_empty());
+        assert!(m.question().is_none());
+        assert_eq!(m.screen(), ScreenId::Difficulty);
+        // "Yes" starts it, at the difficulty chosen.
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Left);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::NewCampaign(3)]
+        );
+    }
+
+    #[test]
+    fn a_new_game_chosen_on_the_set_up_screen_asks_too() {
+        let mut m = Menu::new(Settings::default());
+        m.ask_new_game(4);
+        nav(&mut m, NavInput::Left);
+        assert_eq!(
+            nav(&mut m, NavInput::Activate),
+            vec![MenuCommand::NewCampaign(4)]
         );
     }
 

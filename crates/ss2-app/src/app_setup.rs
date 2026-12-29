@@ -78,6 +78,12 @@ impl App {
                     self.pending_carry = None;
                     self.pending_team.clear();
                     self.start_loading(&id);
+                    // T09-912: it is not the campaign: no automatic save over the campaign's.
+                    self.custom_run = true;
+                }
+                // T09-912: a new game over the campaign's automatic save asks first, as the difficulty screen's rows do.
+                None if self.menu.replaces_autosave() => {
+                    self.menu.ask_new_game(o.difficulty);
                 }
                 None => {
                     self.run_menu_commands(vec![MenuCommand::StartGame]);
@@ -139,6 +145,10 @@ mod tests {
         nav(&mut a, NavInput::Activate);
         assert!(matches!(a.phase, Some(Phase::Loading(_))));
         assert!(a.setup.is_none() && !a.game.rules.use_lives);
+        assert!(
+            a.custom_run,
+            "T09-912: a level of its own, not the campaign"
+        );
     }
 
     #[test]
@@ -153,6 +163,30 @@ mod tests {
         nav(&mut a, NavInput::Activate);
         assert!(matches!(a.phase, Some(Phase::Loading(_))));
         assert!(a.entry_movies, "a new game, with its movies");
+        assert!(!a.custom_run);
+    }
+
+    /// T09-912: the set-up screen's start of a new game asks first when it would replace the campaign's automatic save.
+    #[test]
+    fn f1_start_asks_first_over_an_automatic_save() {
+        let mut a = app();
+        a.menu.set_original(true);
+        a.menu.set_replaces_autosave(true);
+        a.menu.open_single();
+        nav(&mut a, NavInput::Activate);
+        a.key_pressed(KeyCode::F1, false);
+        nav(&mut a, NavInput::Activate);
+        assert!(a.setup.is_none());
+        assert!(a.phase.is_none(), "not started yet");
+        assert!(a.menu.question().is_some());
+        // "No" is where it opens.
+        nav(&mut a, NavInput::Activate);
+        assert!(a.phase.is_none() && a.menu.question().is_none());
+        a.key_pressed(KeyCode::F1, false);
+        nav(&mut a, NavInput::Activate);
+        nav(&mut a, NavInput::Left);
+        nav(&mut a, NavInput::Activate);
+        assert!(matches!(a.phase, Some(Phase::Loading(_))));
     }
 
     #[test]

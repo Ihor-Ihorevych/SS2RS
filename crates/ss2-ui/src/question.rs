@@ -28,6 +28,10 @@ pub enum Question {
     LeaveCoopHost,
     /// T09-241: the pause menu's Restart Chapter (`ETRSInGameMenu`): the chapter starts again.
     RestartChapter,
+    /// T09-912: the game-over screen's Restart Level: the level starts again from its beginning.
+    RestartLevel,
+    /// T09-912: a new game over an automatic save of the campaign, which it replaces.
+    NewGame,
     /// An options page left (or another opened from it) with edits waiting for Apply: asked by the options panel,
     /// never by the menu.
     ApplyChanges,
@@ -60,6 +64,12 @@ impl Question {
                 "Are you sure you want to restart this chapter?",
                 "All progress in this chapter will be lost.",
             ],
+            // Stand-in: the original asks before it restarts a level (`btnRestartLevel_OnYes`), but its words are not known.
+            Question::RestartLevel => &[
+                "Are you sure you want to restart this level?",
+                "All progress in this level will be lost.",
+            ],
+            Question::NewGame => &["Start a new game?", "Your automatic save will be replaced."],
             Question::LeaveCoopClient => &["Leave the game?"],
             Question::LeaveCoopHost => &["Leave? This ends the game for everybody."],
             // `ETRSVideoOptionsMenu.Changed`, in the box's width on two lines.
