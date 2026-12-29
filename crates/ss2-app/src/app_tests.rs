@@ -3483,6 +3483,19 @@ fn a_direction_let_go_under_a_movie_is_let_go() {
     assert_eq!(a.dpad_xy.1, 0.0);
 }
 
+/// T03-146: with the name popup over the save list a thumb that rolls on a button is no scroll: the list is not scrollable then.
+#[test]
+fn the_save_list_is_not_scrolled_by_a_finger_while_a_popup_is_over_it() {
+    let mut a = app();
+    a.open_slots(ss2_ui::slot_screen::SlotMode::Save);
+    assert!(a.menu_context().scrollable);
+    let mut screen = a.slots.take().unwrap();
+    screen.handle(UiInput::Nav(NavInput::Activate));
+    assert!(screen.naming());
+    a.slots = Some(screen);
+    assert!(!a.menu_context().scrollable);
+}
+
 /// T09-855: the quick load from over the save list closes it, whether there is a quick save or not.
 #[test]
 fn a_quick_load_over_the_save_list_closes_it() {

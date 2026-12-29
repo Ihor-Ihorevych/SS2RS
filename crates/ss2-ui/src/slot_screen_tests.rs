@@ -48,6 +48,20 @@ fn an_empty_load_screen_does_nothing() {
     assert!(screen.view().detail.is_none());
 }
 
+/// T03-146: the name popup and the overwrite question are not scrolled by a finger.
+#[test]
+fn a_popup_over_the_saves_is_not_scrolled_by_a_finger() {
+    let mut screen = SlotScreen::new(SlotMode::Save, entries(2));
+    assert!(screen.scrollable());
+    nav(&mut screen, NavInput::Activate);
+    assert!(screen.naming() && !screen.scrollable());
+    nav(&mut screen, NavInput::Back);
+    assert!(screen.scrollable());
+    nav(&mut screen, NavInput::Down);
+    nav(&mut screen, NavInput::Activate);
+    assert!(screen.asking() && !screen.scrollable(), "the overwrite question");
+}
+
 #[test]
 fn the_save_screen_starts_on_the_new_slot() {
     let mut screen = SlotScreen::new(SlotMode::Save, entries(2));

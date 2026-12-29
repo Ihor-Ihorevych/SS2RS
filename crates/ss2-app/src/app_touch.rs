@@ -315,12 +315,18 @@ impl App {
     }
 
     /// What the screen under a menu finger can do with it (T03-051).
-    fn menu_context(&self) -> MenuContext {
+    pub(super) fn menu_context(&self) -> MenuContext {
         let picker = self.picker_shown();
         MenuContext {
             scrollable: self.wizard.as_ref().is_some_and(|w| w.scrollable())
-                || self.profile_screen.is_some()
-                || self.slots.is_some()
+                || self
+                    .profile_screen
+                    .as_ref()
+                    .is_some_and(ss2_ui::profile_screen::ProfileScreen::scrollable)
+                || self
+                    .slots
+                    .as_ref()
+                    .is_some_and(ss2_ui::slot_screen::SlotScreen::scrollable)
                 || picker.is_some()
                 || self
                     .coop_screen

@@ -401,6 +401,12 @@ impl ProfileScreen {
             (self.scroll as isize + rows as isize).clamp(0, self.max_scroll() as isize) as usize;
     }
 
+    /// Whether a finger's drag scrolls the list (T03-146): not while a popup or a player's page is over it. The popup's own
+    /// buttons are pressed with a thumb that may roll, and a drag that began on YES must not become a scroll that cancels it.
+    pub fn scrollable(&self) -> bool {
+        self.popup.is_none() && self.hub.is_none()
+    }
+
     /// Scroll by a finger dragging the list (T03-051): the rows follow it, `canvas_dy` canvas units down when positive.
     pub fn pan(&mut self, canvas_dy: f32) {
         let pitch = row_rect(1).y - row_rect(0).y;

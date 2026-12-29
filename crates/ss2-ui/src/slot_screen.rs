@@ -384,6 +384,12 @@ impl SlotScreen {
             (self.scroll as isize + rows as isize).clamp(0, self.max_scroll() as isize) as usize;
     }
 
+    /// Whether a finger's drag scrolls the list (T03-146): not while the overwrite question or the name popup is over it (the
+    /// buttons of a popup are pressed with a thumb that may roll).
+    pub fn scrollable(&self) -> bool {
+        self.confirm.is_none() && self.naming.is_none()
+    }
+
     /// Scroll by a finger dragging the list (T03-051): the rows follow it, `canvas_dy` canvas units down when positive.
     pub fn pan(&mut self, canvas_dy: f32) {
         let pitch = row_rect(1).y - row_rect(0).y;

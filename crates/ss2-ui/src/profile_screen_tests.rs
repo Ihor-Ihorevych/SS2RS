@@ -132,6 +132,17 @@ fn a_profile_is_renamed_from_its_own_name_and_a_same_name_changes_nothing() {
     );
 }
 
+/// T03-146: a popup over the list is not scrolled by a finger: a thumb that rolls on YES must not cancel the tap.
+#[test]
+fn a_popup_over_the_list_is_not_scrolled_by_a_finger() {
+    let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 0);
+    assert!(screen.scrollable());
+    screen.begin_delete();
+    assert!(screen.popup_open() && !screen.scrollable());
+    nav(&mut screen, NavInput::Activate);
+    assert!(screen.scrollable(), "and it is, the popup gone");
+}
+
 #[test]
 fn deleting_asks_first_and_only_yes_deletes() {
     let mut screen = ProfileScreen::new(names(&["Sam", "Mia"]), 0);
