@@ -24,6 +24,7 @@ use ss2_transport::{
 use crate::coop_impair::AppTransport;
 use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
+    REPEAT_HELD_TICKS,
 };
 
 /// How long a client keeps trying to win its seat back after it noticed that the host fell silent (T08-114): as long as
@@ -33,8 +34,17 @@ use crate::coop_runtime::{
 pub const RECONNECT_GIVE_UP_US: u64 = 60_000_000;
 /// The longest wait between two tries: a line that is back must not wait for its player.
 const RECONNECT_MAX_WAIT_US: u64 = 3_000_000;
-/// Ticks of margin an input is sent ahead of the host tick it is expected to meet.
+/// Ticks of margin an input is sent ahead of the host tick it is expected to meet, on a quiet line (T08-147: more on a rough
+/// one, up to [`MAX_INPUT_LEAD_TICKS`]; see [`NetClientLink::lead_ticks`]).
 const INPUT_LEAD_TICKS: u64 = 3;
+/// The most margin a rough line gets (T08-147): 133 ms. A packet that comes later than this is a late input, whose presses
+/// the host still does ([`ss2_net::inputstream::InputBuffer::take_late`]).
+const MAX_INPUT_LEAD_TICKS: u64 = 8;
+/// A gap between two polls this long is a hitch of this machine (T08-147): what waited in the socket meanwhile did not arrive
+/// when it is read, and the time of its arrival is not known.
+const STALL_US: u64 = 100_000;
+/// How long the margin is kept after the line has quietened before it shrinks by one tick (T08-147): it rises at once.
+const LEAD_FALL_EVERY_US: u64 = 1_000_000;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
 const MAX_AHEAD_TICKS: u64 = 8;
 /// The most local input ticks remembered before the first snapshot.
@@ -236,6 +246,9 @@ impl<T: Transport> HostLink for NetHostLink<T> {
                 HostEvent::Input { slot, tick, bytes } => {
                     HostLinkEvent::Input { slot, tick, bytes }
                 }
+                HostEvent::LateInput { slot, tick, bytes } => {
+                    HostLinkEvent::LateInput { slot, tick, bytes }
+                }
                 // The endpoint sends the client a full snapshot by itself.
                 HostEvent::Rejoined { slot } => HostLinkEvent::Rejoined { slot },
             })
@@ -302,6 +315,54 @@ pub struct NetClientLink<T: Transport> {
     render_clock: RenderSlew,
     /// The render time of this frame, found at the last poll.
     render_time: Option<u64>,
+    /// T08-147: when this link was polled last, and the host tick it then expected the host to be at.
+    polled_us: u64,
+    expected_then: Option<u64>,
+    /// T08-147: the margin the inputs are sent ahead of the host's tick, in ticks, found from the line's jitter.
+    lead: u64,
+    /// When the margin last rose or fell.
+    lead_moved_us: u64,
+    /// Ticks to leave out of the stream because the labels jumped ahead (see [`NetClientLink::send_input`]).
+    pay_folds: u32,
+    /// Ticks to leave out of the stream to bring the labels down after the margin fell (they only drift down by folding).
+    fall_folds: u32,
+    /// What the ticks that were left out asked for once, for the next input that is sent.
+    carried: Carried,
+}
+
+/// T08-147: the one-shot things of inputs that were not sent (folded into the label before), for the next one that is.
+#[derive(Clone, Copy, Debug, Default)]
+struct Carried {
+    pressed: u16,
+    buttons: u16,
+    fire_seq: u8,
+}
+
+impl Carried {
+    fn note(&mut self, bytes: &[u8]) {
+        if let Some(input) = crate::coop_runtime::decode_input(bytes) {
+            self.pressed |= input.pressed;
+            self.buttons |= input.buttons & crate::coop_runtime::ONE_THING;
+            if input.fire_seq != 0 {
+                self.fire_seq = input.fire_seq;
+            }
+        }
+    }
+
+    /// `bytes` with what was carried put in, or `None` when nothing was.
+    fn put_in(&mut self, bytes: &[u8]) -> Option<[u8; crate::coop_runtime::NET_INPUT_BYTES]> {
+        if self.pressed == 0 && self.buttons == 0 && self.fire_seq == 0 {
+            return None;
+        }
+        let carried = std::mem::take(self);
+        let mut input = crate::coop_runtime::decode_input(bytes)?;
+        input.pressed |= carried.pressed;
+        input.buttons |= carried.buttons;
+        if input.fire_seq == 0 {
+            input.fire_seq = carried.fire_seq;
+        }
+        Some(crate::coop_runtime::encode_input(&input))
+    }
 }
 
 impl<T: Transport> NetClientLink<T> {
@@ -315,12 +376,50 @@ impl<T: Transport> NetClientLink<T> {
             sent: VecDeque::new(),
             render_clock: RenderSlew::default(),
             render_time: None,
+            polled_us: 0,
+            expected_then: None,
+            lead: INPUT_LEAD_TICKS,
+            lead_moved_us: 0,
+            pay_folds: 0,
+            fall_folds: 0,
+            carried: Carried::default(),
         }
     }
 
     /// The endpoint.
     pub fn endpoint(&self) -> &ClientEndpoint<T> {
         &self.ep
+    }
+
+    /// T08-147: how many ticks ahead of the host's the inputs are labelled now: [`INPUT_LEAD_TICKS`] on a quiet line, up to
+    /// [`MAX_INPUT_LEAD_TICKS`] when the snapshots and the round trips vary much. A late input is of use only for what it
+    /// pressed, so the margin covers the jitter (twice and a half the mean spread, and two ticks); it rises at once and falls
+    /// a tick a second. The host takes the shot of a late input from the view the client named, so a larger margin costs
+    /// the guest nothing he can see (his own body is predicted), only that his shots and presses reach the host up to 83 ms
+    /// later than before, which counts against the host's rewind window of 30 ticks (`MAX_REWIND_TICKS` of the game's
+    /// co-op prediction).
+    #[must_use]
+    pub fn lead_ticks(&self) -> u64 {
+        self.lead
+    }
+
+    /// Finds the margin for the line as it is now.
+    fn update_lead(&mut self) {
+        let tick_us = 1_000_000 / u64::from(TICK_HZ);
+        let jitter = self.ep.link_jitter_us();
+        let wanted =
+            (2 + (jitter * 5 / 2).div_ceil(tick_us)).clamp(INPUT_LEAD_TICKS, MAX_INPUT_LEAD_TICKS);
+        if wanted >= self.lead {
+            if wanted > self.lead {
+                self.lead_moved_us = self.now_us;
+            }
+            self.lead = wanted;
+        } else if self.now_us.saturating_sub(self.lead_moved_us) >= LEAD_FALL_EVERY_US {
+            self.lead -= 1;
+            self.lead_moved_us = self.now_us;
+            // The labels sit at the old margin and only come down when a tick is left out of them.
+            self.fall_folds = (self.fall_folds + 1).min(4);
+        }
     }
 
     /// The host tick an input sent now will meet, or `None` before the first snapshot.
@@ -372,6 +471,24 @@ impl<T: Transport> NetClientLink<T> {
         self.ep.silence_us(self.now_us)
     }
 
+    /// When the snapshot of host tick `tick`, read now, arrived. After a hitch of this machine (`gap_us` since the last poll)
+    /// the snapshots read at once waited in the socket, some from the start of it, and the host sends none to a guest who
+    /// does not answer: reading them as arrived just now makes the host's clock run behind by what the hitch was, and the
+    /// inputs sent after it are labelled for ticks that are over (T08-147). The time is put back by what the host's tick, run
+    /// on from where it was thought to be before the hitch, says it was behind.
+    fn arrived_at(&self, tick: u32, gap_us: u64) -> u64 {
+        let now = self.now_us;
+        let (Some(was), true) = (self.expected_then, gap_us > STALL_US && self.polled_us != 0)
+        else {
+            return now;
+        };
+        let rate = u64::from(TICK_HZ);
+        let rtt = self.ep.rtt_us().unwrap_or(0) * rate / 1_000_000;
+        let run_on = was + gap_us * rate / 1_000_000;
+        let behind = run_on.saturating_sub(u64::from(tick) + rtt);
+        now.saturating_sub((behind * 1_000_000 / rate).min(gap_us))
+    }
+
     /// The runtime tick that wire tick `acked` stands for (everything up to it is acknowledged).
     fn runtime_ack(&mut self, acked: u32) -> u32 {
         let mut out = 0;
@@ -389,6 +506,7 @@ impl<T: Transport> NetClientLink<T> {
 impl<T: Transport> ClientLink for NetClientLink<T> {
     fn poll(&mut self, now_us: u64) -> Vec<ClientLinkEvent> {
         self.now_us = now_us;
+        let gap_us = now_us.saturating_sub(self.polled_us);
         let events = self.ep.poll(now_us);
         let mut out = Vec::with_capacity(events.len());
         for e in events {
@@ -413,7 +531,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     acked_input_tick,
                     bytes,
                 } => {
-                    self.last_snapshot = Some((tick, now_us));
+                    self.last_snapshot = Some((tick, self.arrived_at(tick, gap_us)));
                     ClientLinkEvent::Snapshot {
                         tick,
                         acked_input_tick: self.runtime_ack(acked_input_tick),
@@ -425,6 +543,9 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         self.render_time = self
             .found_render_time_us()
             .map(|found| self.render_clock.update(now_us, found));
+        self.update_lead();
+        self.polled_us = now_us;
+        self.expected_then = self.expected_host_tick();
         out
     }
 
@@ -438,22 +559,46 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             }
             return;
         };
-        let target = expected + INPUT_LEAD_TICKS;
+        let target = expected + self.lead;
         if u64::from(self.last_wire) > target + RESTART_TICKS {
             // The host stood still, or a snapshot's tick was wrong: from what the host's tick is now.
             self.last_wire = 0;
             self.sent.clear();
+            self.pay_folds = 0;
+            self.fall_folds = 0;
         }
         let next = u64::from(self.last_wire) + 1;
-        if next > target + MAX_AHEAD_TICKS {
-            // Running ahead of the host: this tick is folded into the previous label.
+        // T08-147: the label jumps ahead when this machine fell behind the host's clock (a hitch of a frame, a snapshot that
+        // came early, a margin that rose): the host plays the ticks in between with what the player held, so as many of
+        // the ticks this machine runs to catch up are not sent. Both then moved the body the same distance; before, the
+        // host walked on for the hitch and the guest ran 5 ticks, 0.5 to 1 m apart after 200 ms and 3 m after 2 s.
+        let jumped = self.last_wire != 0 && target > next;
+        if jumped {
+            let held = (target - next).min(u64::from(REPEAT_HELD_TICKS)) as u32;
+            self.pay_folds = (self.pay_folds + held).min(REPEAT_HELD_TICKS);
+        }
+        let ahead = next > target;
+        let pay = !jumped && self.pay_folds > 0;
+        let fall = !jumped && !pay && ahead && self.fall_folds > 0;
+        if pay || fall || next > target + MAX_AHEAD_TICKS {
+            // Not sent: this tick is folded into the previous label. What it pressed is not lost with it: the next input
+            // that is sent carries it.
+            if pay {
+                self.pay_folds -= 1;
+            } else if fall {
+                self.fall_folds -= 1;
+            }
+            self.carried.note(bytes);
             self.sent.push_back((tick, self.last_wire));
             return;
         }
         let wire = u32::try_from(next.max(target)).unwrap_or(u32::MAX);
         self.last_wire = wire;
         self.sent.push_back((tick, wire));
-        self.ep.send_input(wire, bytes);
+        match self.carried.put_in(bytes) {
+            Some(merged) => self.ep.send_input(wire, &merged),
+            None => self.ep.send_input(wire, bytes),
+        }
     }
 
     fn disconnect(&mut self) {
@@ -722,3 +867,7 @@ mod level_change_tests;
 #[cfg(test)]
 #[path = "coop_multi_tests.rs"]
 mod multi_tests;
+
+#[cfg(test)]
+#[path = "coop_poor_link_tests.rs"]
+mod poor_link_tests;

@@ -23,8 +23,24 @@ pub const DEFAULT_PORT: u16 = 25600;
 /// The most ticks one frame may run to catch up; beyond it the lost time is dropped (a stall, not a stream).
 const MAX_CATCH_UP: u32 = 5;
 
+/// How many ticks a client may be late with its inputs for the host to go on with what it held (T08-147, chosen: 0.2 s, the
+/// hitch of a phone's frame or a short burst of lost packets). The host repeats the last input for this long and then lets go of
+/// the movement and the buttons that do something, and the client runs at least as many ticks of a frame that
+/// took longer ([`CLIENT_CATCH_UP`]), so that both sides moved the body the same distance and nothing is left to correct. Before the
+/// host repeated for half a second while the client dropped everything past 5 ticks: a stall of 200 ms left the guest 0.5 to 1 m
+/// off, one of 2 s walked his body 3 m on its own.
+pub(crate) const REPEAT_HELD_TICKS: u32 = 12;
+
+/// The ticks one frame of the client may run to catch up with the time that passed: the ones the host repeats while it hears
+/// nothing ([`REPEAT_HELD_TICKS`]) and four more, one of which is sent and the others folded into the next (`NetClientLink`'s
+/// `send_input`). The time beyond is dropped, as the host's own frame does beyond [`MAX_CATCH_UP`].
+const CLIENT_CATCH_UP: u32 = REPEAT_HELD_TICKS + 4;
+
 /// The buttons that ask for one thing each: a shot, the second kind of shot, a jump (T03-107).
-const ONE_THING: u16 = held::FIRE | held::ALT_FIRE | held::JUMP;
+pub(crate) const ONE_THING: u16 = held::FIRE | held::ALT_FIRE | held::JUMP;
+
+/// The buttons a silent seat keeps after [`REPEAT_HELD_TICKS`]: how he stands and looks, nothing that does a thing.
+const KEPT_WHEN_SILENT: u16 = held::CROUCH | held::THIRD_PERSON | held::ZOOMED | held::AUTO_AIM;
 
 /// What the local player did in the frames since the last tick (T03-107). A tick is 1/60 s and a frame on a faster screen is
 /// shorter, so most frames run no tick: what the player pressed in such a frame (the use key, the grenade, the mark) or tapped
@@ -67,6 +83,15 @@ const MAX_QUEUED_INPUTS: usize = 6;
 /// its keys on the host: it keeps looking where it looked, but no longer walks, fires or holds anything down for the
 /// seat's hold of a minute.
 const SILENT_RELEASE_TICKS: u32 = 30;
+
+/// T08-147: a seat whose client is silent for this many ticks (one second, chosen: past a lost packet and a hitch) is shielded
+/// like a joiner who is still loading: a phone in the background in the middle of a fight must not cost a life. The shield
+/// lasts until his next input, at most [`SILENT_SHIELD_MAX_TICKS`] (20 s), and a seat gets none for [`SILENT_SHIELD_COOLDOWN_TICKS`]
+/// (40 s) after one ended, so that nobody can pull the plug to be untouchable: one third of the time at most, and never past
+/// the minute after which the seat is given up.
+const SILENT_SHIELD_AFTER_TICKS: u32 = TICK_HZ;
+const SILENT_SHIELD_MAX_TICKS: u32 = 20 * TICK_HZ;
+const SILENT_SHIELD_COOLDOWN_TICKS: u32 = 40 * TICK_HZ;
 
 /// T08-114: after this many silent ticks (ten seconds, when the link too takes him for lost and only holds his seat)
 /// what he carries or drives is let go: a prop a door waits for, the only vehicle of the chapter.
@@ -410,6 +435,16 @@ pub enum HostLinkEvent {
         /// The encoded [`NetInput`].
         bytes: Vec<u8>,
     },
+    /// T08-147: an input of a client that came after its tick was played and never before (its packet was late), once.
+    /// What it asked for once (a press, a shot) is still done; where it moved is not.
+    LateInput {
+        /// Its seat.
+        slot: u8,
+        /// The tick it was for.
+        tick: u32,
+        /// The encoded [`NetInput`].
+        bytes: Vec<u8>,
+    },
 }
 
 /// The host's side of the network, as the loop needs it.
@@ -582,9 +617,40 @@ pub fn sanitize_player_name(name: &str, slot: u8) -> String {
 // The host loop.
 // ---------------------------------------------------------------------------------------------------------------
 
+/// T08-147: what a seat's late inputs left to do: the one-shot things of frames whose packet came after their tick.
+#[derive(Default)]
+struct LateOnes {
+    /// Keys that went down.
+    pressed: u16,
+    /// One-thing buttons that went down and were not seen going down by the host.
+    taps: u16,
+    /// Where he looked and what he named when he did it: (yaw, pitch, view tick, fire sequence).
+    aim: Option<(f32, f32, u32, u8)>,
+}
+
+/// How many inputs' buttons of a seat are remembered, to tell a button that went down in a late input from one that was
+/// held on (T08-147).
+const REMEMBERED_FRAMES: usize = 64;
+
+/// T08-147: whether a seat is shielded because it fell silent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shield {
+    /// Heard of lately, or silent only for a short while.
+    #[default]
+    Ready,
+    /// Shielded since this host tick.
+    On(u32),
+    /// Was shielded; none again before this host tick.
+    Cooling(u32),
+}
+
 /// What a remote player's seat holds between ticks.
 #[derive(Default)]
 struct RemoteInputs {
+    /// T08-147: the buttons of the inputs seen lately (the late ones too), by the client's label.
+    recent: BTreeMap<u32, u16>,
+    late: LateOnes,
+    shield: Shield,
     queue: VecDeque<(u32, NetInput)>,
     last: NetInput,
     /// The last client tick fed to the game.
@@ -605,6 +671,76 @@ struct RemoteInputs {
     /// that was worked out.
     say_debt_us: u64,
     say_at_us: u64,
+}
+
+impl RemoteInputs {
+    /// T08-147: an input of the client that came after its tick was played. Where it moved is gone with the tick; what it
+    /// pressed is kept for the next tick of the seat, and a one-thing button that went down in it (no button of the input
+    /// before it was down, and the one after it, if known, does not show it either: that one the host saw) is a tap to be done.
+    fn note_late(&mut self, tick: u32, input: &NetInput) {
+        if self.recent.contains_key(&tick) {
+            return;
+        }
+        let before = self
+            .recent
+            .range(..tick)
+            .next_back()
+            .map_or(0, |(_, buttons)| *buttons);
+        let after = self.recent.get(&tick.wrapping_add(1)).copied().unwrap_or(0);
+        let taps = input.buttons & ONE_THING & !before & !after;
+        self.recent.insert(tick, input.buttons);
+        while self.recent.len() > REMEMBERED_FRAMES {
+            self.recent.pop_first();
+        }
+        if input.pressed == 0 && taps == 0 {
+            return;
+        }
+        self.late.pressed |= input.pressed;
+        self.late.taps |= taps;
+        self.late.aim = Some((input.yaw, input.pitch, input.view_tick, input.fire_seq));
+    }
+
+    /// T08-147: whether the seat is shielded at host tick `now`, and the account of it: a silent seat is shielded from
+    /// [`SILENT_SHIELD_AFTER_TICKS`] of silence for at most [`SILENT_SHIELD_MAX_TICKS`], an input ends it, and none follows for
+    /// [`SILENT_SHIELD_COOLDOWN_TICKS`] after an end.
+    fn shielded(&mut self, now: u32) -> bool {
+        if self.silent_ticks == 0 && matches!(self.shield, Shield::On(_)) {
+            self.shield = Shield::Cooling(now.wrapping_add(SILENT_SHIELD_COOLDOWN_TICKS));
+        }
+        if let Shield::Cooling(until) = self.shield
+            && (now.wrapping_sub(until) as i32) >= 0
+        {
+            self.shield = Shield::Ready;
+        }
+        if self.silent_ticks < SILENT_SHIELD_AFTER_TICKS {
+            return false;
+        }
+        match self.shield {
+            Shield::Ready => {
+                self.shield = Shield::On(now);
+                true
+            }
+            Shield::On(since) if now.wrapping_sub(since) < SILENT_SHIELD_MAX_TICKS => true,
+            Shield::On(_) => {
+                self.shield = Shield::Cooling(now.wrapping_add(SILENT_SHIELD_COOLDOWN_TICKS));
+                false
+            }
+            Shield::Cooling(_) => false,
+        }
+    }
+
+    /// T08-147: the input of this tick with what late inputs asked for once. A tap is held for this one tick only, and the
+    /// shot or the grenade goes where its own input aimed.
+    fn with_late(&mut self, mut input: NetInput) -> NetInput {
+        let late = std::mem::take(&mut self.late);
+        input.pressed |= late.pressed;
+        input.buttons |= late.taps;
+        if let Some((yaw, pitch, view_tick, fire_seq)) = late.aim {
+            (input.yaw, input.pitch, input.view_tick, input.fire_seq) =
+                (yaw, pitch, view_tick, fire_seq);
+        }
+        input
+    }
 }
 
 /// T10-014b: a player may say one thing a second in the long run and five at once (chosen); the host drops the rest.
@@ -736,6 +872,8 @@ impl<L: HostLink> HostRuntime<L> {
             if game.add_player(PlayerSlot(slot), &name) {
                 if let Some(seat) = self.remotes.get_mut(&slot) {
                     seat.queue.clear();
+                    seat.recent.clear();
+                    seat.late = LateOnes::default();
                     seat.last = NetInput::default();
                     // The client loads the new level: no stream until it says it is ready for it.
                     seat.loading_since = Some(self.now_us);
@@ -764,7 +902,10 @@ impl<L: HostLink> HostRuntime<L> {
         self.now_us = now_us;
         self.link.set_tick(self.tick);
         for event in self.link.poll(now_us) {
-            if !matches!(event, HostLinkEvent::Input { .. }) {
+            if !matches!(
+                event,
+                HostLinkEvent::Input { .. } | HostLinkEvent::LateInput { .. }
+            ) {
                 // T08-081: a waiting client says "ready" with every frame; one of each seat is kept, however long
                 // the host stays on its statistics screen.
                 if let HostLinkEvent::Ready { slot, .. } = event {
@@ -877,6 +1018,8 @@ impl<L: HostLink> HostRuntime<L> {
                     {
                         seat.loading_since = None;
                         seat.of_old_level = false;
+                        // The silence of a seat is counted from here (T08-147), not from the moment it joined.
+                        seat.silent_ticks = 0;
                         // Its first snapshot is the whole world as it is now.
                         game.resync_client(slot);
                         self.link.reset_baseline(slot);
@@ -894,6 +1037,17 @@ impl<L: HostLink> HostRuntime<L> {
                     {
                         (seat.say_debt_us, seat.say_at_us) = (debt, now_us);
                         game.say(PlayerSlot(slot), text);
+                    }
+                }
+                HostLinkEvent::LateInput { slot, tick, bytes } => {
+                    let Some(seat) = self.remotes.get_mut(&slot) else {
+                        continue;
+                    };
+                    if seat.of_old_level || seat.loading_since.is_some() {
+                        continue;
+                    }
+                    if let Some(input) = decode_input(&bytes) {
+                        seat.note_late(tick, &input);
                     }
                 }
                 HostLinkEvent::Input { slot, tick, bytes } => {
@@ -921,6 +1075,10 @@ impl<L: HostLink> HostRuntime<L> {
                         || seat.of_old_level
                     {
                         continue;
+                    }
+                    seat.recent.insert(tick, input.buttons);
+                    while seat.recent.len() > REMEMBERED_FRAMES {
+                        seat.recent.pop_first();
                     }
                     seat.queue.push_back((tick, input));
                     while seat.queue.len() > MAX_QUEUED_INPUTS {
@@ -963,6 +1121,7 @@ impl<L: HostLink> HostRuntime<L> {
 
     fn run_tick<G: CoopHost>(&mut self, game: &mut G, local: NetInput, dt: f32) {
         let mut inputs: Vec<(PlayerSlot, NetInput)> = vec![(PlayerSlot::HOST, local)];
+        let now = self.tick;
         for (slot, seat) in &mut self.remotes {
             if seat.loading_since.is_some() {
                 game.protect_joiner(*slot);
@@ -975,16 +1134,25 @@ impl<L: HostLink> HostRuntime<L> {
                 // No news: keep going as before, without pressing again.
                 seat.last.pressed = 0;
                 seat.silent_ticks = seat.silent_ticks.saturating_add(1);
+                if seat.silent_ticks > REPEAT_HELD_TICKS {
+                    // ... for as long as the client's own frame would have run on (T08-147), then he stands still and
+                    // does nothing: no walking on, no shooting, no jump.
+                    seat.last.movement = [0; 3];
+                    seat.last.buttons &= KEPT_WHEN_SILENT;
+                }
                 if seat.silent_ticks > SILENT_RELEASE_TICKS {
                     // ... until the silence is too long for a lost packet: the keys come up.
-                    seat.last.movement = [0; 3];
                     seat.last.buttons = 0;
                 }
                 if seat.loading_since.is_none() && seat.silent_ticks.is_multiple_of(LET_GO_TICKS) {
                     game.let_go(PlayerSlot(*slot));
                 }
             }
-            inputs.push((PlayerSlot(*slot), seat.last));
+            if seat.loading_since.is_none() && seat.shielded(now) {
+                game.protect_joiner(*slot);
+            }
+            let input = seat.with_late(seat.last);
+            inputs.push((PlayerSlot(*slot), input));
         }
         self.tick = self.tick.wrapping_add(1);
         // T12-027: a new level's game counts on with the connection, for the shots are judged by this clock.
@@ -1079,13 +1247,28 @@ pub struct ClientRuntime<L: ClientLink> {
     hosts_before: u32,
     /// What the player did since the last tick (T03-107).
     since: SinceTick,
+    /// T08-147: what came from the host after the frame's share of events was applied, for the next frame.
+    backlog: VecDeque<ClientLinkEvent>,
 }
 
 /// The `session_counter` of a game that follows a host who is gone: no level start of the next one has this number.
 const OF_ANOTHER_HOST: u32 = u32::MAX;
 
-/// The most host events a client reads in one frame; more are dropped (an honest host sends a few per tick).
+/// The most host events a client applies in one frame (an honest host sends a few per tick). T08-147: the rest wait for the
+/// next frame, in order; they were dropped for good before, after the transport had acknowledged them, so that a hitch in a
+/// fight cost the key ones (the end of the campaign, a death, an item taken).
 const MAX_EVENTS_PER_FRAME: usize = 256;
+
+/// The most link events a client keeps for later frames. Over it the snapshots but the newest go first, then the cosmetic events
+/// (a sound, a spark: [`NetEvent::is_key`]) oldest first; the key ones stay up to [`HARD_BACKLOG`], which only a host that floods
+/// him can reach.
+const MAX_BACKLOG: usize = 4096;
+const HARD_BACKLOG: usize = 16 * 1024;
+
+/// Whether losing the event costs the game nothing but a sound or a spark. What cannot be read is dropped first too.
+fn is_cosmetic(bytes: &[u8]) -> bool {
+    ss2_game::play::coop_replication::NetEvent::decode(bytes).is_none_or(|e| !e.is_key())
+}
 
 /// What the game gets of one link event.
 enum Delivery {
@@ -1120,6 +1303,45 @@ impl<L: ClientLink> ClientRuntime<L> {
             seat_due: None,
             hosts_before: 0,
             since: SinceTick::default(),
+            backlog: VecDeque::new(),
+        }
+    }
+
+    /// How many link events wait for the next frame (T08-147).
+    #[must_use]
+    pub fn backlog_len(&self) -> usize {
+        self.backlog.len()
+    }
+
+    /// Keeps what waits for the next frame within [`MAX_BACKLOG`].
+    fn trim_backlog(&mut self) {
+        if self.backlog.len() <= MAX_BACKLOG {
+            return;
+        }
+        // Snapshots: only the newest is of use.
+        let newest = self
+            .backlog
+            .iter()
+            .rposition(|e| matches!(e, ClientLinkEvent::Snapshot { .. }));
+        let mut index = 0;
+        self.backlog.retain(|e| {
+            index += 1;
+            !matches!(e, ClientLinkEvent::Snapshot { .. }) || Some(index - 1) == newest
+        });
+        let mut over = self.backlog.len().saturating_sub(MAX_BACKLOG);
+        if over > 0 {
+            self.backlog.retain(|e| {
+                let cosmetic = matches!(e, ClientLinkEvent::Event { bytes }
+                    if bytes.first() != Some(&ANNOUNCE_TAG) && is_cosmetic(bytes));
+                if cosmetic && over > 0 {
+                    over -= 1;
+                    return false;
+                }
+                true
+            });
+        }
+        while self.backlog.len() > HARD_BACKLOG {
+            self.backlog.pop_front();
         }
     }
 
@@ -1178,6 +1400,8 @@ impl<L: ClientLink> ClientRuntime<L> {
         if let Some(a) = &self.announced {
             self.session_counter = a.counter;
             self.heard_snapshot = false;
+            // What waits was said in the level before.
+            self.backlog.clear();
         }
     }
 
@@ -1210,6 +1434,7 @@ impl<L: ClientLink> ClientRuntime<L> {
                 tracing::info!("co-op: the host was started again");
                 self.hosts_before += 1;
                 self.announced = None;
+                self.backlog.clear();
                 if self.session_counter != 0 {
                     self.session_counter = OF_ANOTHER_HOST;
                 }
@@ -1292,15 +1517,25 @@ impl<L: ClientLink> ClientRuntime<L> {
             game.become_replica(PlayerSlot(slot));
         }
         let mut game_events = 0;
-        for event in self.link.poll(now_us) {
+        let mut events = std::mem::take(&mut self.backlog);
+        events.extend(self.link.poll(now_us));
+        let mut behind = false;
+        while let Some(event) = events.pop_front() {
             // The announcement of a level is told once: it does not count, or the player stayed behind.
-            if matches!(&event, ClientLinkEvent::Event { bytes } if bytes.first() != Some(&ANNOUNCE_TAG))
-            {
-                game_events += 1;
-                if game_events > MAX_EVENTS_PER_FRAME {
-                    // A host that floods events: the rest of this frame's are dropped.
+            let announcement = matches!(&event, ClientLinkEvent::Event { bytes } if bytes.first() == Some(&ANNOUNCE_TAG));
+            if !announcement && behind {
+                self.backlog.push_back(event);
+                continue;
+            }
+            if matches!(&event, ClientLinkEvent::Event { .. }) && !announcement {
+                if game_events == MAX_EVENTS_PER_FRAME {
+                    // A host that floods events, or a frame that came late: this one and all after it wait, in order
+                    // (the announcements are heard at once).
+                    behind = true;
+                    self.backlog.push_back(event);
                     continue;
                 }
+                game_events += 1;
             }
             match self.absorb(event) {
                 Some(Delivery::Seat(slot)) => game.become_replica(PlayerSlot(slot)),
@@ -1313,6 +1548,7 @@ impl<L: ClientLink> ClientRuntime<L> {
                 None => {}
             }
         }
+        self.trim_backlog();
 
         if matches!(self.state, ConnState::Connected(_)) && self.pending_level().is_none() {
             let step_dt = 1.0 / TICK_HZ as f32;
@@ -1322,7 +1558,7 @@ impl<L: ClientLink> ClientRuntime<L> {
             let mut first = true;
             while self.acc >= step_dt {
                 self.acc -= step_dt;
-                if ran == MAX_CATCH_UP {
+                if ran == CLIENT_CATCH_UP {
                     self.acc = 0.0;
                     break;
                 }

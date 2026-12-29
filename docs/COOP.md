@@ -166,6 +166,27 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   nothing has been heard of him for 4 s (T08-115; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
   player, with the weapons he had and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
   original remembers nobody).
+- **A guest on a poor link (T08-147).** No byte on the wire changed, so builds of 0.1.0, 0.1.1 and this one play together, and what is new
+  works as far as the host or the guest is new:
+  - *A press that came late is not lost.* An input that reaches the host after its tick (a jittering line, a phone on a cell) is
+    kept for 30 ticks and done once on the host's next tick: what it pressed (use, reload, grenade, mark ...) and a shot or jump that was
+    down in it and in neither input on either side. The shot is taken from the view the input named. A new guest also labels his inputs
+    3 to 8 ticks ahead of the host (by the jitter of his line, up at once and down a tick a second), and the taps of a tick he folds
+    into the next one are carried on. Cost: on a rough line his shots and presses reach the host up to 83 ms later than before (the
+    host judges them up to 500 ms back, so this only matters on a very long link).
+  - *A hitch of the guest's machine.* The host goes on with the held keys for 12 ticks (0.2 s, it was 30) and then stops the body and lets
+    go of fire, jump and sprint (crouch, the view and the scope stay); the guest's machine runs up to 16 ticks of a long frame (it dropped
+    all beyond 5), and the snapshots that waited in his socket during the hitch are not read as arrived just now (that made his idea of the host's tick run behind and his next inputs late), so after a hitch the body is where the guest predicted it. Measured with the real host and guest over the in-memory
+    link: a hitch of 0.2 s left the bodies 0.7 m apart before and 0.1 m after, one of 2 s 0.1 m after (not measured before). A link that is
+    gone for more than 0.2 s while the guest walks on leaves his body on the host standing where it was (it used to walk 0.5 s).
+  - *A guest who says nothing* for a second is protected like a joiner (not hurt; enemies still aim at him) until his next word, at most
+    20 s, then 40 s have to pass before he is shielded again. His body no longer dies in a fight he cannot see.
+  - *Events.* A guest that has more than 256 events to read in a frame keeps the rest and reads them in order the next frame (it threw
+    them away, though the transport had confirmed them: a sound, a death or even the end of the level could be lost). Beyond 4,096 waiting
+    the sounds and sparks go first, the key events stay.
+  - *Not done:* the rules (infinite ammunition, lives off) are not sent to the guest, so with the host's infinite ammunition his gun
+    counts down while he fires, and a lives figure shows though the host turned lives off; both are the host's options that he cannot
+    know. The pointers are in the roadmap line.
 - **Everybody out of lives, and somebody joins:** he has a full set, so the team plays on; "Game over" goes from every screen, and the
   others watch him until the next chapter restart or extra life (T08-114).
 - **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says
