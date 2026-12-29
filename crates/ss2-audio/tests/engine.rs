@@ -730,6 +730,32 @@ fn a_chosen_device_is_opened_once_and_one_that_is_gone_falls_back_to_the_default
     wait_for(5.0, "the speakers", || name(&engine) == "Speakers");
 }
 
+/// T06-091: a device that was chosen and was not there is gone back to when it appears, not only when the choice is made again.
+#[test]
+fn a_chosen_device_that_was_absent_is_opened_when_it_appears() {
+    let device = NullDevice::manual(48_000);
+    let engine = started(&device);
+    let name = |engine: &AudioEngine| match engine.status().device {
+        DeviceState::Open { name, .. } => name,
+        DeviceState::Closed { reason } => reason,
+    };
+    engine.set_output_device(Some("Headset".to_owned()));
+    wait_for(5.0, "the default again", || device.opens() == 2);
+    assert_eq!(name(&engine), "null device");
+    let opens = device.opens();
+    // Nothing is looked for while it is not there: no opens however long it takes.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(device.opens(), opens);
+    device.set_devices(&["Headset"]);
+    wait_for(15.0, "the headset", || name(&engine) == "Headset");
+    assert_eq!(device.opens(), opens + 1, "one reopening, not a loop");
+    assert_eq!(engine.status().device_losses, 0, "a return is not a loss");
+    // On the chosen device nothing is looked for any more.
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(device.opens(), opens + 1);
+    engine.shutdown();
+}
+
 #[test]
 fn a_streamed_voice_goes_on_from_its_place_across_a_change_of_device() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

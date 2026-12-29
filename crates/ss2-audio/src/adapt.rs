@@ -23,6 +23,12 @@ pub(crate) const RESUME_GRACE_S: f64 = 1.0;
 /// Seconds without a late call after which a device buffer that grew is made smaller again.
 pub(crate) const BUFFER_GIVE_BACK_AFTER_S: f64 = 300.0;
 
+/// The pause before the engine looks again for the output device the player chose, which is not what plays, in seconds: 4 s, doubled
+/// for every time it was there and still could not be opened, to 4 minutes at the most.
+pub(crate) fn probe_pause(failed: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(4u64 << failed.min(6))
+}
+
 /// What the clock says about the output, as far as the rules need it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Moment {
@@ -79,6 +85,14 @@ mod tests {
             held,
             since_resume_s,
         }
+    }
+
+    #[test]
+    fn the_look_for_the_chosen_device_slows_down_when_it_does_not_open() {
+        let secs = |n| probe_pause(n).as_secs();
+        assert_eq!((secs(0), secs(1), secs(2)), (4, 8, 16));
+        assert_eq!(secs(6), 256);
+        assert_eq!(secs(60), 256, "and no further");
     }
 
     #[test]

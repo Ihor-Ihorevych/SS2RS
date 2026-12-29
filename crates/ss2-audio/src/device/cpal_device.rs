@@ -258,6 +258,10 @@ impl OutputBackend for CpalBackend {
         self.flags = None;
         self.counters = None;
     }
+
+    fn device_lister(&self) -> Option<super::DeviceLister> {
+        Some(std::sync::Arc::new(Self::output_device_names))
+    }
 }
 
 #[cfg(test)]

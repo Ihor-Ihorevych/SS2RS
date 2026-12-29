@@ -661,6 +661,14 @@ struct Engine {
     device_buffer: u32,
     /// The log has said that the chosen device cannot be used.
     missing_logged: bool,
+    /// The device that plays is the default one because the chosen one could not be opened (T06-091): the engine looks every few
+    /// seconds for the chosen one to be there, and when it is the device is opened again.
+    on_fallback: bool,
+    /// The question to the system whether the chosen device is there, asked on a thread of its own, and when to ask next.
+    probe: Option<Receiver<bool>>,
+    next_probe: Instant,
+    /// How many times the engine went back to look and found the chosen device unusable all the same (the pause between looks grows).
+    probes_failed: u32,
     /// Commands applied so far (compared with the sequence numbers of the voices).
     applied: u64,
     block: Vec<f32>,
@@ -710,6 +718,10 @@ impl Engine {
             reopen: None,
             device_buffer: cfg.device_buffer_frames,
             missing_logged: false,
+            on_fallback: false,
+            probe: None,
+            next_probe: Instant::now(),
+            probes_failed: 0,
             applied: 0,
             block: vec![0.0; cfg.block_frames * 2],
             around: vec![0.0; cfg.block_frames * 2 * (MAX_PAIRS - 1)],
@@ -873,6 +885,9 @@ impl Engine {
                 if device != self.wanted {
                     self.wanted = device;
                     self.missing_logged = false;
+                    self.on_fallback = false;
+                    self.probe = None;
+                    self.probes_failed = 0;
                     self.reopen = Some("another output device was chosen");
                 }
             }
@@ -916,6 +931,7 @@ impl Engine {
                 self.adapt_buffer();
                 self.adapt_latency();
                 self.fill();
+                self.look_for_the_chosen_device();
             }
             Sink::Closed { .. } => {
                 self.run_without_device();
@@ -1059,6 +1075,58 @@ impl Engine {
         }
     }
 
+    /// While the sound plays on the default device because the chosen one could not be opened, look every few seconds (on a thread of
+    /// its own: listing the devices can take a while, and this is the mixer thread) whether the chosen one is there now, and open the
+    /// device again when it is. A device that is listed and still cannot be opened is looked for less and less often, so this cannot
+    /// turn into a loop of reopening (T06-091).
+    fn look_for_the_chosen_device(&mut self) {
+        if !self.on_fallback || self.reopen.is_some() {
+            return;
+        }
+        let Some(wanted) = self.wanted.clone() else {
+            self.on_fallback = false;
+            return;
+        };
+        let now = Instant::now();
+        if let Some(answer) = &self.probe {
+            match answer.try_recv() {
+                Ok(true) => {
+                    self.probe = None;
+                    self.probes_failed += 1;
+                    tracing::info!(
+                        "audio: the chosen output device {wanted:?} is there; opening it"
+                    );
+                    self.reopen = Some("the chosen output device is there again");
+                }
+                Ok(false) | Err(mpsc::TryRecvError::Disconnected) => {
+                    self.probe = None;
+                    self.next_probe = now + adapt::probe_pause(self.probes_failed);
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+            return;
+        }
+        if now < self.next_probe {
+            return;
+        }
+        let Some(lister) = self.backend.device_lister() else {
+            // A backend that cannot say has no chosen device to wait for.
+            self.on_fallback = false;
+            return;
+        };
+        let (tx, rx) = mpsc::channel();
+        let started = std::thread::Builder::new()
+            .name("ss2-audio-devices".to_owned())
+            .spawn(move || {
+                let _ = tx.send(lister().contains(&wanted));
+            });
+        if started.is_ok() {
+            self.probe = Some(rx);
+        } else {
+            self.next_probe = now + adapt::probe_pause(self.probes_failed);
+        }
+    }
+
     /// Render blocks into the ring until it holds the target latency.
     fn fill(&mut self) {
         let Sink::Open(sink) = &mut self.sink else {
@@ -1170,6 +1238,7 @@ impl Engine {
         let mut last_error = String::new();
         // The chosen device first, then the default.
         let mut wanted_error = None;
+        let mut fell_back = false;
         let fallback = self.wanted.is_some().then_some(None);
         'devices: for device in std::iter::once(self.wanted.clone()).chain(fallback) {
             for &buffer_frames in sizes {
@@ -1190,6 +1259,7 @@ impl Engine {
                                 "the chosen output device cannot be used ({error}); playing on the default"
                             );
                         }
+                        fell_back = device.is_none() && self.wanted.is_some();
                         result = Some((writer, info));
                         break 'devices;
                     }
@@ -1243,6 +1313,13 @@ impl Engine {
             }
             self.opens += 1;
             let now = Instant::now();
+            self.on_fallback = fell_back;
+            self.probe = None;
+            if fell_back {
+                self.next_probe = now + adapt::probe_pause(self.probes_failed);
+            } else if self.wanted.is_some() {
+                self.probes_failed = 0;
+            }
             self.sink = Sink::Open(Box::new(OpenSink {
                 writer,
                 resamplers,
