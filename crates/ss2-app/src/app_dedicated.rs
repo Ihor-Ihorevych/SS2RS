@@ -358,6 +358,8 @@ impl App {
                 server.is_at(&playing.level_id, chapter);
                 // Nobody looks at these here; the clients have copies of their own.
                 let _ = playing.session.take_combat_fx();
+                // T08-146: nor does anyone play the body's grab and throw.
+                let _ = playing.session.take_body_terms();
                 let _ = playing.session.gameplay_mut().take_effect_events();
                 if !playing.session.game_over() {
                     server.waited = 0.0;

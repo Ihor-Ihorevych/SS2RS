@@ -18,6 +18,7 @@ impl PlaySession {
             ("last kills", self.last_kills.len()),
             ("player hits", self.player_hits.len()),
             ("weapon contacts", self.weapon_contacts.len()),
+            ("body terms", self.body_terms.len()),
             ("coop events", self.coop_events.len()),
             ("killer hits", self.killer_hits.len()),
             ("player looks", self.player_looks.len()),

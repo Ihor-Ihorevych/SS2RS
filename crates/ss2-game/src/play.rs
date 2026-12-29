@@ -2169,9 +2169,9 @@ impl PlaySession {
         let mut bodies = QueryWorld::new();
         bodies.set_dynamic(
             self.gameplay
-                .loose_colliders()
+                .character_colliders()
                 .into_iter()
-                .filter(|c| c.layers == crate::hull::PUPPET_LAYER && !skip.contains(&c.id))
+                .filter(|c| !skip.contains(&c.id))
                 .collect(),
         );
         let ctx = RayContext {
@@ -3266,7 +3266,11 @@ impl PlaySession {
         self.queue_voice(event);
         // The grab and the throw are also played by his body (the original's `ObjectGrab`,
         // `ObjectThrowPrepare` and `ObjectThrow` handlers play the scheme's animation too).
-        if matches!(event, "ObjectGrab" | "ObjectThrowPrepare" | "ObjectThrow") {
+        // T08-146: only the body on this screen is drawn: another seat's terms (a guest's grab, run here for him) were
+        // kept in his parked state and taken by nobody, for as long as the game ran.
+        if self.active == self.local
+            && matches!(event, "ObjectGrab" | "ObjectThrowPrepare" | "ObjectThrow")
+        {
             self.body_terms.push(event);
         }
     }

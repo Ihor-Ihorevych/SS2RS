@@ -1606,12 +1606,14 @@ impl PlaySession {
 
     /// The characters a shot may meet, where [`Self::shot_world`] has them.
     pub(super) fn shot_characters(&self) -> Vec<DynamicCollider> {
-        let mut all = match &self.rewound {
-            Some(then) => then.loose().to_vec(),
-            None => self.gameplay.loose_colliders(),
-        };
-        all.retain(|c| c.layers == crate::hull::PUPPET_LAYER);
-        all
+        match &self.rewound {
+            Some(then) => {
+                let mut all = then.loose().to_vec();
+                all.retain(|c| c.layers == crate::hull::PUPPET_LAYER);
+                all
+            }
+            None => self.gameplay.character_colliders(),
+        }
     }
 }
 
