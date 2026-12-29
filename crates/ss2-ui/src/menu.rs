@@ -925,6 +925,15 @@ impl Menu {
         self.options = Some(panel);
     }
 
+    /// [`Menu::set_options_panel`] for a panel built again while the player is on the options screen (the language changed): it stands where the old one
+    /// stood (`OptionsPanel::take_place_of`). Nothing is attached before it, so it is only attached.
+    pub fn replace_options_panel(&mut self, mut panel: OptionsPanel) {
+        if let Some(old) = &self.options {
+            panel.take_place_of(old);
+        }
+        self.set_options_panel(panel);
+    }
+
     /// The attached options panel while the options screen shows it (for the skin that draws it, `crate::menu_skin::MenuSkin`).
     pub fn options_panel(&self) -> Option<&OptionsPanel> {
         self.options.as_ref().filter(|_| self.shows_options_panel())

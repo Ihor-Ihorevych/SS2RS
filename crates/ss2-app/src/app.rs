@@ -41,7 +41,7 @@ use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::window::{PlatformApp, PlatformWindow, WindowConfig};
 use ss2_platform_api::{
     AppControl, AppHandler, Binding, FrameInfo, GamepadAxis, GamepadButton, InputEvent, KeyCode,
-    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, WindowMode,
+    LifecycleEvent, MouseButton, PlatformEvent, PlatformPaths, ResolvedMode, WindowMode,
 };
 use ss2_render::{Renderer, WorldBatch};
 use ss2_render_api::quality::{DynamicResolution, QualitySettings, ShadowQuality};
@@ -80,6 +80,7 @@ use crate::menu_view::{self, MenuView, Place};
 use crate::mover_render;
 use crate::movie_screen::MovieScreen;
 use crate::muzzle::{Muzzle, Sight, ViewModelSlots};
+use crate::on_disk::Unwritten;
 use crate::options;
 use crate::particles_view::LevelParticles;
 use crate::play::{Levels, LoadedLevel, Loading, draw_hud};
@@ -118,6 +119,8 @@ pub(crate) mod demos;
 mod device;
 #[path = "app_entry.rs"]
 mod entry;
+#[path = "app_files.rs"]
+mod files_flow;
 #[path = "app_keyboard.rs"]
 mod keyboard;
 #[path = "app_language.rs"]
@@ -1164,6 +1167,12 @@ struct App {
     game: GameSettings,
     /// Where the options file is, beside the settings file; `None` when there is no settings file to sit beside.
     options_path: Option<PathBuf>,
+    /// What the files must not get of what is in force for a while: a display under its countdown, the command line (T10-193).
+    on_disk: crate::on_disk::OnDisk,
+    /// Files that have a change waiting to be written, because a slider is still in the player's hand (T10-193).
+    unwritten: Unwritten,
+    /// The options screen is shown in the old language still, and is built again once nothing waits on it (T10-193).
+    relabel_options: bool,
     /// The player has chosen a graphics quality before (it is in the options file): otherwise `window_ready` picks the tier from the adapter.
     quality_chosen: bool,
     /// The player has chosen a window size before: otherwise the window keeps the size it opened with.
@@ -1391,7 +1400,9 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
         options.smoke_frames,
         options.levels,
     );
+    let file_game = app.game.clone();
     app.game = with_rules(std::mem::take(&mut app.game), &rules)?;
+    app.on_disk.force_rules(&file_game, &app.game);
     // T04-052: the window starts in the mode the options file has (borderless or exclusive fullscreen, or a window).
     config.display = app.game.video.display_request();
     app.sound = AppAudio::new(options.audio);
@@ -1510,6 +1521,27 @@ impl App {
         let keys = key_defaults.clone().load_over(bindings_path.as_deref());
         let profile_crosshair = CrosshairChoice::from_imported(&imported);
         let hud = HudView::new();
+        // T10-193: the command line is for this run; the files keep what they had.
+        let on_disk = {
+            let file = settings_path.as_deref().map_or_else(
+                || Settings::for_platform(ss2_core::settings::PlatformClass::current()),
+                Settings::load_from,
+            );
+            if file == settings {
+                crate::on_disk::OnDisk::nothing(&settings)
+            } else {
+                let file_mode = options::load(&file, options_path.as_deref())
+                    .game
+                    .video
+                    .window_mode;
+                crate::on_disk::OnDisk::new(
+                    file,
+                    settings.clone(),
+                    file_mode,
+                    loaded.game.video.window_mode,
+                )
+            }
+        };
         let mut app = Self {
             state: AppState::new(settings.clone()),
             menu: Menu::new(settings),
@@ -1629,6 +1661,9 @@ impl App {
             choose_folder: None,
             wizard_from_menu: false,
             quality: loaded.game.quality.clone(),
+            on_disk,
+            unwritten: Unwritten::default(),
+            relabel_options: false,
             game: loaded.game,
             options_path,
             quality_chosen: loaded.quality_chosen,
@@ -2041,9 +2076,7 @@ impl App {
             return;
         }
         self.game.last_level = id.to_string();
-        if let Some(path) = &self.options_path {
-            options::save_telling(path, &self.game);
-        }
+        self.save_options_file();
     }
 
     /// The level is loaded: the game in it begins. `kept` is what is there of it from the game before, when that was in
@@ -2697,9 +2730,7 @@ impl App {
         let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
         effects.save_settings = true;
         // The options file is read over the settings file at start: it must agree.
-        if let Some(path) = &self.options_path {
-            options::save_telling(path, &self.game);
-        }
+        self.save_options_file();
         self.run_effects(effects);
     }
 
@@ -2915,6 +2946,16 @@ impl App {
 
     /// The options screen was opened (T04-052): build it from what is in force now and give it to the menu.
     fn open_options(&mut self) {
+        self.build_options(false);
+    }
+
+    /// The options screen built again where the player is on it (the language changed, so the captions are written anew): the same page, row and
+    /// edits that wait for Apply (T10-193).
+    fn open_options_in_place(&mut self) {
+        self.build_options(true);
+    }
+
+    fn build_options(&mut self, in_place: bool) {
         // The window may have been resized by hand since: show its real size.
         if self.game.video.window_mode == WindowMode::Windowed
             && let Some(window) = &self.window
@@ -2926,6 +2967,11 @@ impl App {
             .as_ref()
             .map(PlatformWindow::monitors)
             .unwrap_or_default();
+        // The sizes offered are those of the monitor the window is on (T10-193).
+        let here = self
+            .window
+            .as_ref()
+            .and_then(PlatformWindow::current_monitor_index);
         // The anti-aliasing row lists the multisampling this device has (T04-029b).
         if let Some(r) = &self.renderer {
             let counts = r.msaa_counts();
@@ -2942,7 +2988,7 @@ impl App {
         let shown = self.shown_settings();
         if let Some(mut panel) = options::panel(
             &shown,
-            &options::resolutions(&monitors),
+            &options::resolutions(&monitors, here),
             self.controls.keys(),
             &self.key_defaults,
             self.touch_prefs
@@ -2967,7 +3013,19 @@ impl App {
                 ),
             );
             self.profile_trip.open_page(&mut panel);
-            self.menu.set_options_panel(panel);
+            // A guest's own difficulty is for his next game (T09-237): the row says so.
+            if self
+                .coop
+                .as_ref()
+                .is_some_and(crate::coop_app::CoopApp::is_client)
+            {
+                panel.set_hint("difficulty", files_flow::GUEST_DIFFICULTY_HINT);
+            }
+            if in_place {
+                self.menu.replace_options_panel(panel);
+            } else {
+                self.menu.set_options_panel(panel);
+            }
         }
     }
 
@@ -3014,6 +3072,12 @@ impl App {
 
     /// The applied values of the options screen changed (an edit, Apply, Defaults, a countdown kept or put back): put every difference to work and save.
     fn options_applied(&mut self) {
+        self.read_options();
+        self.settle_options();
+    }
+
+    /// The part of [`App::options_applied`] that reads the screen.
+    fn read_options(&mut self) {
         let Some(screen) = self.menu.options_screen() else {
             return;
         };
@@ -3068,13 +3132,30 @@ impl App {
         let mut core = self.state.settings.clone();
         self.game.write_core(&mut core);
         let mut effects = self.state.apply(MenuCommand::SettingsChanged(core));
-        let (video, new) = (&old.video, &self.game);
-        if (video.window_mode, video.resolution) != (new.video.window_mode, new.video.resolution)
-            && let Some(window) = &self.window
-        {
-            // The window layer takes the mode and the size together.
-            let plan = window.set_display(&new.video.display_request());
+        let display_changed = (old.video.window_mode, old.video.resolution)
+            != (self.game.video.window_mode, self.game.video.resolution);
+        if display_changed {
+            // T10-193: until the player keeps it the files have the old one, so that a picture they cannot use and a killed game start again as before.
+            let asking = self
+                .menu
+                .options_screen()
+                .is_some_and(ss2_ui::settings_model::SettingsScreen::is_confirming);
+            if asking {
+                self.on_disk.hold_display(crate::on_disk::Display::of(&old));
+            }
+        }
+        if display_changed && let Some(window) = &self.window {
+            // The window layer takes the mode and the size together, on the monitor the window is on.
+            let plan = window.set_display(&self.game.video.display_request_here());
             tracing::info!(mode = ?plan.mode, "display changed");
+            // The next start opens a fullscreen window on the monitor it is on now.
+            if plan.mode != ResolvedMode::Windowed
+                && let Some(monitor) = plan
+                    .monitor
+                    .and_then(|i| window.monitors().into_iter().nth(i))
+            {
+                self.game.video.monitor = monitor.name;
+            }
         }
         effects.set_fullscreen = None;
         if old.quality != self.game.quality {
@@ -3120,6 +3201,8 @@ impl App {
         }
         if old.language != self.game.language {
             self.load_language();
+            // The open screen's captions are in the old language still.
+            self.relabel_options = true;
         }
         if old.gameplay.sprinting != self.game.gameplay.sprinting
             && let Some(Phase::Playing(playing)) = &mut self.phase
@@ -3132,9 +3215,7 @@ impl App {
         }
         self.settings_in_force();
         effects.save_settings = true;
-        if let Some(path) = &self.options_path {
-            options::save_telling(path, &self.game);
-        }
+        self.save_options_file();
         self.run_effects(effects);
     }
 
@@ -3144,7 +3225,7 @@ impl App {
         if let Some(controls) = &mut self.touch_controls {
             controls.set_settings(settings);
         }
-        self.save_touch_prefs();
+        self.save_touch_file();
     }
 
     /// Write what the player chose of the touch controls to `touch.toml`.
@@ -3274,14 +3355,8 @@ impl App {
         if let (Some(full), Some(w)) = (fx.set_fullscreen, self.window.as_ref()) {
             w.set_fullscreen(full);
         }
-        if fx.save_settings
-            && let Some(path) = &self.settings_path
-        {
-            crate::write_trouble::report(
-                crate::write_trouble::Kind::Settings,
-                path,
-                self.state.settings.save_to(path),
-            );
+        if fx.save_settings {
+            self.save_settings_file();
         }
     }
 
@@ -6710,6 +6785,9 @@ impl AppHandler for App {
         if !commands.is_empty() {
             self.run_menu_commands(commands);
         }
+        // T10-193: what waited for a slider to be let go, and what waited for a countdown to be answered.
+        self.write_waiting_files(false);
+        self.settle_options();
         self.profile_trip_return();
         // T04-020b: feed the dynamic-resolution controller and apply whatever render scale it (or the quality
         // setting, when dynamic resolution is off) decides on, before `self.redraw()` below draws this frame. T04-151: it is
@@ -6908,12 +6986,16 @@ impl PlatformApp for App {
     }
 
     fn exiting(&mut self) {
+        // T10-193: a slider that was let go with the game ending still gets its value kept.
+        self.write_waiting_files(true);
         // T08-022b: a save on its way ends with the process otherwise.
         crate::save_writer::flush();
         self.say_goodbye();
     }
 
     fn window_lost(&mut self) {
+        // T10-193: a phone that goes to the background may be ended there.
+        self.write_waiting_files(true);
         // T03-008: the surface goes (it holds the window), the device and everything uploaded to it stay for the
         // window that comes next. A renderer that is dropped with the app takes its device with it.
         if let Some(renderer) = self.renderer.as_mut() {

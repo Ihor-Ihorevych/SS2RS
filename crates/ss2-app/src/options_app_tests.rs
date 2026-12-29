@@ -451,3 +451,231 @@ fn a_held_dpad_direction_steps_a_slider_again_and_again_until_it_is_let_go() {
     run_script(&mut a, steps);
     assert_eq!(a.game.audio.master, held);
 }
+
+// ---------------------------------------------------------------------------------------------------------------- T10-193
+
+fn read(dir: &Path, name: &str) -> String {
+    std::fs::read_to_string(dir.join(name)).unwrap_or_default()
+}
+
+/// Options, the Video page (second link of the hub), its first row (the display mode) one step on, then Apply and its yes: the countdown is open.
+fn ask_for_borderless(a: &mut App) {
+    taps(a, &[Down, Enter, Down, Enter, Right]);
+    for _ in 0..60 {
+        let panel = a.menu.options_panel().expect("the options screen shows");
+        if panel.view().buttons.first().is_some_and(|b| b.focused) {
+            break;
+        }
+        taps(a, &[Down]);
+    }
+    taps(a, &[Enter, KeyCode::ArrowLeft, Enter]);
+    assert!(
+        a.menu.options_screen().unwrap().is_confirming(),
+        "the countdown is open"
+    );
+}
+
+#[test]
+fn a_display_under_its_countdown_is_not_in_the_files_until_it_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    ask_for_borderless(&mut a);
+    assert_eq!(a.game.video.window_mode, WindowMode::Borderless, "in force");
+    assert!(a.state.settings.fullscreen);
+    let options = read(dir.path(), "options.toml");
+    let settings = read(dir.path(), "settings.toml");
+    assert!(
+        !options.contains("borderless"),
+        "options.toml keeps the old mode: {options}"
+    );
+    assert!(
+        !settings.contains("fullscreen = true"),
+        "settings.toml keeps the window: {settings}"
+    );
+    // a game killed now starts as before
+    assert_eq!(
+        app_in(dir.path()).game.video.window_mode,
+        WindowMode::Windowed
+    );
+    // another option saved at the same time is not held back
+    // (a countdown locks the screen: the change comes in as the console's would)
+    let mut game = a.game.clone();
+    game.video.fov = 95.0;
+    a.apply_game_settings(game);
+    assert!(read(dir.path(), "options.toml").contains("fov = \"95\""));
+    assert!(!read(dir.path(), "options.toml").contains("borderless"));
+    // kept: both files have it
+    taps(&mut a, &[Enter]);
+    assert!(!a.menu.options_screen().unwrap().is_confirming());
+    assert!(read(dir.path(), "options.toml").contains("window_mode = \"borderless\""));
+    assert!(read(dir.path(), "settings.toml").contains("fullscreen = true"));
+    assert_eq!(
+        app_in(dir.path()).game.video.window_mode,
+        WindowMode::Borderless
+    );
+}
+
+#[test]
+fn a_countdown_that_runs_out_leaves_the_files_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    // the files have what the player kept before
+    let mut game = a.game.clone();
+    game.video.fov = 90.0;
+    a.apply_game_settings(game);
+    let before = (
+        read(dir.path(), "options.toml"),
+        read(dir.path(), "settings.toml"),
+    );
+    ask_for_borderless(&mut a);
+    let commands = a.menu.tick(1000.0);
+    assert!(!commands.is_empty(), "the time is up");
+    a.run_menu_commands(commands);
+    assert_eq!(a.game.video.window_mode, WindowMode::Windowed, "put back");
+    assert_eq!(read(dir.path(), "options.toml"), before.0);
+    assert_eq!(read(dir.path(), "settings.toml"), before.1);
+}
+
+#[test]
+fn a_slider_is_written_when_it_is_let_go_and_not_at_every_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    // Options, the Audio page (third link), its first row: the master volume
+    taps(&mut a, &[Down, Enter, Down, Down, Enter]);
+    let rows = a.menu.options_panel().unwrap().view().rows;
+    let row = rows
+        .iter()
+        .find(|r| r.focused && r.fraction.is_some())
+        .expect("a slider has the focus")
+        .rect;
+    let at = |dx: f32| ss2_ui::Vec2 {
+        x: row.x + dx,
+        y: row.y + row.h / 2.0,
+    };
+    a.dispatch(UiInput::PointerPressed(at(572.0)));
+    assert!(a.menu.options_dragging(), "the slider is in the hand");
+    let volume = a.game.audio.master;
+    a.dispatch(UiInput::PointerMoved(at(520.0)));
+    a.dispatch(UiInput::PointerMoved(at(480.0)));
+    assert!(
+        (a.game.audio.master - volume).abs() > f32::EPSILON,
+        "the value is in force at every step"
+    );
+    assert!(
+        !dir.path().join("options.toml").exists() && !dir.path().join("settings.toml").exists(),
+        "nothing is written while it is held"
+    );
+    a.dispatch(UiInput::PointerReleased(at(480.0)));
+    assert!(!a.menu.options_dragging());
+    a.write_waiting_files(false);
+    let settings = read(dir.path(), "settings.toml");
+    assert!(settings.contains("master_volume"), "{settings}");
+    assert!(dir.path().join("options.toml").exists());
+    assert_eq!(
+        Settings::load_from(&dir.path().join("settings.toml")).master_volume,
+        a.state.settings.master_volume
+    );
+}
+
+#[test]
+fn a_slider_still_held_when_the_game_ends_is_written_by_the_ending() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    taps(&mut a, &[Down, Enter, Down, Down, Enter]);
+    let row = a
+        .menu
+        .options_panel()
+        .unwrap()
+        .view()
+        .rows
+        .iter()
+        .find(|r| r.focused && r.fraction.is_some())
+        .unwrap()
+        .rect;
+    let at = |dx: f32| ss2_ui::Vec2 {
+        x: row.x + dx,
+        y: row.y + row.h / 2.0,
+    };
+    a.dispatch(UiInput::PointerPressed(at(572.0)));
+    a.dispatch(UiInput::PointerMoved(at(500.0)));
+    assert!(a.menu.options_dragging());
+    assert!(!dir.path().join("settings.toml").exists());
+    a.window_lost();
+    assert!(
+        dir.path().join("settings.toml").exists(),
+        "going to the background writes it"
+    );
+}
+
+#[test]
+fn a_command_line_value_is_for_this_run_and_another_option_does_not_save_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    Settings::default().save_to(&path).unwrap();
+    let forced = crate::app::effective_settings(Some(&path), &["vsync=off".to_owned()]).unwrap();
+    assert!(!forced.vsync);
+    let mut a = App::new(forced, Some(path.clone()), None, None, Levels::new(None));
+    assert!(!a.state.settings.vsync, "in force this run");
+    // the player changes another option
+    let mut game = a.game.clone();
+    game.audio.music = 0.1;
+    a.apply_game_settings(game);
+    let saved = Settings::load_from(&path);
+    assert!(saved.vsync, "the file keeps the vsync it had");
+    assert!(
+        (saved.music_volume - 0.1).abs() < 1e-6,
+        "and has the change"
+    );
+    assert!(!a.state.settings.vsync, "still off for this run");
+    // the player changes that very option: it is written
+    let mut game = a.game.clone();
+    game.video.vsync = true;
+    a.apply_game_settings(game);
+    let mut game = a.game.clone();
+    game.video.vsync = false;
+    a.apply_game_settings(game);
+    assert!(!Settings::load_from(&path).vsync);
+}
+
+#[test]
+fn a_changed_language_writes_the_open_screen_in_it_and_stays_where_the_player_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    // Options, the Game page
+    taps(&mut a, &[Down, Enter, Enter]);
+    let place = a.menu.options_screen().unwrap().focused().to_owned();
+    let tab = a.menu.options_screen().unwrap().tab();
+    a.relabel_options = true;
+    a.settle_options();
+    assert!(!a.relabel_options);
+    let screen = a.menu.options_screen().unwrap();
+    assert_eq!((screen.focused(), screen.tab()), (place.as_str(), tab));
+    assert!(a.menu.shows_options_panel());
+    assert!(!a.menu.options_panel().unwrap().on_hub());
+}
+
+#[test]
+fn a_guest_is_told_that_his_difficulty_is_for_his_own_next_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    a.open_options();
+    assert!(
+        a.menu
+            .options_screen()
+            .unwrap()
+            .row("difficulty")
+            .unwrap()
+            .hint
+            .is_empty()
+    );
+    a.coop = Some(super::options_census_tests::a_guest());
+    a.open_options();
+    let hint = a
+        .menu
+        .options_screen()
+        .unwrap()
+        .row("difficulty")
+        .unwrap()
+        .hint;
+    assert!(hint.contains("your own next game"), "{hint}");
+}

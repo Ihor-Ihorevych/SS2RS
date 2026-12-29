@@ -30,6 +30,12 @@ mod author.
 - Android: a swipe or the Back button during the copy of the game's files no longer throws the copy away: the screen asks "Stop the copy?" first (Stop or Go on), and Escape on a PC does the same.
 - Android: a folder that holds only a zip, rar or 7z copy of the game now says so ("Unpack it first with a file manager, then choose the unpacked folder"), and the first page says the game's folder must be unpacked.
 - Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
+- A new window mode or resolution is kept in your settings files only when you answer "Keep these settings?" with Yes. Before, it was written at once, so a black or out-of-range picture and a game closed from outside started in the same mode the next time.
+- Borderless and exclusive fullscreen go to the monitor the game is on (before, always the main one), the Resolution list is that monitor's, and the game opens on that monitor the next time. A window size as large as the screen is made to fit, so that Apply and Back stay in view. In Borderless the Resolution row asks nothing, since the picture has the screen's own size.
+- In a co-op game a guest's Difficulty row says it is for their own next game, since the host's difficulty holds.
+- Dragging a slider on the options screen no longer writes the settings files at every step: they are written when you let go (and when the game closes or goes to the background).
+- A `--set` value of the command line (`--set vsync=off`, a rule) is for that run only: another option you change no longer saves it into your settings.
+- Changing the language redraws the open options screen in it at once, on the same page and row.
 - Android: a gamepad that the phone does not list as one (some do not) keeps working after its first button; before, the game stopped hearing it at once. A held stick, trigger or button also stays held when the game's window takes one button press first.
 - Android: a gamepad whose right stick and triggers are laid out the generic way (many cheap pads, and Xbox pads on a cable) now turns the camera with its right stick, and its triggers no longer turn the camera.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).

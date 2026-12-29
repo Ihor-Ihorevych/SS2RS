@@ -161,8 +161,21 @@ pub fn best_video_mode(
 
 /// Turn a wish into a plan for the connected monitors (see the module documentation).
 pub fn plan_display(request: &DisplayRequest, monitors: &[MonitorInfo]) -> DisplayPlan {
+    plan_display_on(request, monitors, None)
+}
+
+/// [`plan_display`] for a window that is already on the monitor `here` (an index into `monitors`): a request that names no monitor stays there instead
+/// of going to the primary one, so that a player on a second screen who changes the window mode keeps the game on it. A monitor the request names wins.
+pub fn plan_display_on(
+    request: &DisplayRequest,
+    monitors: &[MonitorInfo],
+    here: Option<usize>,
+) -> DisplayPlan {
     let mut notes = Vec::new();
-    let monitor = select_monitor(monitors, request.monitor.as_deref());
+    let monitor = match (&request.monitor, here) {
+        (None, Some(i)) if i < monitors.len() => Some(i),
+        _ => select_monitor(monitors, request.monitor.as_deref()),
+    };
     if let (Some(name), Some(index)) = (&request.monitor, monitor)
         && !monitors[index].name.eq_ignore_ascii_case(name)
     {
@@ -409,6 +422,35 @@ mod tests {
             plan.notes.iter().any(|n| n.contains("Unplugged")),
             "{:?}",
             plan.notes
+        );
+    }
+
+    #[test]
+    fn a_request_without_a_monitor_stays_where_the_window_is() {
+        let monitors = [
+            monitor("Main", true, typical_modes()),
+            monitor("Side", false, vec![mode(1280, 720, 60, 32)]),
+        ];
+        let request = DisplayRequest {
+            mode: WindowMode::Exclusive,
+            resolution: Some((1280, 720)),
+            ..DisplayRequest::default()
+        };
+        // the plain plan goes to the primary monitor
+        assert_eq!(plan_display(&request, &monitors).monitor, Some(0));
+        // a window on the second screen keeps it, and its modes are the ones that count
+        let plan = plan_display_on(&request, &monitors, Some(1));
+        assert_eq!(plan.monitor, Some(1));
+        assert_eq!(plan.mode, ResolvedMode::Exclusive(mode(1280, 720, 60, 32)));
+        // a named monitor wins over where the window is; a place that is not a monitor is ignored
+        let named = DisplayRequest {
+            monitor: Some("Main".into()),
+            ..request.clone()
+        };
+        assert_eq!(plan_display_on(&named, &monitors, Some(1)).monitor, Some(0));
+        assert_eq!(
+            plan_display_on(&request, &monitors, Some(9)).monitor,
+            Some(0)
         );
     }
 

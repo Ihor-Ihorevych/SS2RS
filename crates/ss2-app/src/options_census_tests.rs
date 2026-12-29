@@ -335,7 +335,7 @@ fn the_rules_of_the_game_page_reach_a_running_level_of_a_host_and_not_of_a_guest
     assert!(!a.game.rules.infinite_ammo, "it is kept for his own game");
 }
 
-fn a_guest() -> crate::coop_app::CoopApp {
+pub(super) fn a_guest() -> crate::coop_app::CoopApp {
     let args = crate::coop_runtime::CoopArgs {
         role: crate::coop_runtime::CoopRole::Client {
             addr: "127.0.0.1:9".into(),
