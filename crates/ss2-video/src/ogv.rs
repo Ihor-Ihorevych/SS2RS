@@ -565,7 +565,7 @@ fn remux_vorbis(packets: &[AudioPacket]) -> Option<Vec<u8>> {
         };
         let absgp = if n < 3 { 0 } else { p.absgp };
         writer
-            .write_packet(p.data.clone().into_boxed_slice(), serial, end, absgp)
+            .write_packet(p.data.clone(), serial, end, absgp)
             .ok()?;
     }
     Some(writer.into_inner())
