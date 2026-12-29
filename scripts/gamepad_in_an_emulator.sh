@@ -38,7 +38,19 @@ no_pad() {
   fail "$1"
 }
 
+# Android's hint about the full screen lies over the app and takes the pad's presses for itself, and a slow emulator misses the one
+# tap at it (seen with 0.1.4): here it has to be gone. Its window is asked for, as what is on the screen can come back empty.
+no_hint() {
+  local windows
+  windows=$(adb shell dumpsys window windows 2>/dev/null || true)
+  [ -n "${windows}" ] || return 1
+  case "${windows}" in *ImmersiveModeConfirmation*) ;; *) return 0 ;; esac
+  tap "Got it" || true
+  return 1
+}
+
 echo "== a gamepad"
+within 60 no_hint || fail "Android's hint about the full screen does not go"
 within 20 logged "gamepad .*Xbox" || no_pad "the app does not see the gamepad"
 adb logcat -d -s SS2RS:* | grep "gamepad" | cut -c1-200
 first=$(picture first)
