@@ -6,7 +6,7 @@
 //! The queue itself is read by `android_queue` (Android only). The numbers here are Android's public key codes, input
 //! sources and axes (`android.view.KeyEvent`, `InputDevice`, `MotionEvent`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use gilrs::{Axis, Button};
 use ss2_platform_api::{GamepadId, InputEvent, KeyCode};
@@ -24,6 +24,77 @@ pub fn is_pad_source(sources: u32) -> bool {
     sources & (GAMEPAD_BIT | JOYSTICK_BIT) != 0
 }
 
+/// `MotionEvent.AXIS_*` numbers a pad's layout is worked out from.
+pub const AXIS_Z: i32 = 11;
+pub const AXIS_RX: i32 = 12;
+pub const AXIS_RY: i32 = 13;
+pub const AXIS_RZ: i32 = 14;
+/// The triggers under both of their names (`AXIS_LTRIGGER`, `AXIS_RTRIGGER`, `AXIS_GAS`, `AXIS_BRAKE`).
+pub const TRIGGER_AXES: [i32; 4] = [17, 18, 22, 23];
+
+/// Which axes a pad's right stick and triggers are on (T03-145). Android has no one answer: a pad with its own key layout
+/// (a Bluetooth Xbox Series pad, say) says it one way, one under the generic layout another.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadLayout {
+    /// The right stick is `AXIS_Z`, `AXIS_RZ`; the triggers are `AXIS_LTRIGGER`, `AXIS_RTRIGGER`, `AXIS_BRAKE`, `AXIS_GAS`.
+    /// What a pad is taken for when nothing says otherwise.
+    #[default]
+    Standard,
+    /// The right stick is `AXIS_RX`, `AXIS_RY`; the triggers are `AXIS_Z`, `AXIS_RZ`.
+    Generic,
+}
+
+impl PadLayout {
+    /// Its name for the log.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Standard => "standard (right stick Z/RZ, triggers LTRIGGER/RTRIGGER/BRAKE/GAS)",
+            Self::Generic => "generic (right stick RX/RY, triggers Z/RZ)",
+        }
+    }
+}
+
+/// The layout of a pad that has these axes (`InputDevice.getMotionRange` is not null for them), and whether its triggers
+/// are analog. A pad that has `RX` and `RY` and none of the real trigger axes has its right stick there and its triggers
+/// on `Z` and `RZ`; all else is as Android's own layouts have it.
+pub fn layout_of(axes: &[i32]) -> (PadLayout, bool) {
+    let has = |axis: i32| axes.contains(&axis);
+    let real_triggers = TRIGGER_AXES.into_iter().any(has);
+    if has(AXIS_RX) && has(AXIS_RY) && !real_triggers {
+        (PadLayout::Generic, has(AXIS_Z) && has(AXIS_RZ))
+    } else {
+        (PadLayout::Standard, real_triggers)
+    }
+}
+
+/// The axes of a pad for the log: `X,Y,Z,RZ,17` (Android's names where there are any, the number where not).
+pub fn describe_axes(axes: &[i32]) -> String {
+    const NAMES: [(i32, &str); 12] = [
+        (0, "X"),
+        (1, "Y"),
+        (AXIS_Z, "Z"),
+        (AXIS_RX, "RX"),
+        (AXIS_RY, "RY"),
+        (AXIS_RZ, "RZ"),
+        (15, "HAT_X"),
+        (16, "HAT_Y"),
+        (17, "LTRIGGER"),
+        (18, "RTRIGGER"),
+        (22, "GAS"),
+        (23, "BRAKE"),
+    ];
+    let names: Vec<String> = axes
+        .iter()
+        .map(|axis| {
+            NAMES
+                .iter()
+                .find(|(number, _)| number == axis)
+                .map_or_else(|| axis.to_string(), |(_, name)| (*name).to_owned())
+        })
+        .collect();
+    names.join(",")
+}
+
 /// A gamepad the system knows of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PadDevice {
@@ -31,6 +102,8 @@ pub struct PadDevice {
     pub id: i32,
     /// Its triggers say how far they are pulled. One without says it with two buttons.
     pub analog_triggers: bool,
+    /// Where its right stick and its triggers are.
+    pub layout: PadLayout,
 }
 
 /// A key event of the queue.
@@ -54,8 +127,10 @@ pub struct RawKey {
 pub struct RawAxes {
     /// The left stick (`AXIS_X`, `AXIS_Y`).
     pub left: (f32, f32),
-    /// The right stick (`AXIS_Z`, `AXIS_RZ`).
-    pub right: (f32, f32),
+    /// `AXIS_Z`, `AXIS_RZ`: the right stick of a standard layout, the triggers of a generic one.
+    pub z_rz: (f32, f32),
+    /// `AXIS_RX`, `AXIS_RY`: the right stick of a generic layout.
+    pub rx_ry: (f32, f32),
     /// The D-pad (`AXIS_HAT_X`, `AXIS_HAT_Y`).
     pub hat: (f32, f32),
     /// The left trigger under both of its names (`AXIS_LTRIGGER`, `AXIS_BRAKE`).
@@ -103,12 +178,19 @@ fn shared_button(code: u32) -> Option<Button> {
 /// The gamepads of an Android device.
 pub struct AndroidPads {
     translator: GamepadTranslator,
-    /// The pads the system listed last, and whether their triggers are analog.
-    listed: BTreeMap<i32, bool>,
+    /// The pads the system listed last.
+    listed: BTreeMap<i32, PadDevice>,
     /// Where the D-pad of each was in its last motion event.
     hats: BTreeMap<i32, (f32, f32)>,
+    /// Whether a generic pad's triggers rest at -1 (an axis that is centred), as its first motion event told: left, right.
+    centred: BTreeMap<i32, [Option<bool>; 2]>,
     /// A pad's button came before the system listed one.
     seen: bool,
+    /// The pads whose first key event and first motion event are in the log.
+    first_key: BTreeSet<i32>,
+    first_motion: BTreeSet<i32>,
+    /// The pad that spoke last.
+    last_device: Option<i32>,
 }
 
 /// The number the app knows a device by: never the one its touch stick has (`u32::MAX`), whatever Android's is (a
@@ -124,7 +206,11 @@ impl AndroidPads {
             translator,
             listed: BTreeMap::new(),
             hats: BTreeMap::new(),
+            centred: BTreeMap::new(),
             seen: false,
+            first_key: BTreeSet::new(),
+            first_motion: BTreeSet::new(),
+            last_device: None,
         }
     }
 
@@ -138,15 +224,58 @@ impl AndroidPads {
         self.seen = true;
     }
 
+    /// A pad's button that the window library took from the queue before this could read it (T03-145): what it comes to
+    /// when it is told here instead, so that neither the press nor what the player holds is lost. The library does not say
+    /// which device it was, so this is for the one pad there is: the one listed, or the one that spoke last when none is
+    /// listed. With none known nothing is held and nothing is told; with several `None`: which one is not known, and the
+    /// caller lets go of everything.
+    pub fn missed_key(
+        &mut self,
+        code: u32,
+        pressed: bool,
+        repeat: bool,
+    ) -> Option<Vec<InputEvent>> {
+        self.seen = true;
+        let mut known: BTreeSet<i32> = self.listed.keys().copied().collect();
+        known.extend(self.last_device);
+        let mut known = known.into_iter();
+        let Some(device) = known.next() else {
+            return Some(Vec::new());
+        };
+        if known.next().is_some() {
+            return None;
+        }
+        let key = RawKey {
+            device,
+            source: GAMEPAD_BIT,
+            code,
+            pressed,
+            repeat,
+        };
+        Some(self.key(key).unwrap_or_default())
+    }
+
     /// The pads the system has now. One that is no longer among them has gone: everything it held is let go. (A pad says
     /// nothing until it is used, so one that is only listed is not announced: some phones list their fingerprint reader.)
+    ///
+    /// A pad that was seen though the system lists none (T03-145) stays on while the list is empty: it is only the
+    /// system that does not know it, and nothing tells when such a pad goes. A list with pads in it covers it, and when
+    /// those go the pad is off until another button is seen.
     pub fn list(&mut self, now: &[PadDevice]) -> Vec<InputEvent> {
-        let now: BTreeMap<i32, bool> = now.iter().map(|p| (p.id, p.analog_triggers)).collect();
+        let now: BTreeMap<i32, PadDevice> = now.iter().map(|p| (p.id, *p)).collect();
         let before = std::mem::replace(&mut self.listed, now);
-        self.seen = false;
+        if !self.listed.is_empty() {
+            self.seen = false;
+        }
         let mut out = Vec::new();
         for id in before.keys().filter(|id| !self.listed.contains_key(id)) {
             self.hats.remove(id);
+            self.centred.remove(id);
+            self.first_key.remove(id);
+            self.first_motion.remove(id);
+            if self.last_device == Some(*id) {
+                self.last_device = None;
+            }
             out.extend(
                 self.translator
                     .translate(pad_id(*id), PadEvent::Disconnected),
@@ -157,6 +286,8 @@ impl AndroidPads {
 
     /// Releases of everything the pads hold ([`GamepadTranslator::release_all`]).
     pub fn release_all(&mut self) -> Vec<InputEvent> {
+        // A D-pad direction still held is news again at the pad's next motion event.
+        self.hats.clear();
         self.translator.release_all()
     }
 
@@ -171,10 +302,24 @@ impl AndroidPads {
         if key.repeat {
             return Some(Vec::new());
         }
+        self.last_device = Some(key.device);
+        if self.first_key.insert(key.device) {
+            tracing::info!(
+                "gamepad {}: first key event: key code {}, source {:#x}, {}",
+                key.device,
+                key.code,
+                key.source,
+                if key.pressed { "down" } else { "up" }
+            );
+        }
         let event = match button {
             Button::LeftTrigger2 | Button::RightTrigger2 => {
                 // A pad with analog triggers sends these beside them, and earlier than half of the way.
-                if self.listed.get(&key.device) == Some(&true) {
+                if self
+                    .listed
+                    .get(&key.device)
+                    .is_some_and(|p| p.analog_triggers)
+                {
                     return Some(Vec::new());
                 }
                 let value = if key.pressed { 1.0 } else { 0.0 };
@@ -191,20 +336,43 @@ impl AndroidPads {
     /// A motion event of a pad's sticks: every axis there is.
     pub fn axes(&mut self, device: i32, raw: &RawAxes) -> Vec<InputEvent> {
         let pad = pad_id(device);
+        self.last_device = Some(device);
+        let listed = self.listed.get(&device).copied();
+        let layout = listed.map_or(PadLayout::Standard, |pad| pad.layout);
+        if self.first_motion.insert(device) {
+            tracing::info!(
+                "gamepad {device}: first motion event, layout {}: {raw:?}",
+                layout.name()
+            );
+        }
+        let right = match layout {
+            PadLayout::Standard => raw.z_rz,
+            PadLayout::Generic => raw.rx_ry,
+        };
         let mut events = vec![
             (Axis::LeftStickX, raw.left.0),
             (Axis::LeftStickY, -raw.left.1),
-            (Axis::RightStickX, raw.right.0),
-            (Axis::RightStickY, -raw.right.1),
+            (Axis::RightStickX, right.0),
+            (Axis::RightStickY, -right.1),
         ];
         // A pad whose D-pad and triggers are keys has nothing here: "at rest" would let go of what the keys hold.
         if self.hats.insert(device, raw.hat).unwrap_or_default() != raw.hat {
             events.push((Axis::DPadX, raw.hat.0));
             events.push((Axis::DPadY, -raw.hat.1));
         }
-        if self.listed.get(&device) != Some(&false) {
-            events.push((Axis::LeftZ, raw.left_trigger.0.max(raw.left_trigger.1)));
-            events.push((Axis::RightZ, raw.right_trigger.0.max(raw.right_trigger.1)));
+        if listed.is_none_or(|pad| pad.analog_triggers) {
+            let (left, right) = match layout {
+                PadLayout::Standard => (
+                    raw.left_trigger.0.max(raw.left_trigger.1),
+                    raw.right_trigger.0.max(raw.right_trigger.1),
+                ),
+                PadLayout::Generic => (
+                    self.generic_trigger(device, 0, raw.z_rz.0),
+                    self.generic_trigger(device, 1, raw.z_rz.1),
+                ),
+            };
+            events.push((Axis::LeftZ, left));
+            events.push((Axis::RightZ, right));
         }
         events
             .into_iter()
@@ -213,6 +381,19 @@ impl AndroidPads {
                     .translate(pad, PadEvent::Axis { axis, value })
             })
             .collect()
+    }
+
+    /// A trigger that is on `AXIS_Z` or `AXIS_RZ`, as 0 to 1. Android reads those as centred axes: one whose pad rests
+    /// at its lowest value says -1 at rest and 1 pulled right through. Which kind this is, the first thing it says tells
+    /// (at rest, so near -1); a pad that rests at 0 says 0. (A trigger that was pulled at the first event is taken for
+    /// the second kind, where it only reads from half way: the harmless mistake.)
+    fn generic_trigger(&mut self, device: i32, side: usize, value: f32) -> f32 {
+        let slot = &mut self.centred.entry(device).or_default()[side];
+        if *slot.get_or_insert(value <= -0.9) {
+            ((value + 1.0) / 2.0).clamp(0.0, 1.0)
+        } else {
+            value
+        }
     }
 }
 
@@ -354,6 +535,14 @@ mod tests {
     const XBOX: PadDevice = PadDevice {
         id: 7,
         analog_triggers: true,
+        layout: PadLayout::Standard,
+    };
+
+    /// A pad under Android's generic layout: its right stick on `RX`/`RY`, its triggers on `Z`/`RZ`.
+    const GENERIC: PadDevice = PadDevice {
+        id: 7,
+        analog_triggers: true,
+        layout: PadLayout::Generic,
     };
 
     fn pads(listed: &[PadDevice]) -> AndroidPads {
@@ -451,7 +640,7 @@ mod tests {
         let mut pads = pads(&[XBOX]);
         let raw = RawAxes {
             left: (0.5, -1.0),
-            right: (-0.25, 0.75),
+            z_rz: (-0.25, 0.75),
             ..RawAxes::default()
         };
         assert_eq!(
@@ -505,6 +694,7 @@ mod tests {
         let mut digital = pads(&[PadDevice {
             id: 7,
             analog_triggers: false,
+            layout: PadLayout::Standard,
         }]);
         let down = digital.key(key(105, PAD, true)).unwrap();
         assert_eq!(axes(&down), [(GamepadAxis::RightTrigger, 1.0)]);
@@ -560,6 +750,7 @@ mod tests {
         let other = PadDevice {
             id: 3,
             analog_triggers: false,
+            layout: PadLayout::Standard,
         };
         let mut pads = pads(&[XBOX, other]);
         assert!(pads.any());
@@ -608,6 +799,188 @@ mod tests {
         assert!(!down.contains(&InputEvent::GamepadConnected(GamepadId(u32::MAX))));
         assert!(pads.list(&[XBOX]).is_empty());
         assert!(pads.list(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_pad_seen_but_not_listed_stays_on_when_the_system_lists_none() {
+        // The real flow (T03-145): the window library gets the button, the reader is told, and its next look asks the
+        // system, which still lists nothing. The pad must not go off then, or every button after is the library's.
+        let mut pads = pads(&[]);
+        pads.saw_one();
+        assert!(pads.list(&[]).is_empty());
+        assert!(pads.any(), "an empty list switched a pad that was seen off");
+        assert!(pads.list(&[]).is_empty());
+        assert!(pads.any());
+        // A list with pads covers it; when those go, so does the pad.
+        assert!(pads.list(&[XBOX]).is_empty());
+        assert!(pads.any());
+        pads.list(&[]);
+        assert!(!pads.any());
+        // And a button the library takes brings it back.
+        pads.saw_one();
+        assert!(pads.any());
+    }
+
+    #[test]
+    fn a_d_pad_still_held_after_a_release_is_pressed_again() {
+        let mut pads = pads(&[XBOX]);
+        let up = RawAxes {
+            hat: (0.0, -1.0),
+            ..RawAxes::default()
+        };
+        assert_eq!(buttons(&pads.axes(7, &up)), [(GamepadButton::DPadUp, true)]);
+        assert_eq!(
+            buttons(&pads.release_all()),
+            [(GamepadButton::DPadUp, false)]
+        );
+        // The thumb never left it: the next motion event of the pad still says up.
+        assert_eq!(buttons(&pads.axes(7, &up)), [(GamepadButton::DPadUp, true)]);
+    }
+
+    #[test]
+    fn a_generic_pads_right_stick_is_rx_ry_and_z_rz_are_its_triggers() {
+        let mut pads = pads(&[GENERIC]);
+        let raw = RawAxes {
+            rx_ry: (0.5, -0.75),
+            z_rz: (0.25, 1.0),
+            ..RawAxes::default()
+        };
+        assert_eq!(
+            axes(&pads.axes(7, &raw)),
+            [
+                (GamepadAxis::RightStickX, 0.5),
+                (GamepadAxis::RightStickY, 0.75),
+                (GamepadAxis::LeftTrigger, 0.25),
+                (GamepadAxis::RightTrigger, 1.0),
+            ]
+        );
+        // The standard layout reads the same event the other way: Z/RZ is the stick, RX/RY nothing.
+        let mut standard = self::pads(&[XBOX]);
+        assert_eq!(
+            axes(&standard.axes(7, &raw)),
+            [
+                (GamepadAxis::RightStickX, 0.25),
+                (GamepadAxis::RightStickY, -1.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_generic_pads_triggers_may_rest_at_minus_one() {
+        let mut pads = pads(&[GENERIC]);
+        let at = |left, right| RawAxes {
+            z_rz: (left, right),
+            ..RawAxes::default()
+        };
+        // At rest nothing is pulled (and nothing is told: the translator has them at 0).
+        assert!(axes(&pads.axes(7, &at(-1.0, -1.0))).is_empty());
+        assert_eq!(
+            axes(&pads.axes(7, &at(0.0, -1.0))),
+            [(GamepadAxis::LeftTrigger, 0.5)]
+        );
+        assert_eq!(
+            axes(&pads.axes(7, &at(1.0, 1.0))),
+            [
+                (GamepadAxis::LeftTrigger, 1.0),
+                (GamepadAxis::RightTrigger, 1.0)
+            ]
+        );
+        assert_eq!(
+            axes(&pads.axes(7, &at(-1.0, -1.0))),
+            [
+                (GamepadAxis::LeftTrigger, 0.0),
+                (GamepadAxis::RightTrigger, 0.0)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_layout_is_worked_out_from_the_axes_a_pad_has() {
+        // X Y Z RZ, hat, LTRIGGER RTRIGGER: the Bluetooth Xbox Series pad, as the emulator's made-up one has it.
+        let bluetooth_xbox = [0, 1, 11, 14, 15, 16, 17, 18];
+        assert_eq!(layout_of(&bluetooth_xbox), (PadLayout::Standard, true));
+        // The same with BRAKE and GAS for the triggers.
+        assert_eq!(
+            layout_of(&[0, 1, 11, 14, 15, 16, 22, 23]),
+            (PadLayout::Standard, true)
+        );
+        // X Y Z RX RY RZ, hat: the generic layout.
+        assert_eq!(
+            layout_of(&[0, 1, 11, 12, 13, 14, 15, 16]),
+            (PadLayout::Generic, true)
+        );
+        // RX and RY and no Z, RZ: a right stick and digital triggers.
+        assert_eq!(
+            layout_of(&[0, 1, 12, 13, 15, 16]),
+            (PadLayout::Generic, false)
+        );
+        // RX and RY beside the real trigger axes: Android's own layout, as before.
+        assert_eq!(
+            layout_of(&[0, 1, 11, 12, 13, 14, 17, 18]),
+            (PadLayout::Standard, true)
+        );
+        // Nothing to go by: as before.
+        assert_eq!(layout_of(&[0, 1]), (PadLayout::Standard, false));
+        assert_eq!(layout_of(&[0, 1, 11, 14]), (PadLayout::Standard, false));
+        assert_eq!(
+            describe_axes(&[0, 1, 11, 14, 17, 40]),
+            "X,Y,Z,RZ,LTRIGGER,40"
+        );
+    }
+
+    #[test]
+    fn a_button_the_library_took_is_told_here() {
+        // One pad, listed: the press and the release come through, and what was held stays held.
+        let mut pads = pads(&[XBOX]);
+        pads.axes(
+            7,
+            &RawAxes {
+                left: (1.0, 0.0),
+                ..RawAxes::default()
+            },
+        );
+        let down = pads.missed_key(96, true, false).unwrap();
+        assert_eq!(buttons(&down), [(GamepadButton::South, true)]);
+        assert!(axes(&down).is_empty(), "the stick was let go of");
+        assert_eq!(
+            buttons(&pads.missed_key(96, false, false).unwrap()),
+            [(GamepadButton::South, false)]
+        );
+        assert!(pads.missed_key(96, true, true).unwrap().is_empty());
+        // The stick still counts as held: moving it a little is a change from 1, not from 0.
+        let raw = RawAxes {
+            left: (0.5, 0.0),
+            ..RawAxes::default()
+        };
+        assert_eq!(axes(&pads.axes(7, &raw)), [(GamepadAxis::LeftStickX, 0.5)]);
+    }
+
+    #[test]
+    fn a_missed_button_of_a_pad_nobody_listed_goes_to_the_one_that_spoke() {
+        let mut pads = pads(&[]);
+        // Nobody known yet: nothing is held, so nothing is told, but the pad is on.
+        assert_eq!(pads.missed_key(96, true, false), Some(vec![]));
+        assert!(pads.any());
+        pads.key(key(97, PAD, true)).unwrap();
+        let down = pads.missed_key(96, true, false).unwrap();
+        assert_eq!(buttons(&down), [(GamepadButton::South, true)]);
+        // And it is still on after the system has said it lists none.
+        assert!(pads.list(&[]).is_empty());
+        assert!(pads.any());
+    }
+
+    #[test]
+    fn a_missed_button_with_two_pads_is_not_guessed() {
+        let other = PadDevice { id: 3, ..XBOX };
+        let mut pads = pads(&[XBOX, other]);
+        assert_eq!(pads.missed_key(96, true, false), None);
+        // A pad listed and another that spoke: also two.
+        let mut pads = self::pads(&[XBOX]);
+        pads.key(RawKey {
+            device: 3,
+            ..key(96, PAD, true)
+        });
+        assert_eq!(pads.missed_key(96, false, false), None);
     }
 
     #[test]

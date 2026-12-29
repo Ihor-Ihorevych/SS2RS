@@ -30,6 +30,8 @@ mod author.
 - Android: a swipe or the Back button during the copy of the game's files no longer throws the copy away: the screen asks "Stop the copy?" first (Stop or Go on), and Escape on a PC does the same.
 - Android: a folder that holds only a zip, rar or 7z copy of the game now says so ("Unpack it first with a file manager, then choose the unpacked folder"), and the first page says the game's folder must be unpacked.
 - Android: the game is also saved when something takes the screen from it without closing it (the notification shade, a call, on Android 8 a dark screen), so "Continue" loses less if the phone closes the game afterwards.
+- Android: a gamepad that the phone does not list as one (some do not) keeps working after its first button; before, the game stopped hearing it at once. A held stick, trigger or button also stays held when the game's window takes one button press first.
+- Android: a gamepad whose right stick and triggers are laid out the generic way (many cheap pads, and Xbox pads on a cable) now turns the camera with its right stick, and its triggers no longer turn the camera.
 - Android 8: a game in play waits in its pause menu after the screen went dark, also on a phone without a lock screen (it went on by itself before).
 - "New Game" asks "Start a new game? Your automatic save will be replaced." when you have an automatic save of the campaign, and starts only on Yes (it opens on No). Before, a tap on a difficulty took your "Continue" place away without a word.
 - A level started from "Custom Level" no longer writes over the campaign's automatic save: "Continue" still goes on where your campaign was.
