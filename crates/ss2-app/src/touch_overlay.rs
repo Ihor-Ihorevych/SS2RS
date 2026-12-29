@@ -15,6 +15,9 @@ use ss2_render::ImageHandle;
 use ss2_ui::hud::{HAlign, HudCmd, HudFrame, HudImage};
 use ss2_ui::{Color, Rect, Vec2};
 
+/// What to do on the screen on which the controls are arranged, in English (`ss2_ui::own_text::say` puts it into the language in force).
+pub(crate) const EDIT_HINT: &str = "Drag to move. Tap one, then - or + to resize.";
+
 /// The fewest and most strips of a disc.
 const STRIPS: (usize, usize) = (8, 64);
 
@@ -110,15 +113,16 @@ pub(crate) fn fill(
     }
 }
 
-/// Put the buttons of the screen on which the controls are arranged (T03-105) over what is in `out`, and what to do there above them.
-pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
+/// Put the buttons of the screen on which the controls are arranged (T03-105) over what is in `out`, and `hint` (what to do there) above
+/// them: on one line that is made smaller where it would be wider than the band it is on.
+pub(crate) fn edit_panel(panel: &[PanelButton], hint: &str, out: &mut HudFrame) {
     let Some(first) = panel.first() else {
         return;
     };
-    let middle = |out: &mut HudFrame, text: &'static str, x: f32, y: f32, px: f32, alpha: f32| {
+    let middle = |out: &mut HudFrame, text: &str, x: f32, y: f32, px: f32, alpha: f32| {
         out.cmds.push(HudCmd::Text {
             pos: Vec2 { x, y },
-            text: text.into(),
+            text: text.to_owned().into(),
             px,
             color: white(alpha),
             align: HAlign::Center,
@@ -126,29 +130,28 @@ pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
     };
     let row = panel.iter().map(|b| b.at.x + b.size.0 / 2.0).sum::<f32>() / panel.len() as f32;
     let height = first.size.1;
-    let hint = (height * 0.42).max(10.0);
     // On a band of its own: the scene behind may be a bright sky.
     let left = panel.iter().map(|b| b.at.x).fold(f32::MAX, f32::min);
+    let band = (row - left) * 2.0;
+    // A letter is about 0.56 of its size wide.
+    let size = (height * 0.42)
+        .min(band / (hint.chars().count().max(1) as f32 * 0.56))
+        .max(10.0);
     out.cmds.push(HudCmd::Quad {
         rect: Rect {
             x: left,
-            y: first.at.y - hint * 2.2,
-            w: (row - left) * 2.0,
-            h: hint * 1.7,
+            y: first.at.y - size * 2.2,
+            w: band,
+            h: size * 1.7,
         },
         color: dark(0.75),
     });
-    middle(
-        out,
-        "Drag the controls where you want them",
-        row,
-        first.at.y - hint * 1.9,
-        hint,
-        1.0,
-    );
+    middle(out, hint, row, first.at.y - size * 1.9, size, 1.0);
     for button in panel {
         let (w, h) = button.size;
         let rim = (h * 0.05).max(1.0);
+        // The size buttons are faint while they do nothing.
+        let faint = if button.enabled { 1.0 } else { 0.35 };
         let face = Rect {
             x: button.at.x,
             y: button.at.y,
@@ -157,7 +160,7 @@ pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
         };
         out.cmds.push(HudCmd::Quad {
             rect: face,
-            color: white(if button.held { 1.0 } else { 0.7 }),
+            color: white(if button.held { 1.0 } else { 0.7 } * faint),
         });
         out.cmds.push(HudCmd::Quad {
             rect: Rect {
@@ -166,10 +169,10 @@ pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
                 w: w - 2.0 * rim,
                 h: h - 2.0 * rim,
             },
-            color: if button.held {
+            color: if button.held && button.enabled {
                 Color([0.85, 0.45, 0.1, 1.0])
             } else {
-                Color([0.12, 0.08, 0.16, 1.0])
+                Color([0.12, 0.08, 0.16, faint.max(0.6)])
             },
         });
         let px = (h * 0.5).max(10.0);
@@ -179,7 +182,7 @@ pub(crate) fn edit_panel(panel: &[PanelButton], out: &mut HudFrame) {
             face.x + w / 2.0,
             face.y + (h - px) / 2.0,
             px,
-            1.0,
+            faint,
         );
     }
 }

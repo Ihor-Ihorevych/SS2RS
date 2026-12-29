@@ -901,7 +901,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "Co-op only: every player can take each weapon once. Off: the first one takes it.",
         "SS2RSPanel.Hint.weapons_stay",
     ),
-    ("Panel", "MOVE TOUCH BUTTONS", "SS2RSPanel.Arrange"),
+    ("Panel", "MOVE AND RESIZE BUTTONS", "SS2RSPanel.Arrange"),
     ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
     ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];

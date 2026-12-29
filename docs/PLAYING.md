@@ -64,7 +64,8 @@ given the buttons that are new, where they are free. A pad pulled out in play pa
 
 **On a touch screen** RUN is a switch: tap it to sprint, tap it again to stop. The button between the weapon arrows (there when "Combo weapons" is on)
 gives you a second weapon and takes it away again; right after, and whenever the left hand's button is lit, the arrows choose what the left hand holds.
-Options, Game options, Controls, **MOVE TOUCH BUTTONS** lets you drag every button and the stick to where you like them.
+Options, Game options, Controls, **MOVE AND RESIZE BUTTONS** lets you drag every button and the stick to where you like them, and make each of them
+smaller or bigger: tap one (it lights up), then tap **-** or **+**, or put two fingers on it and pinch. The size row above it still sizes them all together.
 
 The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
 horizontal one at the top or the vertical one at the right edge (Options, Game, "Vertical weapons list", `--set

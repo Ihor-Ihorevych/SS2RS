@@ -17,10 +17,13 @@ const SCALE: &str = "touch_scale";
 /// The first of them, by which the page they are on is known.
 pub(crate) const FIRST_ROW: &str = SCALE;
 /// The button of that page that opens the screen on which the controls are dragged about (T03-105).
-pub(crate) const ARRANGE: &str = "MOVE TOUCH BUTTONS";
+pub(crate) const ARRANGE: &str = "MOVE AND RESIZE BUTTONS";
 /// The table of the file that says where the player has put the controls: `fire = [0.9, 0.7]`, the centre in shares of the width and
 /// the height of the screen's usable part.
 const LAYOUT: &str = "layout";
+/// The table that says how big the player has made each control (T03-151): `fire = 1.3`, a factor on top of `scale`. A file without it
+/// (and an older game reading one with it, which looks at the keys it knows) has every control of the usual size.
+const SIZES: &str = "sizes";
 const OPACITY: &str = "touch_opacity";
 const LEFT_HANDED: &str = "touch_left_handed";
 const LOOK: &str = "touch_look_speed";
@@ -140,32 +143,40 @@ pub(crate) fn settings_over(screen: &SettingsScreen, base: TouchSettings) -> Tou
     .sanitized()
 }
 
-/// Where the controls are by the table of `touch.toml` (`table`: the whole file); a name nobody has, or a place that is no pair of
-/// numbers, is passed over.
+/// A number of a file, whether it was written as a float or as an integer.
+fn number_of(v: &toml::Value) -> Option<f32> {
+    v.as_float()
+        .or_else(|| v.as_integer().map(|i| i as f64))
+        .map(|v| v as f32)
+}
+
+/// Where the controls are, and how big, by the tables of `touch.toml` (`table`: the whole file); a name nobody has, a place that is no
+/// pair of numbers and a size that is no number are passed over, a size out of range is brought into it.
 pub(crate) fn layout_in(table: &toml::Table) -> TouchLayout {
     let mut layout = TouchLayout::default();
-    let Some(places) = table.get(LAYOUT).and_then(toml::Value::as_table) else {
-        return layout;
-    };
-    let number = |v: &toml::Value| {
-        v.as_float()
-            .or_else(|| v.as_integer().map(|i| i as f64))
-            .map(|v| v as f32)
-    };
-    for part in TouchPart::all() {
-        if let Some([x, y]) = places
-            .get(part.name())
-            .and_then(toml::Value::as_array)
-            .map(Vec::as_slice)
-            && let (Some(x), Some(y)) = (number(x), number(y))
-        {
-            layout.put(part, (x, y));
+    if let Some(places) = table.get(LAYOUT).and_then(toml::Value::as_table) {
+        for part in TouchPart::all() {
+            if let Some([x, y]) = places
+                .get(part.name())
+                .and_then(toml::Value::as_array)
+                .map(Vec::as_slice)
+                && let (Some(x), Some(y)) = (number_of(x), number_of(y))
+            {
+                layout.put(part, (x, y));
+            }
+        }
+    }
+    if let Some(sizes) = table.get(SIZES).and_then(toml::Value::as_table) {
+        for part in TouchPart::all() {
+            if let Some(size) = sizes.get(part.name()).and_then(number_of) {
+                layout.put_size(part, size);
+            }
         }
     }
     layout
 }
 
-/// The text of `touch.toml` after the player chose `settings` and put the controls where `layout` says: the values set in the file
+/// The text of `touch.toml` after the player chose `settings` and put the controls where, and as big as, `layout` says: the values set in the file
 /// as it was (`existing`, so that `enabled` and anything else in it stay), or in a new one.
 pub(crate) fn file_text(
     existing: Option<&str>,
@@ -187,7 +198,7 @@ pub(crate) fn file_text(
         "look_gain".into(),
         toml::Value::Float(tidy(settings.look_gain)),
     );
-    if layout.is_empty() {
+    if layout.iter().next().is_none() {
         table.remove(LAYOUT);
     } else {
         // A ten-thousandth of the screen is less than a pixel.
@@ -200,6 +211,15 @@ pub(crate) fn file_text(
             })
             .collect();
         table.insert(LAYOUT.into(), toml::Value::Table(places));
+    }
+    if layout.sizes().next().is_none() {
+        table.remove(SIZES);
+    } else {
+        let sizes = layout
+            .sizes()
+            .map(|(part, size)| (part.name().to_owned(), toml::Value::Float(tidy(size))))
+            .collect();
+        table.insert(SIZES.into(), toml::Value::Table(sizes));
     }
     table.to_string()
 }
@@ -302,6 +322,64 @@ mod tests {
         // A new file, and a broken one, are written afresh.
         assert!(file_text(None, chosen, &usual).contains("left_handed = true"));
         assert!(file_text(Some("this is [not toml"), chosen, &usual).contains("scale"));
+    }
+
+    /// T03-151.
+    #[test]
+    fn the_sizes_of_the_controls_are_kept_in_the_file_and_what_is_wrong_in_it_is_passed_over() {
+        use crate::touch_overlay::TouchPrefs;
+        use ss2_platform::touch_controls::TouchButton;
+        let fire = TouchPart::Button(TouchButton::Fire);
+        let jump = TouchPart::Button(TouchButton::Jump);
+        let mut layout = TouchLayout::default();
+        layout.put_size(fire, 1.3);
+        layout.put_size(TouchPart::Stick, 0.55);
+        layout.put(jump, (0.4, 0.6));
+        let settings = TouchSettings::default();
+        let text = file_text(Some("enabled = true\n"), settings, &layout);
+        assert!(
+            text.contains("[sizes]") && text.contains("fire = 1.3"),
+            "{text}"
+        );
+        let prefs = TouchPrefs::from(Some(&text), &|_| None, false);
+        assert!(prefs.enabled && prefs.settings == settings, "{text}");
+        assert_eq!(prefs.layout, layout, "a size beside a place and one alone");
+        // Taking the sizes away leaves the places, and the other way round, and neither leaves a table.
+        let mut only_places = layout.clone();
+        only_places.put_size(fire, 1.0);
+        only_places.put_size(TouchPart::Stick, 1.0);
+        let places = file_text(Some(&text), settings, &only_places);
+        assert!(
+            !places.contains("sizes") && places.contains("[layout]"),
+            "{places}"
+        );
+        let mut only_sizes = TouchLayout::default();
+        only_sizes.put_size(fire, 1.3);
+        let sizes = file_text(Some(&text), settings, &only_sizes);
+        assert!(
+            !sizes.contains("[layout]") && sizes.contains("[sizes]"),
+            "{sizes}"
+        );
+        assert!(!file_text(Some(&text), settings, &TouchLayout::default()).contains("sizes"));
+        // The file of 0.1.3 has no such table: nothing is resized. The environment's settings do not touch the sizes.
+        let old = "enabled = true\nscale = 1.2\n[layout]\nfire = [0.5, 0.5]\n";
+        let prefs = TouchPrefs::from(Some(old), &|_| None, false);
+        assert_eq!(prefs.layout.sizes().count(), 0);
+        assert_eq!(prefs.layout.get(fire), Some((0.5, 0.5)));
+        let env = |name: &str| (name == "SS2_TOUCH_SCALE").then(|| "0.8".to_owned());
+        assert_eq!(TouchPrefs::from(Some(&text), &env, false).layout, layout);
+        // A file edited by hand: out of range comes into range, the rest is passed over.
+        let wild = "[sizes]\nfire = 9\njump = 0.01\nuse = \"big\"\ngrenade = nan\nnobody = 1.5\nstick = 1.0\nnetricsa = 1.25\n";
+        let layout = TouchPrefs::from(Some(wild), &|_| None, true).layout;
+        let net = TouchPart::Button(TouchButton::Netricsa);
+        assert_eq!(
+            layout.sizes().collect::<Vec<_>>(),
+            [
+                (TouchPart::Button(TouchButton::Fire), 2.0),
+                (jump, 0.5),
+                (net, 1.25)
+            ]
+        );
     }
 
     /// T03-105.

@@ -156,34 +156,74 @@ impl TouchPart {
     }
 }
 
-/// Where the player has put the controls that are not at their usual place: the centre of each, as shares (0 to 1) of
-/// the width and the height of the safe rectangle, of the right-handed layout ([`TouchSettings::left_handed`] mirrors them
-/// with the rest).
+/// Where the player has put the controls that are not at their usual place, and how big the player has made any of them.
+///
+/// A place is the centre of the control, as shares (0 to 1) of the width and the height of the safe rectangle, of the
+/// right-handed layout ([`TouchSettings::left_handed`] mirrors them with the rest). A size (T03-151) is a factor on top of
+/// [`TouchSettings::scale`], [`MIN_PART_SIZE`] to [`MAX_PART_SIZE`]; 1 is the usual one and is not kept. A control may have a
+/// size and no place, or the other way round.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct TouchLayout(BTreeMap<TouchPart, (f32, f32)>);
+pub struct TouchLayout {
+    places: BTreeMap<TouchPart, (f32, f32)>,
+    sizes: BTreeMap<TouchPart, f32>,
+}
+
+/// The smallest size a control can be given ([`TouchLayout::put_size`]).
+pub const MIN_PART_SIZE: f32 = 0.5;
+/// The largest size a control can be given.
+pub const MAX_PART_SIZE: f32 = 2.0;
 
 impl TouchLayout {
-    /// Whether every control is at its usual place.
+    /// Whether every control is at its usual place and of its usual size.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.places.is_empty() && self.sizes.is_empty()
     }
 
     /// Put `part` at `at`; a place that is not a number is refused, one off the screen is brought to its edge.
     pub fn put(&mut self, part: TouchPart, at: (f32, f32)) {
         if at.0.is_finite() && at.1.is_finite() {
-            self.0
+            self.places
                 .insert(part, (at.0.clamp(0.0, 1.0), at.1.clamp(0.0, 1.0)));
         }
     }
 
     /// Where the player has put `part`, if anywhere.
     pub fn get(&self, part: TouchPart) -> Option<(f32, f32)> {
-        self.0.get(&part).copied()
+        self.places.get(&part).copied()
     }
 
     /// Every control that was put somewhere, and where.
     pub fn iter(&self) -> impl Iterator<Item = (TouchPart, (f32, f32))> + '_ {
-        self.0.iter().map(|(part, at)| (*part, *at))
+        self.places.iter().map(|(part, at)| (*part, *at))
+    }
+
+    /// Make `part` `factor` times as big as usual: a size that is not a number is refused, one out of range is brought to
+    /// the nearest end of it, one near the usual size (to a hundredth) is the usual size and is forgotten.
+    pub fn put_size(&mut self, part: TouchPart, factor: f32) {
+        if !factor.is_finite() {
+            return;
+        }
+        let factor = (factor.clamp(MIN_PART_SIZE, MAX_PART_SIZE) * 100.0).round() / 100.0;
+        if factor == 1.0 {
+            self.sizes.remove(&part);
+        } else {
+            self.sizes.insert(part, factor);
+        }
+    }
+
+    /// The size the player gave `part`, if any.
+    pub fn size_of(&self, part: TouchPart) -> Option<f32> {
+        self.sizes.get(&part).copied()
+    }
+
+    /// How big `part` is on top of the overall size: 1 for the usual one.
+    pub fn factor(&self, part: TouchPart) -> f32 {
+        self.size_of(part).unwrap_or(1.0)
+    }
+
+    /// Every control that was given a size, and which.
+    pub fn sizes(&self) -> impl Iterator<Item = (TouchPart, f32)> + '_ {
+        self.sizes.iter().map(|(part, size)| (*part, *size))
     }
 }
 
@@ -546,6 +586,16 @@ impl TouchControls {
         }
     }
 
+    /// Make `part` `factor` times as big as usual (see [`TouchLayout::put_size`]): it keeps its centre, held whole inside the
+    /// safe rectangle.
+    pub(crate) fn size_part(&mut self, part: TouchPart, factor: f32) {
+        let before = self.placed.clone();
+        self.placed.put_size(part, factor);
+        if self.placed != before {
+            self.lay_out();
+        }
+    }
+
     /// Put `part` as near to `at` (window pixels) as it is whole inside the safe rectangle.
     pub(crate) fn move_part(&mut self, part: TouchPart, at: Point) {
         let Some((_, radius)) = self.place_of(part) else {
@@ -684,7 +734,8 @@ impl TouchControls {
             .map(|s| {
                 // The whole layout grows or shrinks about its corners, so that bigger buttons never run into each other.
                 let (dx, dy) = (s.x * unit * scale, s.y * unit * scale);
-                let radius = s.radius * unit * scale;
+                let radius =
+                    s.radius * unit * scale * self.placed.factor(TouchPart::Button(s.button));
                 let own = self.placed.get(TouchPart::Button(s.button));
                 let (x, y) = match (own, s.corner) {
                     (Some((x, y)), _) => {
@@ -743,7 +794,10 @@ impl TouchControls {
 
     /// The stick's radius in pixels.
     fn stick_radius(&self) -> f32 {
-        STICK_RADIUS * self.safe.height() * self.settings.scale
+        STICK_RADIUS
+            * self.safe.height()
+            * self.settings.scale
+            * self.placed.factor(TouchPart::Stick)
     }
 
     /// Where the stick sits while no finger is on it.
@@ -759,6 +813,19 @@ impl TouchControls {
                     safe.right - radius,
                 ),
                 fit(safe.top + y * unit, safe.top + radius, safe.bottom - radius),
+            ),
+            // A stick the player made bigger still rests at its usual place, held whole on the screen.
+            None if self.placed.size_of(TouchPart::Stick).is_some() => (
+                fit(
+                    safe.left + STICK_HOME.0 * unit,
+                    safe.left + radius,
+                    safe.right - radius,
+                ),
+                fit(
+                    safe.bottom - STICK_HOME.1 * unit,
+                    safe.top + radius,
+                    safe.bottom - radius,
+                ),
             ),
             None => (
                 safe.left + STICK_HOME.0 * unit,
@@ -1590,6 +1657,179 @@ mod tests {
         down(&mut c, 2, Point::new(500.0, 300.0));
         drag(&mut c, 2, Point::new(500.0, 200.0));
         assert!(matches!(c.take_outputs()[..], [TouchOutput::Look { .. }]));
+    }
+
+    /// T03-151.
+    #[test]
+    fn a_size_is_kept_in_range_and_the_usual_one_is_not_kept() {
+        let fire = TouchPart::Button(TouchButton::Fire);
+        let mut layout = TouchLayout::default();
+        assert_eq!(layout.factor(fire), 1.0);
+        layout.put_size(fire, f32::NAN);
+        layout.put_size(fire, f32::INFINITY);
+        assert!(layout.is_empty(), "not a number: refused");
+        layout.put_size(fire, 1.3);
+        assert_eq!(layout.size_of(fire), Some(1.3));
+        assert!(!layout.is_empty(), "a size alone is a layout");
+        assert_eq!(layout.iter().count(), 0, "and has no place");
+        layout.put_size(fire, 9.0);
+        assert_eq!(layout.size_of(fire), Some(MAX_PART_SIZE));
+        layout.put_size(fire, 0.0);
+        assert_eq!(layout.size_of(fire), Some(MIN_PART_SIZE));
+        layout.put_size(fire, 1.004);
+        assert_eq!(layout.size_of(fire), None, "the usual size is not stored");
+        assert!(layout.is_empty());
+        // A place alone, and both.
+        layout.put(TouchPart::Stick, (0.5, 0.5));
+        assert!(!layout.is_empty() && layout.sizes().count() == 0);
+        layout.put_size(TouchPart::Stick, 0.7);
+        assert_eq!(
+            layout.sizes().collect::<Vec<_>>(),
+            [(TouchPart::Stick, 0.7)]
+        );
+        assert_eq!(layout.get(TouchPart::Stick), Some((0.5, 0.5)));
+    }
+
+    /// T03-151: a layout whose sizes are all the usual one is the one there always was, to the pixel.
+    #[test]
+    fn controls_of_the_usual_size_are_where_and_as_big_as_before() {
+        let mut layout = TouchLayout::default();
+        for part in TouchPart::all() {
+            layout.put_size(part, 1.0);
+        }
+        assert_eq!(layout, TouchLayout::default());
+        let mut c = controls();
+        c.set_layout(&layout);
+        let unit = 1080.0;
+        let fire = SLOTS
+            .iter()
+            .find(|s| s.button == TouchButton::Fire)
+            .unwrap();
+        assert_eq!(radius_of(&c, TouchButton::Fire), fire.radius * unit);
+        assert_eq!(
+            center_of(&c, TouchButton::Fire),
+            Point::new(2400.0 - fire.x * unit, 1080.0 - fire.y * unit)
+        );
+        assert_eq!(c.stick_radius(), STICK_RADIUS * unit);
+        assert_eq!(
+            c.stick_home(),
+            Point::new(STICK_HOME.0 * unit, 1080.0 - STICK_HOME.1 * unit)
+        );
+    }
+
+    /// T03-151.
+    #[test]
+    fn a_resized_button_keeps_its_centre_and_its_hit_area_follows() {
+        let jump = TouchPart::Button(TouchButton::Jump);
+        let mut c = controls();
+        let (centre, radius) = c.place_of(jump).unwrap();
+        c.size_part(jump, 1.5);
+        let (now, bigger) = c.place_of(jump).unwrap();
+        assert!((bigger - radius * 1.5).abs() < 0.01, "{bigger} {radius}");
+        assert!(
+            now.distance(centre) < 0.01,
+            "kept its centre: {now:?} {centre:?}"
+        );
+        // A point a little farther than the old hit area is on it now, and not before.
+        let off = Point::new(now.x - radius * 1.4, now.y);
+        assert_eq!(c.part_at(off), Some(jump));
+        assert!(c.on_button(off));
+        let mut usual = controls();
+        usual.size_part(jump, 1.0);
+        assert_ne!(usual.part_at(off), Some(jump));
+        // Smaller, the old rim is no longer on it.
+        c.size_part(jump, 0.5);
+        assert!(c.part_at(off).is_none_or(|p| p != jump));
+        // A size is the size of that control alone.
+        assert_eq!(
+            radius_of(&c, TouchButton::Fire),
+            radius_of(&controls(), TouchButton::Fire)
+        );
+    }
+
+    /// T03-151.
+    #[test]
+    fn the_largest_control_in_a_corner_stays_whole_on_every_screen() {
+        for (w, h, insets, left) in [
+            (2400, 1080, (0.0, 0.0, 0.0, 0.0), false),
+            (1920, 1080, (0.0, 0.0, 0.0, 0.0), false),
+            (1600, 1200, (0.0, 0.0, 0.0, 0.0), false),
+            (2400, 1080, (120.0, 40.0, 90.0, 30.0), false),
+            (2400, 1080, (120.0, 40.0, 90.0, 30.0), true),
+            (1920, 1080, (0.0, 0.0, 0.0, 0.0), true),
+        ] {
+            let settings = TouchSettings {
+                left_handed: left,
+                ..TouchSettings::default()
+            };
+            let mut c = TouchControls::new(settings, w, h);
+            c.set_screen(w, h, insets);
+            let (l, t, r, b) = c.safe_edges();
+            for part in TouchPart::all() {
+                // At its usual place, and driven into each corner.
+                c.size_part(part, MAX_PART_SIZE);
+                for corner in [
+                    None,
+                    Some((-1e5, -1e5)),
+                    Some((1e5, 1e5)),
+                    Some((-1e5, 1e5)),
+                ] {
+                    if let Some((x, y)) = corner {
+                        c.move_part(part, Point::new(x, y));
+                    }
+                    let (at, radius) = c.place_of(part).unwrap();
+                    assert!(
+                        at.x - radius >= l - 0.1
+                            && at.x + radius <= r + 0.1
+                            && at.y - radius >= t - 0.1
+                            && at.y + radius <= b + 0.1,
+                        "{part:?} {corner:?} on {w}x{h} {insets:?} left {left}: {at:?} {radius}"
+                    );
+                }
+                c.set_layout(&TouchLayout::default());
+            }
+        }
+    }
+
+    /// T03-151.
+    #[test]
+    fn a_bigger_stick_needs_a_longer_push_and_a_smaller_one_a_shorter() {
+        let push = |c: &mut TouchControls, far: f32| {
+            let at = Point::new(500.0, 800.0);
+            c.event(1, TouchPhase::Started, at, 0.0);
+            c.event(1, TouchPhase::Moved, Point::new(at.x + far, at.y), 0.1);
+            let out = c.take_outputs();
+            c.event(1, TouchPhase::Ended, at, 0.2);
+            c.take_outputs();
+            out.iter().rev().find_map(|o| match o {
+                TouchOutput::Move { x, .. } => Some(*x),
+                _ => None,
+            })
+        };
+        let radius = controls().stick_radius();
+        let full = |x: Option<f32>| x.is_some_and(|x| (x - 1.0).abs() < 1e-4);
+        assert!(full(push(&mut controls(), radius)));
+        let mut big = controls();
+        big.size_part(TouchPart::Stick, 2.0);
+        assert_eq!(big.stick_radius(), radius * 2.0);
+        let half = push(&mut big, radius).unwrap();
+        assert!(half > 0.0 && half < 0.6, "{half}");
+        assert!(full(push(&mut big, radius * 2.0)));
+        let mut small = controls();
+        small.size_part(TouchPart::Stick, 0.5);
+        assert!(full(push(&mut small, radius * 0.5)));
+        // Drawn with it, at rest and held.
+        let base = big
+            .overlay()
+            .into_iter()
+            .find(|s| matches!(s.kind, ShapeKind::StickBase { .. }));
+        assert_eq!(base.unwrap().radius, radius * 2.0);
+        // Where it rests, it is whole on the screen.
+        let (at, r) = big.place_of(TouchPart::Stick).unwrap();
+        assert!(
+            at.x - r >= -0.1 && at.y + r <= 1080.1 && at.y - r >= -0.1,
+            "{at:?} {r}"
+        );
     }
 
     #[test]
