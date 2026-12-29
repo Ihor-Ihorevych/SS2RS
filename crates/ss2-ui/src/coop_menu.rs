@@ -531,6 +531,15 @@ impl CoopMenu {
         matches!(self.popup, Some(Popup::Typing(..)))
     }
 
+    /// Whether the text being typed is a server's address or a port (T03-146): only Latin letters make sense there, so the
+    /// keyboard on the screen offers no Russian page. A name and a password may be in any letters.
+    pub fn typing_latin_only(&self) -> bool {
+        matches!(
+            self.popup,
+            Some(Popup::Typing(_, Field::Address | Field::Port))
+        )
+    }
+
     /// The level as the player knows it, or the id when this build does not list it.
     fn level_label<'a>(&'a self, id: &'a str) -> &'a str {
         self.levels

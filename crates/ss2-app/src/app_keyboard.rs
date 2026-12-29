@@ -19,10 +19,14 @@ use ss2_ui::slot_screen::SlotScreen;
 /// The finger the mouse is on the keyboard.
 const MOUSE: u64 = u64::MAX;
 
-/// The keyboard events a typed key comes to.
+/// The most of the clipboard one paste takes, characters: a field takes far less, and a clipboard may hold a book.
+const PASTE_CHARS: usize = 400;
+
+/// The keyboard events a typed key comes to. (A paste is the clipboard's text, which only the app can read: none here.)
 pub(crate) fn key_events(typed: Typed) -> Vec<InputEvent> {
     let key = match typed {
         Typed::Char(c) => return vec![InputEvent::Text(c.to_string())],
+        Typed::Paste => return Vec::new(),
         Typed::Backspace => KeyCode::Backspace,
         Typed::Enter => KeyCode::Enter,
         Typed::Close => KeyCode::Escape,
@@ -37,6 +41,11 @@ pub(crate) fn key_events(typed: Typed) -> Vec<InputEvent> {
 }
 
 impl App {
+    /// Whether the keyboard is on the screen.
+    pub(super) fn keyboard_up(&self) -> bool {
+        self.keyboard_screen().is_some()
+    }
+
     /// The screen in canvas units while the keyboard is up.
     fn keyboard_screen(&self) -> Option<Rect> {
         let fingers = self.touch_prefs.enabled && (self.naming_a_field() || self.chatting());
@@ -168,10 +177,29 @@ impl App {
         self.keyboard_finger(MOUSE, phase, self.cursor.x, self.cursor.y)
     }
 
+    /// What a paste key types (T03-146): the clipboard's text as typed text, which the field filters as it does any; the same
+    /// read as the co-op address's paste button.
+    fn pasted(&mut self) -> Vec<InputEvent> {
+        let text: String = (self.wizard_keys.clipboard_text().unwrap_or_default())
+            .chars()
+            .take(PASTE_CHARS)
+            .collect();
+        if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![InputEvent::Text(text)]
+        }
+    }
+
     fn type_on(&mut self, typed: Typed) {
         // These keys are the keyboard's own: they do not say the player put the pad down.
         let was = std::mem::replace(&mut self.typing_on_screen, true);
-        for event in key_events(typed) {
+        let events = if typed == Typed::Paste {
+            self.pasted()
+        } else {
+            key_events(typed)
+        };
+        for event in events {
             self.event(PlatformEvent::Input(event));
         }
         self.typing_on_screen = was;
@@ -180,6 +208,9 @@ impl App {
     /// Once a frame: a held Backspace goes on.
     pub(super) fn keyboard_tick(&mut self, dt: f32) {
         let up = self.keyboard_screen().is_some();
+        // T03-146: a server's address and a port are Latin; a name and a chat line may be in Russian.
+        let latin = (self.coop_screen.as_ref()).is_some_and(ss2_ui::coop_menu::CoopMenu::typing_latin_only);
+        self.keyboard.set_latin_only(latin);
         if !up {
             self.keyboard.reset();
         } else if self.pad_typing() {
