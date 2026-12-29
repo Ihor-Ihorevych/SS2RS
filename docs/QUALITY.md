@@ -19,6 +19,8 @@
 | `dynamic_resolution` | on | on | off | off |
 | `max_decals` | 50 | 150 | 400 | 1000 |
 
+**Culling distances and the lower levels (T04-183).** `lod_bias` above 0 and `view_distance` below 1 shorten the distances at which models are no longer drawn, but only for small things: the shortening goes down from the full amount for a placement under 4 m (the diagonal of its box in the world) to none above 12 m, so a building, a tower or a big tree trunk keeps the distance the level's author gave it and fades out as the level says, also on Medium and Low (`ss2_render_api::model_cull::shortening_share`, `docs/LOD.md`). This costs some frame time on the lower levels, about 3 to 10 % of a frame on Medium and 8 to 15 % on Low in the levels measured on a built-in GPU; High and Ultra are unchanged.
+
 **These numbers are my first guesses, not measurements.** Nothing was timed on any GPU, and most of the settings control passes that do not exist yet (shadows, anti-aliasing, bloom, decals). A test checks the one property that matters now: **no setting of a lower tier is better than the tier above** (a higher `lod_bias` is coarser).
 
 ## Settings by name
