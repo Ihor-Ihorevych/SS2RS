@@ -177,7 +177,6 @@ fn tell_of_backup(path: &Path) {
 }
 
 impl App {
-    /// The ids of the mods this run plays with, in load order: what a save is stamped with (T13-001b).
     /// The mods of a save's stamp that count when it is compared with this run's mods (T13-042): 0.1.3 could play with a mod that has
     /// no files in the install (only a descriptor in the game's patches) and stamped its saves with it, which is not a mod anybody
     /// can run now, so it is left out of the list. A mod that is gone stays in it.
@@ -195,6 +194,7 @@ impl App {
             .collect()
     }
 
+    /// The ids of the mods this run plays with, in load order: what a save is stamped with (T13-001b).
     fn mod_ids(&self) -> Vec<String> {
         self.levels
             .mods()
