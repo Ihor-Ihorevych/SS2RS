@@ -1,9 +1,9 @@
-//! The screen on which the player arranges the touch controls (T03-105): the Controls page's "MOVE TOUCH BUTTONS" opens it, over the
-//! main menu's options and over those of a paused game alike.
+//! The screen on which the player arranges the touch controls (T03-105): the Controls page's "MOVE AND RESIZE BUTTONS" opens it, over
+//! the main menu's options and over those of a paused game alike.
 //!
 //! What a finger does there is `ss2_platform::touch_edit`'s; here it gets the fingers (and the mouse as one), is drawn over the
-//! paused game's HUD, so that the player sees what a button would hide, and its result goes into `touch.toml`. Enter and the pad's
-//! A keep the places, Escape (Android's Back) and the pad's B leave them as they were.
+//! paused game's HUD, so that the player sees what a button would hide, and its result (places and sizes, T03-151) goes into
+//! `touch.toml`. Enter and the pad's A keep them, Escape (Android's Back) and the pad's B leave them as they were.
 
 use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::touch::Point;
@@ -127,6 +127,8 @@ impl App {
             (insets.left, insets.top, insets.right, insets.bottom),
         );
         let (shapes, panel) = (editor.overlay(), editor.panel());
+        let hint =
+            ss2_ui::own_text::say(self.hud.strings(), crate::touch_overlay::EDIT_HINT).into_owned();
         let nothing = HudState::default();
         let state = match &self.phase {
             Some(Phase::Playing(playing)) => &playing.hud_state,
@@ -140,7 +142,7 @@ impl App {
         let art = &self.touch_art;
         let image_of = |image| art.handle(image);
         crate::touch_overlay::fill(&shapes, &image_of, &mut self.touch_frame);
-        crate::touch_overlay::edit_panel(&panel, &mut self.touch_frame);
+        crate::touch_overlay::edit_panel(&panel, &hint, &mut self.touch_frame);
         self.hud.add_overlay(&self.touch_frame, window, &image_of);
         true
     }

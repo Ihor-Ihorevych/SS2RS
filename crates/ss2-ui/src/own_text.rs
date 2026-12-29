@@ -168,6 +168,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     ("SS2RSMsg.CancelJoin", "Cancel"),
     ("SS2RSMsg.CancelHint", "Esc or Back also cancels"),
+    // The screen on which the touch controls are arranged (`ss2-app`'s `touch_overlay`).
+    (
+        "SS2RSMsg.TouchEditHint",
+        "Drag to move. Tap one, then - or + to resize.",
+    ),
     ("SS2RSMsg.CannotLoadLevel", "Cannot load {name}: {why}"),
     // The list of found games: what is wrong with a game's build.
     (
