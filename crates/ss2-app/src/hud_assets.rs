@@ -260,6 +260,8 @@ pub(crate) struct HudAssets {
     pub(crate) numbers: Option<BitmapFont>,
     /// The messages' font.
     pub(crate) messages: Option<BitmapFont>,
+    /// Whether the fall back to the default crosshair was told (once, T10-196).
+    crosshair_fallback_told: bool,
     /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order.
     crosshair_files: Vec<String>,
     /// The text effects of the message and pickup lines (T10-058).
@@ -280,6 +282,7 @@ impl HudAssets {
             images: HashMap::new(),
             numbers: None,
             messages: None,
+            crosshair_fallback_told: false,
             crosshair_files: crosshair_files(vfs),
             text_effects: crate::hud_text_fx::load(vfs),
         };
@@ -507,12 +510,44 @@ impl HudAssets {
         match read_texture(vfs, &path) {
             Ok(image) => {
                 self.add_image_named(renderer, role, &image, Some(&texture_name(&path)));
+                // A picture that was read but could not be uploaded is not tried again every frame.
+                if !self.images.contains_key(&role) {
+                    self.crosshair_files[usize::from(index)].clear();
+                }
             }
             Err(e) => {
                 tracing::warn!("crosshair {index} not loaded: {e}");
                 self.crosshair_files[usize::from(index)].clear();
             }
         }
+    }
+
+    /// The crosshair to draw for the one chosen, `index`: it, if its picture is there, else the default one (number 0), else
+    /// none (the HUD then draws a plain cross). Told once when it falls back (T10-196).
+    pub(crate) fn usable_crosshair(
+        &mut self,
+        renderer: &mut Renderer,
+        vfs: &dyn Vfs,
+        index: u8,
+    ) -> Option<u8> {
+        for candidate in [index, 0] {
+            if !self.crosshair_loadable(candidate) {
+                continue;
+            }
+            self.ensure_crosshair(renderer, vfs, candidate);
+            if self.images.contains_key(&HudImage::Crosshair(candidate)) {
+                if candidate != index && !self.crosshair_fallback_told {
+                    self.crosshair_fallback_told = true;
+                    tracing::warn!("crosshair {index} has no picture: the default one is drawn");
+                }
+                return Some(candidate);
+            }
+        }
+        if !self.crosshair_fallback_told {
+            self.crosshair_fallback_told = true;
+            tracing::warn!("no crosshair picture could be read: a plain cross is drawn");
+        }
+        None
     }
 
     /// Whether crosshair `index` could still be loaded (it has a file that has not failed).

@@ -2,7 +2,7 @@
 //! frame's content. They use synthetic assets only (a made-up font and picture sizes).
 
 use super::damage::{BAND_WIDTH, FLASH_SECONDS, flash_rgb};
-use super::messages::{DEFAULT_STAY, FADE_IN, FADE_OUT, MAX_QUEUED, PICKUP_STAY};
+use super::messages::{DEFAULT_STAY, FADE_IN, FADE_OUT, HELD_LINE_STALE, MAX_QUEUED, PICKUP_STAY};
 use super::*;
 
 /// A font whose glyph for every printable ASCII character is `w` by `h` texels with advance `adv`, in a 256 by
@@ -367,6 +367,207 @@ fn only_the_newest_lines_are_kept_when_too_many_wait() {
         "line 4",
         "the oldest were dropped"
     );
+}
+
+/// T10-196: a crosshair whose picture is not there is still something to aim by.
+#[test]
+fn a_crosshair_with_no_picture_is_a_plain_cross() {
+    let hud = Hud::new();
+    let state = HudState {
+        crosshair: Some(CrosshairShown {
+            index: 3,
+            size: DEFAULT_CROSSHAIR_SIZE,
+            color: Color([0.2, 1.0, 0.2, 1.0]),
+        }),
+        ..HudState::default()
+    };
+    let none = |_: HudImage| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &none,
+    };
+    let mut out = HudFrame::default();
+    hud.draw((1280, 720), &state, &res, &mut out);
+    let arms: Vec<Rect> = out
+        .cmds
+        .iter()
+        .filter_map(|c| match c {
+            HudCmd::Quad { rect, color } if *color == Color([0.2, 1.0, 0.2, 1.0]) => Some(*rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(arms.len(), 4, "four arms in the chosen colour");
+    let (cx, cy) = (640.0, 360.0);
+    assert!(
+        arms.iter()
+            .all(|r| (r.x + r.w / 2.0 - cx).abs() < 40.0 && (r.y + r.h / 2.0 - cy).abs() < 40.0)
+    );
+    // With the picture the picture is drawn, and no arms.
+    let mut out = HudFrame::default();
+    hud.draw(
+        (1280, 720),
+        &state,
+        &HudResources {
+            numbers: None,
+            messages: None,
+            image_size: &size_of,
+        },
+        &mut out,
+    );
+    assert_eq!(images(&out, HudImage::Crosshair(3)).len(), 1);
+}
+
+#[test]
+fn a_note_shows_at_once_beside_a_running_conversation_and_drops_none_of_its_lines() {
+    let mut hud = Hud::new();
+    for i in 0..MAX_QUEUED {
+        hud.messages
+            .say(Talker::Player, &format!("script {i}"), 4.0);
+    }
+    let state = HudState::default();
+    hud.update(0.0, &state);
+    hud.note("The game was not saved: disk full", 6.0);
+    // Ten more notes in a burst: the script's lines are all still there.
+    for i in 0..10 {
+        hud.note(&format!("note {i}"), 2.0);
+    }
+    assert_eq!(
+        hud.messages.waiting(),
+        MAX_QUEUED - 1,
+        "no script line was dropped or delayed"
+    );
+    assert_eq!(hud.messages.shown().unwrap().text, "script 0");
+    assert_eq!(
+        hud.shown_note().unwrap().0,
+        "note 9",
+        "a note shows while the conversation runs"
+    );
+    hud.update(0.5, &state);
+    assert!(hud.shown_note().unwrap().1 > 0.99);
+    hud.update(2.0, &state);
+    assert!(hud.shown_note().is_none(), "and goes after its own stay");
+    assert!(hud.messages.shown().is_some());
+    // It is drawn, in a place the conversation does not use.
+    hud.note("Game loaded", 2.0);
+    hud.update(0.5, &state);
+    let size_of = |_| None;
+    let res = HudResources {
+        numbers: None,
+        messages: None,
+        image_size: &size_of,
+    };
+    let mut out = HudFrame::default();
+    hud.draw((640, 480), &state, &res, &mut out);
+    assert!(
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Game loaded")))
+    );
+    // Over a cutscene camera's shot it shows too, as the save text does.
+    let camera = HudState {
+        visible: false,
+        on_camera: true,
+        ..HudState::default()
+    };
+    hud.draw((640, 480), &camera, &res, &mut out);
+    assert!(
+        out.cmds
+            .iter()
+            .any(|c| matches!(c, HudCmd::Text { text, .. } if text.contains("Game loaded")))
+    );
+    hud.reset();
+    assert!(hud.shown_note().is_none());
+}
+
+#[test]
+fn a_line_waits_where_it_is_while_the_sound_is_held_and_goes_on_with_it() {
+    let mut log = MessageLog::default();
+    log.say(Talker::Player, "first", 2.0);
+    log.say(Talker::Player, "second", 2.0);
+    log.update(0.0);
+    log.update(1.0);
+    log.hold(true);
+    log.update(30.0);
+    assert_eq!(
+        log.shown().unwrap().text,
+        "first",
+        "its voice waits, so it stays"
+    );
+    assert_eq!(log.shown().unwrap().age, 1.0, "and does not age");
+    assert_eq!(log.waiting(), 1, "the next is not taken, nor dropped");
+    log.hold(false);
+    log.update(0.5);
+    assert_eq!(log.shown().unwrap().text, "first");
+    log.update(1.0);
+    assert_eq!(log.shown().unwrap().text, "second");
+}
+
+#[test]
+fn a_line_said_in_a_hold_is_shown_only_if_its_voice_was_not_dropped() {
+    let mut log = MessageLog::default();
+    log.hold(true);
+    log.update(1.0);
+    log.say(Talker::Netricsa, "old", 3.0);
+    log.update(HELD_LINE_STALE + 0.5);
+    log.say(Talker::Netricsa, "new", 3.0);
+    log.update(1.0);
+    assert!(
+        log.shown().is_none() && log.waiting() == 0,
+        "nothing shows in a hold"
+    );
+    log.hold(false);
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().text, "new");
+    assert_eq!(
+        log.waiting(),
+        0,
+        "the one whose voice was dropped after 2 s is gone"
+    );
+    // A hold that is over before the stale time keeps its line.
+    let mut log = MessageLog::default();
+    log.hold(true);
+    log.say(Talker::Netricsa, "short", 3.0);
+    log.update(HELD_LINE_STALE - 0.1);
+    log.hold(false);
+    log.update(0.0);
+    assert_eq!(log.shown().unwrap().text, "short");
+}
+
+#[test]
+fn a_cleared_conversation_forgets_the_lines_said_in_a_hold_too() {
+    let mut log = MessageLog::default();
+    log.hold(true);
+    log.say(Talker::Netricsa, "gone", 3.0);
+    log.clear();
+    log.hold(false);
+    log.update(0.0);
+    assert!(log.shown().is_none());
+}
+
+#[test]
+fn under_a_screen_the_conversation_ages_and_the_flashes_and_pickups_are_dropped() {
+    let mut hud = Hud::new();
+    hud.messages.say(Talker::Player, "talk", 2.0);
+    hud.messages.update(0.0);
+    hud.damage.hit(Edge::Left, 40.0);
+    hud.pickup.picked("Health", 5);
+    hud.extra_life("EXTRA LIFE!", false);
+    hud.under_a_screen(1.0);
+    assert_eq!(hud.messages.shown().unwrap().age, 1.0);
+    assert!(hud.pickup.shown().is_none());
+    assert!(!hud.damage.any(), "no old flash on the way back");
+    hud.under_a_screen(1.5);
+    assert!(
+        hud.messages.shown().is_none(),
+        "the line ended with its stay"
+    );
+    // A line said under the screen is not left to show for its whole stay afterwards.
+    hud.messages.say(Talker::Player, "said while reading", 2.0);
+    for _ in 0..4 {
+        hud.under_a_screen(1.0);
+    }
+    assert!(hud.messages.shown().is_none() && hud.messages.waiting() == 0);
 }
 
 #[test]
@@ -2101,6 +2302,27 @@ fn the_sprint_switch_says_what_it_was_set_to() {
     assert_eq!(said(&hud), ["Sprint always: OFF"]);
     hud.update(0.2, &state);
     assert_eq!(said(&hud), ["Choose left weapon"]);
+    // T10-196: in the player's language (the app puts its words in).
+    hud.set_hand_labels("Linke Waffe waehlen", "Dauersprint: AUS", "Dauersprint: AN");
+    let said_now = |hud: &Hud| {
+        let mut frame = HudFrame::default();
+        hud.draw((640, 480), &state, &res, &mut frame);
+        frame
+            .cmds
+            .iter()
+            .filter_map(|c| match c {
+                HudCmd::Text { text, .. }
+                    if text.contains("waehlen") || text.contains("sprint") =>
+                {
+                    Some(text.to_string())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(said_now(&hud), ["Linke Waffe waehlen"]);
+    hud.sprint_always(true);
+    assert_eq!(said_now(&hud), ["Dauersprint: AN"]);
 }
 
 #[test]

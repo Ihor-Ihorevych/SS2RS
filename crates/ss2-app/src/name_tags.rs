@@ -21,10 +21,16 @@ pub(crate) struct NameTag {
     pub(crate) text: String,
     /// 0 to 1: fades out towards the far limit.
     pub(crate) alpha: f32,
-    /// How much of a full health of 100 the player has, 0 to 1.
+    /// How much of a health of 100 the player has, 0 to 1: the first of the player's two bars, as his own HUD draws it, the
+    /// colour thresholds by this.
     pub(crate) health: f32,
+    /// How much of the second hundred (up to the 200 a player can have) he has, 0 to 1: the second bar of his own HUD, drawn over
+    /// the first in white (T10-196; the bar was cut at 100, so a player with 180 looked as one with 100).
+    pub(crate) over: f32,
 }
 
+/// The health one bar covers: half of what a player can have, as his own HUD's two bars each do (`MAX_HEALTH` is 200).
+const HALF: f32 = ss2_game::player::MAX_HEALTH / 2.0;
 /// The health bar under a name, canvas units.
 const BAR: (f32, f32) = (90.0, 7.0);
 /// Below this share of health the bar is red, below the other one yellow (chosen).
@@ -99,6 +105,11 @@ pub(crate) fn draw(tags: &[NameTag], list: &mut DrawList, area: Rect) {
         bar(left - 2.0, y - 6.0, BAR.0 + 4.0, BAR.1 + 4.0, back);
         let full = Color([r, g, b, tag.alpha]);
         bar(left, y - 4.0, BAR.0 * tag.health, BAR.1, full);
+        if tag.over > 0.0 {
+            // As the player's own bar: the white of its second phase over the first.
+            let white = Color([1.0, 1.0, 1.0, 0.94 * tag.alpha]);
+            bar(left, y - 4.0, BAR.0 * tag.over, BAR.1, white);
+        }
     }
 }
 
@@ -142,7 +153,8 @@ pub(crate) fn name_tags(
                     alpha: (1.0
                         - (distance - 0.75 * MAX_DISTANCE).max(0.0) / (0.25 * MAX_DISTANCE))
                         .clamp(0.25, 1.0),
-                    health: (health / 100.0).clamp(0.0, 1.0),
+                    health: (health / HALF).clamp(0.0, 1.0),
+                    over: ((health - HALF) / HALF).clamp(0.0, 1.0),
                 },
             ))
         })
@@ -192,6 +204,7 @@ mod tests {
             text: text.to_owned(),
             alpha: 1.0,
             health: 1.0,
+            over: 0.0,
         };
         let area = Rect {
             x: 0.0,
@@ -219,6 +232,42 @@ mod tests {
         let mut list = DrawList::default();
         draw(&apart, &mut list, area);
         assert_eq!(list.texts[0].pos.y, list.texts[1].pos.y);
+    }
+
+    /// T10-196: a player's own bar is two bars, the second for the health over 100 (the most is 200): the tag of a player with 150
+    /// shows the first full and the second half, and the colour goes by the first.
+    #[test]
+    fn a_tag_shows_the_health_over_a_hundred_as_the_players_own_bar_does() {
+        let at = |health: f32| {
+            let tags = name_tags(
+                &camera(),
+                16.0 / 9.0,
+                &[("Ann".to_owned(), Vec3::new(0.0, -2.0, -10.0), false, health)],
+            );
+            let mut list = DrawList::default();
+            let area = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            };
+            draw(&tags, &mut list, area);
+            (tags[0].clone(), list)
+        };
+        let (tag, list) = at(150.0);
+        assert_eq!((tag.health, tag.over), (1.0, 0.5));
+        assert_eq!(list.quads.len(), 3, "the back, the first bar, the second");
+        assert_eq!(list.quads[1].rect.w, BAR.0);
+        assert_eq!(list.quads[2].rect.w, BAR.0 / 2.0);
+        assert_eq!(list.quads[2].color.0[..3], [1.0, 1.0, 1.0]);
+        // A full 200 fills both, 100 has no second bar, 30 is the first bar's low colour.
+        assert_eq!(at(200.0).0.over, 1.0);
+        assert_eq!(at(100.0).1.quads.len(), 2);
+        assert_eq!(at(100.0).0.over, 0.0);
+        assert!(
+            at(30.0).1.quads[1].color.0[0] > 0.9,
+            "yellow at 30 of 100, as before"
+        );
     }
 
     /// The nearest keeps its place when plates meet.
