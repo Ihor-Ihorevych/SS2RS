@@ -19,24 +19,13 @@ use ss2_ui::{Color, Rect, Vec2};
 
 /// What to do on the screen on which the controls are arranged, in English (`ss2_ui::own_text::say` puts it into the language in force).
 pub(crate) const EDIT_HINT: &str = "Drag to move. Tap one, then - or + to resize.";
-/// The words of the buttons that choose a ready-made layout and put the last choice back (T03-073), in English; the others are drawn as
-/// they were, in English in every language.
-pub(crate) const EDIT_COMPACT: &str = "COMPACT";
-pub(crate) const EDIT_LARGE: &str = "LARGE";
-pub(crate) const EDIT_UNDO: &str = "UNDO";
 
 /// The word on `button` of the arranging screen in the language of `strings`.
 pub(crate) fn edit_word(
     strings: &ss2_ui::l10n::StringTable,
     button: EditButton,
 ) -> Cow<'static, str> {
-    let english = match button {
-        EditButton::Compact => EDIT_COMPACT,
-        EditButton::Large => EDIT_LARGE,
-        EditButton::Undo => EDIT_UNDO,
-        other => other.label(),
-    };
-    ss2_ui::own_text::say(strings, english)
+    ss2_ui::own_text::say(strings, button.label())
 }
 
 /// The fewest and most strips of a disc.
@@ -350,22 +339,19 @@ mod tests {
                     );
                     // Not smaller than a line of the hint, which the player has to read too.
                     assert!(px >= 0.03 * h as f32, "{wanted} is too small: {px} on {h}");
-                    if matches!(
-                        button.button,
-                        EditButton::Compact | EditButton::Large | EditButton::Undo
-                    ) {
+                    if !matches!(button.button, EditButton::Smaller | EditButton::Bigger) {
                         seen.insert((locale, button.button.label(), wanted.to_string()));
                     }
                 }
             }
         }
         // Each language says them in its own words, and English as written.
-        for label in ["COMPACT", "LARGE", "UNDO"] {
+        for label in ["DONE", "RESET", "CANCEL", "COMPACT", "LARGE", "UNDO"] {
             let words: Vec<_> = seen.iter().filter(|(_, l, _)| *l == label).collect();
             assert_eq!(words.len(), 3, "{label}: {words:?}");
         }
         assert!(seen.contains(&("en", "UNDO", "UNDO".to_owned())));
-        assert!(seen.contains(&("de", "UNDO", "ZURÜCK".to_owned())));
+        assert!(seen.contains(&("de", "UNDO", "RÜCKGÄNGIG".to_owned())));
     }
 
     #[test]
