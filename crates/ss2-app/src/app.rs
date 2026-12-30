@@ -838,7 +838,11 @@ fn take_level_end(playing: &mut Playing, levels: &Levels, dt: f32) -> Option<Lev
             .filter(|id| levels.entries().iter().any(|e| e.id == *id));
         let missing = next
             .is_none()
-            .then(|| levels.shown_name(named.as_deref().unwrap_or(path)));
+            // T08-161: a host may send any text.
+            .then(|| {
+                let name = levels.shown_name(named.as_deref().unwrap_or(path));
+                name.chars().take(80).collect::<String>()
+            });
         let stats = playing.session.stats();
         tracing::info!(
             level = %playing.name,

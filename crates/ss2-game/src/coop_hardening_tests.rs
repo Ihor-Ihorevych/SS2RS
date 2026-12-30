@@ -196,3 +196,55 @@ fn a_replica_takes_no_number_that_is_not_one_from_an_input() {
         assert!(!input.is_sane(), "{yaw}");
     }
 }
+
+/// T08-161: what is read of a game file is kept, so a host that makes up names gets only so many of them through.
+#[test]
+fn a_host_that_makes_up_file_names_is_not_listened_to_for_ever() {
+    let (host, mut replica) = pair();
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    replica.fx.take();
+    let mut heard = |name: String| {
+        let event = NetEvent::Impact {
+            surface: NetSurface::Model(name),
+            point: Vec3::ZERO,
+            normal: Vec3::Y,
+            direction: Vec3::NEG_Y,
+            seat: Some(PlayerSlot(0)),
+        };
+        apply_event(&mut replica, &event.encode());
+        replica.fx.take().len()
+    };
+    let through: usize = (0..10_000).map(|i| heard(format!("Models/{i}.mdl"))).sum();
+    assert_eq!(through, MAX_NAMED_FILES);
+    assert_eq!(heard("Models/7.mdl".into()), 1, "those it knows go on");
+}
+
+/// T08-161: an event that names a file says so (a new kind of event has to be looked at here).
+#[test]
+fn the_files_of_an_event_are_known() {
+    for event in every_kind() {
+        let text = format!("{event:?}");
+        let files = [".wav", ".mdl", ".ep", ".ogg"]
+            .iter()
+            .map(|kind| text.matches(&format!("{kind}\"")).count())
+            .sum::<usize>();
+        let known = event.file_names();
+        // A puppet's sound names its scheme besides, which is kept too.
+        let scheme = usize::from(matches!(event, NetEvent::PuppetSound { .. }));
+        assert_eq!(known.len(), files + scheme, "{text}: {known:?}");
+    }
+}
+
+/// T08-161: the next level's name is shown and logged: a snapshot with a megabyte of it is refused.
+#[test]
+fn a_snapshot_with_an_endless_name_is_refused() {
+    let (mut host, mut replica) = pair();
+    host.gameplay
+        .replica_level_exit("Content/SeriousSam2/Levels/a/b.wld");
+    apply_snapshot(&mut replica, 1, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    let applied = replica.replica_progress().1;
+    assert_eq!(applied, 1);
+    host.gameplay.replica_level_exit(&"x".repeat(100_000));
+    apply_snapshot(&mut replica, 2, 0, &encode_snapshot(&host, PlayerSlot(1)));
+    assert_eq!(replica.replica_progress().1, applied);
+}
