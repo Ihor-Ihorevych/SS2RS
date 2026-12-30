@@ -3,7 +3,6 @@ use crate::enemy_attacks::{EnemyAttackProfile, KnockOutParams};
 use crate::entities::corpse_fall::tests::floor;
 use crate::entities::{AiProfile, GameplayWorld};
 use crate::limp_body::{LimpBody, LimpFall};
-use crate::puppet_anim::AnimIntent;
 use ss2_sim::EntityId;
 
 const DT: f32 = 1.0 / 60.0;
@@ -215,4 +214,48 @@ fn a_kicked_body_keeps_its_speed_until_it_lands() {
     run(&mut world, 0.4);
     let z = world.puppet(id).unwrap().position.z;
     assert!(z > 2.6, "{z}");
+}
+
+/// T08-156: a co-op guest's own shot marked its copy of an enemy as knocked down, and nothing there ever took the mark
+/// away (only `think_ai` does, on the host): the guest walked through an enemy that the host stopped him at.
+#[test]
+fn a_guests_own_shot_knocks_nobody_down() {
+    let (mut world, id) = world(true);
+    world.set_replica_mode(true);
+    shoot(&mut world, Vec3::new(0.0, 0.0, 600.0), 1.0);
+    world.sync_deaths();
+    assert_eq!(world.puppet(id).unwrap().ko, KnockOutState::None);
+}
+
+/// T08-156: the host's word lays it down and stands it up again, and a body that lies down is in nobody's way.
+#[test]
+fn a_guest_knows_who_the_host_has_knocked_down() {
+    let (mut host, id) = world(true);
+    let (mut guest, same) = world(true);
+    assert_eq!(id, same);
+    guest.set_replica_mode(true);
+    for w in [&mut host, &mut guest] {
+        w.puppet_mut(id).unwrap().solids = Arc::from(vec![crate::hull::Primitive {
+            kind: 2,
+            centre: Vec3::Y,
+            axes: [Vec3::X, Vec3::Y, Vec3::Z],
+            size: [1.0, 2.0, 0.0],
+            part: 0,
+        }]);
+    }
+    let mut seen = [false; 2];
+    shoot(&mut host, Vec3::new(0.0, 0.0, 600.0), 1.0);
+    for _ in 0..240 {
+        run(&mut host, DT);
+        guest.replica_apply(&host.replica_capture());
+        // A shot of the guest's own in between changes nothing.
+        shoot(&mut guest, Vec3::new(0.0, 0.0, 600.0), 1.0);
+        guest.sync_deaths();
+        let down = |w: &GameplayWorld| !matches!(w.puppet(id).unwrap().ko, KnockOutState::None);
+        assert_eq!(down(&guest), down(&host));
+        let stops = |w: &GameplayWorld| w.player_solids(Vec3::ZERO).len();
+        assert_eq!(stops(&guest), stops(&host));
+        seen[usize::from(down(&host))] = true;
+    }
+    assert_eq!(seen, [true; 2], "it lay down and got up");
 }

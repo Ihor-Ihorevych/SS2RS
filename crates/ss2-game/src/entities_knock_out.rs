@@ -23,6 +23,7 @@ use crate::facing::{direction_of, heading_of};
 use crate::ground::{Ground, GroundEnv};
 use crate::model_clips::ModelClips;
 use crate::moving_anim::{self, Selector, direction, pose};
+use crate::puppet_anim::AnimIntent;
 
 /// The clip it gets up with runs into the next one over this, seconds.
 const GET_UP_TAIL: f32 = 0.2;
@@ -120,6 +121,18 @@ impl PuppetRuntime {
         } else {
             self.position
         }
+    }
+
+    /// T08-156, a co-op replica: whether it is down is what the host's word (its [`AnimIntent`]) says, never what a hit
+    /// of this machine's own did: nothing here counts the time until it gets up.
+    pub(super) fn knocked_down_as_told(&mut self) {
+        self.ko = if self.anim == AnimIntent::KnockedOut {
+            KnockOutState::Down {
+                remaining: KNOCK_OUT_GET_UP_SECONDS,
+            }
+        } else {
+            KnockOutState::None
+        };
     }
 
     fn knocked_selector(&self, pose: i32, direction: i32) -> Selector {
