@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Co-op: a guest no longer throws a grenade or fires into a cut-scene, and with friendly fire on, a teammate's explosion now also hurts on Tourist and Easy (only a player's own blast is harmless there).
+
 ## [0.1.5] - 2026-12-30
 
 ### Added

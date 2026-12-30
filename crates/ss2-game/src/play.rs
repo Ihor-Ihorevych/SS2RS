@@ -3056,12 +3056,15 @@ impl PlaySession {
 
     /// [`Self::apply_damage_to_player`]; `from` is the seat of another player who dealt it (T10-077).
     fn apply_damage_from_seat(&mut self, damage: Damage, from: Option<crate::coop::PlayerSlot>) {
-        // T09-576: on Tourist and Easy his own blast does not hurt him at all.
-        if crate::damage::waves_off_own_blast(
-            self.game_mode.rules().difficulty(),
-            &damage,
-            PLAYER_TARGET,
-        ) {
+        // T09-576: on Tourist and Easy his own blast does not hurt him at all. T08-160: all players are one dealer, so `from`
+        // tells a teammate's.
+        if from.is_none()
+            && crate::damage::waves_off_own_blast(
+                self.game_mode.rules().difficulty(),
+                &damage,
+                PLAYER_TARGET,
+            )
+        {
             return;
         }
         // `IsInvulnerable` and `DisablesForceImpulses` of the player brain are both true while the

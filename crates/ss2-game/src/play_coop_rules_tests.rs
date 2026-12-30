@@ -86,6 +86,28 @@ fn friendly_fire_can_be_turned_on() {
     assert!(health_after_blast(&mut s, PlayerSlot(1), 0) > 0.0);
 }
 
+/// T08-160: on Tourist and Easy a player waves off his own explosion, and only his own.
+#[test]
+fn an_easy_game_waves_off_a_players_own_blast_and_not_a_teammates() {
+    let mut s = team();
+    s.set_coop_friendly_fire(true);
+    s.set_difficulty(crate::difficulty::Difficulty::Easy);
+    let mut hurt_by = |shooter: u8| {
+        s.as_player(PlayerSlot(1), |s| {
+            let before = s.health();
+            s.last_explosions = vec![Explosion {
+                damage_type: DamageType::Explosion,
+                ..blast_at(s, shooter)
+            }];
+            s.hurt_player_with_explosions();
+            before - s.health()
+        })
+        .unwrap()
+    };
+    assert_eq!(hurt_by(1), 0.0, "his own");
+    assert!(hurt_by(0) > 0.0, "a teammate's");
+}
+
 #[test]
 fn a_dead_player_watches_a_living_teammate() {
     let mut s = team();
