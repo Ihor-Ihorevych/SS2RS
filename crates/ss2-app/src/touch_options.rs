@@ -8,9 +8,41 @@
 //! always did.
 
 use ss2_platform::touch_controls::{
-    MAX_SCALE, MIN_OPACITY, MIN_SCALE, TouchLayout, TouchPart, TouchSettings,
+    MAX_SCALE, MIN_OPACITY, MIN_SCALE, TouchControls, TouchLayout, TouchPart, TouchSettings,
 };
 use ss2_ui::settings_model::{RowKind, RowSpec, SettingsScreen, ValueFormat};
+
+/// What the player arranged and what the size and hand rows made of it (T03-153). A ready-made layout is made anew for another size or
+/// hand ([`TouchControls::layout_for`]), always from the layout the player arranged and never from one that was made of it: a slider that
+/// passes a size with no room for the ready-made layout, and comes back, ends with what was there before.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Arranged {
+    /// The settings and the layout the player arranged with them, and the one that was made of it last.
+    of: Option<(TouchSettings, TouchLayout, TouchLayout)>,
+}
+
+impl Arranged {
+    /// The layout for `new`, where `layout` is the one in force with the settings `old`, on a window of `size` with `insets`.
+    pub(crate) fn follow(
+        &mut self,
+        old: TouchSettings,
+        new: TouchSettings,
+        layout: &TouchLayout,
+        size: (u32, u32),
+        insets: (f32, f32, f32, f32),
+    ) -> TouchLayout {
+        let (settings, arranged) = match self.of.take() {
+            Some((settings, arranged, made)) if made == *layout => (settings, arranged),
+            _ => (old, layout.clone()),
+        };
+        let mut controls = TouchControls::new(settings, size.0, size.1);
+        controls.set_screen(size.0, size.1, insets);
+        controls.set_layout(&arranged);
+        let made = controls.layout_for(new);
+        self.of = Some((settings, arranged, made.clone()));
+        made
+    }
+}
 
 /// The rows' names (also the keys the screen is read back by); none is one of the settings screen's own.
 const SCALE: &str = "touch_scale";
@@ -245,6 +277,32 @@ mod tests {
 
     fn screen() -> SettingsScreen {
         SettingsScreen::new(vec![TabSpec::new("Controls", rows())], 15.0).unwrap()
+    }
+
+    /// T03-153: the size slider goes through a size at which the ready-made layout has no room, and back.
+    #[test]
+    fn a_ready_made_layout_follows_the_size_slider_there_and_back() {
+        use ss2_platform::touch_preset::TouchPreset;
+        let (size, insets) = ((1600, 1200), (0.0, 0.0, 0.0, 0.0));
+        let at = |scale: f32| TouchSettings {
+            scale,
+            ..TouchSettings::default()
+        };
+        let made = |scale: f32| {
+            TouchControls::new(at(scale), size.0, size.1).preset_layout(TouchPreset::Large)
+        };
+        let mut arranged = Arranged::default();
+        let (mut now, mut layout) = (at(1.0), made(1.0));
+        assert!(!layout.is_empty());
+        for scale in [1.1, 1.4, 1.2, 0.7, 1.0] {
+            layout = arranged.follow(now, at(scale), &layout, size, insets);
+            now = at(scale);
+            assert_eq!(layout, made(scale), "{scale}");
+        }
+        // Arranged by hand in between: from there on it is that one.
+        layout.put(TouchPart::Stick, (0.3, 0.5));
+        let moved = arranged.follow(now, at(1.1), &layout, size, insets);
+        assert_eq!(moved.get(TouchPart::Stick), Some((0.3, 0.5)));
     }
 
     #[test]

@@ -1039,6 +1039,7 @@ struct App {
     page_scroll: touch::PageScroll,
     /// The on-screen controls in a level (T03-009, `app_touch`): whether they are on, and the controls once a level asked.
     touch_prefs: TouchPrefs,
+    touch_arranged: crate::touch_options::Arranged,
     /// Pixels to the inch of the display when the player says (`SS2_PPI`), for a look at a phone's menus on a PC (T03-106).
     ppi: Option<f32>,
     /// A notice over whatever is on the screen (a file that could not be written, `crate::write_trouble`; a link that could
@@ -1604,6 +1605,7 @@ impl App {
                 cfg!(target_os = "android"),
             ),
             touch_controls: None,
+            touch_arranged: Default::default(),
             touch_editor: None,
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
@@ -3244,6 +3246,16 @@ impl App {
 
     /// The touch controls' size, opacity, hand or look speed changed on the options screen: put it to work and keep it in `touch.toml`.
     fn set_touch_settings(&mut self, settings: ss2_platform::touch_controls::TouchSettings) {
+        // T03-153: a ready-made layout is made anew for the new size or hand.
+        if let Some((size, insets)) = self.window.as_ref().map(|w| (w.size(), w.safe_insets())) {
+            self.touch_prefs.layout = self.touch_arranged.follow(
+                self.touch_prefs.settings,
+                settings,
+                &self.touch_prefs.layout,
+                size,
+                (insets.left, insets.top, insets.right, insets.bottom),
+            );
+        }
         self.touch_prefs.settings = settings;
         if let Some(controls) = &mut self.touch_controls {
             controls.set_settings(settings);
