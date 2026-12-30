@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-30
+
 ### Added
 
 - `1_6 Inside Temple`: the wooden swing over the pit now swings: it hangs on a hinge that lets it go 30 degrees to each side, a jump onto it sets it swinging (a heavy swing, so a landing sways it a little and a walk to and fro more), and you go with it and can walk off either side. In a co-op game it hangs still, as before.

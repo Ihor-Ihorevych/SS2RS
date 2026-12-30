@@ -1,4 +1,4 @@
-0.1.4
+0.1.5
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -727,6 +727,7 @@ DoorRiding.at: Vec3
 DoorRiding.count: usize
 DoorRiding.door: EntityId
 DoorRiding.hull: usize
+DoorRiding.swing: Option<f32>
 DoorRuntime
 DoorRuntime.anim_len: f32
 DoorRuntime.auto_close: Option<f32>
@@ -1086,6 +1087,7 @@ GameplayWorld.hinge_drives: BTreeMap<EntityId, HingeDrive>
 GameplayWorld.item_hulls: BTreeMap<String, Hull>
 GameplayWorld.items: BTreeMap<EntityId, ItemRuntime>
 GameplayWorld.items_revision: u64
+GameplayWorld.joint_hinges: BTreeMap<u32, JointHinge>
 GameplayWorld.joint_hosts: BTreeMap<u32, u32>
 GameplayWorld.killers: BTreeMap<EntityId, Killer>
 GameplayWorld.last_spawned: BTreeMap<EntityId, EntityId>
@@ -1401,6 +1403,10 @@ Joint.front: Vec3
 Joint.inertia: Option<f32>
 Joint.max_tilt: f32
 Joint.rays: [Ray; 2]
+JointHinge
+JointHinge.axis: Vec3
+JointHinge.high: f32
+JointHinge.low: f32
 Kick
 Kick.damage: f32
 Kick.env_multiplier: f32
@@ -1576,6 +1582,9 @@ LifecycleEvent::Spawned(EntityId)
 ListEntry
 ListEntry.action: u32
 ListEntry.term: Option<ValidityTerm>
+Load
+Load.arm: Vec3
+Load.mass: f32
 Loadout
 Loadout.mounted: Vec<Arc<ToolSpec>>
 Loadout.shields: Vec<Shield>
@@ -2451,6 +2460,7 @@ PropJoint.anchor: Vec3
 PropJoint.b: Option<EntityId>
 PropJoint.break_force: f32
 PropJoint.entity: Option<EntityId>
+PropJoint.hinge: Option<JointHinge>
 PropJoint.host: Option<EntityId>
 PropJoint.motor: bool
 PropJoint.pullable: bool
@@ -2477,6 +2487,7 @@ PropRuntime.grip: Option<Quat>
 PropRuntime.hand_velocity: Vec3
 PropRuntime.hanging: Option<Hanging>
 PropRuntime.hulls: Vec<PlacedHull>
+PropRuntime.hung: Option<(Swing, Vec3, Quat)>
 PropRuntime.in_world: Option<u32>
 PropRuntime.loose: Option<FreeBody>
 PropRuntime.mass: f32
@@ -2905,6 +2916,7 @@ Runtime.local: Transform
 SaveInfo
 SaveInfo.build: String
 SaveInfo.carry: Option<PlayerCarry>
+SaveInfo.custom: Option<bool>
 SaveInfo.debris: Vec<Piece>
 SaveInfo.difficulty: Option<Difficulty>
 SaveInfo.format: u32
@@ -3497,8 +3509,12 @@ Swing
 Swing.angle: f32
 Swing.arm: Vec3
 Swing.axis: Vec3
+Swing.damping: f32
 Swing.gyration: f32
 Swing.limit: f32
+Swing.load: Option<Load>
+Swing.low: f32
+Swing.mass: f32
 Swing.pivot: Vec3
 Swing.rate: f32
 Swing.released: bool
