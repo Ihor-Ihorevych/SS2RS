@@ -599,13 +599,15 @@ impl GameplayWorld {
         let under = bounds_of(prop.hulls());
         self.carried = Some(id);
         self.items_revision += 1;
+        // Told before the joint gives way (T09-924): the original's hand has it first and then pulls. The script of the
+        // matches of `2_5_land_of_giants` takes one whose joint breaks before for fallen, and burns it up 15 s later.
+        self.raise_spawner_event("BeenTaken", id);
+        self.raise_spawner_event("ObjectTaken", player_entity_id(self.carrier_slot));
         // The joints a script tied it with give way, each saying `Broken` (T09-535); the prop is
         // in the hands already, so it does not fall.
         self.unlink_joints(|j| !(j.ties(id) && j.pullable));
         // What lay on it falls.
         self.wake_props_on(under.as_slice());
-        self.raise_spawner_event("BeenTaken", id);
-        self.raise_spawner_event("ObjectTaken", player_entity_id(self.carrier_slot));
         true
     }
 

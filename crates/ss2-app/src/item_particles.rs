@@ -63,8 +63,8 @@ fn alive_effect(files: &mut EffectFiles, vfs: &dyn Vfs, model_path: &str) -> Opt
     }
 }
 
-/// The effect's place: the item's own.
-fn owner_at(transform: Mat4) -> Owner {
+/// The effect's place: that of `transform`, without its stretch.
+pub(crate) fn owner_at(transform: Mat4) -> Owner {
     let (_, rotation, position) = transform.to_scale_rotation_translation();
     Owner {
         placement: Placement {
