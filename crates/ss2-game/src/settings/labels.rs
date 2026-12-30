@@ -136,6 +136,12 @@ pub fn language_name(folder: &str) -> Option<&'static str> {
         "english" | "enu" | "eng" | "en" => Some("English"),
         "deu" | "ger" | "de" => Some("Deutsch"),
         "rus" | "ru" => Some("Русский"),
+        // The folders of the other editions are not known here: Windows' and the usual abbreviations (T10-200).
+        "fra" | "fre" | "fr" => Some("Français"),
+        "esp" | "esn" | "spa" | "es" => Some("Español"),
+        "ita" | "it" => Some("Italiano"),
+        "plk" | "pol" | "pl" => Some("Polski"),
+        "csy" | "cze" | "ces" | "cs" => Some("Čeština"),
         _ => None,
     }
 }

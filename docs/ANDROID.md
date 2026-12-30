@@ -368,7 +368,7 @@ while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
 With the touch controls on, every text field brings up a keyboard of our own over the lower part of the screen
 (`ss2_ui::touch_keyboard`, `app_keyboard.rs`): the address of a co-op game, the names of players, profiles and saves, the data
 folder and the chat, which has a CHAT button in a co-op game. ENTER takes the text, "cancel" drops it, a held "delete"
-repeats. It types Latin and, since T03-146, Russian (a page of ЙЦУКЕН letters; Ё and Ъ are left out because the game's fonts lack them,
+repeats. It types Latin and, since T03-146, Russian (a page of ЙЦУКЕН letters; Ё and Ъ have no key of their own because the game's fonts lack them, but a held Е or Ь offers them, as every letter offers its other forms (T10-200),
 and a game in Russian starts on that page); the page key cycles the pages, a "paste" key pastes the clipboard (up to 400 characters,
 the same read as the co-op address paste), and "cancel" stands in the top-right corner, far from the page key. The address and port
 of a co-op game take Latin only. Other scripts still need the system keyboard (T03-021). With a finger (the touch controls on) the
@@ -380,7 +380,7 @@ so the wire and the saves are unchanged. The password field shows what is typed,
 tap starts the level on the lift (a drag scrolls the description), Back does nothing while the campaign's next level loads or
 while a co-op guest's statistics wait for the host (the button leaves), and the slop of a tap is 8 dp. Not tried on a phone.
 To see it on a PC: `SS2_SHOT_KEYBOARD=1 SS2_SHOT_COOP=address ss2-app --screenshot main out.png --size 2400x1080`
-(`SS2_SHOT_KEYBOARD=ru` or `sym` for the other pages; `SS2_TOUCH=1 SS2_PPI=446` makes it the phone's).
+(`SS2_SHOT_KEYBOARD=ru` or `sym` for the other pages, `hold` for the forms of a held letter (T10-200); `SS2_TOUCH=1 SS2_PPI=446` makes it the phone's).
 
 ## GPU notes (Mali)
 

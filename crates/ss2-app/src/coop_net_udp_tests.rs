@@ -1090,7 +1090,8 @@ fn live_server() {
         })
         .collect();
     let mut last = now();
-    while start.elapsed().as_secs() < secs {
+    let mut alone = true;
+    while alone && start.elapsed().as_secs() < secs {
         std::thread::sleep(Duration::from_millis(15));
         let n = now();
         for (i, guest) in guests.iter_mut().enumerate() {
@@ -1121,7 +1122,8 @@ fn live_server() {
                 guest.joined = Some(n);
                 if !others && (usize::from(slot.0) > count || (i == 0 && slot.0 != 1)) {
                     println!("LIVE somebody else is playing: leaving");
-                    return;
+                    alone = false;
+                    break;
                 }
             }
             if guest.game.snapshots.len() > before {
@@ -1149,5 +1151,9 @@ fn live_server() {
             game.events.len(),
             rt.announced().map(|a| a.level.clone())
         );
+    }
+    // With a goodbye: the seat of a guest that only falls silent is kept for a minute, and the others see them stand there.
+    for guest in &mut guests {
+        guest.rt.disconnect();
     }
 }

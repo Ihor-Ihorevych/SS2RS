@@ -139,8 +139,17 @@ impl App {
     /// One finger report: `true` when it is the keyboard's.
     pub(super) fn keyboard_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> bool {
         if self.keyboard.owns(id) {
-            if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.keyboard.release(id);
+            if let Some(canvas) = self.canvas().filter(|_| phase != TouchPhase::Cancelled) {
+                self.keyboard.slide(id, canvas.to_canvas(Vec2 { x, y }));
+            }
+            let form = match phase {
+                TouchPhase::Ended | TouchPhase::Cancelled => self.keyboard.release(id),
+                _ => None,
+            };
+            // T10-200: another form of the letter takes its place.
+            if let Some(form) = form.filter(|_| phase == TouchPhase::Ended) {
+                self.type_on(Typed::Backspace);
+                self.type_on(Typed::Char(form));
             }
             return true;
         }

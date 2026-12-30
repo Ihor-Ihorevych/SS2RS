@@ -20,6 +20,8 @@ mod author.
 - First start: whoever picks a packed copy of the game (`.zip`, `.rar`, `.7z`) is told to unpack it first, and one who has not installed the game to install it; what the check of the folder found, and what to do about it, is in German and Russian too. A PC without a graphics driver is told at the main menu why the game is so slow.
 - On a dedicated server the players can start a stuck chapter again: "Restart Chapter" in the pause menu, or `!restart` in the chat, is a vote, and more than half of the players decide. A server whose port is taken now ends and says so, instead of running where nobody can reach it, and one failed write no longer makes it forget where the game is.
 - A dedicated server gives the seat of a player who did nothing for 20 minutes to somebody else; they read why and can join again.
+- Phone: a letter held on the on-screen keyboard shows its other forms (`é è ê`, `ä`, `ñ`, `ł`, `ё є`, `ї`): slide to one and lift. Names with them could not be typed before.
+- The numbers of the players in the statistics of a co-op level are fully in German and Russian, and the language option shows French, Spanish, Italian, Polish and Czech by name.
 - The barrels of the minigun and the beam gun and the blade of the circular saw spin after a long time in a level too: they flickered between a few positions after some minutes and stood still after 18. Looping sounds of a level are stopped at the end of their round after hours as well.
 
 ## [0.1.5] - 2026-12-30
