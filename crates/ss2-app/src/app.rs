@@ -2316,7 +2316,12 @@ impl App {
         {
             match crate::coop_app::CoopApp::start(args, &level_id) {
                 Ok(coop) => self.enter_coop(coop),
-                Err(e) => self.failure = Some(e),
+                Err(e) => {
+                    tracing::error!("{e}");
+                    self.failure = Some(e);
+                    // T08-162: a server nobody can reach is of no use, and who runs it has to learn of it.
+                    self.exit |= self.dedicated.is_some();
+                }
             }
         }
         if self.dedicated.is_some()
@@ -2944,7 +2949,9 @@ impl App {
                 MenuCommand::ChooseGameFolder => self.choose_game_folder(),
                 MenuCommand::ContinuePlaying => self.continue_after_game_over(),
                 MenuCommand::RestartLevel => self.restart_level(),
-                MenuCommand::RestartChapter => self.restart_chapter(),
+                MenuCommand::RestartChapter => {
+                    self.restart_chapter();
+                }
                 MenuCommand::Cheat(button) => self.cheat_button(button),
                 MenuCommand::OpenOptions => self.open_options(),
                 MenuCommand::OpenProfiles => self.open_profiles(),
@@ -3340,13 +3347,18 @@ impl App {
 
     /// "Restart Chapter" of the in-game menu (T09-241, boot type 3): the session puts the world back to the current
     /// chapter and rebuilds the players from the chapter's saved player (a co-op host tells the clients by
-    /// `ChapterRestored`), then what is held (weapons) is built again as after a death.
-    fn restart_chapter(&mut self) {
+    /// `ChapterRestored`), then what is held (weapons) is built again as after a death. Whether there was one to restart.
+    fn restart_chapter(&mut self) -> bool {
         // T09-913: the chapter is the host's to start again (a replica restarts nothing), and the player is told.
         let client = self.is_coop_client();
         let Some(Phase::Playing(playing)) = &mut self.phase else {
-            return;
+            return false;
         };
+        // T08-162: nobody sits at a server, so there it is a vote, and the server says what came of it.
+        let nobodys = client && (playing.session.team()).is_some_and(|team| !team.contains_key(&0));
+        let voted = nobodys
+            && (self.coop.as_mut())
+                .is_some_and(|c| c.say(&mut playing.session, dedicated::RESTART_WORD));
         let restarted = !client && playing.session.restart_chapter();
         if restarted {
             if drop_what_was_restored(playing, &mut self.hud, &mut self.sound) {
@@ -3361,7 +3373,9 @@ impl App {
                 &mut self.sound,
             );
         } else if client {
-            self.note("Only the host can restart the chapter");
+            if !voted {
+                self.note("Only the host can restart the chapter");
+            }
         } else {
             self.note("This level has no chapter to restart");
         }
@@ -3369,6 +3383,7 @@ impl App {
         if self.is_playing() {
             self.capture_cursor(true);
         }
+        restarted
     }
 
     /// "Restart Level" from the game-over screen (T09-054, boot type 5,
@@ -4343,7 +4358,11 @@ impl App {
                 // 'Esc'"; Esc opens the game-over screen's own choices (`App::pause`,
                 // `App::continue_after_game_over`/`App::restart_level`) and the session itself is
                 // left exactly as `update` left it.
-                if playing.session.game_over() && !self.hud.shows_game_over() {
+                // T08-162: not on a server, whose HUD is never drawn and so never shows it: it said this 60 times a second.
+                if playing.session.game_over()
+                    && !self.hud.shows_game_over()
+                    && self.dedicated.is_none()
+                {
                     // T09-050: the running stats (kills, play time, score) at the moment the
                     // game ended — reachable today only through this log line, the stats
                     // record's own documented purpose (`PlaySession::stats` module docs).
@@ -4676,6 +4695,9 @@ impl App {
                 }
                 // T10-014b: what was said, on a host.
                 for (slot, text) in playing.session.take_chat() {
+                    if let Some(server) = &mut self.dedicated {
+                        server.heard(slot, &text);
+                    }
                     let name = playing.session.player_name(slot).unwrap_or("");
                     self.chat.heard(name, &text);
                     self.sound.menu_sound(crate::menu_view::CHAT_SOUND);
