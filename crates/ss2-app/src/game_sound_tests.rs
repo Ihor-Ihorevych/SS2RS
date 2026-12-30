@@ -972,3 +972,22 @@ fn a_shots_later_sounds_come_with_its_stretched_animation() {
     weapons.update(&mut audio, 0.2);
     assert_eq!(weapons.playing(&audio), 1);
 }
+
+/// T09-922: the sounds of a level keep their time after hours in it: with an `f32` clock the frames of a fast screen added up to 5 % too
+/// much, and a loop was not stopped at the end of its round.
+#[test]
+fn the_clock_of_the_level_sounds_is_right_after_hours() {
+    let mut audio = NullAudio::new();
+    let mut sounds = LevelSounds::register(&mut audio, &[setup(ENTITY, 7, false)]);
+    for (hours, rate) in [(1.0, 144.0), (2.0, 240.0), (4.0, 60.0)] {
+        sounds.clock = hours * 3600.0;
+        for _ in 0..(rate as u32) * 60 {
+            step(&mut sounds, &mut audio, &[], 1.0 / rate);
+        }
+        let gone = sounds.clock - hours * 3600.0;
+        assert!(
+            (gone - 60.0).abs() < 0.01,
+            "{gone} s for a minute at {rate}"
+        );
+    }
+}
