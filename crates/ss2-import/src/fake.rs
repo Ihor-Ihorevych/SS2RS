@@ -281,6 +281,12 @@ struct DestState {
     /// Names whose unfinished piece was gone on with, in order.
     appended: Vec<String>,
     commit_fails: BTreeSet<String>,
+    /// The mark of an unfinished copy is there.
+    marked: bool,
+    /// The folder cannot be listed.
+    unlistable: bool,
+    /// The folders that were asked to go when empty.
+    folders_removed: Vec<String>,
 }
 
 /// A fake destination.
@@ -311,6 +317,23 @@ impl FakeDest {
     pub fn fail_commit(self, name: &str) -> Self {
         self.state.lock().unwrap().commit_fails.insert(name.into());
         self
+    }
+
+    /// The mark of an unfinished copy is there (an earlier try that was cut off, before it left a piece).
+    pub fn with_mark(self) -> Self {
+        self.state.lock().unwrap().marked = true;
+        self
+    }
+
+    /// The folder cannot be listed in full.
+    pub fn unlistable(self) -> Self {
+        self.state.lock().unwrap().unlistable = true;
+        self
+    }
+
+    /// The folders that were asked to go when empty, in order.
+    pub fn folders_removed(&self) -> Vec<String> {
+        self.state.lock().unwrap().folders_removed.clone()
     }
 
     /// Put a finished file there already (an earlier try).
@@ -457,5 +480,19 @@ impl DestTree for FakeDest {
 
     fn free_space(&self) -> Option<u64> {
         self.state.lock().unwrap().free
+    }
+
+    fn unfinished(&self) -> bool {
+        let s = self.state.lock().unwrap();
+        s.marked || !s.parts.is_empty()
+    }
+
+    fn list_files(&self) -> Option<Vec<String>> {
+        let s = self.state.lock().unwrap();
+        (!s.unlistable).then(|| s.done.keys().cloned().collect())
+    }
+
+    fn remove_folder(&self, name: &str) {
+        self.state.lock().unwrap().folders_removed.push(name.into());
     }
 }

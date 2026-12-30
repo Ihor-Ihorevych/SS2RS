@@ -108,4 +108,21 @@ pub trait DestTree: Send + Sync {
 
     /// Free bytes on the storage, when it can be asked.
     fn free_space(&self) -> Option<u64>;
+
+    /// Whether an earlier try left a copy that was begun and is not known to be whole (T03-150): the mark of an unfinished copy, or a
+    /// piece. A destination that cannot tell says yes, which keeps [`crate::leftovers`] from taking anything away.
+    fn unfinished(&self) -> bool {
+        true
+    }
+
+    /// The finished files of the folder, each as its `/` path below it, in the places an import writes to and nowhere else: the files
+    /// directly in the folder, in `Content`, in each folder directly below `Content`, and everywhere below `Content/SeriousSam2`.
+    /// Links are neither listed nor followed. `None` when the folder cannot be listed in full or is larger than the walk allows
+    /// (T03-150): the caller then takes nothing away.
+    fn list_files(&self) -> Option<Vec<String>> {
+        None
+    }
+
+    /// Take away the folder `name` when nothing is in it (T03-150: the folder of a mod that was taken away). Anything else is left.
+    fn remove_folder(&self, _name: &str) {}
 }

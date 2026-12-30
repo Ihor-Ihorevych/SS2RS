@@ -549,7 +549,7 @@ fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
             Cow::Borrowed(value)
         } else if name == "list" {
             Cow::Owned(list(strings, value))
-        } else if name == "skipped" {
+        } else if name == "skipped" || name == "mods" {
             Cow::Owned(skipped_list(strings, value))
         } else {
             say_at(strings, value, depth - 1)

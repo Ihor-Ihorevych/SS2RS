@@ -101,12 +101,18 @@ fn tap(flow: &mut ImportFlow, label: &str) -> FlowEvent {
     flow.handle(UiInput::PointerReleased(center(rect)))
 }
 
-/// Poll until the flow says something or settles on a failure screen.
+/// Poll until the flow says something or settles on a failure screen, or on the page that names the mods that were not copied and waits
+/// for a tap (T03-150).
 fn settle(flow: &mut ImportFlow) -> FlowEvent {
     let until = Instant::now() + Duration::from_secs(30);
     loop {
         let event = flow.poll();
-        if event != FlowEvent::None || matches!(flow.screen().view(), ImportView::Failed { .. }) {
+        if event != FlowEvent::None
+            || matches!(
+                flow.screen().view(),
+                ImportView::Failed { .. } | ImportView::Done
+            )
+        {
             return event;
         }
         assert!(
@@ -159,8 +165,13 @@ fn a_mod_with_program_code_is_named_on_the_progress_page_and_not_copied() {
         if let ImportView::Copying(view) = flow.screen().view() {
             seen_note = view.note.clone().or(seen_note);
         }
-        if event != FlowEvent::None {
-            assert_eq!(event, FlowEvent::Accepted(dir.path().join("game-data")));
+        // The mod that was left behind is named on the page that ends the copy, which waits for a tap (T03-150).
+        if matches!(flow.screen().view(), ImportView::Done) {
+            assert_eq!(event, FlowEvent::None);
+            assert_eq!(
+                tap(&mut flow, "Go on"),
+                FlowEvent::Accepted(dir.path().join("game-data"))
+            );
             break;
         }
         std::thread::sleep(Duration::from_millis(1));
@@ -793,6 +804,11 @@ fn the_import_screens_render_offscreen() {
                 pace: "45 MB a second, about a minute left".into(),
                 current: "All_PC_02.gro".into(),
                 note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (the editor files, loose levels and profiles), Sam2.log (a log of the PC game).".into()),
+                patch: vec![
+                    "The folder is at patch level 2.100 (build 800000).".into(),
+                    "Your copy is at patch level 2.068.".into(),
+                    "Files of your old copy that this folder does not have are removed at the end.".into(),
+                ],
             }),
         ),
         (
@@ -1251,5 +1267,385 @@ mod said_in_the_language {
         too_wide.dedup();
         assert!(checked > 50, "{checked}");
         assert!(too_wide.is_empty(), "{}", too_wide.join("\n"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// A re-import over an older copy (T03-150)
+
+mod over_an_older_copy {
+    use super::*;
+    use ss2_import::plan::plan;
+
+    /// The first edition: an older patch and a mod the second does not have.
+    fn first_edition() -> FakeSource {
+        let mut s = FakeSource::new("Serious Sam 2");
+        s.file("All_PC_01.gro", 1_500_000);
+        s.file("Patch_02_067.gro", 20);
+        s.file("Content/Gone/Gone.gro", 5);
+        s.file("Content/Mod/x.gro", 5);
+        s
+    }
+
+    const OLD_PATCH: &str = "Patch_02_067.gro";
+    const GONE: &str = "Content/Gone/Gone.gro";
+    /// What the player's own files look like next to the copy; never the import's.
+    const THEIRS: [&str; 3] = ["Sam2.log", "saves/slot1.sav", "Content/CurrentMod.txt"];
+
+    /// A folder `game-data` that holds the first edition, whole and checked, with the player's own files beside it.
+    fn first_copy(dir: &Path) -> PathBuf {
+        let mut flow = flow_with(TestBackend::new(Some(first_edition())), dir, accepting());
+        tap(&mut flow, "Choose game folder");
+        assert_eq!(
+            settle(&mut flow),
+            FlowEvent::Accepted(dir.join("game-data"))
+        );
+        let out = dir.join("game-data");
+        for name in THEIRS {
+            let path = out.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"theirs").unwrap();
+        }
+        assert!(out.join(OLD_PATCH).is_file() && out.join(GONE).is_file());
+        out
+    }
+
+    fn drawn(flow: &ImportFlow) -> String {
+        flow.screen()
+            .draw()
+            .texts
+            .iter()
+            .map(|t| t.text.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn assert_theirs_stay(out: &Path) {
+        for name in THEIRS {
+            assert!(out.join(name).is_file(), "{name} is the player's own");
+        }
+    }
+
+    /// The test that fails without the fix: the second edition's import leaves the first one's patch and mod in the copy.
+    #[test]
+    fn a_checked_re_import_leaves_the_copy_with_what_the_new_source_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), accepting());
+        tap(&mut flow, "Choose game folder");
+        assert_eq!(settle(&mut flow), FlowEvent::Accepted(out.clone()));
+        assert!(out.join("Patch_02_068.gro").is_file());
+        assert!(out.join("Content/Mod/x.gro").is_file());
+        assert!(!out.join(OLD_PATCH).exists(), "the old patch is gone");
+        assert!(!out.join(GONE).exists() && !out.join("Content/Gone").exists());
+        assert_theirs_stay(&out);
+        assert!(!out.join(UNFINISHED_MARKER).exists());
+    }
+
+    /// The welcome page names the patch level of the copy the app has, before the player copies again; none when there is no copy.
+    #[test]
+    fn the_welcome_page_names_the_patch_level_of_the_present_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+        assert!(!drawn(&flow).contains("patch level"), "{}", drawn(&flow));
+        first_copy(dir.path());
+        let flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+        assert!(
+            drawn(&flow).contains("Your copy is at patch level 2.067."),
+            "{}",
+            drawn(&flow)
+        );
+        // A copy with no patch says that; a copy that was cut off says nothing.
+        std::fs::remove_file(dir.path().join("game-data").join(OLD_PATCH)).unwrap();
+        let flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+        assert!(drawn(&flow).contains("Your copy has no patch."));
+        std::fs::write(dir.path().join("game-data").join(UNFINISHED_MARKER), b"x").unwrap();
+        let flow = flow_with(TestBackend::new(None), dir.path(), accepting());
+        assert!(!drawn(&flow).contains("Your copy"), "{}", drawn(&flow));
+    }
+
+    /// The progress page's lines: the folder's patch level, the copy's, and that old files will go, only when they will.
+    #[test]
+    fn the_progress_page_names_both_patch_levels_and_that_old_files_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        let new_plan = plan(&install()).unwrap();
+        let older = ss2_import::patch::present_copy(&out);
+        let lines = patch_lines(&new_plan, older.as_ref(), &out, true);
+        assert_eq!(
+            lines,
+            [
+                "The folder is at patch level 2.068.",
+                "Your copy is at patch level 2.067.",
+                "Files of your old copy that this folder does not have are removed at the end."
+            ]
+        );
+        // Nothing is promised when an earlier try was cut off, and no copy means no second line.
+        assert_eq!(patch_lines(&new_plan, older.as_ref(), &out, false).len(), 2);
+        let none = tempfile::tempdir().unwrap();
+        assert_eq!(patch_lines(&new_plan, None, none.path(), true).len(), 1);
+        let mut bare = FakeSource::new("x");
+        bare.file("All_PC_01.gro", 5);
+        assert_eq!(
+            patch_lines(&plan(&bare).unwrap(), None, none.path(), true),
+            ["The folder has no patch."]
+        );
+        // The lines are said in German and Russian and fit the canvas.
+        for folder in ["deu", "rus"] {
+            let mut screen = ImportScreen::new(None, false);
+            screen.set_strings(ss2_ui::l10n::own_table(folder));
+            screen.show(ImportView::Copying(CopyView {
+                folder: "Serious Sam 2".into(),
+                patch: lines.clone(),
+                ..CopyView::default()
+            }));
+            let list = screen.draw();
+            for line in &lines {
+                let said = screen.say(line);
+                assert_ne!(&said, line, "{folder}");
+                let run = list.texts.iter().find(|t| t.text == said).unwrap();
+                assert!(
+                    run.pos.y > 190.0 && run.pos.y + run.size < 318.0,
+                    "{folder}: {said}"
+                );
+                assert!(
+                    crate::text_fit::width(&said, run.size) < ss2_ui::geometry::CANVAS_W - 120.0,
+                    "{folder}: {said}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_check_that_refuses_the_copy_takes_nothing_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        let refuse: Validator = Arc::new(|_| Verdict {
+            usable: false,
+            headline: "This folder cannot be used: 1 error".into(),
+            lines: Vec::new(),
+            damaged: Vec::new(),
+        });
+        let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), refuse);
+        tap(&mut flow, "Choose game folder");
+        settle(&mut flow);
+        assert!(matches!(flow.screen().view(), ImportView::Failed { .. }));
+        assert!(out.join(OLD_PATCH).is_file() && out.join(GONE).is_file());
+        assert_theirs_stay(&out);
+    }
+
+    #[test]
+    fn a_copy_that_failed_takes_nothing_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        let mut source = install();
+        source.fail_opening("Patch_02_068.gro");
+        let mut flow = flow_with(TestBackend::new(Some(source)), dir.path(), accepting());
+        tap(&mut flow, "Choose game folder");
+        settle(&mut flow);
+        assert!(matches!(flow.screen().view(), ImportView::Failed { .. }));
+        assert!(out.join(OLD_PATCH).is_file() && out.join(GONE).is_file());
+        assert_theirs_stay(&out);
+    }
+
+    /// A copy that goes on from one that was cut off is not taken for a whole new one: the next whole import takes the old files away.
+    #[test]
+    fn a_copy_that_went_on_from_an_unfinished_one_takes_nothing_away_until_the_next_whole_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        std::fs::write(out.join(UNFINISHED_MARKER), b"x").unwrap();
+        let mut flow = flow_with(TestBackend::new(Some(install())), dir.path(), accepting());
+        tap(&mut flow, "Choose game folder");
+        assert_eq!(settle(&mut flow), FlowEvent::Accepted(out.clone()));
+        assert!(
+            !out.join(UNFINISHED_MARKER).exists(),
+            "it is whole and checked"
+        );
+        assert!(out.join(OLD_PATCH).is_file() && out.join(GONE).is_file());
+        let mut again = flow_with(TestBackend::new(Some(install())), dir.path(), accepting());
+        tap(&mut again, "Choose game folder");
+        assert_eq!(settle(&mut again), FlowEvent::Accepted(out.clone()));
+        assert!(!out.join(OLD_PATCH).exists() && !out.join(GONE).exists());
+        assert_theirs_stay(&out);
+    }
+
+    /// The player's own folder, used where it is, is never a copy to clean up: nothing of the app's copy is touched either.
+    #[test]
+    fn a_folder_used_in_place_takes_nothing_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = first_copy(dir.path());
+        let own = dir.path().join("SeriousSam2");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::write(own.join("All_PC_01.gro"), b"x").unwrap();
+        std::fs::write(own.join("Old.gro"), b"x").unwrap();
+        let setup = Setup {
+            backend: phone(true, false),
+            dest: out.clone(),
+        };
+        let mut flow = ImportFlow::new(&setup, None, false, accepting());
+        let found = own.clone();
+        flow.set_finder(Arc::new(move || Some(found.clone())));
+        tap(&mut flow, "Look for the folder again");
+        assert_eq!(settle(&mut flow), FlowEvent::Accepted(own.clone()));
+        assert!(own.join("Old.gro").is_file() && own.join("All_PC_01.gro").is_file());
+        assert!(out.join(OLD_PATCH).is_file() && out.join(GONE).is_file());
+    }
+
+    /// A copy that takes a mod away loses nothing of the mods the new source has but did not copy, and the page that ends it names the ones that were not copied.
+    #[test]
+    fn the_page_that_ends_the_copy_names_the_mods_that_were_not_copied_and_waits() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = install();
+        source.text_file("Content/Native.mod", "MODULES = NativeGame ;");
+        source.file("Content/Native/Native.gro", 60_000);
+        let mut flow = flow_with(TestBackend::new(Some(source)), dir.path(), accepting());
+        tap(&mut flow, "Choose game folder");
+        assert_eq!(settle(&mut flow), FlowEvent::None);
+        assert_eq!(*flow.screen().view(), ImportView::Done);
+        let shown = drawn(&flow);
+        assert!(
+            shown.contains(
+                "These mods were not copied: Native (a mod that needs program code this game cannot run)."
+            ),
+            "{shown}"
+        );
+        // It does not go on by itself.
+        for _ in 0..5 {
+            assert_eq!(flow.poll(), FlowEvent::None);
+        }
+        assert_eq!(
+            tap(&mut flow, "Go on"),
+            FlowEvent::Accepted(dir.path().join("game-data"))
+        );
+        // A second tap does not open it twice.
+        assert_eq!(tap_if_any(&mut flow), FlowEvent::None);
+    }
+
+    fn tap_if_any(flow: &mut ImportFlow) -> FlowEvent {
+        match flow.screen().buttons().first() {
+            Some((label, _)) => tap(flow, label),
+            None => FlowEvent::None,
+        }
+    }
+
+    /// The page in German and Russian: the headline, the names kept, the reasons said, and everything on the canvas and above the button.
+    #[test]
+    fn the_page_that_names_the_mods_reads_in_german_and_russian() {
+        let left: Vec<LeftMod> = (0..7)
+            .map(|i| LeftMod {
+                id: format!("InSamnity{i}"),
+                reason: ss2_import::plan::LeftReason::NativeCode(Vec::new()),
+            })
+            .collect();
+        let note = mods_not_copied(&left).unwrap();
+        assert!(
+            note.contains(
+                "InSamnity4 (a mod that needs program code this game cannot run), 2 more."
+            )
+        );
+        assert_eq!(mods_not_copied(&[]), None);
+        for (folder, headline) in [
+            ("deu", "Gespeichert, aber nicht jeder Mod"),
+            ("rus", "Сохранено, но не все моды"),
+        ] {
+            let mut screen = ImportScreen::new(None, false);
+            screen.set_strings(ss2_ui::l10n::own_table(folder));
+            screen.set_done_note(Some(note.clone()));
+            screen.show(ImportView::Done);
+            let list = screen.draw();
+            let all: String = list.texts.iter().map(|t| format!("{} ", t.text)).collect();
+            assert!(all.contains(headline), "{folder}: {all}");
+            assert!(all.contains("InSamnity4 ("), "{folder}: {all}");
+            assert!(!all.contains("a mod that needs"), "{folder}: {all}");
+            assert!(
+                !all.contains("Mods were not") && !all.contains("These mods"),
+                "{folder}: {all}"
+            );
+            let button_y = screen.buttons()[0].1.y;
+            for run in list.texts.iter().filter(|t| t.size < 46.0) {
+                assert!(run.pos.y + run.size < button_y, "{folder}: {}", run.text);
+                assert!(
+                    !run.text.ends_with(" ..."),
+                    "{folder}: cut off: {}",
+                    run.text
+                );
+            }
+        }
+    }
+}
+
+/// T03-150: the pages that changed, in German and Russian (the longest texts), on a wide phone and a small window. With `SS2_IMPORT_SHOT` set to a folder the
+/// images are saved there to be looked at.
+#[test]
+fn the_changed_import_pages_render_offscreen_in_german_and_russian() {
+    use ss2_render::{RenderError, Renderer};
+    let _gpu = crate::test_frames::gpu_guard();
+    let mut left = Vec::new();
+    for i in 0..3 {
+        left.push(LeftMod {
+            id: format!("InSamnity{i}"),
+            reason: ss2_import::plan::LeftReason::NativeCode(Vec::new()),
+        });
+    }
+    left.push(LeftMod {
+        id: "BigOne".into(),
+        reason: ss2_import::plan::LeftReason::NotEnoughSpace,
+    });
+    let note = mods_not_copied(&left).unwrap();
+    for size in [(2400, 1080), (1280, 720)] {
+        let mut renderer = match Renderer::new_offscreen(size) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED (no GPU adapter): {reason}");
+                return;
+            }
+            Err(e) => panic!("{e}"),
+        };
+        for folder in ["deu", "rus"] {
+            let mut screen = ImportScreen::new(Some("Cancelled. What is already copied is kept; choosing the folder again goes on from there.".into()), true);
+            screen.set_strings(ss2_ui::l10n::own_table(folder));
+            screen.set_access(AccessState::NotApplicable);
+            screen.set_copy_line(Some(copy_patch_line(&PresentCopy {
+                patch: ss2_import::patch::newest(["Patch_02_100_800000.gro"]),
+            })));
+            let mut pages = vec![
+                (
+                    "welcome",
+                    ImportView::Welcome {
+                        remembered: Some("Serious Sam 2".into()),
+                        unfinished: false,
+                    },
+                ),
+                (
+                    "copying",
+                    ImportView::Copying(CopyView {
+                        folder: "Serious Sam 2".into(),
+                        fraction: 0.4,
+                        headline: "Copying file 3 of 8".into(),
+                        detail: "1.1 GB of 3 GB (2 already there from before)".into(),
+                        pace: "45 MB a second, about a minute left".into(),
+                        current: "All_PC_02.gro".into(),
+                        note: Some("Not copied, because the engine does not read them: Bin (the original's Windows programs), Content (the editor files, loose levels and profiles), Sam2.log (a log of the PC game).".into()),
+                        patch: vec![
+                            "The folder is at patch level 2.100 (build 800000).".into(),
+                            "Your copy is at patch level 2.068.".into(),
+                            words::WILL_REMOVE.into(),
+                        ],
+                    }),
+                ),
+                ("done", ImportView::Done),
+            ];
+            for (name, view) in pages.drain(..) {
+                screen.set_done_note((name == "done").then(|| note.clone()));
+                screen.show(view);
+                let image = renderer
+                    .render_to_image(&screen.draw(), ss2_ui::theme::BACKGROUND)
+                    .unwrap();
+                if let Some(dir) = std::env::var_os("SS2_IMPORT_SHOT") {
+                    let file = format!("t150-{name}-{folder}-{}x{}.png", size.0, size.1);
+                    crate::screenshot::save_png(&Path::new(&dir).join(file), &image).unwrap();
+                }
+            }
+        }
     }
 }

@@ -323,7 +323,9 @@ impl DestTree for FsDest {
     }
 
     fn remove(&self, name: &str) {
-        if let Ok(target) = self.target(name) {
+        if let Ok(target) = self.target(name)
+            && self.no_link_on_the_way(name)
+        {
             // A link or a folder of that name is none of ours: only a plain file is taken away.
             if fs::symlink_metadata(&target).is_ok_and(|m| m.is_file()) {
                 let _ = fs::remove_file(target);
@@ -334,6 +336,119 @@ impl DestTree for FsDest {
 
     fn free_space(&self) -> Option<u64> {
         self.free.as_ref().and_then(|f| f())
+    }
+
+    fn unfinished(&self) -> bool {
+        copy_unfinished(&self.dir)
+    }
+
+    fn list_files(&self) -> Option<Vec<String>> {
+        let (mut out, mut folders) = (Vec::new(), 0usize);
+        self.walk("", Level::Top, &mut out, &mut folders)?;
+        out.sort();
+        Some(out)
+    }
+
+    fn remove_folder(&self, name: &str) {
+        if let Ok(target) = self.target(name)
+            && self.no_link_on_the_way(name)
+            && fs::symlink_metadata(&target).is_ok_and(|m| m.is_dir())
+        {
+            // Only an empty folder goes; the system refuses any other.
+            let _ = fs::remove_dir(target);
+        }
+    }
+}
+
+/// Which of the places an import writes to a folder of [`DestTree::list_files`]'s walk is.
+#[derive(Clone, Copy)]
+enum Level {
+    /// The game-data folder itself: its files, and `Content`.
+    Top,
+    /// `Content`: its files, `SeriousSam2` and a folder per mod.
+    Content,
+    /// `Content/SeriousSam2` and below it, as deep as the walk goes.
+    Language,
+    /// A mod's folder: its files, nothing below.
+    Mod,
+}
+
+/// The most folders and files [`DestTree::list_files`] looks at, and the deepest it goes: a guard against a folder that is huge or loops.
+const LIST_FOLDERS: usize = 4_000;
+const LIST_FILES: usize = 40_000;
+const LIST_DEPTH: usize = 14;
+
+impl FsDest {
+    /// Whether no part of `name` (a path below the folder, checked by [`Self::target`]) is a link, so that the path stays inside the folder.
+    fn no_link_on_the_way(&self, name: &str) -> bool {
+        let mut path = self.dir.clone();
+        for part in name.split('/') {
+            path.push(part);
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// One folder of the walk of [`DestTree::list_files`]. `None` ends the whole walk: something could not be read or a limit was reached.
+    fn walk(
+        &self,
+        rel: &str,
+        level: Level,
+        out: &mut Vec<String>,
+        folders: &mut usize,
+    ) -> Option<()> {
+        *folders += 1;
+        if *folders > LIST_FOLDERS || rel.split('/').count() > LIST_DEPTH {
+            return None;
+        }
+        let path = if rel.is_empty() {
+            self.dir.clone()
+        } else {
+            self.dir.join(rel)
+        };
+        let entries = match fs::read_dir(&path) {
+            Ok(entries) => entries,
+            // A folder that is not there holds nothing.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Some(()),
+            Err(_) => return None,
+        };
+        for entry in entries {
+            let entry = entry.ok()?;
+            // Does not follow links: a link is neither listed nor entered.
+            let kind = entry.file_type().ok()?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if kind.is_symlink() {
+                continue;
+            }
+            let child = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if kind.is_file() {
+                if out.len() >= LIST_FILES {
+                    return None;
+                }
+                out.push(child);
+            } else if kind.is_dir() {
+                let [first, second] = ss2_vfs::LANGUAGE_ROOT;
+                let next = match level {
+                    Level::Top if name.eq_ignore_ascii_case(first) => Some(Level::Content),
+                    Level::Content if name.eq_ignore_ascii_case(second) => Some(Level::Language),
+                    Level::Content => Some(Level::Mod),
+                    Level::Language => Some(Level::Language),
+                    Level::Top | Level::Mod => None,
+                };
+                if let Some(next) = next {
+                    self.walk(&child, next, out, folders)?;
+                }
+            }
+        }
+        Some(())
     }
 }
 

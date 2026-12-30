@@ -54,6 +54,9 @@ pub struct CopyReport {
     /// Mods that are not there and why: what the plan left out, what did not fit, what could not be copied. Never a reason to fail the
     /// copy of the game.
     pub mods_left: Vec<LeftMod>,
+    /// No earlier try had left an unfinished copy or a piece when this one began (T03-150). Only a copy that began on a folder that
+    /// was whole may take away what the source no longer has ([`crate::leftovers`]).
+    pub clean_start: bool,
 }
 
 /// The size of what an earlier try left of `file`, when a copy can go on with it: a piece longer than the file is none
@@ -344,6 +347,7 @@ pub fn copy_all(
     if let Some(bad) = plan.files.iter().find(|f| !safe_path(&f.name)) {
         return Err(ImportError::UnsafeName(bad.name.clone()));
     }
+    let clean_start = !dest.unfinished();
     let needed = bytes_to_copy(plan, dest);
     let free = dest.free_space();
     if let Some(free) = free
@@ -354,6 +358,7 @@ pub fn copy_all(
     }
     let mut report = CopyReport {
         mods_left: plan.mods_left.clone(),
+        clean_start,
         ..CopyReport::default()
     };
     let room = free.map(|free| free.saturating_sub(needed.saturating_add(SPACE_MARGIN)));

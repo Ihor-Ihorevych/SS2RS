@@ -19,6 +19,23 @@ pub const BODY_GRANTED: &str = "SS2RS plays your own copy of Serious Sam 2 for t
 pub const UNFINISHED_COPY: &str = "The copy from \"{name}\" was not finished: tap Continue copying, and it goes on where it stopped.";
 /// `SS2RSImport.LastPick`.
 pub const LAST_PICK: &str = "Last time you picked \"{name}\": Import again uses it.";
+/// `SS2RSImport.ModsToo` (T03-150): on the welcome page, one sentence.
+pub const MODS_TOO: &str = "Mods in the folder are copied too.";
+/// `SS2RSImport.CopyPatch` (T03-150): the patch level of the copy the app has already, before the player copies again.
+pub const COPY_PATCH: &str = "Your copy is at patch level {level}.";
+/// `SS2RSImport.CopyNoPatch`.
+pub const COPY_NO_PATCH: &str = "Your copy has no patch.";
+/// `SS2RSImport.FolderPatch` (T03-150): the patch level of the folder that is copied, on the progress page.
+pub const FOLDER_PATCH: &str = "The folder is at patch level {level}.";
+/// `SS2RSImport.FolderNoPatch`.
+pub const FOLDER_NO_PATCH: &str = "The folder has no patch.";
+/// `SS2RSImport.WillRemove` (T03-150): on the progress page when the end of the copy will take files of the old copy away.
+pub const WILL_REMOVE: &str =
+    "Files of your old copy that this folder does not have are removed at the end.";
+/// `SS2RSImport.SavedMods` (T03-150): the page that ends a copy in which a mod was left behind.
+pub const SAVED_MODS: &str = "Saved, but not every mod was copied";
+/// `SS2RSImport.ModsNotCopied`.
+pub const MODS_NOT_COPIED: &str = "These mods were not copied: {mods}.";
 /// `SS2RSImport.PickTitle`.
 pub const PICK_TITLE: &str = "Choose the folder";
 /// `SS2RSImport.PickBody`.
@@ -75,6 +92,14 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSImport.BodyGranted", BODY_GRANTED),
     ("SS2RSImport.UnfinishedCopy", UNFINISHED_COPY),
     ("SS2RSImport.LastPick", LAST_PICK),
+    ("SS2RSImport.ModsToo", MODS_TOO),
+    ("SS2RSImport.CopyPatch", COPY_PATCH),
+    ("SS2RSImport.CopyNoPatch", COPY_NO_PATCH),
+    ("SS2RSImport.FolderPatch", FOLDER_PATCH),
+    ("SS2RSImport.FolderNoPatch", FOLDER_NO_PATCH),
+    ("SS2RSImport.WillRemove", WILL_REMOVE),
+    ("SS2RSImport.SavedMods", SAVED_MODS),
+    ("SS2RSImport.ModsNotCopied", MODS_NOT_COPIED),
     ("SS2RSImport.PickTitle", PICK_TITLE),
     ("SS2RSImport.PickBody", PICK_BODY),
     ("SS2RSImport.Looking", LOOKING),
