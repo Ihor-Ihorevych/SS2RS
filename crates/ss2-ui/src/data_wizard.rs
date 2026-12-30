@@ -1189,29 +1189,32 @@ impl DataWizard {
             240.0,
             44.0,
             color,
-            shorten_middle(&report.headline, 70),
+            shorten_middle(&self.shown(&report.headline), 70),
         );
-        let mut lines: Vec<String> = report
-            .lines
-            .iter()
-            .flat_map(|l| wrap(l, WRAP_CHARS))
-            .collect();
-        if lines.len() > MAX_REPORT_LINES {
-            let more = lines.len() - (MAX_REPORT_LINES - 1);
-            lines.truncate(MAX_REPORT_LINES - 1);
-            lines.push(self.say_with(
-                "SS2RSWizard.MoreLines=... and {n} more lines (ss2-doctor prints all of them)",
-                &[("n", &more.to_string())],
-            ));
-        }
-        for (i, line) in lines.into_iter().enumerate() {
-            let tint = if line.trim_start().starts_with("ERROR") {
+        // The colour is that of the finding, whatever its language, on the first of its rows.
+        let mut lines: Vec<(Color, String)> = Vec::new();
+        for line in &report.lines {
+            let tint = if line.starts_with("ERROR") {
                 BAD
-            } else if line.trim_start().starts_with("WARNING") {
+            } else if line.starts_with("WARNING") {
                 WARN
             } else {
                 theme::TEXT
             };
+            let said = crate::own_text::say_finding(&self.strings, line);
+            let tints = std::iter::once(tint).chain(std::iter::repeat(theme::TEXT));
+            lines.extend(tints.zip(wrap(&said, WRAP_CHARS)));
+        }
+        if lines.len() > MAX_REPORT_LINES {
+            let more = lines.len() - (MAX_REPORT_LINES - 1);
+            lines.truncate(MAX_REPORT_LINES - 1);
+            let more = self.say_with(
+                "SS2RSWizard.MoreLines=... and {n} more lines (ss2-doctor prints all of them)",
+                &[("n", &more.to_string())],
+            );
+            lines.push((theme::TEXT, more));
+        }
+        for (i, (tint, line)) in lines.into_iter().enumerate() {
             Self::text(
                 list,
                 210.0,

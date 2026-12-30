@@ -161,6 +161,16 @@ impl App {
             && self.setup.is_none()
     }
 
+    /// T10-199: a player without a graphics driver learns at the main menu, once, why the game is slow; it was in the log only.
+    pub(super) fn tell_of_a_slow_picture(&mut self) {
+        if self.slow_picture && self.notice.is_none() && self.rests_at_the_title() {
+            self.slow_picture = false;
+            self.tell(
+                "The picture is drawn by the processor, so the game is very slow.\nInstall the newest driver of your graphics card (NVIDIA, AMD or Intel).",
+            );
+        }
+    }
+
     /// Once a frame.
     pub(super) fn step_updates(&mut self) {
         if matches!(self.updates.stage, Stage::Idle | Stage::Asked(_)) {

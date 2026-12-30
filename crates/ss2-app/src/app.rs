@@ -1051,6 +1051,8 @@ struct App {
     notice: Option<(std::borrow::Cow<'static, str>, Instant)>,
     /// The look for a new version of the game, and its download (T12-029).
     updates: app_updates::Updates,
+    /// The processor draws the picture, and the player has not been told (T10-199).
+    slow_picture: bool,
     /// Who plays the co-op game, to tell who joins and leaves (T10-041).
     team_roll: crate::team_notes::Roll,
     /// The keyboard on the screen (T10-153, `app_keyboard`).
@@ -1596,6 +1598,7 @@ impl App {
             keyboard: Default::default(),
             notice: None,
             updates: app_updates::Updates::default(),
+            slow_picture: false,
             ppi: std::env::var("SS2_PPI")
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
@@ -6950,6 +6953,7 @@ impl AppHandler for App {
             profiling::profile_scope!("logic");
             self.dedicated_tick(dt);
             self.advance(dt);
+            self.tell_of_a_slow_picture();
             self.step_updates();
         }
         frame_stats::lap(&mut self.stats, Stage::Logic, ticking);
@@ -7026,6 +7030,7 @@ impl PlatformApp for App {
                 crate::failure::software_adapter_note(report.is_software(), &report.adapter)
             {
                 tracing::warn!("{note}");
+                self.slow_picture = true;
             }
             renderer.set_sky_fog(self.state.settings.sky_fog);
             // T04-020b: a player who has not chosen a quality starts from the tier the adapter suggests (software

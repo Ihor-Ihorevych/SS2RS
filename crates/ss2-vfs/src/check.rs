@@ -271,6 +271,8 @@ pub fn check_install(dir: impl AsRef<Path>) -> InstallReport {
     };
     let mut names = Vec::new();
     let mut subfolders = Vec::new();
+    // T10-199: a packed copy of the game, by its name: a folder of downloads has others.
+    let mut packed = None;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -281,6 +283,8 @@ pub fn check_install(dir: impl AsRef<Path>) -> InstallReport {
             .is_some_and(|x| x.eq_ignore_ascii_case("gro"))
         {
             names.push(name);
+        } else if crate::pick::is_packed(&path) && name.to_lowercase().contains("sam") {
+            packed = Some(name);
         }
     }
     if names.is_empty() {
@@ -297,7 +301,10 @@ pub fn check_install(dir: impl AsRef<Path>) -> InstallReport {
         });
         let advice = match inner {
             Some(inner) => format!("The archives are one level down: give the folder {} instead.", inner.display()),
-            None => "Point at the folder that contains All_PC_01.gro (the archives themselves, not a parent folder).".to_owned(),
+            None => packed.as_deref().map_or_else(
+                || "Choose the folder of the installed game, the one that holds All_PC_01.gro. If the game is not installed yet, install it first.".to_owned(),
+                crate::pick::unpack_first,
+            ),
         };
         report.findings.push(Finding {
             severity: Severity::Error,

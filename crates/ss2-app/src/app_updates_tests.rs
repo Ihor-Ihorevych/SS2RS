@@ -123,3 +123,21 @@ fn on_a_pc_the_question_stays_the_short_one() {
         ["A new version of SS2RS is out.", "Download it now?"]
     );
 }
+
+/// T10-199: a machine without a graphics driver is told so at the main menu, once; not in the setup or over a movie, where it would pass unread.
+#[test]
+fn a_picture_drawn_by_the_processor_is_explained_once() {
+    let mut a = at_the_title(None);
+    a.tell_of_a_slow_picture();
+    assert!(a.notice.is_none(), "a graphics card draws it");
+    a.slow_picture = true;
+    a.state.scene = Scene::Playing;
+    a.tell_of_a_slow_picture();
+    assert!(a.notice.is_none(), "not yet");
+    a.state.scene = Scene::Menu;
+    a.tell_of_a_slow_picture();
+    let (text, _) = a.notice.take().expect("told");
+    assert!(text.contains("driver"), "{text}");
+    a.tell_of_a_slow_picture();
+    assert!(a.notice.is_none(), "once");
+}

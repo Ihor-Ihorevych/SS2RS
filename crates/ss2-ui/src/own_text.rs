@@ -395,6 +395,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Your choice of character could not be saved.\nThe disk may be full or the folder may be read-only.",
     ),
     (
+        "SS2RSMsg.SlowPicture",
+        "The picture is drawn by the processor, so the game is very slow.\nInstall the newest driver of your graphics card (NVIDIA, AMD or Intel).",
+    ),
+    (
         "SS2RSMsg.UpdateFailed",
         "The update did not work; the game is as it was.\nThe download page opens in your browser.",
     ),
@@ -477,6 +481,26 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Enter: play    Left/Right or wheel: scroll    Esc or right button: back",
     ),
 ];
+
+/// [`say`] for a line of a check: a problem has a label before its sentence, advice an arrow. They come off first: with the label on,
+/// the sentence "{name} is missing" would take it for a part of the name.
+pub fn say_finding(strings: &StringTable, line: &str) -> String {
+    for (key, label) in [
+        ("SS2RSImport.Error", "ERROR: "),
+        ("SS2RSImport.Warning", "WARNING: "),
+        ("SS2RSImport.Note", "NOTE: "),
+    ] {
+        if let Some(why) = line.strip_prefix(label) {
+            let template = format!("{key}={label}{{why}}");
+            return strings
+                .translate(&template)
+                .replace("{why}", &say(strings, why));
+        }
+    }
+    let at = line.find("-> ").filter(|at| line[..*at].trim().is_empty());
+    let (arrow, text) = line.split_at(at.map_or(0, |at| at + 3));
+    format!("{arrow}{}", say(strings, text))
+}
 
 /// Every template there is: the messages above and those of the game-data import (`crate::import_texts`, T10-195).
 fn catalog() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
