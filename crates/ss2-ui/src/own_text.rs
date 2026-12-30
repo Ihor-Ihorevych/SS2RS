@@ -131,6 +131,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     ("SS2RSMsg.YouLeft", "You left the game"),
     ("SS2RSMsg.Removed", "The host removed you: {why}"),
+    ("SS2RSMsg.Idle", "you did nothing for {n} minutes"),
     ("SS2RSMsg.Lost", "Connection lost: {reason}"),
     ("SS2RSMsg.LeftCoop", "Left the co-op game"),
     // The banner of a joined or hosted game.
@@ -802,6 +803,7 @@ mod tests {
             "banned",
             "left",
             "kicked: afk",
+            "kicked: you did nothing for 20 minutes",
             "weird",
         ] {
             texts.push(lost_text(reason));

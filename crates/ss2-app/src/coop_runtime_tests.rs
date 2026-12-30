@@ -1486,3 +1486,46 @@ fn the_events_that_wait_are_dropped_when_the_game_is_a_new_level() {
     rt.frame(&mut fresh, &NetInput::default(), TICK, 0);
     assert!(fresh.events.is_empty(), "nothing of the old level");
 }
+
+/// T08-163: on a server a player who does nothing for twenty minutes gives his seat up, once; one who does or says anything keeps it, and
+/// so does everybody in a game somebody hosts at home.
+#[test]
+fn a_player_who_does_nothing_loses_his_seat_on_a_server() {
+    for server in [true, false] {
+        let mut rt = HostRuntime::new(FakeHostLink::default()).send_idle_away(server);
+        let mut game = FakeGame::default();
+        for slot in 1..=4 {
+            let name = format!("P{slot}");
+            let joined = HostLinkEvent::Joined { slot, name };
+            rt.link_mut().incoming.push(joined);
+        }
+        let mut away_at = Vec::new();
+        for tick in 1..=IDLE_TICKS + 600 {
+            // 1 stands in a menu, 2 looks around now and then, 3 only talks, 4 sends nothing at all.
+            let mut same = input(0.5);
+            same.view_tick = tick;
+            let events = &mut rt.link_mut().incoming;
+            events.push(HostLinkEvent::Input {
+                slot: 1,
+                tick,
+                bytes: encode_input(&same).to_vec(),
+            });
+            events.push(input_event(2, tick, (tick / 30_000) as f32));
+            if tick % 30_000 == 0 {
+                let bytes = b"still here".to_vec();
+                events.push(HostLinkEvent::Said { slot: 3, bytes });
+            }
+            rt.frame(&mut game, &NetInput::default(), TICK * 1.0001, 0);
+            game.steps.clear();
+            if rt.link().kicked.len() > away_at.len() {
+                away_at.push(rt.tick());
+            }
+        }
+        let mut away = rt.link().kicked.clone();
+        away.sort_unstable();
+        assert_eq!(away, if server { vec![1, 4] } else { vec![] });
+        // By the game's clock, to the tick: 4 never did a thing, the first input of 1 was one.
+        let when = [IDLE_TICKS, IDLE_TICKS + 1];
+        assert_eq!(away_at, if server { &when[..] } else { &[] });
+    }
+}

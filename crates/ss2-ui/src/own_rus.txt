@@ -176,6 +176,7 @@ SS2RSMsg.HostStopped=Хост остановил игру
 SS2RSMsg.HostSilent=Связь с хостом потеряна: нет ответа уже минуту. Проверьте сеть и подключитесь снова
 SS2RSMsg.YouLeft=Вы вышли из игры
 SS2RSMsg.Removed=Хост исключил вас: {why}
+SS2RSMsg.Idle=вы ничего не делали {n} мин.
 SS2RSMsg.Lost=Соединение потеряно: {reason}
 SS2RSMsg.LeftCoop=Вы вышли из кооперативной игры
 SS2RSMsg.WaitLevel=Ожидание, пока хост выберет уровень...
