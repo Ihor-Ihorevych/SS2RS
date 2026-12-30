@@ -45,7 +45,7 @@ fn an_open_chat_line_does_not_go_into_the_next_level() {
     a.start_loading(TEST_ROOM_ID);
     until_playing(&mut a);
     assert!(!a.chat.is_open());
-    let mut list = ss2_ui::DrawList::new();
+    let mut list = ss2_ui::DrawList::default();
     a.chat.draw(&mut list);
     assert!(!list.texts.is_empty(), "the line of Bob");
 }
