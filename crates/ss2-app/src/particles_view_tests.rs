@@ -123,3 +123,19 @@ fn a_one_shot_that_has_played_out_is_over_and_the_rest_are_not() {
     assert!(!super::is_over(Some(2.0), Started, None), "start unknown");
     assert!(!super::is_over(Some(2.0), Stopped, Some(100.0)));
 }
+
+/// T08-159: a guest's view has drawn a frame or more before the host's first word of the effects comes: what was started before they came
+/// is over then too, while an effect that starts in front of the player is played however long the frame was.
+#[test]
+fn a_one_shot_from_before_the_guest_came_is_over_in_a_view_that_has_drawn() {
+    use ss2_game::entities::EffectState::Started;
+    let long_ago = Some(f32::INFINITY);
+    assert!(super::taken_as_over(true, Some(2.0), Started, long_ago));
+    assert!(super::taken_as_over(false, Some(2.0), Started, long_ago));
+    assert!(
+        !super::taken_as_over(true, None, Started, long_ago),
+        "a loop"
+    );
+    assert!(super::taken_as_over(false, Some(2.0), Started, Some(3.0)));
+    assert!(!super::taken_as_over(true, Some(2.0), Started, Some(3.0)));
+}

@@ -389,8 +389,8 @@ impl LevelParticles {
             let emitting = gameplay.effect_emitting(e.entity).unwrap_or(false);
             let starts = gameplay.effect_starts(e.entity);
             // A one-shot that was over before this view was made (a saved game's) stays over: taken as applied,
-            // so that only another `Start` plays it.
-            if !self.synced && is_over(e.lasts, state, gameplay.effect_age(e.entity)) {
+            // so that only another `Start` plays it. So does one that was started before a co-op guest came (T08-159).
+            if taken_as_over(self.synced, e.lasts, state, gameplay.effect_age(e.entity)) {
                 (e.state, e.starts, e.emitting) = (state, starts, emitting);
             }
             if begins_anew((e.state, e.starts), (state, starts)) {
@@ -558,6 +558,12 @@ fn begins_anew(applied: (EffectState, u32), now: (EffectState, u32)) -> bool {
 /// than that. Loops never have, nor has one whose start is not known.
 fn is_over(lasts: Option<f32>, state: EffectState, age: Option<f32>) -> bool {
     state == EffectState::Started && lasts.zip(age).is_some_and(|(lasts, age)| age >= lasts)
+}
+
+/// Whether an effect [`is_over`] without having been shown: at the first look of a view, and at any look for one that was started before a
+/// co-op guest came (its age is infinite), whose view has drawn a while when the host first tells of it.
+fn taken_as_over(synced: bool, lasts: Option<f32>, state: EffectState, age: Option<f32>) -> bool {
+    (!synced || age == Some(f32::INFINITY)) && is_over(lasts, state, age)
 }
 
 /// The level's static geometry as the particles' ray target (the engine casts one ray per particle per frame).

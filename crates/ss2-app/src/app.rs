@@ -2051,6 +2051,8 @@ impl App {
     fn start_loading(&mut self, id: &str) {
         self.entry_movies = false;
         self.stop_movies();
+        // T08-159: a line that was open as the level ended took the keys of the next one.
+        self.chat.close();
         // T02-049: another game in the level he is in goes on from what is there of it.
         let again = self.begins_again(id);
         self.sound.end_level(again);

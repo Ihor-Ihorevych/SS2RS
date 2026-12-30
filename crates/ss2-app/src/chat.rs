@@ -69,6 +69,11 @@ impl Chat {
         self.lines.is_open()
     }
 
+    /// Close the line and forget what was typed in it; the lines above stay.
+    pub(crate) fn close(&mut self) {
+        let _ = self.lines.handle_key(ChatKey::Escape);
+    }
+
     /// A key or typed text while the line is open.
     pub(crate) fn input(&mut self, event: &InputEvent) {
         let key = match event {

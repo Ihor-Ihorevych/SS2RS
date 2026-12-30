@@ -535,6 +535,12 @@ pub(super) struct LevelFlow {
     effect_starts: BTreeMap<EntityId, u32>,
     /// The clock tick each effect was last started at: after a load, a one-shot that is over stays over.
     effect_started_at: BTreeMap<EntityId, u64>,
+    /// A guest's: the effects that the host's scripts started before the guest was told of any (T08-159). Not saved: no guest saves.
+    #[serde(skip)]
+    effects_before: std::collections::BTreeSet<EntityId>,
+    /// A guest's: the host has told of its effects.
+    #[serde(skip)]
+    effects_told: bool,
     /// The effects with a sound of their own, and whether it loops.
     effect_sounds: BTreeMap<EntityId, bool>,
     /// The effects that hang on each parent: they end when it is destroyed.
@@ -1578,15 +1584,19 @@ impl GameplayWorld {
     }
 
     /// Seconds since effect `id` was last started; `None` when that is not known (it never was, or the save is
-    /// older than this).
+    /// older than this). Infinity for a co-op guest whose host started it before the guest came.
     #[must_use]
     pub fn effect_age(&self, id: EntityId) -> Option<f32> {
+        if self.flow.effects_before.contains(&id) {
+            return Some(f32::INFINITY);
+        }
         let started = *self.flow.effect_started_at.get(&id)?;
         Some(self.flow.clock.saturating_sub(started) as f32 / TRIGGER_TICK_HZ as f32)
     }
 
     /// The state of every effect entity, for the co-op players (T08-089): one byte each, in the order of the level,
-    /// which is the same on every machine.
+    /// which is the same on every machine. Above the state and the emitting flag stands how often scripts started it, modulo
+    /// 32 (T08-159); a guest of an older version does not look at those bits, a host of one leaves them 0.
     pub(super) fn effects_net(&self) -> Vec<u8> {
         self.flow
             .effects
@@ -1599,7 +1609,7 @@ impl GameplayWorld {
                     EffectState::Terminating => 3,
                 };
                 let emitting = self.flow.emitting.get(id).copied().unwrap_or(false);
-                state | u8::from(emitting) << 2
+                state | u8::from(emitting) << 2 | ((self.effect_starts(*id) & 31) as u8) << 3
             })
             .collect()
     }
@@ -1610,7 +1620,12 @@ impl GameplayWorld {
         if net.len() != self.flow.effects.len() {
             return;
         }
+        let first = !std::mem::replace(&mut self.flow.effects_told, true);
         for ((id, state), told) in self.flow.effects.iter_mut().zip(net) {
+            let was = (
+                *state,
+                self.flow.effect_starts.get(id).copied().unwrap_or(0),
+            );
             *state = match told & 3 {
                 0 => EffectState::Idle,
                 1 => EffectState::Started,
@@ -1618,6 +1633,16 @@ impl GameplayWorld {
                 _ => EffectState::Terminating,
             };
             self.flow.emitting.insert(*id, told & 4 != 0);
+            let starts = u32::from(told >> 3);
+            self.flow.effect_starts.insert(*id, starts);
+            if *state == EffectState::Started && was != (*state, starts) {
+                if first {
+                    self.flow.effects_before.insert(*id);
+                } else {
+                    self.flow.effects_before.remove(id);
+                    self.flow.effect_started_at.insert(*id, self.flow.clock);
+                }
+            }
         }
     }
 

@@ -1308,6 +1308,53 @@ fn a_co_op_player_sees_the_effects_the_host_s_scripts_switch() {
     assert_eq!(client.effects_net(), before, "another level's list");
 }
 
+/// T08-159: the second `Start` of an effect that runs plays it again for a guest too, and one that was started before the guest came is
+/// not played for him as if it began now.
+#[test]
+fn a_co_op_player_sees_a_second_start_and_none_from_before_they_came() {
+    let effect = |n, auto| {
+        plain(n, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(auto))
+    };
+    let (mut host, ids) = spawn(&[effect(1, 0), effect(2, 1), effect(3, 0)]);
+    let mut client = host.clone();
+    act(&mut host, ids[0], "Start", &[]);
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(client.effect_age(ids[0]), Some(f32::INFINITY), "long ago");
+    assert_eq!(
+        client.effect_age(ids[1]),
+        host.effect_age(ids[1]),
+        "both began with the level"
+    );
+    // Told the same again, it stays so.
+    client.replica_apply(&host.replica_capture());
+    assert_eq!(client.effect_age(ids[0]), Some(f32::INFINITY));
+
+    let starts = client.effect_starts(ids[0]);
+    act(&mut host, ids[0], "Start", &[]);
+    act(&mut host, ids[2], "Start", &[]);
+    client.replica_apply(&host.replica_capture());
+    assert_ne!(client.effect_starts(ids[0]), starts, "started once more");
+    for id in [ids[0], ids[2]] {
+        assert_eq!(client.effect_state(id), Some(EffectState::Started));
+        assert_eq!(client.effect_age(id), Some(0.0), "it began just now");
+    }
+    // The count comes round, and the state is told beside it.
+    for _ in 0..40 {
+        let starts = client.effect_starts(ids[0]);
+        act(&mut host, ids[0], "Start", &[]);
+        client.replica_apply(&host.replica_capture());
+        assert_ne!(client.effect_starts(ids[0]), starts);
+        assert_eq!(client.effect_state(ids[0]), Some(EffectState::Started));
+        assert_eq!(client.effect_emitting(ids[0]), Some(true));
+        assert_eq!(client.effect_emitting(ids[2]), Some(true));
+    }
+    // A host of an older version tells no count: the state is followed as it was.
+    let old: Vec<u8> = host.effects_net().iter().map(|b| b & 7).collect();
+    let mut client = spawn(&[effect(1, 0), effect(2, 1), effect(3, 0)]).0;
+    client.effects_follow(&old);
+    assert_eq!(client.effect_state(ids[0]), Some(EffectState::Started));
+}
+
 /// T08-085: the model's own detector is a doorway: only who walks into it is taken, and not while
 /// the portal is still in the ground.
 #[test]
