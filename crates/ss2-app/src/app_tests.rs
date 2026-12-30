@@ -697,6 +697,24 @@ fn the_app_going_to_the_background_pauses_the_game_and_the_return_leaves_it_paus
     assert!(!a.is_playing());
 }
 
+/// T03-155: what plays on the interface's bus stops too as the app leaves the screen, and no frame comes after that to stop it.
+#[test]
+fn a_movie_and_the_statistics_stop_as_the_app_leaves_the_screen() {
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    a.movie = Some(crate::movie_screen::tests::silent_movie());
+    let mut end = LevelEnd::new(session(&a), 60, None);
+    end.loop_voice = Some(ss2_audio_api::VoiceId(7));
+    a.level_end = Some(end);
+    a.event(LifecycleEvent::Suspended.into());
+    assert!(a.movie.as_ref().unwrap().is_held());
+    assert_eq!(a.level_end.as_ref().unwrap().loop_voice, None);
+    a.event(LifecycleEvent::Resumed.into());
+    a.event(LifecycleEvent::FocusChanged(true).into());
+    assert!(!a.movie.as_ref().unwrap().is_held());
+}
+
 /// T03-127: a phone may close an app in the background at any moment, so the game is saved as it goes there, beside the
 /// automatic save of the level's start, and "Continue" goes on from it.
 #[test]

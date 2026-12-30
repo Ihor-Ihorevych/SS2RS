@@ -290,6 +290,73 @@ fn a_window_without_focus_holds_the_movie() {
     assert!(done);
 }
 
+/// The test movie on the screen, without sound.
+pub(crate) fn silent_movie() -> MovieScreen {
+    showing(&mut env(Some(install())))
+}
+
+/// A screen that shows the test movie.
+fn showing(env: &mut MovieEnv<'_>) -> MovieScreen {
+    let mut screen = MovieScreen::new(vec!["Content/SeriousSam2/Movies/Ntsc/test.ogv".into()]);
+    for _ in 0..500 {
+        screen.update(0.0, env);
+        if matches!(screen.current, Some(Current::Showing(_))) {
+            return screen;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    panic!("the movie does not open");
+}
+
+/// T03-155: a phone draws no frame once the app has left the screen. The movie's sound stops all the same, and the time away is
+/// not part of the movie.
+#[test]
+fn a_movie_stops_with_the_focus_and_not_with_the_next_frame() {
+    let mut audio = crate::audio_out::start_headless(None).expect("the headless device");
+    let mut env = env(Some(install()));
+    env.audio = Some(&mut audio);
+    let mut screen = showing(&mut env);
+    let frames = |screen: &MovieScreen| match &screen.current {
+        Some(Current::Showing(show)) => {
+            show.sound
+                .as_ref()
+                .expect("its sound")
+                .handle
+                .status()
+                .consumed_frames
+        }
+        _ => panic!("the movie is over"),
+    };
+    env.focused = false;
+    screen.follow_focus(&env);
+    std::thread::sleep(Duration::from_millis(100));
+    let at = frames(&screen);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(frames(&screen), at, "the sound went on");
+    env.focused = true;
+    screen.follow_focus(&env);
+    for _ in 0..500 {
+        if frames(&screen) > at {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(frames(&screen) > at, "the sound goes on where it was");
+}
+
+/// T03-155: without sound the movie's clock is the frames', and the first one after a call brings all of its time.
+#[test]
+fn the_time_away_is_not_part_of_a_movie() {
+    let mut env = env(Some(install()));
+    let mut screen = showing(&mut env);
+    env.focused = false;
+    screen.follow_focus(&env);
+    env.focused = true;
+    screen.follow_focus(&env);
+    assert!(!screen.update(600.0, &mut env), "the movie was skipped");
+    assert!(run(&mut screen, &mut env, 2000).1);
+}
+
 #[test]
 fn the_subtitle_of_the_clock_is_drawn() {
     let mut screen = MovieScreen::new(vec!["Content/SeriousSam2/Movies/Ntsc/test.ogv".into()]);
