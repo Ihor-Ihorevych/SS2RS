@@ -12,6 +12,8 @@
 //! - [`copy`]: the resume decision (a finished file of the same size is skipped), the chunked copy with progress, cancel,
 //!   a second try per file, a free-space check, and whole-file-or-nothing writes (`name.part`, renamed when complete);
 //! - [`job`]: all of it on a worker thread, polled once a frame;
+//! - [`leftovers`]: after a finished and checked re-import, the files of the older copy that the new source does not have (T03-150), and
+//!   [`patch`]: which patch a folder has, read from the names of its archives;
 //! - [`backend`]: the platform's folder picker as a trait, and the PC test path (`SS2_IMPORT_FROM`);
 //! - [`saf`]: how Android's Java helper's text answers are read (tested here, on a PC).
 //!
@@ -24,6 +26,8 @@ pub mod error;
 pub mod fake;
 pub mod fs;
 pub mod job;
+pub mod leftovers;
+pub mod patch;
 pub mod plan;
 pub mod progress;
 pub mod saf;

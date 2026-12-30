@@ -199,6 +199,7 @@ fn copying(fraction: f32) -> ImportView {
         pace: "45 MB a second".into(),
         current: "All_PC_02.gro".into(),
         note: Some("Left behind: Bin".into()),
+        patch: Vec::new(),
     })
 }
 
@@ -498,6 +499,7 @@ fn the_bar_is_as_long_as_the_fraction() {
             pace: "45 MB a second, about a minute left".into(),
             current: "All_PC_01.gro".into(),
             note: Some("Not copied: Bin, Content".into()),
+            patch: Vec::new(),
         })
     };
     s.show(view(0.5));
@@ -623,4 +625,87 @@ fn a_sentence_with_a_hole_is_said_with_its_hole_filled() {
     assert!(!said.contains("Windows programs"), "{said}");
     assert!(!said.contains("3 more"), "{said}");
     assert_eq!(s.say("Some text of the system"), "Some text of the system");
+}
+
+/// T03-150: the welcome page with its new sentences (the mods are copied too, the patch level of the copy) is not cut off in any language, with the
+/// longest message above it, and stays above the buttons.
+#[test]
+fn the_welcome_page_with_the_mods_sentence_and_the_patch_level_is_not_cut_off() {
+    use crate::l10n::own_table;
+    let level = "Your copy is at patch level 2.100 (build 800000).";
+    let mut cut = Vec::new();
+    for folder in ["", "deu", "rus"] {
+        for access in [
+            AccessState::NotApplicable,
+            AccessState::Needed,
+            AccessState::Granted,
+        ] {
+            for (remembered, unfinished) in [
+                (None, false),
+                (Some("Serious Sam 2 (copy)".to_owned()), false),
+                (Some("Serious Sam 2 (copy)".to_owned()), true),
+            ] {
+                // The longest message the flow sets is about two lines.
+                for message in [None, Some("m".repeat(190))] {
+                    let mut s = ImportScreen::new(message.clone(), true);
+                    if !folder.is_empty() {
+                        s.set_strings(own_table(folder));
+                    }
+                    s.set_access(access);
+                    s.set_copy_line((!unfinished).then(|| level.to_owned()));
+                    s.show(ImportView::Welcome {
+                        remembered: remembered.clone(),
+                        unfinished,
+                    });
+                    let list = s.draw();
+                    let first = s
+                        .buttons()
+                        .iter()
+                        .map(|(_, r)| r.y)
+                        .fold(f32::MAX, f32::min);
+                    let last = s
+                        .buttons()
+                        .iter()
+                        .map(|(_, r)| r.y + r.h)
+                        .fold(0.0, f32::max);
+                    let said_level = s.say(level);
+                    // The line about the copy is under the buttons, not over them, and on the canvas.
+                    let line = list.texts.iter().find(|t| t.text == said_level);
+                    assert_eq!(line.is_some(), !unfinished, "{folder:?} {access:?}");
+                    if let Some(line) = line {
+                        assert!(
+                            line.pos.y > last && line.pos.y + line.size <= CANVAS_H,
+                            "{folder:?} {access:?}: buttons end at {last}, the line is at {}",
+                            line.pos.y
+                        );
+                    }
+                    for run in list
+                        .texts
+                        .iter()
+                        .filter(|t| t.size <= 40.0 && t.text != said_level)
+                    {
+                        let own_message = run.text.starts_with('m');
+                        if !own_message
+                            && (run.text.ends_with(" ...") || run.pos.y + run.size >= first)
+                        {
+                            cut.push(format!(
+                                "{folder:?} {access:?} {unfinished} {} {}: {}",
+                                remembered.is_some(),
+                                message.is_some(),
+                                run.text
+                            ));
+                        }
+                    }
+                    let text: String = list
+                        .texts
+                        .iter()
+                        .map(|t| t.text.as_ref())
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    assert!(text.contains(&s.say(words::MODS_TOO)), "{folder:?} {text}");
+                }
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{}", cut.join("\n"));
 }

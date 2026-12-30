@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- Android: when you choose the game's folder again over an older copy, the copy now ends up with what the new folder holds: an old patch, another edition's language files or a mod you uninstalled are taken away at the end, but only after the new copy is whole and checked, and never your saves or settings. The first page shows the patch level of your copy, the copy page shows the folder's too, mods that could not be copied are named when it ends, and the first page says that mods are copied too.
+
 ## [0.1.4] - 2026-12-30
 
 ### Added
