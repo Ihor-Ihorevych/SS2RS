@@ -868,16 +868,8 @@ impl KeyMap {
         file.insert("revision".to_owned(), toml::Value::Integer(REVISION));
         file.insert("actions".to_owned(), toml::Value::Table(actions));
         let text = toml::to_string(&file).map_err(|e| format!("cannot write the bindings: {e}"))?;
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot write {}: {e}", path.display())
-        })
+        ss2_core::replace::replace_file(path, text.as_bytes())
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
     /// The key rows of the Controls tab and then the pad's; `self` is what **Defaults** returns to.

@@ -16,6 +16,8 @@ use ss2_ui::profile_screen::{MAX_PROFILES, ProfileProblem, check_name};
 
 /// The index of the profiles, in the configuration folder.
 const INDEX_FILE: &str = "profiles.toml";
+/// The same as the index, written after it, for when the index cannot be read (T10-198).
+const INDEX_BACKUP: &str = "profiles.toml.bak";
 /// The folder under the configuration and save folders that holds the profiles after the first.
 const FOLDERS: &str = "profiles";
 /// What the first profile is called until the player renames it (the first name the original offers).
@@ -70,9 +72,31 @@ fn slug(name: &str) -> String {
     out.trim_end_matches('-').to_string()
 }
 
+/// The table of the index at `path`, if it is one: it reads and has a list of profiles.
+fn read_index(path: &Path) -> Option<toml::Table> {
+    let table = std::fs::read_to_string(path)
+        .ok()?
+        .parse::<toml::Table>()
+        .ok()?;
+    table
+        .get("profile")
+        .is_some_and(toml::Value::is_array)
+        .then_some(table)
+}
+
+/// The number and the rest of a folder that [`ProfileStore::create`] named: `p2-mia` is 2 and `mia`, `p3` is 3 and nothing.
+fn numbered(folder: &str) -> Option<(usize, &str)> {
+    let (number, rest) = folder
+        .strip_prefix('p')?
+        .split_once('-')
+        .unwrap_or((folder.strip_prefix('p')?, ""));
+    Some((number.parse().ok()?, rest))
+}
+
 impl ProfileStore {
-    /// The profiles of the folders. A missing, unreadable or damaged index is the single first profile; an entry of
-    /// it that makes no sense (no name, a folder that is not a plain name, a repeat) is left out.
+    /// The profiles of the folders. No index is the single first profile; an entry of it that makes no sense (no name, a
+    /// folder that is not a plain name, a repeat) is left out. A damaged or empty one (T10-198) is read from its backup, and what
+    /// that does not know is found by its folder.
     pub(crate) fn open(config_dir: &Path, save_dir: &Path) -> Self {
         let first = Entry {
             name: FIRST_NAME.to_string(),
@@ -84,10 +108,15 @@ impl ProfileStore {
             entries: vec![first.clone()],
             active: 0,
         };
-        let table = std::fs::read_to_string(config_dir.join(INDEX_FILE))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok());
-        let Some(table) = table else {
+        let index = config_dir.join(INDEX_FILE);
+        let read = read_index(&index);
+        let damaged = read.is_none() && index.exists();
+        let table = if damaged {
+            tracing::warn!(path = %index.display(), "the list of profiles cannot be read: looking for them");
+            read_index(&config_dir.join(INDEX_BACKUP)).unwrap_or_default()
+        } else if let Some(table) = read {
+            table
+        } else {
             return store;
         };
         let listed = table.get("profile").and_then(toml::Value::as_array);
@@ -113,6 +142,9 @@ impl ProfileStore {
             Some(i) => entries.swap(0, i),
             None => entries.insert(0, first),
         }
+        if damaged {
+            store.adopt_folders(&mut entries);
+        }
         entries.truncate(MAX_PROFILES);
         let active = table
             .get("active")
@@ -123,6 +155,35 @@ impl ProfileStore {
         store.entries = entries;
         store.active = active;
         store
+    }
+
+    /// Add the profiles whose folders are there and which `entries` does not name, in the order they were made. The name of one is what
+    /// its folder's name has of it.
+    fn adopt_folders(&self, entries: &mut Vec<Entry>) {
+        let mut found: Vec<(usize, String)> = std::fs::read_dir(self.config_dir.join(FOLDERS))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().is_dir())
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|folder| safe_folder(folder) && entries.iter().all(|e| e.folder != *folder))
+            .filter_map(|folder| Some((numbered(&folder)?.0, folder)))
+            .collect();
+        found.sort();
+        for (number, folder) in found {
+            let rest = numbered(&folder).map_or("", |(_, rest)| rest);
+            let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+            let name = [
+                rest.replace('-', " "),
+                format!("Profile {number}"),
+                folder.clone(),
+            ]
+            .into_iter()
+            .find_map(|name| check_name(&name, &names, None).ok());
+            if let Some(name) = name {
+                entries.push(Entry { name, folder });
+            }
+        }
     }
 
     /// The names, first profile first.
@@ -275,6 +336,15 @@ impl ProfileStore {
         let path = self.config_dir.join(INDEX_FILE);
         let written = crate::write_trouble::write_replacing(&path, text.as_bytes());
         let ok = written.is_ok();
+        // After it, so that one of the two is whole at any moment.
+        if ok
+            && let Err(e) = crate::write_trouble::write_replacing(
+                &self.config_dir.join(INDEX_BACKUP),
+                text.as_bytes(),
+            )
+        {
+            tracing::warn!("no backup of the list of profiles: {e}");
+        }
         crate::write_trouble::report(crate::write_trouble::Kind::Profiles, &path, written);
         ok
     }

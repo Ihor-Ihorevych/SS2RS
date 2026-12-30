@@ -207,14 +207,7 @@ pub(crate) fn save_choice(path: &Path, ids: &[String]) -> std::io::Result<()> {
         "# The mods SS2RS starts with, first loaded first. The game's own CurrentMod.txt is not touched.\n{}",
         toml::to_string_pretty(&table).map_err(std::io::Error::other)?
     );
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, text)?;
-    std::fs::rename(&tmp, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&tmp);
-    })
+    ss2_core::replace::replace_file(path, text.as_bytes())
 }
 
 #[cfg(test)]

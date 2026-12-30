@@ -292,15 +292,7 @@ impl Settings {
         );
         let text = toml::to_string_pretty(&table)
             .map_err(|e| crate::Error::invalid("settings", e.to_string()))?;
-        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| crate::Error::io(parent, e))?;
-        }
-        let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, text).map_err(|e| crate::Error::io(&tmp, e))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            crate::Error::io(path, e)
-        })
+        crate::replace::replace_file(path, text.as_bytes()).map_err(|e| crate::Error::io(path, e))
     }
 
     /// Clamp volumes into `0.0..=1.0` (`NaN` volumes fall back to their default) and replace an unknown difficulty
