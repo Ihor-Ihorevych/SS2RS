@@ -470,6 +470,55 @@ fn a_source_that_was_not_listed_in_full_takes_nothing_away() {
     }
 }
 
+/// T03-154: Android may answer with a row it could not read, or while it is still looking for more, or with nothing at all for a folder that
+/// has files. Such an answer is no word that the files of the older copy are gone from the source.
+#[test]
+fn a_listing_with_gaps_or_with_nothing_in_it_takes_nothing_away() {
+    let gap = |folder: &str| {
+        let mut s = new_source();
+        s.raw_entry(folder, "", 0);
+        s
+    };
+    // The folder is there and answers with an empty list.
+    let bare = |keep: &str, folder: &str| {
+        let mut s = FakeSource::new("Serious Sam 2");
+        s.file("All_PC_01.gro", 3_000);
+        s.file("All_PC_02.gro", 2_000);
+        s.file("Movies_PC_01.gro", 1_000);
+        s.file("Patch_02_100_800000.gro", 60);
+        if !keep.is_empty() {
+            s.file(keep, 10);
+        }
+        s.empty_folder(folder);
+        s
+    };
+    for (what, source) in [
+        ("a gap beside the archives", gap("")),
+        ("a gap in Content", gap("Content")),
+        ("a gap in Content/SeriousSam2", gap("Content/SeriousSam2")),
+        (
+            "a gap in a language folder",
+            gap("Content/SeriousSam2/Locales/rus"),
+        ),
+        ("a gap in a mod", gap("Content/Kept")),
+        ("an empty Content", bare("", "Content")),
+        (
+            "an empty Content/SeriousSam2",
+            bare("Content/Kept/Kept.gro", "Content/SeriousSam2"),
+        ),
+    ] {
+        let dest = old_copy();
+        let (plan, report) = copy(&source, &dest);
+        let after_copy = all(&dest);
+        assert_eq!(
+            clean_up(&plan, &report, &dest),
+            Cleanup::Kept(Kept::SourceIncomplete),
+            "{what}"
+        );
+        assert_eq!(all(&dest), after_copy, "{what}");
+    }
+}
+
 /// A hand-made plan, and one of an older version of the app, judge nothing.
 #[test]
 fn a_plan_that_judged_nothing_takes_nothing_away() {

@@ -23,6 +23,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::ImportError;
 use crate::tree::{SourceEntry, SourceTree};
@@ -322,6 +323,40 @@ fn folders_called(source: &dyn SourceTree, id: &str, name: &str) -> Vec<SourceEn
     folders_called_checked(source, id, name).unwrap_or_default()
 }
 
+/// The source as the plan reads it: gaps in the lists ([`SourceEntry::unread`]) are left out, and it is remembered that there was one.
+struct Watched<'a> {
+    source: &'a dyn SourceTree,
+    gaps: AtomicBool,
+}
+
+impl SourceTree for Watched<'_> {
+    fn root(&self) -> String {
+        self.source.root()
+    }
+
+    fn label(&self) -> String {
+        self.source.label()
+    }
+
+    fn list(&self, dir: &str) -> Result<Vec<SourceEntry>, ImportError> {
+        let mut entries = self.source.list(dir)?;
+        let all = entries.len();
+        entries.retain(|e| !e.is_unread());
+        if entries.len() < all {
+            self.gaps.store(true, Ordering::Relaxed);
+        }
+        Ok(entries)
+    }
+
+    fn open(&self, id: &str) -> Result<Box<dyn Read + Send>, ImportError> {
+        self.source.open(id)
+    }
+
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        self.source.open_at(id, offset)
+    }
+}
+
 /// What the walk below `Content/SeriousSam2` has seen so far.
 struct LanguageWalk<'a> {
     source: &'a dyn SourceTree,
@@ -344,6 +379,10 @@ impl LanguageWalk<'_> {
             self.complete = false;
             return;
         };
+        // T03-154: an install has files in this folder; a list with nothing in it is more likely one that did not come through.
+        if depth == 0 && entries.is_empty() {
+            self.complete = false;
+        }
         for entry in sorted(entries) {
             if !safe_name(&entry.name) {
                 continue;
@@ -484,7 +523,8 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
     for content in contents.unwrap_or_default() {
         look.found = true;
         let listed = source.list(&content.id);
-        look.complete &= listed.is_ok();
+        // T03-154: at least the game's own folder is in it, so an empty list did not come through.
+        look.complete &= listed.as_ref().is_ok_and(|l| !l.is_empty());
         for entry in sorted(listed.unwrap_or_default()) {
             if !safe_name(&entry.name) {
                 continue;
@@ -671,6 +711,10 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
 /// [`ImportError::NoArchives`], [`ImportError::PackedCopy`], [`ImportError::NotThisGame`], [`ImportError::Unreadable`] or
 /// [`ImportError::UnsafeName`].
 pub fn plan(source: &dyn SourceTree) -> Result<Plan, ImportError> {
+    let source = &Watched {
+        source,
+        gaps: AtomicBool::new(false),
+    };
     let (root_id, root_name, entries) = find_install(source)?;
     let mut files = Vec::new();
     let mut skipped = Vec::new();
@@ -696,7 +740,9 @@ pub fn plan(source: &dyn SourceTree) -> Result<Plan, ImportError> {
     files.extend(language);
     let (mods, mods_left, mods_look) = mods_of(source, &root_id);
     let judged = Judged {
-        complete: language_look.complete && mods_look.complete,
+        complete: language_look.complete
+            && mods_look.complete
+            && !source.gaps.load(Ordering::Relaxed),
         archives: true,
         languages: language_look.found,
         mods: mods_look.found,

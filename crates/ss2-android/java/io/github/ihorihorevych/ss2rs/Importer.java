@@ -319,7 +319,9 @@ public final class Importer {
 
     /**
      * The children of a folder of the tree: "ok\n" and one line per child, "id\tname\tdir(1/0)\tsize(-1 unknown)", with
-     * backslash, tab, new line and return escaped as \\ \t \n \r; or "err\n<message>".
+     * backslash, tab, new line and return escaped as \\ \t \n \r; or "err\n<message>". A line without an id and a name says
+     * that the folder has something that is not in the list: a row that could not be read, or a provider that is still loading or
+     * met an error on the way (T03-154).
      */
     public static String list(Context context, String tree, String parentId) {
         Cursor cursor = null;
@@ -335,16 +337,23 @@ public final class Importer {
                 return "err\nthe folder could not be listed (no answer from its provider)";
             }
             StringBuilder out = new StringBuilder("ok\n");
+            Bundle extras = cursor.getExtras();
+            boolean gaps = extras != null && (extras.getBoolean(DocumentsContract.EXTRA_LOADING, false)
+                    || extras.getString(DocumentsContract.EXTRA_ERROR) != null);
             while (cursor.moveToNext()) {
                 String id = stringOf(cursor, 0);
                 String name = stringOf(cursor, 1);
                 boolean dir = DocumentsContract.Document.MIME_TYPE_DIR.equals(stringOf(cursor, 2));
                 long size = cursor.isNull(3) ? -1 : cursor.getLong(3);
                 if (id.length() == 0 || name.length() == 0) {
+                    gaps = true;
                     continue;
                 }
                 out.append(escape(id)).append('\t').append(escape(name)).append('\t')
                         .append(dir ? '1' : '0').append('\t').append(dir ? -1 : size).append('\n');
+            }
+            if (gaps) {
+                out.append("\t\t0\t-1\n");
             }
             return out.toString();
         } catch (Throwable t) {
