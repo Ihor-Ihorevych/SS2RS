@@ -1599,9 +1599,9 @@ mod tests {
                 ..
             }
         ));
-        assert!(!m.settings().combo_weapons);
+        assert!(m.settings().combo_weapons, "on by default");
         let cmds = nav(&mut m, NavInput::Activate);
-        assert!(m.settings().combo_weapons);
+        assert!(!m.settings().combo_weapons);
         assert_eq!(
             cmds,
             vec![MenuCommand::SettingsChanged(m.settings().clone())]
