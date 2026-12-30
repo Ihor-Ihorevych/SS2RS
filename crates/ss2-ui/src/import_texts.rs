@@ -268,6 +268,87 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Archives: {found} found, {readable} readable",
     ),
     ("SS2RSImport.PatchNone", "Patch level: none found"),
+    // T10-199: the problems a check of the folder finds, and what to do about them (`ss2_vfs::check_install`).
+    ("SS2RSImport.Error", "ERROR: {why}"),
+    ("SS2RSImport.Warning", "WARNING: {why}"),
+    ("SS2RSImport.Note", "NOTE: {why}"),
+    ("SS2RSImport.Patch", "Patch level: {level}"),
+    ("SS2RSImport.NoFolder", "the folder {dir} does not exist"),
+    (
+        "SS2RSImport.NoFolderHint",
+        "Check the spelling of the path, or give the folder that holds All_PC_01.gro.",
+    ),
+    ("SS2RSImport.IsFile", "{dir} is a file, not a folder"),
+    (
+        "SS2RSImport.IsFileHint",
+        "Give the folder that holds the .gro archives, for example the one that contains All_PC_01.gro.",
+    ),
+    ("SS2RSImport.NoGro", "no .gro archives in {dir}"),
+    (
+        "SS2RSImport.NoGroInner",
+        "The archives are one level down: give the folder {dir} instead.",
+    ),
+    (
+        "SS2RSImport.NoGroHint",
+        "Choose the folder of the installed game, the one that holds All_PC_01.gro. If the game is not installed yet, install it first.",
+    ),
+    (
+        "SS2RSImport.Packed",
+        "The file {name} is a packed copy: unpack it, then choose the folder it was unpacked to.",
+    ),
+    (
+        "SS2RSImport.Shortcut",
+        "A shortcut cannot be followed. Right-click it, choose Open file location, and use that folder",
+    ),
+    (
+        "SS2RSImport.FileChosen",
+        "You chose the file {file}; its folder is used",
+    ),
+    (
+        "SS2RSImport.Damaged",
+        "{name} is damaged or is not a .gro archive ({error})",
+    ),
+    (
+        "SS2RSImport.DamagedAdvice",
+        "Copy the file again from the original install, or reinstall the game.",
+    ),
+    ("SS2RSImport.Missing", "{name} is missing"),
+    (
+        "SS2RSImport.MissingAdvice",
+        "Reinstall the game, or copy the file back from the original install.",
+    ),
+    (
+        "SS2RSImport.MissingMovie",
+        "{name} is missing, so the cutscenes will not play",
+    ),
+    (
+        "SS2RSImport.MissingMovieAdvice",
+        "Copy the file back from the original install if you want the movies.",
+    ),
+    (
+        "SS2RSImport.NoPatch",
+        "no patch archives (Patch_*.gro) found: only the original release data is available",
+    ),
+    (
+        "SS2RSImport.NoPatchAdvice",
+        "Copy all the Patch_02_*.gro files from your install; without them the game data and behaviour differ from the patched game.",
+    ),
+    (
+        "SS2RSImport.OldPatch",
+        "the patch level {level} is older than 2.100 (build 800000), the newest the project has seen",
+    ),
+    (
+        "SS2RSImport.OldPatchAdvice",
+        "Update the game, or copy all the Patch_02_*.gro files of the newest patch into the folder",
+    ),
+    (
+        "SS2RSImport.Foreign",
+        "{name} is not part of the original game; it is loaded over the game data and can change it",
+    ),
+    (
+        "SS2RSImport.ForeignAdvice",
+        "If the game behaves differently from the original, move this file out of the folder.",
+    ),
     (
         "SS2RSImport.FirstRun",
         "Choose the folder where Serious Sam 2 is installed",

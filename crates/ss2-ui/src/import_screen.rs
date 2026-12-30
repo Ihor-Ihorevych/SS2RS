@@ -277,7 +277,7 @@ impl ImportScreen {
     /// `text`, one of the sentences of the import (an English one with its holes filled), in the language in force; as it is when no line of ours fits it.
     #[must_use]
     pub fn say(&self, text: &str) -> String {
-        crate::own_text::say(&self.strings, text).into_owned()
+        crate::own_text::say_finding(&self.strings, text)
     }
 
     /// Name the quit button (the menu's entry says "Back to Menu").

@@ -1528,3 +1528,42 @@ fn without_a_finger_the_first_start_is_as_it_was() {
     assert_eq!(rows[0].1.h, 76.0);
     assert_eq!(rows[1].1.y - rows[0].1.y, 86.0);
 }
+
+/// T10-199: the verdict on a folder, the problems and what to do about them were English in every language.
+#[test]
+fn the_result_is_in_the_players_language() {
+    let mut table = crate::l10n::StringTable::new();
+    table.add_table(
+        "SS2RSImport.CannotOne=No*\nSS2RSImport.Archives=A* {found}/{readable}\nSS2RSImport.Error=E* {why}\n\
+         SS2RSImport.Missing=gone* {name}\nSS2RSImport.MissingAdvice=again*\n",
+    );
+    let mut w = result(false);
+    w.set_strings(table);
+    nav(&mut w, NavInput::Activate);
+    w.handle(WizardInput::Dropped(PathBuf::from("/games/sam")));
+    let mut shown = report(
+        false,
+        0,
+        &[
+            "Archives: 4 found, 4 readable",
+            "ERROR: All_PC_02.gro is missing",
+            "  -> Reinstall the game, or copy the file back from the original install.",
+            "ERROR: something new",
+        ],
+    );
+    shown.headline = "This folder cannot be used: 1 error".into();
+    w.set_report(shown);
+    let list = w.draw();
+    let texts = texts(&list);
+    for want in [
+        "No*",
+        "A* 4/4",
+        "E* gone* All_PC_02.gro",
+        "  -> again*",
+        "E* something new",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want}: {texts:?}");
+    }
+    let of = |text: &str| list.texts.iter().find(|t| t.text == text).unwrap().color;
+    assert_eq!(of("E* something new"), of("No*"), "in red as before");
+}

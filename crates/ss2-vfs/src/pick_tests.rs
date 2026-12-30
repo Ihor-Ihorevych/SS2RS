@@ -143,3 +143,31 @@ fn the_exe_in_the_bin_folder_of_a_steam_install_leads_to_the_folder_above_it() {
         "{note}"
     );
 }
+
+/// T10-199: whoever has the game in a zip file only was told of a file All_PC_01.gro, and not to unpack it.
+#[test]
+fn a_packed_copy_is_to_be_unpacked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let zip = tmp.path().join("Serious Sam 2.ZIP");
+    fs::write(&zip, b"x").unwrap();
+    fs::write(tmp.path().join("holiday.zip"), b"x").unwrap();
+    let picked = correct_pick(&zip);
+    assert_eq!(picked.dir, zip);
+    let want = "The file Serious Sam 2.ZIP is a packed copy: unpack it, then choose the folder it was unpacked to.";
+    assert_eq!(picked.note.as_deref(), Some(want));
+    // The folder it lies in, too, and it is not any packed file that is named.
+    let advice = |dir: &Path| {
+        crate::check_install(dir).findings[0]
+            .advice
+            .clone()
+            .unwrap()
+    };
+    assert_eq!(advice(tmp.path()), want);
+    fs::remove_file(&zip).unwrap();
+    assert!(advice(tmp.path()).contains("install it first"));
+    // Beside the unpacked game it is one of the files there.
+    game(tmp.path());
+    let kept = correct_pick(&tmp.path().join("holiday.zip"));
+    assert_eq!(kept.dir, tmp.path());
+    assert!(kept.note.unwrap().contains("its folder is used"));
+}

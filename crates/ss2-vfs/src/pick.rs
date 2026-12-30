@@ -54,10 +54,27 @@ fn inner_installs(dir: &Path) -> Vec<PathBuf> {
     found
 }
 
+/// Whether `file` is by its name a packed copy of something.
+pub(crate) fn is_packed(file: &Path) -> bool {
+    file.extension().is_some_and(|x| {
+        ["zip", "rar", "7z"]
+            .iter()
+            .any(|packed| x.eq_ignore_ascii_case(packed))
+    })
+}
+
+/// What to do with the packed copy `name` (T10-199).
+pub(crate) fn unpack_first(name: &str) -> String {
+    format!(
+        "The file {name} is a packed copy: unpack it, then choose the folder it was unpacked to."
+    )
+}
+
 /// Which folder does `pick` mean? See the module documentation.
 ///
 /// - a file (`Sam2.exe`, an archive): the folder it is in, when that holds the game; a shortcut (`.lnk`) cannot be followed and is
 ///   explained;
+/// - a packed copy (`.zip`) beside no game: itself, with what to do about it;
 /// - a folder without the game that holds exactly one folder with it (a Steam library's `common`, a store's `Games` folder): that one;
 /// - a folder inside the game (up to two levels): the folder of the game;
 /// - anything else is returned as it is, for the check to explain.
@@ -83,6 +100,12 @@ pub fn correct_pick(pick: &Path) -> Picked {
             return as_is();
         };
         let inner = correct_folder(parent);
+        if is_packed(pick) && !holds_anchor(&inner.dir) {
+            return Picked {
+                dir: pick.to_path_buf(),
+                note: Some(unpack_first(&name_of(pick))),
+            };
+        }
         let note = format!("You chose the file {}; its folder is used", name_of(pick));
         return Picked {
             note: Some(
