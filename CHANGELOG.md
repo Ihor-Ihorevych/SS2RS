@@ -19,6 +19,7 @@ mod author.
 ### Fixed
 
 - Co-op, as a guest: an enemy that your own shot had brought down on your screen, while the host's enemy lived on, no longer disappears for good (it kept shooting you and could be hit, but you could not see it); the host alone decides who dies, and an enemy that a script shows or hides is drawn or dropped at once.
+- Co-op, as a guest: at the end of a level you see its statistics, with every player's score, while the host gets ready for the next level; before, you often stood in the finished level under "Waiting for the host..." (on a dedicated server for about 15 seconds).
 
 ## [0.1.4] - 2026-12-30
 

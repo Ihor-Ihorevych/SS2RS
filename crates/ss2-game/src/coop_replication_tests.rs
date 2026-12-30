@@ -3056,3 +3056,19 @@ fn snapshot_cost_for_three_guests() {
         );
     }
 }
+
+/// T08-154: the host's world stands from the moment the level is over, so the snapshot that carries the way on may never
+/// come: the message alone ends the level for a guest who is in the game, and he reads its statistics.
+#[test]
+fn a_guest_knows_the_level_is_over_without_another_snapshot() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    assert_eq!(replica.level_exit(), None);
+    apply_event(
+        &mut replica,
+        &NetEvent::LevelExit("next.wld".into()).encode(),
+    );
+    assert_eq!(replica.level_exit(), Some("next.wld"));
+}
