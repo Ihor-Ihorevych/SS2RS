@@ -7,11 +7,13 @@
 //! [`GAME_OVER_SECONDS`], and after the campaign's end the first level starts again. The world stands while nobody is
 //! connected. The server writes down where the game is ([`Place`]), so that it can go on from there after a restart.
 
+use std::collections::BTreeMap;
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use ss2_game::coop::PlayerSlot;
 use ss2_platform_api::{AppControl, AppHandler as _, FrameInfo};
 
 use super::{App, FIRST_LEVEL, Phase};
@@ -84,7 +86,16 @@ pub(super) struct Dedicated {
     /// Where the game was last seen, and the file that says so.
     place: Place,
     place_file: Option<PathBuf>,
+    /// T08-162: the players who want the chapter started again, by seat, and the seconds their word still counts.
+    votes: BTreeMap<u8, f32>,
+    /// Somebody new is among them.
+    voted: bool,
 }
+
+/// T08-162: what a player writes in the chat of a server to have the chapter started again: nobody sits at the host, whose choice it is.
+pub(super) const RESTART_WORD: &str = "!restart";
+/// How long such a word counts, seconds.
+const VOTE_SECONDS: f32 = 60.0;
 
 /// What was typed on the server's console.
 #[derive(Debug, PartialEq, Eq)]
@@ -139,10 +150,30 @@ impl Dedicated {
             && let Err(e) =
                 crate::write_trouble::write_replacing(file, self.place.render().as_bytes())
         {
+            // The next chapter is tried again (T08-162): a disk that was full for a minute is no reason to forget the rest.
             tracing::warn!(error = %e, "cannot write down where the game is: {}", file.display());
-            // Once is enough.
-            self.place_file = None;
         }
+    }
+
+    /// T08-162: what the player in `slot` wrote; [`RESTART_WORD`] is a vote.
+    pub(super) fn heard(&mut self, slot: PlayerSlot, text: &str) {
+        if text.trim().eq_ignore_ascii_case(RESTART_WORD) {
+            self.voted |= self.votes.insert(slot.0, VOTE_SECONDS).is_none();
+        }
+    }
+
+    /// Lets `dt` seconds pass for the votes of the players in `seated`: how many there are and how many it takes, when one is new.
+    fn count(&mut self, dt: f32, seated: &[PlayerSlot]) -> Option<(usize, usize)> {
+        self.votes.retain(|slot, left| {
+            *left -= dt;
+            *left > 0.0 && seated.contains(&PlayerSlot(*slot))
+        });
+        std::mem::take(&mut self.voted).then(|| (self.votes.len(), seated.len() / 2 + 1))
+    }
+
+    fn forget_votes(&mut self) {
+        self.votes.clear();
+        self.voted = false;
     }
 }
 
@@ -339,6 +370,7 @@ impl App {
             return;
         };
         if let Some(end) = &mut self.level_end {
+            server.forget_votes();
             server.waited += dt;
             if server.waited >= STATISTICS_SECONDS {
                 server.waited = 0.0;
@@ -363,8 +395,29 @@ impl App {
                 let _ = playing.session.gameplay_mut().take_effect_events();
                 if !playing.session.game_over() {
                     server.waited = 0.0;
+                    let Some((have, need)) = server.count(dt, &playing.session.seated()) else {
+                        return;
+                    };
+                    let again = have >= need;
+                    let said = if again {
+                        "The chapter starts again".to_owned()
+                    } else {
+                        format!(
+                            "Start the chapter again? {have} of {need} votes. To agree, write {RESTART_WORD}"
+                        )
+                    };
+                    playing.session.chat(PlayerSlot::HOST, &said);
+                    if again {
+                        server.forget_votes();
+                        let level = playing.level_id.clone();
+                        tracing::info!("the players start the chapter again");
+                        if !self.restart_chapter() {
+                            self.change_level(level);
+                        }
+                    }
                     return;
                 }
+                server.forget_votes();
                 server.waited += dt;
                 if server.waited >= GAME_OVER_SECONDS {
                     server.waited = 0.0;
@@ -376,7 +429,7 @@ impl App {
                 self.failure = Some("the level did not load".into());
                 self.exit = true;
             }
-            _ => {}
+            _ => server.forget_votes(),
         }
     }
 }
