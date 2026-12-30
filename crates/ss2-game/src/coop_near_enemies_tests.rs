@@ -382,17 +382,17 @@ fn hits_on_the_seat_cause_at_most_two_corrections_each() {
 fn a_correction_beside_a_hurt_message_is_a_hit_fix_whichever_came_first() {
     let mut p = Prediction::default();
     // The correction first, then the message of the blow (it came with the snapshot after it).
-    p.note_correction(0.05, false);
+    p.note_correction(0.05, false, Touch::Nothing);
     p.note_hurt();
     assert_eq!((p.stats().corrections, p.stats().hit_fixes), (0, 1));
     // The message first, then the correction.
     p.note_hurt();
-    p.note_correction(0.05, false);
+    p.note_correction(0.05, false, Touch::Nothing);
     assert_eq!((p.stats().corrections, p.stats().hit_fixes), (0, 2));
     // A snap is never explained away, and a correction long after the blow is a correction.
-    p.note_correction(3.0, true);
+    p.note_correction(3.0, true, Touch::Nothing);
     p.tick(1.0);
-    p.note_correction(0.05, false);
+    p.note_correction(0.05, false, Touch::Nothing);
     let stats = p.stats();
     assert_eq!((stats.corrections, stats.snaps, stats.hit_fixes), (2, 1, 2));
 }

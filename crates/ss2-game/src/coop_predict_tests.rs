@@ -100,6 +100,15 @@ fn a_host_that_disagrees_rewinds_and_replays_with_a_smooth_correction() {
     }
     let stats = replica.prediction_stats();
     assert_eq!(stats.corrections, 1, "{stats:?}");
+    // T08-150: an empty level: the log of the corrections says that nothing was touched.
+    assert_eq!(
+        stats.touched,
+        TouchCounts {
+            nothing: 1,
+            ..TouchCounts::default()
+        },
+        "{stats:?}"
+    );
     assert_eq!(stats.snaps, 0);
     assert!(stats.max_error > 0.3 && stats.max_error < 0.7, "{stats:?}");
     // The smoothing is long over and the client stands where the host's world puts it.
@@ -128,6 +137,7 @@ fn a_teleport_snaps() {
     }
     let stats = replica.prediction_stats();
     assert_eq!(stats.snaps, 1, "{stats:?}");
+    assert_eq!(stats.touched.nothing, stats.corrections, "{stats:?}");
     assert_eq!(replica.visual_feet() - replica.feet(), Vec3::ZERO);
     let host_now = host.player_info(PlayerSlot(1)).unwrap().feet;
     assert!((replica.feet() - host_now).length() < 1.0);

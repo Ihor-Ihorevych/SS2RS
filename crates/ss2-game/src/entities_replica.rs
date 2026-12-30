@@ -967,6 +967,10 @@ impl GameplayWorld {
             p.locomotion.advance(dt);
             p.hear_copy(dt);
         }
+        // T08-150: the hulls of a character whose hulls follow its bones are where its clips put them, as on the host: the
+        // walking player is stopped by them in his predicted step, and the two bodies at two places made every contact a
+        // correction.
+        self.follow_bones(dt);
         self.step_shakes(dt);
         self.replica_advance_anims(dt);
     }

@@ -19,6 +19,7 @@ mod author.
 ### Fixed
 
 - Co-op, as a guest: an enemy that your own shot had brought down on your screen, while the host's enemy lived on, no longer disappears for good (it kept shooting you and could be hit, but you could not see it); the host alone decides who dies, and an enemy that a script shows or hides is drawn or dropped at once.
+- Co-op: a guest is set back much less in a fight. On a slow screen (60 frames a second, a phone) the host stood a tick behind the guest's inputs over and over, so the guest was set back a step at most snapshots; and an enemy that moves its body while it idles or walks is now in the same place for the guest's walking as for the host's, so standing against one no longer sets you back at every snapshot.
 - The picture no longer freezes while the game writes its log: a busy disk or a virus scanner could hold it up for a moment, and marking text in the black console window on Windows stopped the whole game until you let go.
 - Co-op, as a guest: at the end of a level you see its statistics, with every player's score, while the host gets ready for the next level; before, you often stood in the finished level under "Waiting for the host..." (on a dedicated server for about 15 seconds).
 

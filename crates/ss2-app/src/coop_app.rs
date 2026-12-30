@@ -413,11 +413,19 @@ impl CoopApp {
                     let p = session.prediction_stats();
                     tracing::info!(
                         corrections = p.corrections,
+                        velocity_fixes = p.velocity_fixes,
+                        resims = p.resims,
                         hit_fixes = p.hit_fixes,
                         snaps = p.snaps,
                         checks = p.checks,
+                        mean_error = p.mean_error,
                         max_error = p.max_error,
                         unacked = p.unacked,
+                        at_character = p.touched.character,
+                        at_prop = p.touched.prop,
+                        at_mover = p.touched.mover,
+                        at_player = p.touched.player,
+                        at_nothing = p.touched.nothing,
                         "co-op prediction"
                     );
                 }
