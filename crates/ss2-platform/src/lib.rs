@@ -19,6 +19,7 @@ pub mod touch;
 pub mod touch_controls;
 pub mod touch_edit;
 pub mod touch_menu;
+pub mod touch_preset;
 pub mod translate;
 pub mod window;
 #[cfg(any(test, all(unix, not(target_os = "android"))))]

@@ -239,6 +239,9 @@ pub struct TouchSettings {
     /// Look units (mouse counts) per pixel of a finger's move on a screen 1080 pixels high; the look-sensitivity option
     /// applies after this.
     pub look_gain: f32,
+    /// A short tick under the finger when a button is pressed (T03-073). Only a phone that can give one does; elsewhere it is
+    /// kept and does nothing.
+    pub haptics: bool,
 }
 
 /// The smallest [`TouchSettings::scale`].
@@ -255,6 +258,7 @@ impl Default for TouchSettings {
             opacity: 0.75,
             left_handed: false,
             look_gain: 0.5,
+            haptics: true,
         }
     }
 }
@@ -275,6 +279,7 @@ impl TouchSettings {
             opacity: pick(self.opacity, d.opacity, MIN_OPACITY, 1.0),
             left_handed: self.left_handed,
             look_gain: pick(self.look_gain, d.look_gain, 0.05, 5.0),
+            haptics: self.haptics,
         }
     }
 }
@@ -641,6 +646,59 @@ impl TouchControls {
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(part, _)| part)
+    }
+
+    /// Where `part` is when the player has put nothing anywhere, as the right-handed layout has it at the size in force: the centre
+    /// and the radius in window pixels, and the corner of the safe rectangle (or the middle of its top edge) the centre is measured
+    /// from. The ready-made layouts ([`crate::touch_preset`]) are made from it.
+    pub(crate) fn usual_place(&self, part: TouchPart) -> (Point, f32, Point) {
+        let safe = self.safe;
+        let unit = safe.height();
+        let scale = self.settings.scale;
+        match part {
+            TouchPart::Stick => (
+                Point::new(
+                    safe.left + STICK_HOME.0 * unit,
+                    safe.bottom - STICK_HOME.1 * unit,
+                ),
+                STICK_RADIUS * unit * scale,
+                Point::new(safe.left, safe.bottom),
+            ),
+            TouchPart::Button(button) => {
+                let s = SLOTS
+                    .iter()
+                    .find(|s| s.button == button)
+                    .expect("every button has a slot");
+                let (dx, dy) = (s.x * unit * scale, s.y * unit * scale);
+                let (corner, centre) = match s.corner {
+                    Corner::BottomRight => (
+                        Point::new(safe.right, safe.bottom),
+                        Point::new(safe.right - dx, safe.bottom - dy),
+                    ),
+                    Corner::BottomLeft => (
+                        Point::new(safe.left, safe.bottom),
+                        Point::new(safe.left + dx, safe.bottom - dy),
+                    ),
+                    Corner::TopRight => (
+                        Point::new(safe.right, safe.top),
+                        Point::new(safe.right - dx, safe.top + dy),
+                    ),
+                    Corner::TopMiddle => {
+                        let middle = (safe.left + safe.right) / 2.0;
+                        (
+                            Point::new(middle, safe.top),
+                            Point::new(middle + dx, safe.top + dy),
+                        )
+                    }
+                };
+                (centre, s.radius * unit * scale, corner)
+            }
+        }
+    }
+
+    /// The window in pixels and what the system covers of it (left, top, right, bottom).
+    pub(crate) fn screen(&self) -> ((f32, f32), (f32, f32, f32, f32)) {
+        (self.window, self.insets)
     }
 
     /// The safe rectangle: its left, top, right and bottom edges in window pixels.
@@ -1853,8 +1911,10 @@ mod tests {
             opacity: f32::NAN,
             left_handed: true,
             look_gain: -3.0,
+            haptics: false,
         }
         .sanitized();
+        assert!(!wild.haptics, "the tick is the player's to switch off");
         assert_eq!(wild.scale, MAX_SCALE);
         assert_eq!(wild.opacity, TouchSettings::default().opacity);
         assert_eq!(wild.look_gain, 0.05);

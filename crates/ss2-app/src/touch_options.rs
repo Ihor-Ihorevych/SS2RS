@@ -1,5 +1,5 @@
-//! The touch controls' rows on the options screen (T03-052): size, opacity, hand and look speed, on the Controls tab, only
-//! while the touch controls are on (a phone, or `SS2_TOUCH=1`).
+//! The touch controls' rows on the options screen (T03-052): size, opacity, hand, look speed and the tick under a pressed button
+//! (T03-073), on the Controls tab, only while the touch controls are on (a phone, or `SS2_TOUCH=1`).
 //!
 //! The values are not part of `settings.toml` or `options.toml`: they live in `touch.toml` beside the settings file
 //! ([`crate::touch_overlay::TouchPrefs`]), as before, and these rows are a way to edit that file. The screen is built with the rows
@@ -27,6 +27,7 @@ const SIZES: &str = "sizes";
 const OPACITY: &str = "touch_opacity";
 const LEFT_HANDED: &str = "touch_left_handed";
 const LOOK: &str = "touch_look_speed";
+const HAPTICS: &str = "touch_haptics";
 
 /// The range of the look speed row (the file may hold up to what [`TouchSettings::sanitized`] allows; the row stops short of it).
 const LOOK_RANGE: (f32, f32) = (0.1, 2.0);
@@ -78,6 +79,14 @@ pub(crate) fn rows() -> Vec<RowSpec> {
             &d.look_gain.to_string(),
         )
         .format(ValueFormat::Percent),
+        // Last, so that the rows before it keep their places.
+        RowSpec::new(
+            HAPTICS,
+            "Touch button vibration",
+            RowKind::Toggle,
+            on_off(d.haptics),
+        )
+        .hint("A short tick when you press a button. Off if your phone's touch vibration is off."),
     ]
 }
 
@@ -100,6 +109,7 @@ pub(crate) fn load(screen: &mut SettingsScreen, now: TouchSettings) {
             LOOK,
             in_row(now.look_gain, LOOK_RANGE.0, LOOK_RANGE.1).to_string(),
         ),
+        (HAPTICS, on_off(now.haptics).to_owned()),
     ];
     for (id, text) in values {
         if screen.row(id).is_some()
@@ -139,6 +149,9 @@ pub(crate) fn settings_over(screen: &SettingsScreen, base: TouchSettings) -> Tou
             in_row(base.look_gain, LOOK_RANGE.0, LOOK_RANGE.1),
             base.look_gain,
         ),
+        haptics: screen
+            .applied(HAPTICS)
+            .map_or(base.haptics, |t| t.trim() == "on"),
     }
     .sanitized()
 }
@@ -198,6 +211,7 @@ pub(crate) fn file_text(
         "look_gain".into(),
         toml::Value::Float(tidy(settings.look_gain)),
     );
+    table.insert("haptics".into(), toml::Value::Boolean(settings.haptics));
     if layout.iter().next().is_none() {
         table.remove(LAYOUT);
     } else {
@@ -255,6 +269,7 @@ mod tests {
             opacity: 0.5,
             left_handed: false,
             look_gain: 0.7,
+            haptics: true,
         };
         load(&mut s, now);
         s.step(SCALE, Step::Increase).unwrap();
@@ -263,6 +278,7 @@ mod tests {
         let after = settings_over(&s, now);
         assert!((after.scale - 1.3).abs() < 1e-4, "{after:?}");
         assert!(after.left_handed);
+        assert!(after.haptics, "untouched");
         assert_eq!(after.opacity, 0.5);
         assert_eq!(after.look_gain, 0.7);
     }
@@ -306,6 +322,7 @@ mod tests {
             opacity: 0.65,
             left_handed: true,
             look_gain: 1.3,
+            haptics: false,
         };
         let usual = TouchLayout::default();
         let text = file_text(Some("enabled = true\nmystery = 3\n"), chosen, &usual);
@@ -319,6 +336,7 @@ mod tests {
         assert!((prefs.settings.scale - 0.7).abs() < 1e-4);
         assert!(prefs.settings.left_handed);
         assert!((prefs.settings.look_gain - 1.3).abs() < 1e-4);
+        assert!(!prefs.settings.haptics);
         // A new file, and a broken one, are written afresh.
         assert!(file_text(None, chosen, &usual).contains("left_handed = true"));
         assert!(file_text(Some("this is [not toml"), chosen, &usual).contains("scale"));

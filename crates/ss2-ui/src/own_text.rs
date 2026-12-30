@@ -173,6 +173,13 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.TouchEditHint",
         "Drag to move. Tap one, then - or + to resize.",
     ),
+    // T03-073: the words on the buttons of the screen on which the touch controls are arranged.
+    ("SS2RSMsg.TouchEditDone", "DONE"),
+    ("SS2RSMsg.TouchEditReset", "RESET"),
+    ("SS2RSMsg.TouchEditCancel", "CANCEL"),
+    ("SS2RSMsg.TouchEditCompact", "COMPACT"),
+    ("SS2RSMsg.TouchEditLarge", "LARGE"),
+    ("SS2RSMsg.TouchEditUndo", "UNDO"),
     ("SS2RSMsg.CannotLoadLevel", "Cannot load {name}: {why}"),
     // The list of found games: what is wrong with a game's build.
     (
