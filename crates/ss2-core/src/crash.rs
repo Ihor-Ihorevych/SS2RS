@@ -20,6 +20,9 @@ use crate::{Error, Result};
 /// How much of the end of the log file is read for the tail.
 const LOG_TAIL_WINDOW: u64 = 64 * 1024;
 
+/// How long a report waits for the last lines to reach the log: a disk or a console that hangs must not hold it up.
+const LOG_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// How many reports the folder keeps (T03-108): a panic that is caught and happens again, a bad file met at every level, would
 /// otherwise write a report each time for as long as the game runs. The newest are kept.
 pub const KEEP_REPORTS: usize = 50;
@@ -221,6 +224,8 @@ pub fn install_panic_hook(cfg: CrashConfig) {
                 .to_owned(),
         };
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        // T03-152: the lines are written by another thread; the last ones are what the report is for.
+        crate::logging::flush(LOG_WAIT);
         let tail = cfg
             .log_file
             .as_deref()

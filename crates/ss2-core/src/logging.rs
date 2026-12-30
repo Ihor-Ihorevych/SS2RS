@@ -1,13 +1,29 @@
 //! Process-wide `tracing` setup shared by the binaries and by tests.
 
+use std::sync::OnceLock;
+use std::time::Duration;
+
 use tracing_subscriber::EnvFilter;
 #[cfg(not(target_os = "android"))]
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::logfile::{FileLogConfig, RotatingFile};
+use crate::logqueue::{LogQueue, LogWaiter};
 
 /// Environment variable that overrides the default log filter, e.g. `SS2_LOG=ss2_vfs=debug`.
 pub const LOG_ENV: &str = "SS2_LOG";
+
+/// The log file's queue and, but on Android, the console's: what [`flush`] waits for.
+static QUEUES: OnceLock<Vec<LogWaiter>> = OnceLock::new();
+
+/// Wait until the lines logged so far are written, `longest` at most for each place they go to (T03-152): call it before the
+/// program ends, whose other threads are not waited for, and before the log file is read. Without a log file there is
+/// nothing to wait for.
+pub fn flush(longest: Duration) {
+    for queue in QUEUES.get().into_iter().flatten() {
+        queue.flush(longest);
+    }
+}
 
 /// Install the global subscriber. Returns `true` only for the call that installed it and
 /// `false` if one already existed; it never panics, so it is safe to call from any thread.
@@ -28,35 +44,50 @@ pub fn init_logging(default_filter: &str) -> bool {
 /// call installed the subscriber (`false` if one already existed; the file is still opened and
 /// a previous run's file rotated).
 ///
+/// Both are written by threads of their own (T03-152, [`crate::logqueue`]): who logs never waits for a disk or a console.
+/// See [`flush`] for the end of the run.
+///
 /// # Errors
-/// [`Error::Io`](crate::Error::Io) when the log folder or file cannot be created or rotated:
+/// [`Error::Io`](crate::Error::Io) when the log folder or file cannot be created or rotated, or there is no thread:
 /// callers should fall back to [`init_logging`] and carry on.
 pub fn init_logging_with_file(default_filter: &str, cfg: FileLogConfig) -> crate::Result<bool> {
-    let file = std::sync::Mutex::new(RotatingFile::open(cfg)?);
+    let dir = cfg.dir.clone();
+    let queue = |name, out: Box<dyn std::io::Write + Send>| {
+        LogQueue::new(name, out).map_err(|e| crate::Error::io(&dir, e))
+    };
+    let file = queue("log file", Box::new(RotatingFile::open(cfg)?))?;
     let filter =
         EnvFilter::try_from_env(LOG_ENV).unwrap_or_else(|_| EnvFilter::new(default_filter));
     #[cfg(target_os = "android")]
-    return Ok(android::install(filter, Some(file)));
+    let (waiters, installed) = (vec![file.waiter()], android::install(filter, Some(file)));
     #[cfg(not(target_os = "android"))]
-    Ok(tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_ansi(false)
-        .with_writer(std::io::stdout.and(file))
-        .try_init()
-        .is_ok())
+    let (waiters, installed) = {
+        let console = queue("log console", Box::new(std::io::stdout()))?;
+        // The file first: a crash report reads it, and the console may be held.
+        let waiters = vec![file.waiter(), console.waiter()];
+        let installed = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_ansi(false)
+            .with_writer(console.and(file))
+            .try_init()
+            .is_ok();
+        (waiters, installed)
+    };
+    if installed {
+        let _ = QUEUES.set(waiters);
+    }
+    Ok(installed)
 }
 
 /// Android has no terminal: records go to `logcat` under the tag `SS2RS` and, when there is a log file, to it as well.
 #[cfg(target_os = "android")]
 mod android {
-    use std::sync::Mutex;
-
     use tracing_subscriber::EnvFilter;
     use tracing_subscriber::prelude::*;
 
-    use crate::logfile::RotatingFile;
+    use crate::logqueue::LogQueue;
 
-    pub(super) fn install(filter: EnvFilter, file: Option<Mutex<RotatingFile>>) -> bool {
+    pub(super) fn install(filter: EnvFilter, file: Option<LogQueue>) -> bool {
         let logcat = tracing_android::layer("SS2RS").ok();
         let file = file.map(|file| {
             tracing_subscriber::fmt::layer()
@@ -100,6 +131,42 @@ mod tests {
     fn second_init_returns_false() {
         let _first = init_logging("warn");
         assert!(!init_logging("warn"));
+    }
+
+    /// T03-152: what a crash report and the end of the run wait for.
+    #[test]
+    fn a_flush_waits_for_a_slow_disk_and_not_for_ever_for_one_that_hangs() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, mpsc};
+
+        struct Slow(Arc<AtomicUsize>, mpsc::Receiver<()>);
+        impl Write for Slow {
+            fn write(&mut self, line: &[u8]) -> std::io::Result<usize> {
+                std::thread::sleep(Duration::from_millis(30));
+                if line == b"hang" {
+                    let _ = self.1.recv();
+                }
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(line.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let written = Arc::new(AtomicUsize::new(0));
+        let (go, wait) = mpsc::channel();
+        let queue = LogQueue::new("slow", Slow(Arc::clone(&written), wait)).unwrap();
+        QUEUES.set(vec![queue.waiter()]).unwrap();
+        for _ in 0..3 {
+            (&queue).write_all(b"line").unwrap();
+        }
+        flush(Duration::from_secs(20));
+        assert_eq!(written.load(Ordering::SeqCst), 3);
+        (&queue).write_all(b"hang").unwrap();
+        flush(Duration::from_millis(50));
+        assert_eq!(written.load(Ordering::SeqCst), 3, "it gave up waiting");
+        drop(go);
     }
 
     #[test]

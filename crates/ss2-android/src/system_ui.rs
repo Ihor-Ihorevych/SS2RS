@@ -635,6 +635,7 @@ fn destroyed(env: &mut Env, activity: &JObject) -> JniResult<bool> {
 /// event loop in a process's life, and the client's globals belong to the first. Android would keep the process and
 /// open the app in it the next time.
 pub fn end_process(app: &AndroidApp) {
+    ss2_app::finish_the_log();
     let ended = with_activity(app, |env, activity| {
         // The system takes the activity off its list before this returns, so it does not start it again when the
         // process goes.
