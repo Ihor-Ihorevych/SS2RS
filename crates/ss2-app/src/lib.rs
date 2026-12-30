@@ -101,6 +101,7 @@ mod power_up_look;
 mod profiles;
 mod profiling;
 mod projectile_render;
+mod prop_particles;
 mod puppet_effects;
 mod puppet_glide;
 mod puppet_loops;

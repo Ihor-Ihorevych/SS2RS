@@ -58,7 +58,7 @@ use crate::particles_view::{EffectFiles, load_file, load_files};
 use crate::puppet_render::{Playing, Running, resolve_model_path};
 
 /// The animation event that plays an effect of the model's scheme at a slot.
-const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
+pub(crate) const EFFECT_EVENT: &str = "CSamEffectAnimEvent";
 /// The animation event that shakes the view from a slot.
 const SHAKE_EVENT: &str = "CSamShakeEffectAnimEvent";
 /// The most effects of the puppets at once (the oldest is dropped).
@@ -142,7 +142,7 @@ fn slot_at(vfs: &dyn Vfs, model: &Model, name: &str) -> Option<SlotAt> {
 }
 
 /// The slot `name` of the held model at `path`, in that model's space (at rest: held models are drawn unposed).
-fn held_slot(vfs: &dyn Vfs, path: &VfsPath, name: &str) -> Option<Mat4> {
+pub(crate) fn held_slot(vfs: &dyn Vfs, path: &VfsPath, name: &str) -> Option<Mat4> {
     let held = Model::from_bytes(&vfs.read(path).ok()?).ok()?;
     let child = held
         .children
@@ -309,7 +309,7 @@ fn played_by(vfs: &dyn Vfs, params: &str) -> (Table, AliveSet) {
 }
 
 /// Mark the cues of `table` whose effect does not end by itself (T09-905), and whether there are any.
-fn find_lasting(table: &mut Table, files: &mut EffectFiles, vfs: &dyn Vfs) -> bool {
+pub(crate) fn find_lasting(table: &mut Table, files: &mut EffectFiles, vfs: &dyn Vfs) -> bool {
     let mut any = false;
     for cue in table.values_mut().flatten() {
         cue.lasts = cue.effects.iter().any(|w| {

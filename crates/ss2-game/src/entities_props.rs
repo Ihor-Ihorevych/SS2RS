@@ -167,6 +167,10 @@ pub struct PropRuntime {
     /// The "appear pose animation" its record names (empty: none): the pose its hulls are made in.
     #[serde(default)]
     pose: String,
+    /// The "looping life animation" its record names (empty: none), which plays as long as the prop is there: the flame of a
+    /// match is an effect of it (T09-924).
+    #[serde(default)]
+    life: String,
     /// The object id of its model, when the record's model is stored in the world file itself
     /// (T09-154).
     #[serde(default)]
@@ -342,6 +346,12 @@ impl PropRuntime {
         self.pending_break.is_some()
     }
 
+    /// The animation it plays as long as it is there, if any (T09-924).
+    #[must_use]
+    pub fn life_animation(&self) -> Option<&str> {
+        (!self.life.is_empty()).then_some(self.life.as_str())
+    }
+
     /// Whether the view on it says that the player can take it (T09-124).
     #[must_use]
     pub fn says_take(&self) -> bool {
@@ -428,6 +438,13 @@ fn float(record: &Record, owner: &str, name: &str) -> Option<f32> {
 fn pose_of(record: &Record) -> String {
     text(record, "SPropEntity", "24")
         .or_else(|| text(record, "SPropProperties", "24"))
+        .unwrap_or_default()
+}
+
+/// The "looping life animation" of a prop's record.
+fn life_of(record: &Record) -> String {
+    text(record, "SPropEntity", "23")
+        .or_else(|| text(record, "SPropProperties", "23"))
         .unwrap_or_default()
 }
 
@@ -682,6 +699,7 @@ impl GameplayWorld {
             rest_transform: model_transform,
             mechanism,
             pose: pose_of(record),
+            life: life_of(record),
             in_world: in_world(record),
             active_at_start: flag_of(record, [("SPropEntity", "53"), ("SPropProperties", "52")]),
             accumulator: Accumulator::FRESH,
@@ -1421,6 +1439,24 @@ impl GameplayWorld {
         self.wake_props_in_water();
         self.props_revision += 1;
         read
+    }
+
+    /// The model file and life animation of every prop of the level that has both, the templates of its spawners among them.
+    #[must_use]
+    pub fn prop_life_animations(&self) -> BTreeSet<(String, String)> {
+        let placed = self
+            .props
+            .values()
+            .filter_map(|p| Some((p.model_path.clone()?, p.life.clone())));
+        let templates = self.spawner_setups.values().filter_map(|s| {
+            let model = text(&s.template, "SPropEntity", "200")
+                .or_else(|| text(&s.template, "SPropProperties", "2"))?;
+            Some((model, life_of(&s.template)))
+        });
+        placed
+            .chain(templates)
+            .filter(|(_, life)| !life.is_empty())
+            .collect()
     }
 
     /// Every prop that is still there, for a renderer.
