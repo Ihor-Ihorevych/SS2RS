@@ -12,6 +12,7 @@ pub mod logfile;
 pub mod logging;
 pub mod logqueue;
 pub mod math;
+pub mod replace;
 pub mod settings;
 pub mod text;
 pub mod time;

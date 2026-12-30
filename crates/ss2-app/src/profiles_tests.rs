@@ -128,6 +128,62 @@ folder = "p4"
     assert_eq!(s.active(), 0);
 }
 
+/// T10-198: an index that a power cut emptied, or an editor broke, costs nobody their profile: the one before it is read, and a profile
+/// that this one does not know either is found by its folder.
+#[test]
+fn a_lost_index_loses_no_profile() {
+    for broken in ["", "this is { not toml", "active = 1\n"] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut s = store(tmp.path());
+        s.create("Міла").unwrap();
+        let mia = s.create("Mia B").unwrap();
+        s.set_active(mia);
+        let bob = s.create("Bob").unwrap();
+        let paths: Vec<_> = (0..4).map(|i| s.paths(i)).collect();
+        assert_eq!(bob, 3);
+        std::fs::write(tmp.path().join("config").join(INDEX_FILE), broken).unwrap();
+        // What is no profile's folder is none.
+        std::fs::create_dir_all(tmp.path().join("config/profiles/Neuer Ordner")).unwrap();
+        std::fs::write(tmp.path().join("config/profiles/p9-file"), "").unwrap();
+
+        let mut s = store(tmp.path());
+        assert_eq!(
+            s.names(),
+            [FIRST_NAME, "Міла", "Mia B", "Bob"],
+            "{broken:?}"
+        );
+        assert_eq!(s.active(), mia, "{broken:?}");
+        assert_eq!((0..4).map(|i| s.paths(i)).collect::<Vec<_>>(), paths);
+        // The next write keeps them all, and so does a start after it.
+        s.create("Eve").unwrap();
+        let s = store(tmp.path());
+        assert_eq!(s.names(), [FIRST_NAME, "Міла", "Mia B", "Bob", "Eve"]);
+    }
+}
+
+/// T10-198: with both files gone bad the folders are all there is, and a name that is not in one is made.
+#[test]
+fn profiles_are_found_by_their_folders() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut s = store(tmp.path());
+    for name in ["Міла", "Mia B", "Bob"] {
+        s.create(name).unwrap();
+    }
+    let config = tmp.path().join("config");
+    std::fs::write(config.join(INDEX_FILE), "").unwrap();
+    std::fs::write(config.join("profiles.toml.bak"), "").unwrap();
+    let s = store(tmp.path());
+    assert_eq!(s.names(), [FIRST_NAME, "Profile 2", "mia b", "bob"]);
+    assert_eq!(s.active(), 0);
+    // A list that was read is believed: a folder left by a delete that could not finish is no profile.
+    std::fs::write(
+        config.join(INDEX_FILE),
+        "[[profile]]\nname = \"Ann\"\nfolder = \"\"\n",
+    )
+    .unwrap();
+    assert_eq!(store(tmp.path()).names(), ["Ann"]);
+}
+
 #[test]
 fn folder_names_come_from_the_name_without_surprises() {
     assert_eq!(slug("Fast Finger Freddy"), "fast-finger-freddy");

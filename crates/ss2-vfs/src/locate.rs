@@ -1122,15 +1122,7 @@ pub fn save_choice(file: &Path, choice: &RememberedChoice) -> Result<()> {
         validated_at: choice.validated_at,
     })
     .map_err(|e| Error::invalid("data location", e.to_string()))?;
-    if let Some(parent) = file.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| Error::io(parent, e))?;
-    }
-    let tmp = file.with_extension("toml.tmp");
-    std::fs::write(&tmp, text).map_err(|e| Error::io(&tmp, e))?;
-    std::fs::rename(&tmp, file).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
-        Error::io(file, e)
-    })
+    ss2_core::replace::replace_file(file, text.as_bytes()).map_err(|e| Error::io(file, e))
 }
 
 /// Forget the choice (the file is removed; no file is not an error).

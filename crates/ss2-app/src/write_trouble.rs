@@ -8,7 +8,7 @@
 //!   written; a failure leaves the old file as it was and removes the half file.
 
 use std::cell::RefCell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// How long the app keeps a notice on the screen.
@@ -95,26 +95,7 @@ pub(crate) fn take_notice() -> Option<&'static str> {
     told(|state| (!state.waiting.is_empty()).then(|| state.waiting.remove(0)))
 }
 
-/// The file `path` is written beside before it takes the place of the old one.
-fn sibling(path: &Path) -> PathBuf {
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(".tmp");
-    path.with_file_name(name)
-}
-
-/// Write `bytes` as the file `path`, whole or not at all: to a sibling first, then renamed over the old file. A failure (a full
-/// disk, a read-only folder, a file another program holds) leaves what was at `path` untouched and no half file behind.
-pub(crate) fn write_replacing(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = sibling(path);
-    let done = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    done
-}
+pub(crate) use ss2_core::replace::replace_file as write_replacing;
 
 /// Draw `text` (a first line, and a smaller second one after a `\n`) as a strip near the bottom of the screen.
 pub(crate) fn draw_notice(list: &mut ss2_ui::DrawList, text: &str) {
@@ -149,6 +130,7 @@ pub(crate) fn draw_notice(list: &mut ss2_ui::DrawList, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ss2_core::replace::sibling;
 
     #[test]
     fn a_failure_is_told_once_until_a_write_has_worked() {
