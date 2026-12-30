@@ -2533,6 +2533,10 @@ impl App {
             missing,
             end_movie,
         } = over;
+        // T08-158: a guest may be told of the end and of the next level in one frame (his machine stood for a moment).
+        if let Some(coop) = &mut self.coop {
+            coop.not_followed_yet();
+        }
         self.leave_level(next.as_deref());
         self.next_missing = missing;
         // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
