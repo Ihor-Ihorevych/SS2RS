@@ -580,6 +580,9 @@ enum Message {
 
 /// A level being loaded on a worker thread.
 pub(crate) struct Loading {
+    /// What the level is built at.
+    #[cfg(test)]
+    pub(crate) difficulty: Difficulty,
     /// What the screen calls it.
     pub(crate) name: String,
     /// Its id, to load it again (T02-021: "Restart Level", or its textures after a GPU device rebuild).
@@ -674,6 +677,8 @@ impl Loading {
             reported: [0; 4],
             result: None,
             crew,
+            #[cfg(test)]
+            difficulty,
             kept: None,
             shown_until: None,
         }

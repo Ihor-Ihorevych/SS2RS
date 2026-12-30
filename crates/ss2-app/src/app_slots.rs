@@ -39,6 +39,7 @@ fn slot_name(file: &str, given: &str) -> String {
         "left_off" => "WHERE YOU LEFT OFF".to_string(),
         "coop_autosave" => "CO-OP AUTOSAVE".to_string(),
         "coop_left_off" => "CO-OP: WHERE YOU LEFT OFF".to_string(),
+        "custom_left_off" => "CUSTOM LEVEL: WHERE YOU LEFT OFF".to_string(),
         other => other.replace('_', " ").to_uppercase(),
     }
 }
@@ -401,6 +402,10 @@ mod tests {
         assert_eq!(
             slot_name(crate::app::saves::COOP_LEFT_OFF_SAVE, ""),
             "CO-OP: WHERE YOU LEFT OFF"
+        );
+        assert_eq!(
+            slot_name(crate::app::saves::CUSTOM_LEFT_OFF_SAVE, ""),
+            "CUSTOM LEVEL: WHERE YOU LEFT OFF"
         );
         assert_eq!(slot_name("save_0012.ss2save", ""), "SAVE 0012");
     }

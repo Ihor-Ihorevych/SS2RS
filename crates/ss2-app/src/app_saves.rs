@@ -30,6 +30,8 @@ pub(crate) const LEFT_OFF_SAVE: &str = "left_off.ss2save";
 pub(crate) const COOP_AUTO_SAVE: &str = "coop_autosave.ss2save";
 /// What a co-op host's game writes where a single player's writes [`LEFT_OFF_SAVE`].
 pub(crate) const COOP_LEFT_OFF_SAVE: &str = "coop_left_off.ss2save";
+/// What a level of "Custom Level" writes where the campaign writes [`LEFT_OFF_SAVE`] (T09-920).
+pub(crate) const CUSTOM_LEFT_OFF_SAVE: &str = "custom_left_off.ss2save";
 /// Written when a campaign ends (T09-912): it holds the id of the level the end came in, and its date is the end's. A save
 /// of that level made before it is a save of the dead boss's arena, which "Continue" no longer offers.
 pub(crate) const CAMPAIGN_END: &str = "campaign_end.txt";
@@ -226,6 +228,8 @@ impl App {
     fn left_off_file(&self) -> &'static str {
         if self.hosting_coop() {
             COOP_LEFT_OFF_SAVE
+        } else if self.custom_run {
+            CUSTOM_LEFT_OFF_SAVE
         } else {
             LEFT_OFF_SAVE
         }
@@ -296,6 +300,8 @@ impl App {
             return Err(NOT_NOW.to_string());
         }
         let mut save = save_of(playing, name, self.mod_ids());
+        // T09-920: a load goes on as what the game was. A team's game is not one of a single player's.
+        save.info.custom = (!self.hosting_coop()).then_some(self.custom_run);
         // T10-155: what the lists tell over all levels.
         let session = &playing.session;
         let (seconds, score) = session.chapter_statistics();
@@ -442,6 +448,7 @@ impl App {
                     LevelRecords::load(dir).totals(id, none, none)
                 }),
                 debris: Vec::new(),
+                custom: (!self.hosting_coop()).then_some(false),
                 ..SaveInfo::default()
             },
             weapons: None,
@@ -469,8 +476,8 @@ impl App {
             .ok_or_else(|| "there is no saved game".to_string())?;
         let (mut save, from_backup) = SaveGame::read_or_backup(&path).map_err(|e| e.to_string())?;
         let id = save.info.level_id.clone();
-        // T09-912: a game of the campaign's automatic saves is the campaign again; any other save keeps a custom level's
-        // run as it was (what a save does not say cannot be asked of it).
+        // T09-920: a save says whether it is of a custom level. T09-912: one of an older build does not: a game of the campaign's
+        // automatic saves is the campaign again, and any other keeps a custom level's run as it was.
         let of_campaign = path
             .file_name()
             .is_some_and(|n| n == AUTO_SAVE || n == LEFT_OFF_SAVE);
@@ -492,15 +499,18 @@ impl App {
         if let Some(text) = other_mods_text(&stamped, &now) {
             crate::save_writer::report(&path, text);
         }
-        let custom_run =
-            self.custom_run && !of_campaign && matches!(self.phase, Some(Phase::Playing(_)));
+        let custom_run = save.info.custom.unwrap_or(
+            self.custom_run && !of_campaign && matches!(self.phase, Some(Phase::Playing(_))),
+        );
+        // T09-583: the game's own difficulty, not the settings'. T09-920: also for a game in progress, whose level is built first and
+        // is what a death goes back to: its enemies had the health of the settings' difficulty then.
+        let difficulty = save.info.difficulty;
         if let Some(carry) = save.info.carry.clone() {
             // T09-578: a level still to be started.
             self.custom_run = custom_run;
             self.pending_carry = Some(carry);
             self.pending_team = save.info.team;
-            // T09-583: the campaign's own difficulty, not the settings'.
-            if let Some(difficulty) = save.info.difficulty {
+            if let Some(difficulty) = difficulty {
                 self.game.gameplay.difficulty = difficulty;
             }
             self.start_loading(&id);
@@ -512,6 +522,9 @@ impl App {
         let state = save.read_state().map_err(|e| e.to_string())?;
         self.custom_run = custom_run;
         self.pending_carry = None;
+        if let Some(difficulty) = difficulty {
+            self.game.gameplay.difficulty = difficulty;
+        }
         self.start_loading(&id);
         // It is read: the level loads with that much less in memory.
         save.state = Vec::new();
