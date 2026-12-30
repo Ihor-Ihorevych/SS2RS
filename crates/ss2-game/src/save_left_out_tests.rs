@@ -194,6 +194,16 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities_level_flow.rs",
+        "effects_before",
+        "co-op replica only: the effects its host had started before it came",
+    ),
+    (
+        "ss2-game/src/entities_level_flow.rs",
+        "effects_told",
+        "co-op replica only: whether its host has told of the effects",
+    ),
+    (
+        "ss2-game/src/entities_level_flow.rs",
         "superseded",
         "the slots of a latent action that the runtime takes within the tick",
     ),
