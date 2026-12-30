@@ -16,6 +16,8 @@ use crate::coop_runtime::{
 
 /// Seconds a refused or lost connection stays on the screen before the app leaves to the menu.
 const ENDED_AFTER: f32 = 3.0;
+/// What a client reads while the host's world stands (its statistics, a level that loads).
+pub(crate) const WAITING_FOR_HOST: &str = "Waiting for the host...";
 /// Seconds the host's "join here" banner stays on the screen.
 const HOST_NOTE_SECONDS: f32 = 12.0;
 /// T08-087: seconds the banner stays when the router's answer arrives (the host needs time to read an address).
@@ -652,7 +654,7 @@ impl CoopApp {
                     if age > 1_500_000
                         && (self.host_on_stats || rt.link().silence_us() < HOST_SILENT_US) =>
                 {
-                    Some(("Waiting for the host...".into(), false))
+                    Some((WAITING_FOR_HOST.into(), false))
                 }
                 Some(age) if age > 1_500_000 => Some(("Reconnecting to the host...".into(), false)),
                 Some(_) => None,
