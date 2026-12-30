@@ -30,7 +30,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     }
     // A diagnostic: `SS2_SHOT_TOUCH=1` draws the touch controls (T03-094) at rest over bands of colour, `SS2_SHOT_TOUCH=held` with a
     // finger on every one, `SS2_SHOT_TOUCH=edit` the screen they are arranged on, `SS2_SHOT_TOUCH=usual` without
-    // combo weapons and with the sniper rifle (T03-105); the `SS2_TOUCH_*` settings apply.
+    // combo weapons and with the sniper rifle (T03-105), `SS2_SHOT_TOUCH=edit:compact` and `edit:large` that screen after a ready-made
+    // layout was chosen on it (T03-073), `SS2_SHOT_TOUCH=edit:undo` after it and a tap on UNDO; the `SS2_TOUCH_*` settings apply,
+    // and `SS2_SHOT_LANGUAGE` the words.
     if let Ok(what) = std::env::var("SS2_SHOT_TOUCH") {
         return touch_shot(&what, &mut renderer, size, out);
     }
@@ -320,19 +322,39 @@ fn touch_shot(
     }
     let mut shapes = controls.overlay();
     let mut panel = None;
-    if what == "edit" {
-        // The grenade button moved to another place, selected and made bigger.
+    if what == "edit" || what.starts_with("edit:") {
+        use ss2_platform::touch_edit::EditButton;
         let mut editor = ss2_platform::touch_edit::TouchEditor::new(
             settings,
             &ss2_platform::touch_controls::TouchLayout::default(),
             size.0,
             size.1,
         );
+        let tap = |editor: &mut ss2_platform::touch_edit::TouchEditor, wanted: EditButton| {
+            let found = editor.panel().into_iter().find(|b| b.button == wanted);
+            if let Some(b) = found {
+                let at = Point::new(b.at.x + b.size.0 / 2.0, b.at.y + b.size.1 / 2.0);
+                editor.event(2, TouchPhase::Started, at);
+                editor.event(2, TouchPhase::Ended, at);
+            }
+        };
+        match what {
+            "edit:compact" => tap(&mut editor, EditButton::Compact),
+            "edit:large" => tap(&mut editor, EditButton::Large),
+            "edit:undo" => {
+                tap(&mut editor, EditButton::Large);
+                tap(&mut editor, EditButton::Undo);
+            }
+            _ => {}
+        }
+        // For plain `edit`: the grenade button moved to another place, selected and made bigger.
         let grenade = editor.overlay().into_iter().find(|s| {
             matches!(s.kind, ShapeKind::Button { button, .. }
                 if button == ss2_platform::touch_controls::TouchButton::Grenade)
         });
-        if let Some(at) = grenade.map(|s| s.center) {
+        if what == "edit"
+            && let Some(at) = grenade.map(|s| s.center)
+        {
             editor.event(0, TouchPhase::Started, at);
             let to = Point::new(at.x - at.y * 0.3, at.y);
             editor.event(0, TouchPhase::Moved, to);
@@ -382,7 +404,13 @@ fn touch_shot(
     let mut frame = HudFrame::default();
     crate::touch_overlay::fill(&shapes, &image_of, &mut frame);
     if let Some(panel) = &panel {
-        crate::touch_overlay::edit_panel(panel, crate::touch_overlay::EDIT_HINT, &mut frame);
+        let strings = std::env::var("SS2_SHOT_LANGUAGE").map_or_else(
+            |_| ss2_ui::l10n::StringTable::new(),
+            |locale| crate::strings::load(None, &locale),
+        );
+        let hint = ss2_ui::own_text::say(&strings, crate::touch_overlay::EDIT_HINT);
+        let word = |button| crate::touch_overlay::edit_word(&strings, button);
+        crate::touch_overlay::edit_panel(panel, &hint, &word, &mut frame);
     }
     hud.add_overlay(&frame, size, &image_of);
     let image = renderer.render_frame_to_image(hud.frame(), theme::BACKGROUND);

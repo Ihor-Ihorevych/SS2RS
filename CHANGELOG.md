@@ -13,6 +13,8 @@ mod author.
 ### Added
 
 - `1_6 Inside Temple`: the wooden swing over the pit now swings: it hangs on a hinge that lets it go 30 degrees to each side, a jump onto it sets it swinging (a heavy swing, so a landing sways it a little and a walk to and fro more), and you go with it and can walk off either side. In a co-op game it hangs still, as before.
+- Touch screens: on MOVE AND RESIZE BUTTONS there are now two ready-made layouts, COMPACT (buttons closer to the corners and a little smaller, for small hands and small phones) and LARGE (bigger and farther apart), made to fit your screen and clear of the health, ammunition and crosshair; you can move and resize single buttons from either, UNDO takes the last choice (or RESET) back, and CANCEL leaves all as it was. On a phone a button now gives a short tick under the finger when you press it (Options, Controls, Touch button vibration turns it off; it is also off when the phone's own touch vibration is).
+- Android: when you choose the game's folder again over an older copy, the copy now ends up with what the new folder holds: an old patch, another edition's language files or a mod you uninstalled are taken away at the end, but only after the new copy is whole and checked, and never your saves or settings. The first page shows the patch level of your copy, the copy page shows the folder's too, mods that could not be copied are named when it ends, and the first page says that mods are copied too.
 
 ## [0.1.4] - 2026-12-30
 

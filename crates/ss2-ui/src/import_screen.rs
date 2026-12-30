@@ -34,8 +34,13 @@ const DIM: Color = Color([0.75, 0.77, 0.82, 1.0]);
 /// The width of a line of body text, in characters, at the body size (the renderer breaks a line wider than about 1400 canvas units itself, which
 /// would draw it over the next one).
 pub const BODY_WRAP: usize = 80;
-/// The most body lines drawn.
-pub const MAX_BODY_LINES: usize = 9;
+/// The most body lines drawn at the top of the page (the longest German or Russian welcome text with a copy that was cut off needs ten).
+pub const MAX_BODY_LINES: usize = 11;
+/// Where the first button of the welcome page is: the body stops above it.
+const FIRST_BUTTON_Y: f32 = 600.0;
+
+/// Where the line about the patch level of the copy is (T03-150): under the lowest button of the welcome page.
+const COPY_LINE_Y: f32 = 1022.0;
 
 const BODY_SIZE: f32 = 32.0;
 const BODY_LINE: f32 = 42.0;
@@ -96,6 +101,9 @@ pub struct CopyView {
     pub current: String,
     /// What is left behind, and why (one sentence), when something is.
     pub note: Option<String>,
+    /// The sentences of the patch levels of the folder and the older copy, and of what the end of the copy takes away (T03-150), one per line;
+    /// empty when there is nothing to say.
+    pub patch: Vec<String>,
 }
 
 /// Whether the phone lets the app read the game folder in the main storage ("all files access", T03-080).
@@ -137,6 +145,8 @@ pub enum ImportCommand {
     Quit,
     /// Back to the welcome screen.
     Back,
+    /// Leave the page that ends a copy in which a mod was left behind (T03-150) and start the game.
+    Proceed,
 }
 
 /// The buttons, in the order the focus visits them.
@@ -152,6 +162,8 @@ enum Row {
     Cancel,
     Retry,
     Back,
+    /// Leave the page that says which mods were not copied.
+    Proceed,
     /// The answer "yes" to the question of a copy that runs.
     Stop,
     /// The answer "no".
@@ -180,6 +192,7 @@ impl Row {
             Row::Cancel => CANCEL,
             Row::Retry => words::B_RETRY,
             Row::Back => words::B_BACK,
+            Row::Proceed => words::B_GO_ON,
             Row::Stop => words::B_STOP,
             Row::GoOn => words::B_GO_ON,
         }
@@ -197,6 +210,7 @@ impl Row {
             Row::Cancel | Row::Stop => ImportCommand::Cancel,
             Row::Retry => ImportCommand::Retry,
             Row::Back => ImportCommand::Back,
+            Row::Proceed => ImportCommand::Proceed,
             Row::GoOn => return None,
         })
     }
@@ -214,6 +228,10 @@ pub struct ImportScreen {
     pressed: Option<usize>,
     /// The question "Stop the copy?" is up (only while a copy runs).
     stop_asked: bool,
+    /// The sentence about the patch level of the copy the app already has, on the welcome page (T03-150).
+    copy_line: Option<String>,
+    /// The sentence that names the mods that were not copied, which makes the page that ends the copy wait for a tap (T03-150).
+    done_note: Option<String>,
     /// The language in force (T10-195): our own lines for every sentence of [`crate::import_texts`]; empty reads English.
     strings: StringTable,
 }
@@ -233,8 +251,22 @@ impl ImportScreen {
             focus: 0,
             pressed: None,
             stop_asked: false,
+            copy_line: None,
+            done_note: None,
             strings: StringTable::new(),
         }
+    }
+
+    /// Say on the welcome page which patch level the copy the app has already is at (T03-150): one English sentence of
+    /// [`crate::import_texts`], `None` when there is no copy.
+    pub fn set_copy_line(&mut self, line: Option<String>) {
+        self.copy_line = line;
+    }
+
+    /// Make the page that ends a copy name the mods that were not copied (T03-150): one English sentence of [`crate::import_texts`]. With one the
+    /// page waits for a tap on *Go on*; without, it is the short "Saved" that the app leaves at once.
+    pub fn set_done_note(&mut self, note: Option<String>) {
+        self.done_note = note;
     }
 
     /// The language the screen speaks in (T10-195): before there is game data only our own strings can be read.
@@ -282,6 +314,9 @@ impl ImportScreen {
         self.view = view;
         if !same_kind || !matches!(self.view, ImportView::Copying(_)) {
             self.stop_asked = false;
+        }
+        if !matches!(self.view, ImportView::Done) {
+            self.done_note = None;
         }
         if !same_kind
             || matches!(
@@ -383,6 +418,9 @@ impl ImportScreen {
                     out.push((Row::Back, big(820.0, BIG_H)));
                 }
                 out
+            }
+            ImportView::Done if self.done_note.is_some() => {
+                vec![(Row::Proceed, big(870.0, BIG_H))]
             }
             ImportView::Verifying | ImportView::Done => Vec::new(),
         }
@@ -607,6 +645,7 @@ impl ImportScreen {
                     };
                     self.say(&text.replace("{folder}", PHONE_FOLDER))
                 };
+                body.push_str(&format!(" {}", self.say(words::MODS_TOO)));
                 if let Some(name) = remembered {
                     let name = shorten_middle(name, 40);
                     if *unfinished {
@@ -617,7 +656,14 @@ impl ImportScreen {
                         body.push_str(&format!(" {}", self.say(&sentence)));
                     }
                 }
-                Self::paragraph(list, y, theme::TEXT, &body, MAX_BODY_LINES);
+                // As many lines as fit above the buttons: a page with a message above the text has one line less than one without.
+                let room = ((FIRST_BUTTON_Y - 8.0 - BODY_SIZE - y) / BODY_LINE + 0.001).floor();
+                let lines = (room as usize + 1).min(MAX_BODY_LINES);
+                Self::paragraph(list, y, theme::TEXT, &body, lines);
+                // Below the buttons, so that the explanation keeps its room: the patch level of the copy the app has, before the player copies again.
+                if let Some(line) = &self.copy_line {
+                    Self::centered(list, COPY_LINE_Y, 30.0, DIM, self.say(line));
+                }
             }
             ImportView::Picking => {
                 Self::centered(list, 300.0, 64.0, theme::TEXT, self.say(words::PICK_TITLE));
@@ -637,9 +683,13 @@ impl ImportScreen {
                 let y = Self::paragraph(list, 240.0, theme::TEXT, &self.say(message), 6);
                 Self::paragraph(list, y + 30.0, DIM, &self.say(hint), 4);
             }
-            ImportView::Done => {
-                Self::centered(list, 420.0, 64.0, GOOD, self.say(words::SAVED));
-            }
+            ImportView::Done => match &self.done_note {
+                Some(note) => {
+                    Self::centered(list, 160.0, 60.0, GOOD, self.say(words::SAVED_MODS));
+                    Self::paragraph(list, 290.0, theme::TEXT, &self.say(note), 8);
+                }
+                None => Self::centered(list, 420.0, 64.0, GOOD, self.say(words::SAVED)),
+            },
         }
         self.buttons_into(list);
     }
@@ -653,6 +703,11 @@ impl ImportScreen {
             self.say(words::COPYING_TITLE),
         );
         Self::centered(list, 190.0, 34.0, DIM, shorten_middle(&copy.folder, 70));
+        if !self.stop_asked {
+            for (i, line) in copy.patch.iter().take(3).enumerate() {
+                Self::centered(list, 226.0 + 30.0 * i as f32, 26.0, DIM, self.say(line));
+            }
+        }
         if self.stop_asked {
             // The numbers give way to the question; the bar stays, so the player sees what a stop would leave.
             Self::bar(list, copy.fraction);

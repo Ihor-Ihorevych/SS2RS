@@ -130,6 +130,16 @@ fn keeps_edge_swipes(touch: bool, playing: bool, keyboard: bool) -> bool {
     touch && (playing || keyboard)
 }
 
+/// Whether what the touch controls just asked for is a button going down that earns a tick under the finger (T03-073): one
+/// for the frame however many went down, none for a button coming up, none for the stick or the look, which are not pressed, none for
+/// one still held (nothing is said of it again), and none when the player has switched the tick off.
+pub(crate) fn wants_tick(outputs: &[TouchOutput], haptics: bool) -> bool {
+    haptics
+        && outputs
+            .iter()
+            .any(|output| matches!(output, TouchOutput::Button { pressed: true, .. }))
+}
+
 /// The mouse events an action of a menu finger comes to (a scroll is none: the list takes it). Pure, so that the sequence of
 /// a drag can be tested without an app.
 pub(crate) fn mouse_events(action: &MenuAction) -> Vec<InputEvent> {
@@ -678,6 +688,10 @@ impl App {
             Some(controls) => controls.take_outputs(),
             None => return self.control(),
         };
+        // The system's call is posted to its own thread, so the frame does not wait for it.
+        if wants_tick(&outputs, self.touch_prefs.settings.haptics) {
+            ss2_platform::system_ui::haptic_tick();
+        }
         let outputs: Vec<TouchOutput> = outputs
             .into_iter()
             .filter(|output| match *output {
@@ -824,6 +838,74 @@ mod tests {
             JUMP => Some(Binding::Key(KeyCode::Space)),
             _ => None,
         }
+    }
+
+    /// T03-073.
+    #[test]
+    fn a_button_going_down_ticks_once_and_nothing_else_does() {
+        let down = |button| TouchOutput::Button {
+            button,
+            pressed: true,
+        };
+        let up = |button| TouchOutput::Button {
+            button,
+            pressed: false,
+        };
+        assert!(wants_tick(&[down(TouchButton::Jump)], true));
+        // Two at once, or a switch that is a button too: still one tick for the frame.
+        assert!(wants_tick(
+            &[down(TouchButton::Jump), down(TouchButton::Sprint)],
+            true
+        ));
+        // Letting go is not a press, the stick and the look are not buttons, and a frame with nothing says nothing.
+        assert!(!wants_tick(&[up(TouchButton::Fire)], true));
+        assert!(!wants_tick(
+            &[
+                TouchOutput::Move { x: 1.0, y: 0.0 },
+                TouchOutput::Look { dx: 3.0, dy: 0.0 }
+            ],
+            true
+        ));
+        assert!(!wants_tick(&[], true));
+        // The player's switch.
+        assert!(!wants_tick(&[down(TouchButton::Fire)], false));
+    }
+
+    /// A finger that stays on a button, and moves a little, ticks when it lands and not again: the controls say a button once.
+    #[test]
+    fn a_button_held_down_ticks_when_it_lands_only() {
+        let mut controls = TouchControls::new(
+            ss2_platform::touch_controls::TouchSettings::default(),
+            2400,
+            1080,
+        );
+        let fire = controls
+            .overlay()
+            .into_iter()
+            .find_map(|s| match s.kind {
+                ss2_platform::touch_controls::ShapeKind::Button {
+                    button: TouchButton::Fire,
+                    ..
+                } => Some(s.center),
+                _ => None,
+            })
+            .unwrap();
+        let mut ticks = 0;
+        let mut frame = |controls: &mut TouchControls| {
+            if wants_tick(&controls.take_outputs(), true) {
+                ticks += 1;
+            }
+        };
+        controls.event(1, TouchPhase::Started, fire, 0.0);
+        frame(&mut controls);
+        for step in 1..30 {
+            let at = Point::new(fire.x + step as f32, fire.y);
+            controls.event(1, TouchPhase::Moved, at, step as f32 / 60.0);
+            frame(&mut controls);
+        }
+        controls.event(1, TouchPhase::Ended, fire, 1.0);
+        frame(&mut controls);
+        assert_eq!(ticks, 1);
     }
 
     /// T03-105: only the pause button is the Escape key; a switch is nobody's key.

@@ -173,6 +173,13 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.TouchEditHint",
         "Drag to move. Tap one, then - or + to resize.",
     ),
+    // T03-073: the words on the buttons of the screen on which the touch controls are arranged.
+    ("SS2RSMsg.TouchEditDone", "DONE"),
+    ("SS2RSMsg.TouchEditReset", "RESET"),
+    ("SS2RSMsg.TouchEditCancel", "CANCEL"),
+    ("SS2RSMsg.TouchEditCompact", "COMPACT"),
+    ("SS2RSMsg.TouchEditLarge", "LARGE"),
+    ("SS2RSMsg.TouchEditUndo", "UNDO"),
     ("SS2RSMsg.CannotLoadLevel", "Cannot load {name}: {why}"),
     // The list of found games: what is wrong with a game's build.
     (
@@ -542,7 +549,7 @@ fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
             Cow::Borrowed(value)
         } else if name == "list" {
             Cow::Owned(list(strings, value))
-        } else if name == "skipped" {
+        } else if name == "skipped" || name == "mods" {
             Cow::Owned(skipped_list(strings, value))
         } else {
             say_at(strings, value, depth - 1)

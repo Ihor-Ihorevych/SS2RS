@@ -66,6 +66,9 @@ given the buttons that are new, where they are free. A pad pulled out in play pa
 gives you a second weapon and takes it away again; right after, and whenever the left hand's button is lit, the arrows choose what the left hand holds.
 Options, Game options, Controls, **MOVE AND RESIZE BUTTONS** lets you drag every button and the stick to where you like them, and make each of them
 smaller or bigger: tap one (it lights up), then tap **-** or **+**, or put two fingers on it and pinch. The size row above it still sizes them all together.
+On the same screen **COMPACT** and **LARGE** lay all the buttons out at once, nearer the corners and smaller or farther and bigger, and you go on moving single buttons from there;
+**UNDO** takes back the last of these (or of RESET), and CANCEL leaves everything as it was. The left-handed row mirrors any layout. A phone ticks under your finger when you press a button; the Controls
+row **Touch button vibration** turns that off (it is also off when the phone's own touch vibration is).
 
 The weapon keys can also be changed in `bindings.toml` next to `settings.toml`; the weapon list can be the original's
 horizontal one at the top or the vertical one at the right edge (Options, Game, "Vertical weapons list", `--set

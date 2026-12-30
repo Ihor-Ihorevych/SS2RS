@@ -125,6 +125,8 @@ mod text_fit;
 mod touch_art;
 mod touch_options;
 mod touch_overlay;
+#[cfg(test)]
+mod touch_preset_tests;
 mod tracers;
 mod update;
 mod viewmodel;

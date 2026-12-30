@@ -9,14 +9,18 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+use ss2_import::copy::CopyReport;
 use ss2_import::fs::FsDest;
 use ss2_import::job::{ImportJob, JobState};
+use ss2_import::leftovers::{self, Cleanup};
+use ss2_import::patch::{self, PresentCopy};
 use ss2_import::plan::{LeftMod, Plan};
 use ss2_import::progress::{Pace, Snapshot};
 use ss2_import::{Backend, ImportError, PickState, Setup, SourceTree, format_bytes};
 use ss2_ui::DrawList;
 use ss2_ui::UiInput;
 use ss2_ui::import_screen::{AccessState, CopyView, ImportCommand, ImportScreen, ImportView};
+use ss2_ui::import_texts as words;
 
 /// Where a PC import copies to when `SS2_IMPORT_TO` is not set: `game-data` beside the configuration folder.
 pub(crate) fn default_destination(paths: &ss2_platform_api::PlatformPaths) -> PathBuf {
@@ -107,11 +111,15 @@ enum Stage {
     Copying {
         job: ImportJob,
         note: Option<String>,
+        /// The sentences about the patch levels, once the plan is known (T03-150).
+        patch: Option<Vec<String>>,
         /// How fast it goes, on the clock that began with it.
         pace: Pace,
         since: std::time::Instant,
     },
     Verifying(Receiver<Verdict>),
+    /// The copy is accepted but the page that names the mods that were not copied waits for a tap (T03-150); the folder to open then.
+    Held(PathBuf),
     Accepted,
 }
 
@@ -133,6 +141,15 @@ pub(crate) struct ImportFlow {
     /// The time since the system was last asked about the permission.
     since_access_poll: f32,
     last_poll: Option<std::time::Instant>,
+    /// What the copy that just finished did, kept until the check of it answers (T03-150): after the check passed it decides what the older copy
+    /// loses ([`leftovers::clean_up`]). `None` for a folder used in place and for any copy that did not finish.
+    finished: Option<(Arc<Plan>, CopyReport)>,
+    /// The mods that were not copied, in one sentence, for the page that ends the copy (T03-150).
+    mods_note: Option<String>,
+    /// The copy the app had when the job began: what the page says about its patch level (T03-150).
+    older: Option<PresentCopy>,
+    /// No unfinished copy or piece was there when the job began (T03-150): only then does the page say that old files will be removed.
+    started_clean: bool,
 }
 
 /// How far a copy is, for the log: `1.2 GB of 3.0 GB, in All_PC_01.gro`.
@@ -143,6 +160,49 @@ fn how_far(now: &Snapshot) -> String {
         format_bytes(now.bytes_total),
         now.current
     )
+}
+
+/// The sentence that names the mods that were not copied, for the page that ends the copy (T03-150); `None` when every mod was copied. At
+/// most five are named, the others counted.
+fn mods_not_copied(left: &[LeftMod]) -> Option<String> {
+    if left.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = left.iter().take(5).map(LeftMod::describe).collect();
+    if left.len() > 5 {
+        parts.push(format!("{} more", left.len() - 5));
+    }
+    Some(words::MODS_NOT_COPIED.replace("{mods}", &parts.join(", ")))
+}
+
+/// The sentence about the patch level of the copy the app has (T03-150).
+fn copy_patch_line(copy: &PresentCopy) -> String {
+    match &copy.patch {
+        Some(level) => words::COPY_PATCH.replace("{level}", &level.to_string()),
+        None => words::COPY_NO_PATCH.into(),
+    }
+}
+
+/// The sentence sentences of the progress page about patch levels and about the old files that will go (T03-150).
+fn patch_lines(
+    plan: &Plan,
+    older: Option<&PresentCopy>,
+    dest: &Path,
+    started_clean: bool,
+) -> Vec<String> {
+    let mut lines = vec![match patch::of_plan(plan) {
+        Some(level) => words::FOLDER_PATCH.replace("{level}", &level.to_string()),
+        None => words::FOLDER_NO_PATCH.into(),
+    }];
+    if let Some(copy) = older {
+        lines.push(copy_patch_line(copy));
+    }
+    if started_clean
+        && leftovers::find(plan, &FsDest::new(dest)).is_ok_and(|found| !found.is_empty())
+    {
+        lines.push(words::WILL_REMOVE.into());
+    }
+    lines
 }
 
 /// The sentence that says what a plan leaves behind: `Not copied, the engine does not read them: Bin (...), ...`. The mods that are
@@ -176,6 +236,7 @@ fn copy_view(
     snap: &ss2_import::Snapshot,
     pace: &Pace,
     note: Option<&String>,
+    patch: &[String],
 ) -> CopyView {
     let shown = (snap.files_done + 1).min(snap.files_total);
     let mut detail = if snap.bytes_total > 0 {
@@ -205,6 +266,7 @@ fn copy_view(
         pace: pace.line(snap),
         current: snap.current.clone(),
         note: note.cloned(),
+        patch: patch.to_vec(),
     }
 }
 
@@ -228,6 +290,10 @@ impl ImportFlow {
             in_place: false,
             since_access_poll: 0.0,
             last_poll: None,
+            finished: None,
+            mods_note: None,
+            older: None,
+            started_clean: false,
         };
         flow.show_welcome();
         flow
@@ -274,6 +340,14 @@ impl ImportFlow {
             self.screen.set_message(None);
         }
         let unfinished = FsDest::new(&self.dest_dir).has_unfinished();
+        self.finished = None;
+        self.mods_note = None;
+        // The patch level of the copy the app has, before the player copies again; an unfinished copy has none worth naming.
+        let copy_line = (!unfinished)
+            .then(|| patch::present_copy(&self.dest_dir))
+            .flatten()
+            .map(|copy| copy_patch_line(&copy));
+        self.screen.set_copy_line(copy_line);
         self.screen.show(ImportView::Welcome {
             remembered,
             unfinished,
@@ -282,6 +356,8 @@ impl ImportFlow {
 
     /// Look in the main storage for the install and, when there is one, check it where it is (T03-080).
     fn rescan(&mut self) {
+        self.finished = None;
+        self.mods_note = None;
         match self.finder.clone().and_then(|find| find()) {
             // The app's own folder holding a copy that was cut off is not an install to play from.
             Some(dir)
@@ -308,6 +384,8 @@ impl ImportFlow {
 
     fn fail(&mut self, message: String, hint: String, can_retry: bool) {
         tracing::warn!("game-data import: {message}");
+        self.finished = None;
+        self.mods_note = None;
         self.stage = Stage::Welcome;
         self.screen.show(ImportView::Failed {
             message,
@@ -338,6 +416,11 @@ impl ImportFlow {
             FsDest::new(dir).with_free_space(Box::new(move || backend.free_space(&free_dir))),
         );
         self.source = Some(source.clone());
+        self.finished = None;
+        self.mods_note = None;
+        // What the folder holds before this try writes anything: the copy's patch level, and whether an earlier try was cut off.
+        self.older = patch::present_copy(&self.dest_dir);
+        self.started_clean = !FsDest::new(&self.dest_dir).has_unfinished();
         match ImportJob::start(source.clone(), dest) {
             Ok(job) => {
                 self.screen.show(ImportView::Reading {
@@ -346,6 +429,7 @@ impl ImportFlow {
                 self.stage = Stage::Copying {
                     job,
                     note: None,
+                    patch: None,
                     pace: Pace::default(),
                     since: std::time::Instant::now(),
                 };
@@ -399,6 +483,15 @@ impl ImportFlow {
                 _ => self.show_welcome(),
             },
             ImportCommand::Back => self.show_welcome(),
+            // The page that names the mods that were not copied was read: on to the game.
+            ImportCommand::Proceed => {
+                if let Stage::Held(dir) = &self.stage {
+                    let dir = dir.clone();
+                    self.stage = Stage::Accepted;
+                    self.screen.show(ImportView::Done);
+                    return FlowEvent::Accepted(dir);
+                }
+            }
             ImportCommand::TypePath => return FlowEvent::TypePath,
             ImportCommand::Quit => return FlowEvent::Quit,
         }
@@ -416,7 +509,7 @@ impl ImportFlow {
             Refused(Verdict),
             FailWith(ImportError),
             Show(CopyView),
-            Verify,
+            Verify(Arc<Plan>, CopyReport),
             Accept,
         }
         // The player comes back from the settings page with the permission: look for the folder at once.
@@ -444,7 +537,7 @@ impl ImportFlow {
             self.last_poll = None;
         }
         let next = match &mut self.stage {
-            Stage::Welcome | Stage::Accepted => Next::Nothing,
+            Stage::Welcome | Stage::Held(_) | Stage::Accepted => Next::Nothing,
             Stage::Picking => match self.backend.poll_pick() {
                 PickState::Picked(source) => Next::Start(source),
                 PickState::Cancelled => Next::Welcome,
@@ -458,6 +551,7 @@ impl ImportFlow {
             Stage::Copying {
                 job,
                 note,
+                patch,
                 pace,
                 since,
             } => match job.state() {
@@ -466,12 +560,26 @@ impl ImportFlow {
                     if note.is_none() {
                         *note = left_behind(&plan);
                     }
+                    if patch.is_none() {
+                        *patch = Some(patch_lines(
+                            &plan,
+                            self.older.as_ref(),
+                            &self.dest_dir,
+                            self.started_clean,
+                        ));
+                    }
                     let folder = self.source.as_ref().map_or_else(String::new, |s| s.label());
                     let now = job.progress();
                     pace.look(since.elapsed().as_secs_f64(), &now);
-                    Next::Show(copy_view(&folder, &now, pace, note.as_ref()))
+                    Next::Show(copy_view(
+                        &folder,
+                        &now,
+                        pace,
+                        note.as_ref(),
+                        patch.as_deref().unwrap_or_default(),
+                    ))
                 }
-                JobState::Finished { report, .. } => {
+                JobState::Finished { plan, report } => {
                     tracing::info!(
                         "the game's files are copied: {} copied, {} of them went on where they had stopped, {} were there; {} in {} s; {} mod(s) are in the copy",
                         report.copied,
@@ -486,7 +594,7 @@ impl ImportFlow {
                     for left in &report.mods_left {
                         tracing::warn!("a mod was not copied: {}", left.describe());
                     }
-                    Next::Verify
+                    Next::Verify(plan, report)
                 }
                 JobState::Failed(error) => {
                     tracing::warn!("the copy stopped at {}", how_far(&job.progress()));
@@ -528,7 +636,11 @@ impl ImportFlow {
             Next::Refused(verdict) => self.refuse(verdict),
             Next::FailWith(error) => self.fail_with(&error),
             Next::Show(view) => self.screen.show(ImportView::Copying(view)),
-            Next::Verify => self.verify(),
+            Next::Verify(plan, report) => {
+                self.mods_note = mods_not_copied(&report.mods_left);
+                self.finished = Some((plan, report));
+                self.verify();
+            }
             Next::Accept => {
                 // The copy is whole and passed the check: it is no longer "not finished" (T03-141).
                 if !self.in_place
@@ -536,12 +648,45 @@ impl ImportFlow {
                 {
                     tracing::warn!("the mark of an unfinished copy could not be removed: {e}");
                 }
+                self.take_leftovers_away();
+                let dir = self.check_dir.clone();
+                if let Some(note) = self.mods_note.take() {
+                    // The mods that were not copied are named, and the page waits for a tap (T03-150): it would be gone in a frame otherwise.
+                    self.stage = Stage::Held(dir);
+                    self.screen.set_done_note(Some(note));
+                    self.screen.show(ImportView::Done);
+                    return FlowEvent::None;
+                }
                 self.stage = Stage::Accepted;
                 self.screen.show(ImportView::Done);
-                return FlowEvent::Accepted(self.check_dir.clone());
+                return FlowEvent::Accepted(dir);
             }
         }
         FlowEvent::None
+    }
+
+    /// The copy was accepted: take away what the older copy holds that the new source does not (T03-150, [`leftovers`]). Only for the app's own copy
+    /// that this job just finished and the check passed; never for a folder used where it is, and never for a copy that did not finish.
+    fn take_leftovers_away(&mut self) {
+        let Some((plan, report)) = self.finished.take() else {
+            return;
+        };
+        if self.in_place || !same_folder(&self.check_dir, &self.dest_dir) {
+            return;
+        }
+        match leftovers::clean_up(&plan, &report, &FsDest::new(&self.dest_dir)) {
+            Cleanup::Removed(names) if names.is_empty() => {
+                tracing::info!("the older copy has nothing the source does not have");
+            }
+            Cleanup::Removed(names) => tracing::info!(
+                "the older copy had {} file(s) the source does not have; they were taken away: {}",
+                names.len(),
+                names.join(", ")
+            ),
+            Cleanup::Kept(why) => {
+                tracing::info!("nothing of the older copy was taken away: {}", why.text())
+            }
+        }
     }
 
     /// The check refused the folder: say why. When the folder is the app's own copy and the check names archives that could not

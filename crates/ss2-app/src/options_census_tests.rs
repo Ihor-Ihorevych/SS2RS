@@ -150,6 +150,7 @@ fn reader_of(id: &str) -> Option<&'static str> {
         "touch_scale" | "touch_opacity" | "touch_left_handed" | "touch_look_speed" => {
             "TouchControls::set_settings"
         }
+        "touch_haptics" => "App::feed_touch_outputs (the tick under a pressed button)",
         "text_scale"
         | "colorblind"
         | "subtitle_size"
