@@ -3180,6 +3180,11 @@ fn a_loaded_campaign_keeps_its_difficulty_through_the_next_levels() {
 
     a.game.gameplay.difficulty = Difficulty::Easy;
     a.quick_load();
+    // T09-920: the level is built at it, whose enemies' health a death goes back to.
+    match &a.phase {
+        Some(Phase::Loading(loading)) => assert_eq!(loading.difficulty, Difficulty::Hard),
+        _ => panic!("loading"),
+    }
     until_playing(&mut a);
     assert_eq!(played(&a), Difficulty::Hard, "the saved level");
     a.start_loading(TEST_ROOM_ID);
@@ -4421,11 +4426,65 @@ fn a_custom_level_stays_one_through_a_quick_load_and_the_campaign_returns_with_i
     assert!(!a.custom_run, "the campaign's save");
     until_playing(&mut a);
     to_the_main_menu(&mut a);
-    a.custom_run = true;
+    // T09-920: the save written last is the custom level's, and it says so.
     a.continue_game();
-    assert!(!a.custom_run, "from the menu a load is the campaign's");
+    assert!(a.custom_run, "from the menu too it is a custom level");
+    until_playing(&mut a);
+    // One of the campaign's, loaded in a custom level, is the campaign again.
+    a.custom_run = false;
+    a.quick_save();
+    crate::save_writer::flush();
+    a.custom_run = true;
+    a.quick_load();
+    assert!(!a.custom_run, "a quick save of the campaign");
     drop_saves(&dir);
     let _ = std::fs::remove_file(dir.join(saves::QUICK_SAVE));
+}
+
+/// T09-920: a custom level that is left (the window closed, the phone's Home) has a file of its own, "Continue" goes on in it, and
+/// neither takes the campaign's automatic saves.
+#[test]
+fn a_custom_level_that_was_left_is_no_campaign_when_it_goes_on() {
+    let (mut a, dir) = playing_with_saves("custom-level-left");
+    crate::save_writer::flush();
+    a.save_where_left_off();
+    crate::save_writer::flush();
+    let campaign = [saves::AUTO_SAVE, saves::LEFT_OFF_SAVE].map(|file| dir.join(file));
+    let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+    for file in &campaign {
+        written_at(file, long_ago);
+    }
+    let untouched = |when: &str| {
+        crate::save_writer::flush();
+        for file in &campaign {
+            let written = std::fs::metadata(file).unwrap().modified().unwrap();
+            assert_eq!(written, long_ago, "{when}: {}", file.display());
+        }
+    };
+    to_the_main_menu(&mut a);
+    a.start_loading(TEST_ROOM_ID);
+    a.custom_run = true;
+    until_playing(&mut a);
+    a.save_where_left_off();
+    untouched("it is left");
+    let left = dir.join("custom_left_off.ss2save");
+    assert!(left.exists());
+
+    // The next start of the game.
+    to_the_main_menu(&mut a);
+    assert_eq!(a.continue_saves().next(), Some(left.clone()));
+    a.continue_game();
+    until_playing(&mut a);
+    assert!(a.custom_run);
+    a.autosave();
+    a.autosave_next_level(TEST_ROOM_ID, PlayerCarry::default());
+    a.save_where_left_off();
+    untouched("it goes on");
+    // Its end takes its own file and no other.
+    a.finish_campaign();
+    untouched("it is over");
+    assert!(!left.exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn host_args() -> crate::coop_runtime::CoopArgs {

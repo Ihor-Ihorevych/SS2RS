@@ -77,6 +77,9 @@ pub struct SaveInfo {
     /// from the line that was on, so that the rest of a briefing is not lost with the game. Empty in a save of an
     /// older build and when nobody was talking.
     pub spoken: Vec<crate::entities::ScriptMessage>,
+    /// Whether the level was picked on its own ("Custom Level") and is no part of the campaign (T09-920). `None` in a save of
+    /// an older build and in one of a co-op host.
+    pub custom: Option<bool>,
 }
 
 /// What a header without the stamp says its layout is.
@@ -101,6 +104,7 @@ impl Default for SaveInfo {
             totals: None,
             debris: Vec::new(),
             spoken: Vec::new(),
+            custom: None,
         }
     }
 }

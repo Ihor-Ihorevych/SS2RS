@@ -208,6 +208,7 @@ SS2RSMsg.AutoSave=АВТОСОХРАНЕНИЕ
 SS2RSMsg.LeftOff=ГДЕ ВЫ ОСТАНОВИЛИСЬ
 SS2RSMsg.CoopAutoSave=АВТОСОХРАНЕНИЕ КООПЕРАТИВА
 SS2RSMsg.CoopLeftOff=КООПЕРАТИВ: ГДЕ ВЫ ОСТАНОВИЛИСЬ
+SS2RSMsg.CustomLeftOff=СВОЙ УРОВЕНЬ: ГДЕ ВЫ ОСТАНОВИЛИСЬ
 SS2RSMsg.NoMovies=Нет роликов.
 SS2RSMsg.NoDemos=Нет демозаписей.
 SS2RSMsg.NoMods=Моды не установлены.

@@ -25,6 +25,8 @@ mod author.
 - Co-op, when you host and play: your picture no longer shakes while a guest rides a lift or a vehicle, and is smooth again on a lift of your own.
 - The picture no longer freezes while the game writes its log: a busy disk or a virus scanner could hold it up for a moment, and marking text in the black console window on Windows stopped the whole game until you let go.
 - Co-op, as a guest: at the end of a level you see its statistics, with every player's score, while the host gets ready for the next level; before, you often stood in the finished level under "Waiting for the host..." (on a dedicated server for about 15 seconds).
+- A custom level no longer costs you your campaign: if you closed the game (or left it, on a phone) in a level of "Custom Level", "Continue" went on there as if it were the campaign, and its next checkpoint was written over the campaign's automatic save. A custom level now has a save of its own ("CUSTOM LEVEL: WHERE YOU LEFT OFF" in the load list) and stays one after a load. "Continue" still loads the save written last.
+- A saved game loaded while the options are set to another difficulty no longer brings its enemies back with the wrong health after you die (twice as much or half, between Tourist and the others).
 - Co-op, as a guest: an effect that a level plays more than once (an explosion, dust) is seen every time, not only the first, and joining in the middle of a level no longer plays all the earlier ones at once.
 - Co-op, when you host: a chat line that was still open when the level ended no longer takes your keys in the next level.
 
