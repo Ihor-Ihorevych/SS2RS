@@ -116,6 +116,83 @@ fn a_host_with_a_menu_or_a_page_open_takes_the_level_exit() {
     }
 }
 
+/// T08-158: a guest whose machine stood for a moment reads that the level is over and which level is next in one frame. The way on was
+/// handed out in that frame and not again, so the guest sat at the statistics for good while the others played on.
+#[test]
+fn a_guest_who_hears_of_the_end_and_of_the_next_level_at_once_goes_on() {
+    let args = |role| crate::coop_runtime::CoopArgs {
+        role,
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut host = host_in_the_room();
+    let role = crate::coop_runtime::CoopRole::Host { port };
+    host.coop = Some(crate::coop_app::CoopApp::start(&args(role), TEST_ROOM_ID).unwrap());
+    host.start_loading(TEST_ROOM_ID);
+    until_playing(&mut host);
+    let mut guest = host_in_the_room();
+    let role = crate::coop_runtime::CoopRole::Client {
+        addr: format!("127.0.0.1:{port}"),
+    };
+    guest.coop = Some(crate::coop_app::CoopApp::start(&args(role), TEST_ROOM_ID).unwrap());
+    guest.start_loading(TEST_ROOM_ID);
+    until_playing(&mut guest);
+    let seated = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.session.seated().len() == 2,
+        _ => false,
+    };
+    let both = |host: &mut App, guest: &mut App, what: &str, done: &dyn Fn(&App, &App) -> bool| {
+        let until = Instant::now() + std::time::Duration::from_secs(20);
+        while !done(host, guest) {
+            assert!(Instant::now() < until, "{what}");
+            tick(host);
+            tick(guest);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    };
+    both(&mut host, &mut guest, "never seated", &|h, g| {
+        seated(h) && seated(g)
+    });
+    for _ in 0..30 {
+        tick(&mut host);
+        tick(&mut guest);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+
+    // The guest's machine stands from here on. The host ends the level, reads and goes on.
+    the_exit_is_reached(&mut host, TEST_ROOM_ID);
+    tick(&mut host);
+    assert!(host.level_end.is_some());
+    grace_over(&mut host);
+    host.dispatch(UiInput::Nav(NavInput::Activate));
+    until_playing(&mut host);
+    for _ in 0..10 {
+        tick(&mut host);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(host.level_end.is_none());
+    // A mark on the level the guest still has.
+    let old = 1.0e6;
+    let clock = |a: &App| match &a.phase {
+        Some(Phase::Playing(playing)) => playing.animation_time,
+        _ => old,
+    };
+    if let Some(Phase::Playing(playing)) = &mut guest.phase {
+        playing.animation_time = old;
+    }
+
+    // The guest runs again, and is with the host in the new level soon after.
+    both(&mut host, &mut guest, "the guest never went on", &|h, g| {
+        clock(g) < old && seated(h) && seated(g)
+    });
+    assert!(guest.level_end.is_none());
+}
+
 /// A campaign's next level is not given up for the level list: with Escape the player is where "Continue" is.
 #[test]
 fn leaving_the_loading_screen_of_the_next_level_goes_to_the_main_menu() {

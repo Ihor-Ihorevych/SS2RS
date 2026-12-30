@@ -271,6 +271,12 @@ impl CoopApp {
         Some(a.level)
     }
 
+    /// T08-158: the level [`Self::level_to_follow`] named was not loaded, for the statistics of the finished one come first: it is
+    /// named again when it is asked for next.
+    pub(crate) fn not_followed_yet(&mut self) {
+        self.following = None;
+    }
+
     /// When the connection was last serviced with no level running.
     #[cfg(test)]
     pub(crate) fn idled_at(&self) -> u64 {
