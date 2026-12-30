@@ -130,11 +130,11 @@ struct Emitter {
     /// The pitch that play was given, its random part in: it takes `length / pitch` seconds.
     pitch: f32,
     /// The clock when it started.
-    started: f32,
+    started: f64,
     /// An autoplay start still to come.
-    start_at: Option<f32>,
+    start_at: Option<f64>,
     /// A `StopLooping` still to come: the end of the loop that was playing.
-    stop_at: Option<f32>,
+    stop_at: Option<f64>,
     /// The fades of a `PlayOnceWait` that is playing: (fade in, fade out, the sound's length).
     fade: Option<(f32, f32, f32)>,
 }
@@ -143,7 +143,8 @@ struct Emitter {
 pub(crate) struct LevelSounds {
     emitters: Vec<Emitter>,
     by_entity: BTreeMap<EntityId, usize>,
-    clock: f32,
+    /// Seconds in the level, `f64` as the frames of hours add up (T09-922).
+    clock: f64,
     rng: SoundRng,
     /// Where the ears are, for the cones.
     listener: Vec3,
@@ -157,7 +158,7 @@ impl LevelSounds {
         let mut by_entity = BTreeMap::new();
         for setup in setups {
             let sound = audio.resources().sound(&setup.sound);
-            let start_at = setup.autoplay.then(|| setup.delay * rng.next_f32());
+            let start_at = (setup.autoplay).then(|| f64::from(setup.delay * rng.next_f32()));
             by_entity.insert(setup.entity, emitters.len());
             emitters.push(Emitter {
                 setup: setup.clone(),
@@ -219,7 +220,7 @@ impl LevelSounds {
         length_of: &dyn Fn(SoundId) -> Option<f32>,
         dt: f32,
     ) {
-        self.clock += dt.max(0.0);
+        self.clock += f64::from(dt.max(0.0));
         for command in commands {
             let (StaticSoundCommand::PlayOnce(entity)
             | StaticSoundCommand::PlayOnceWait(entity, ..)
@@ -238,7 +239,7 @@ impl LevelSounds {
                     if e.pitch < 1.0 && !e.setup.of_effect {
                         e.stop_at = length_of(e.sound)
                             .filter(|l| *l > 0.0)
-                            .map(|l| self.clock + l);
+                            .map(|l| self.clock + f64::from(l));
                     }
                 }
                 StaticSoundCommand::PlayOnceWait(_, fade_in, fade_out) => {
@@ -267,9 +268,9 @@ impl LevelSounds {
                         // time one round takes at its pitch, so that no next round is heard to start.
                         match length_of(e.sound).map(|l| l / e.pitch).filter(|l| *l > 0.0) {
                             Some(length) => {
-                                let into = (self.clock - e.started).max(0.0);
+                                let into = (self.clock - e.started).max(0.0) as f32;
                                 let rest = length - into % length - LOOP_END_MARGIN;
-                                e.stop_at = Some(self.clock + rest.max(0.0));
+                                e.stop_at = Some(self.clock + f64::from(rest.max(0.0)));
                             }
                             None => self.stop(audio, i),
                         }
@@ -330,7 +331,7 @@ impl LevelSounds {
         }
         let mut ramp = 1.0f32;
         if let Some((fade_in, fade_out, length)) = e.fade {
-            let elapsed = (self.clock - e.started).max(0.0);
+            let elapsed = (self.clock - e.started).max(0.0) as f32;
             if fade_in > 0.0 {
                 ramp = ramp.min(elapsed / fade_in);
             }
