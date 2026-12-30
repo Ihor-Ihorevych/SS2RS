@@ -19,6 +19,26 @@ pub struct SourceEntry {
     pub size: Option<u64>,
 }
 
+impl SourceEntry {
+    /// Stands for something in a folder that the source could not name, or for the rest of a list that broke off (T03-154): whoever goes
+    /// by what a folder does **not** hold must know that the list has a gap.
+    #[must_use]
+    pub fn unread() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            is_dir: false,
+            size: None,
+        }
+    }
+
+    /// Whether this is no entry but a gap ([`Self::unread`]).
+    #[must_use]
+    pub fn is_unread(&self) -> bool {
+        self.name.is_empty()
+    }
+}
+
 /// A folder tree to copy from (read only). Android's is the document tree the player picked.
 pub trait SourceTree: Send + Sync {
     /// The id of the root, for [`SourceTree::list`].

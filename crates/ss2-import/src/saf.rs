@@ -87,8 +87,9 @@ pub fn parse_root(text: &str) -> Result<(String, String), String> {
 /// The entries of a folder.
 ///
 /// # Errors
-/// The helper's message when it answered `err`, or a note that the answer was malformed. A single bad row is skipped
-/// rather than failing the whole folder.
+/// The helper's message when it answered `err`, or a note that the answer was malformed. A single bad row does not fail the whole
+/// folder: it is a gap in the list ([`SourceEntry::unread`]), as is the row without a name with which the helper says that the
+/// folder has something it could not read.
 pub fn parse_listing(text: &str) -> Result<Vec<SourceEntry>, String> {
     let (head, body) = text.split_once('\n').unwrap_or((text, ""));
     match head {
@@ -107,8 +108,13 @@ pub fn parse_listing(text: &str) -> Result<Vec<SourceEntry>, String> {
         let (Some(id), Some(name), Some(dir), Some(size)) =
             (f.next(), f.next(), f.next(), f.next())
         else {
+            out.push(SourceEntry::unread());
             continue;
         };
+        if id.is_empty() || name.is_empty() {
+            out.push(SourceEntry::unread());
+            continue;
+        }
         let is_dir = dir == "1";
         out.push(SourceEntry {
             id: unescape(id),
@@ -202,8 +208,13 @@ mod tests {
             Err("the folder could not be listed".into())
         );
         assert!(parse_listing("nonsense").is_err());
-        let entries = parse_listing("ok\ngood\tg.gro\t0\t5\nshort row\n\n").unwrap();
-        assert_eq!(entries.len(), 1);
+        // A row that cannot be read is no reason to refuse the folder, but it is told: something is there that is not known.
+        for bad in ["short row", "\t\t0\t-1", "id\t\t0\t5", "\tname\t0\t5"] {
+            let entries = parse_listing(&format!("ok\ngood\tg.gro\t0\t5\n{bad}\n\n")).unwrap();
+            assert_eq!(entries.len(), 2, "{bad}");
+            assert_eq!(entries[0].name, "g.gro");
+            assert_eq!(entries[1], SourceEntry::unread(), "{bad}");
+        }
         assert_eq!(parse_listing("ok\n").unwrap(), Vec::new());
         assert_eq!(parse_listing("ok").unwrap(), Vec::new());
     }
