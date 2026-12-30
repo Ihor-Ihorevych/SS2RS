@@ -457,7 +457,8 @@ impl Spin {
         }
         self.angle = if ratio >= 1.0 {
             // The fraction of a large multiple of the time: no state, a different angle each frame.
-            (time * 7919.0).fract() * std::f32::consts::TAU
+            // In `f64`: in `f32` the product has no fraction left after 18 minutes (T09-922).
+            (f64::from(time) * 7919.0).fract() as f32 * std::f32::consts::TAU
         } else {
             (self.angle + ratio.max(0.0) * self.speed * dt) % std::f32::consts::TAU
         };
@@ -1089,6 +1090,31 @@ pub(crate) fn pose_hands(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T09-922: at full speed the barrels have another angle in every frame, also after an hour in the level: they stood still from the
+    /// eighteenth minute on.
+    #[test]
+    fn a_spinning_weapon_still_spins_after_an_hour() {
+        for minutes in [1.0, 10.0, 20.0, 120.0, 240.0] {
+            let mut spin = Spin {
+                bones: vec![(0, 1.0)],
+                speed: 1.0,
+                ..Spin::default()
+            };
+            let mut angles = std::collections::BTreeSet::new();
+            for frame in 0..60 {
+                spin.turn(1.0, minutes * 60.0 + frame as f32 / 60.0);
+                angles.insert(spin.angle.to_bits());
+                assert!((0.0..=std::f32::consts::TAU).contains(&spin.angle));
+            }
+            let seen = angles.len();
+            assert!(
+                seen >= 30,
+                "{seen} angles in a second after {minutes} minutes"
+            );
+        }
+    }
+
     use ss2_testkit::fixtures::ctsemeta::{MetaBuilder, ObjectBytes, TypeBlock};
     use ss2_vfs::MemoryVfs;
 

@@ -22,6 +22,7 @@ mod author.
 - A dedicated server gives the seat of a player who did nothing for 20 minutes to somebody else; they read why and can join again.
 - Phone: a letter held on the on-screen keyboard shows its other forms (`é è ê`, `ä`, `ñ`, `ł`, `ё є`, `ї`): slide to one and lift. Names with them could not be typed before.
 - The numbers of the players in the statistics of a co-op level are fully in German and Russian, and the language option shows French, Spanish, Italian, Polish and Czech by name.
+- The barrels of the minigun and the beam gun and the blade of the circular saw spin after a long time in a level too: they flickered between a few positions after some minutes and stood still after 18. Looping sounds of a level are stopped at the end of their round after hours as well.
 
 ## [0.1.5] - 2026-12-30
 
