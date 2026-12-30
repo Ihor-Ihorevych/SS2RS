@@ -115,8 +115,13 @@ printf 'hw.lcd.width=720\nhw.lcd.height=1280\nhw.lcd.density=320\nhw.mainKeys=no
   -gpu swiftshader_indirect -memory 4096 -cores 4 > "${out}/emulator.txt" 2>&1 &
 emulator=$!
 system=""
+rm -f "${out}/logcat.txt"
+# out_of_memory <log>: Android closed the app to get memory back while it lay in the background (a score above 0). One that takes
+# too much while it is in front has the score 0: that is ours, and no excuse.
+out_of_memory() { grep -qE "lowmemorykiller: Kill '${package}' \([0-9]+\), uid [0-9]+, oom_score_adj [1-9]" "$1" 2>/dev/null; }
 # The image with pages of 16 KB loses its own system process now and then, each time in another place of it (T03-125), and every
-# app with it. That says nothing about ours: once more from the start, three times at most.
+# app with it. The one of API 35 runs out of memory now and then and closes what lies in the background, as Android may. That says
+# nothing about ours: once more from the start, three times at most.
 finish() {
   local code=$? now="" why=""
   trap - EXIT
@@ -125,7 +130,11 @@ finish() {
     if within 60 answers; then
       # A system that is only just coming up again has no such process yet.
       now=$(adb shell pidof system_server | tr -d '\r' || true)
-      if [ "${now}" != "${system}" ]; then why="Android's own system process died"; fi
+      if [ "${now}" != "${system}" ]; then
+        why="Android's own system process died"
+      elif out_of_memory "${out}/logcat.txt"; then
+        why="Android ran out of memory and closed the app in the background"
+      fi
     else
       why="the emulator does not answer any more"
     fi
