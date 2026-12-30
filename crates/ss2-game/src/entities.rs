@@ -632,6 +632,13 @@ impl Corpse {
         self.lifetime - self.remaining
     }
 
+    /// Whether it can be drawn (T08-161): the numbers of a corpse from a host may be infinite, of which some make no place.
+    pub(crate) fn is_drawable(&self) -> bool {
+        self.position.is_finite()
+            && self.model_transform.is_finite()
+            && self.world_from_model().is_finite()
+    }
+
     /// Model space to the world, with the stretch: what the corpse is drawn with
     /// ([`PuppetRuntime::world_from_model`]).
     #[must_use]

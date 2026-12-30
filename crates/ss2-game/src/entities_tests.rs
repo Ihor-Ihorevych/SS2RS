@@ -3204,6 +3204,12 @@ fn a_fatal_hit_leaves_a_corpse_that_is_cleaned_up_after_its_own_budget() {
         Some("content/puppets/beheader.ep")
     );
     assert!((corpses[0].remaining() - CORPSE_CLEANUP_SECONDS).abs() < 1e-6);
+    // T08-161: one that never goes away can be drawn, one of a host's impossible numbers cannot.
+    let mut odd = corpses[0].clone();
+    odd.remaining = f32::INFINITY;
+    assert!(corpses[0].is_drawable() && odd.is_drawable());
+    odd.sink_seconds = f32::INFINITY;
+    assert!(!odd.is_drawable());
 
     // Non-finite/non-positive `dt` is a no-op (module docs).
     assert_eq!(world.tick_corpses(f32::NAN), 0);

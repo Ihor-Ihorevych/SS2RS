@@ -600,6 +600,47 @@ fn clip(text: &str) -> &str {
 }
 
 impl NetEvent {
+    /// The game files the event names, for the caches that keep what they read of one.
+    pub(super) fn file_names(&self) -> Vec<&str> {
+        let of_surface = |surface| match surface {
+            &NetSurface::World(_) => None,
+            NetSurface::Puppet(name) | NetSurface::Model(name) => Some(name.as_str()),
+        };
+        match self {
+            Self::Sound { name, .. } => vec![name],
+            Self::Broke { model, .. }
+            | Self::ModelBroke { model, .. }
+            | Self::PickedUp { model, .. } => vec![model],
+            Self::Spawned { sound, .. } | Self::Voice { sound, .. } | Self::Click { sound, .. } => {
+                vec![sound]
+            }
+            Self::Delivered { projectile, .. } => vec![projectile],
+            Self::PuppetSound {
+                params_path,
+                scheme,
+                ..
+            } => params_path
+                .iter()
+                .map(String::as_str)
+                .chain([scheme.as_str()])
+                .collect(),
+            Self::Death { params_path, .. } => vec![params_path],
+            Self::Impact { surface, .. }
+            | Self::PropLand { surface, .. }
+            | Self::Touch { surface, .. } => of_surface(surface).into_iter().collect(),
+            Self::ToolFlew(tool) => vec![&tool.model],
+            Self::Effect { effect, .. } => vec![effect],
+            Self::Say(line) => [&line.sound, &line.jingle]
+                .into_iter()
+                .filter_map(|name| name.as_deref())
+                .collect(),
+            Self::Music(music) => (music.slots.iter())
+                .filter_map(|(track, _)| track.as_deref())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether losing this event costs the game something (a cosmetic one is dropped first when a
     /// tick has too many).
     #[must_use]

@@ -108,6 +108,8 @@ pub struct ReplicaState {
     team: Option<BTreeMap<u8, String>>,
     /// T08-081: the camera the host last said plays (its id and clip), shown again on a world that was just made.
     camera: Option<(u64, String)>,
+    /// The game files the host's events have named so far (T08-161), at most [`MAX_NAMED_FILES`].
+    named: std::collections::BTreeSet<String>,
     /// How many shots with a missile this client has predicted (wraps; T08-067).
     pub(super) shots: u8,
     /// Where the local player stood when the host said he was dead (T08-111), for the view of his death.
@@ -138,6 +140,13 @@ const STRAY_EPOCH_LIMIT: u8 = 3;
 
 /// The most typed events a replica keeps for the app.
 const MAX_REPLICA_EVENTS: usize = 512;
+
+/// T08-161: how many different game files the events of a host may name in one level. What is read of a file is kept (effects,
+/// sounds, debris, one entry for a file that is not there too), so a host that makes names up would fill the memory. A level of the
+/// game names some hundreds.
+const MAX_NAMED_FILES: usize = 4096;
+/// T08-161: the longest file or class name taken from a snapshot, bytes.
+const MAX_SNAPSHOT_NAME: usize = 1024;
 
 /// The most events a host keeps between two [`take_events`] (a defence against a runtime that
 /// never asks).
@@ -960,6 +969,20 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
     if event.shown_by() == Some(local) {
         return;
     }
+    for name in event.file_names() {
+        if replica.named.contains(name) {
+            continue;
+        }
+        if replica.named.len() >= MAX_NAMED_FILES {
+            return;
+        }
+        replica.named.insert(name.to_owned());
+        if replica.named.len() == MAX_NAMED_FILES {
+            tracing::warn!(
+                "T08-161: the host names too many files; events with new ones are left out"
+            );
+        }
+    }
     let sound = event.to_world_sound(&|host| session.gameplay.replica_local_id(host));
     if let Some(sound) = sound {
         session.gameplay.inject_world_sound(sound);
@@ -1270,10 +1293,8 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     world.body_tools = read_blob::<Vec<(EntityId, Vec<u32>)>>(r.blob()?)?;
     let projectiles = r.blob()?.to_vec();
     world.corpses = read_blob::<Vec<crate::entities::Corpse>>(r.blob()?)?;
-    world
-        .corpses
-        .retain(|c| c.position.is_finite() && c.model_transform.is_finite());
-    let exit = r.string()?;
+    world.corpses.retain(crate::entities::Corpse::is_drawable);
+    let exit = r.string().filter(|name| name.len() <= MAX_SNAPSHOT_NAME)?;
     world.progress.level_exit = (!exit.is_empty()).then_some(exit);
     let n = usize::from(r.u16()?);
     for _ in 0..n {
@@ -2367,8 +2388,9 @@ impl<'a> Reader<'a> {
         let transform = self.transform()?;
         let flags = self.u8()?;
         let made_as = if flags & 2 != 0 {
-            let class = self.string()?;
-            let model = self.string()?;
+            let short = |name: &String| name.len() <= MAX_SNAPSHOT_NAME;
+            let class = self.string().filter(short)?;
+            let model = self.string().filter(short)?;
             Some((class, (!model.is_empty()).then_some(model)))
         } else {
             None

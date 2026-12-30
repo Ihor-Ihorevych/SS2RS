@@ -29,6 +29,8 @@ use crate::puppet_anim::AnimIntent;
 /// A 32-bit FNV-1a of `text`: the same for the host and the replica.
 /// The most host entities a replica makes copies of: a broken or hostile host cannot grow its world without end.
 const MAX_REPLICA_MADE: usize = 32_768;
+/// T08-161: of how many kinds of spawnee that this world cannot make it is said so in the log.
+const MAX_UNMADE_TOLD: usize = 256;
 
 /// The highest player slot a snapshot can say a puppet looks at (three bits, with none).
 pub const MAX_LOOK_SLOT: u8 = 6;
@@ -421,7 +423,9 @@ impl GameplayWorld {
         let Some(template) = template else {
             // The snapshot lists the entity again, so this is tried again at every snapshot: say
             // so once per spawner and kind, not at every one.
-            if self.replica_unmade.insert((spawner.to_u64(), kind)) {
+            if self.replica_unmade.len() < MAX_UNMADE_TOLD
+                && self.replica_unmade.insert((spawner.to_u64(), kind))
+            {
                 tracing::warn!(
                     spawner = spawner.to_u64(),
                     kind,
