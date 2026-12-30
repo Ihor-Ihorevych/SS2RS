@@ -189,6 +189,22 @@ impl SaveInfo {
         Self::read_from(File::open(path)?)
     }
 
+    /// [`Self::read`] of the file a load of `path` would take ([`SaveGame::read_or_backup`]): its backup when it is damaged.
+    ///
+    /// # Errors
+    /// What is wrong with the file at `path`, when the backup does not help either.
+    pub fn read_or_backup(path: &Path) -> Result<Self, SaveGameError> {
+        Self::read(path).or_else(|e| {
+            // A head that makes no sense is damage too when the file's checksum is wrong.
+            let damaged =
+                e.is_damage() || (matches!(e, SaveGameError::Unreadable) && !is_whole(path));
+            if !damaged {
+                return Err(e);
+            }
+            Self::read(&backup_path(path)).map_err(|_| SaveGameError::Damaged)
+        })
+    }
+
     /// [`Self::read`] of an open file: it takes no more of it than the first value needs.
     fn read_from(mut file: impl Read) -> Result<Self, SaveGameError> {
         use rmp_serde::decode::Error as Decode;
@@ -298,6 +314,29 @@ fn keep_backup(path: &Path) -> std::io::Result<()> {
     kept
 }
 
+/// Give the save in `file`, which is to be `path`, a time after that of every save in its folder (T09-921). The lists and "Continue" go
+/// by it, and the clock may have been ahead when one of those was made, or not be set yet.
+fn make_newest(file: &File, path: &Path) {
+    let time = |m: std::io::Result<std::fs::Metadata>| m.and_then(|m| m.modified()).ok();
+    let newest = path
+        .parent()
+        .and_then(|folder| std::fs::read_dir(folder).ok())
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.path().extension() == path.extension())
+        .filter_map(|e| time(e.metadata()))
+        .max();
+    if let (Some(newest), Some(now)) = (newest, time(file.metadata()))
+        && now <= newest
+        // Two seconds are the coarsest step of a file system (FAT).
+        && let Some(after) = newest.checked_add(std::time::Duration::from_secs(2))
+        && let Err(e) = file.set_modified(after)
+    {
+        tracing::warn!(path = %path.display(), "the save may be listed as an older one: {e}");
+    }
+}
+
 /// Put what `write` writes at `path`: beside it first, and over it only when all of it is on the disk.
 /// The save that was there becomes the backup, unless it is damaged: then the older backup is the
 /// better one.
@@ -308,6 +347,7 @@ fn replace_save(
     let new = path.with_extension("new");
     let written = File::create(&new).and_then(|mut file| {
         write(&mut file)?;
+        make_newest(&file, path);
         file.sync_all()
     });
     let replaced = written.and_then(|()| {

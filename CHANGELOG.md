@@ -15,6 +15,7 @@ mod author.
 - Player profiles no longer vanish from the list when the file that lists them is damaged or empty (a power cut, a flat battery, a slip in an editor): the game used to start as the first player, and the next profile made or renamed then dropped the others for good. The list is now mended from its backup and from the profiles' own folders. Settings, key bindings, options, the chosen mods and the game's folder are also written so that a power cut cannot leave an empty file.
 - Co-op: a guest no longer throws a grenade or fires into a cut-scene, and with friendly fire on, a teammate's explosion now also hurts on Tourist and Easy (only a player's own blast is harmless there).
 - Leaving the game during a movie (the Home button, a locked phone, a call) now stops the movie's sound at once, and the movie goes on where it was when you are back; the ticking of the level statistics stops too. On a phone the sound used to play on over the home screen, and the movie jumped ahead or was over on return.
+- "Continue" loads the save you made last, also when the clock of the computer was wrong for a while: it went by the clock, so a save from a day with the date ahead stayed "the newest" and the progress after it was passed over. The save list calls a save of another version that, not damaged, and a save that could not be loaded no longer leaves a word about its mods for the next game.
 
 ## [0.1.5] - 2026-12-30
 
