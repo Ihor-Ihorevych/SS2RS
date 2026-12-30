@@ -10,6 +10,7 @@ pub mod input;
 pub mod jobs;
 pub mod logfile;
 pub mod logging;
+pub mod logqueue;
 pub mod math;
 pub mod settings;
 pub mod text;

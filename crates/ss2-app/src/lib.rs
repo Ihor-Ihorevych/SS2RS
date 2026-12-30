@@ -143,6 +143,11 @@ use std::process::ExitCode;
 pub use failure::report_crash;
 pub mod report;
 
+/// T03-152: the last thing before the process ends, whose other threads are not waited for: what was logged is written.
+pub fn finish_the_log() {
+    ss2_core::logging::flush(std::time::Duration::from_secs(1));
+}
+
 /// The canvas the screens and the pointer use in a window of `width` by `height` pixels (T10-017b): the
 /// 1920 by 1080 reference area centred, `ScreenMetrics::screen_canvas` (what the window shows beyond it is
 /// `ScreenMetrics::visible_area`). The renderer draws with the same map (`Renderer::set_ui_scale`).

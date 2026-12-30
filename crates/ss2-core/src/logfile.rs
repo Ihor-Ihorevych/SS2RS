@@ -1,8 +1,7 @@
 //! A size-rotated log file for the binaries (T03-019).
 //!
-//! [`RotatingFile`] is a plain [`std::io::Write`]: wrap it in a `Mutex` and hand it to
-//! `tracing_subscriber::fmt().with_writer(..)` (see
-//! [`init_logging_with_file`](crate::logging::init_logging_with_file)). It writes `<stem>.log`;
+//! [`RotatingFile`] is a plain [`std::io::Write`]: give it to a [`LogQueue`](crate::logqueue::LogQueue), whose thread
+//! writes it (see [`init_logging_with_file`](crate::logging::init_logging_with_file)). It writes `<stem>.log`;
 //! when a write would push the file over the size limit, the current file becomes `<stem>.1.log`
 //! (older ones shift up: `.1` -> `.2`, ...) and at most `keep` old files are kept. A file left
 //! over from the previous run is rotated when the log is opened, so every run starts a fresh
