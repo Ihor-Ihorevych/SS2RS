@@ -3210,6 +3210,14 @@ pub struct GameplayWorld {
     /// T09-103, replica: the puppets the host says look at a player, each with that player's slot; empty on a host.
     #[serde(skip)]
     replica_looks: BTreeMap<EntityId, u8>,
+    /// T08-152, replica: the health the host last told of each puppet it said lives. A hit of this machine's own may lower
+    /// the copy's health but never settle its death: the host alone decides who lives (see [`Self::sync_deaths`]).
+    #[serde(skip)]
+    replica_told: BTreeMap<EntityId, f32>,
+    /// T08-152, replica: the host's entities that a snapshot named and this world could not place, which have been said
+    /// in the log (once each, until one is placed again).
+    #[serde(skip)]
+    replica_said_missed: BTreeSet<u64>,
     /// T09-886, replica: the host's puppets with a model of their own, each with its
     /// [`PuppetRuntime::model_params`]: the host names only the parameter file of a body or a voice.
     #[serde(skip)]
@@ -3506,6 +3514,8 @@ impl GameplayWorld {
             replica_unmade: BTreeSet::new(),
             replica_burning: BTreeMap::new(),
             replica_looks: BTreeMap::new(),
+            replica_told: BTreeMap::new(),
+            replica_said_missed: BTreeSet::new(),
             replica_own_models: BTreeMap::new(),
             replica_mode: false,
             replica_shovable: BTreeSet::new(),
@@ -4506,6 +4516,10 @@ impl GameplayWorld {
     /// only its *draw* lingers, as the [`Corpse`] this pushes onto [`Self::corpses`] just before
     /// destroying it (module docs on [`CORPSE_CLEANUP_SECONDS`]).
     pub fn sync_deaths(&mut self) -> usize {
+        // T08-152: on a co-op replica the host alone decides who lives. A hit of its own that brought a copy to zero
+        // (a predicted shot) is not a death: settling it took the copy out for good, while the host's enemy went on
+        // shooting, and was invisible there.
+        self.replica_undo_local_deaths();
         self.note_deaths();
         // T09-084: the props the last hits broke (their death spawners fire here, so the
         // spawnee exists before the colliders are rebuilt).

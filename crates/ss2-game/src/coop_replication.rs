@@ -2391,6 +2391,10 @@ mod tests;
 mod pickups_tests;
 
 #[cfg(test)]
+#[path = "coop_local_hits_tests.rs"]
+mod local_hits_tests;
+
+#[cfg(test)]
 #[path = "coop_hardening_tests.rs"]
 mod hardening_tests;
 
