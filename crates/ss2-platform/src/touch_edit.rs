@@ -7,7 +7,9 @@
 //! RESET or a ready-made layout replaced is kept for UNDO, so that a stray tap loses nothing. The app
 //! draws [`TouchEditor::overlay`] and [`TouchEditor::panel`] and keeps [`TouchEditor::layout`] when the player is done.
 //!
-//! A control may be dropped anywhere, under the buttons too: there a tap is the button's and a drag the control's.
+//! A control may be dropped anywhere, under the buttons too: there a tap is the button's and a drag the control's. So that the
+//! player seldom meets that, the buttons look for a place clear of every control when the screen opens and when a whole layout
+//! is put in (T03-153); while a finger moves a control they stay where they are.
 //!
 //! **Size.** A control that a finger lands on is the *selected* one (drawn as if held) until another one is. The two buttons
 //! step its size by a tenth; a second finger that lands on the control the first one holds pinches it instead: the size follows
@@ -137,6 +139,15 @@ const STEP_BUTTON: (f32, f32) = (0.13, 0.10);
 const LAYOUT_ROW: (f32, f32) = (0.2675, 0.095);
 const GAP: f32 = 0.03;
 const ROW: f32 = 0.33;
+/// The buttons look for a clear place this far to the sides, up and down (in heights), in steps of so much, and are made smaller by
+/// so much at a time, down to the least, while there is none.
+const SPOT_SIDE: f32 = 0.6;
+const SPOT_HEIGHT: f32 = 0.3;
+const SPOT_STEP: f32 = 0.02;
+const SPOT_SMALLER: f32 = 0.05;
+const SPOT_LEAST: f32 = 0.55;
+/// The room above the first row that the line of what to do there takes, in heights.
+const HINT_ROOM: f32 = 0.095;
 /// What a size button changes the selected control's size by.
 const STEP: f32 = 0.1;
 /// Two fingers closer than this (in heights) are too close to tell how far apart they are.
@@ -145,6 +156,21 @@ const PINCH_MIN: f32 = 0.05;
 const SLOP: f32 = 0.025;
 /// The controls are at least this opaque here, however faint they are in the game.
 const OPACITY: f32 = 0.75;
+
+/// Where the editor's buttons are: how far from their usual place, in heights of the safe rectangle, and how big.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Spot {
+    right: f32,
+    down: f32,
+    scale: f32,
+}
+
+/// Their usual place and size.
+const USUAL_SPOT: Spot = Spot {
+    right: 0.0,
+    down: 0.0,
+    scale: 1.0,
+};
 
 /// The screen on which the player drags the controls about.
 #[derive(Debug)]
@@ -156,6 +182,8 @@ pub struct TouchEditor {
     pinch: Option<Pinch>,
     /// The places and sizes before the last ready-made layout or RESET.
     undo: Option<TouchLayout>,
+    /// Where the buttons are ([`Self::find_spot`]).
+    spot: Spot,
 }
 
 impl TouchEditor {
@@ -167,13 +195,16 @@ impl TouchEditor {
         // The dual-weapon switch is drawn lit in a game; here only the selected control is bright.
         controls.set_lit(crate::touch_controls::TouchButton::Combo, false);
         controls.set_layout(layout);
-        Self {
+        let mut editor = Self {
             controls,
             fingers: BTreeMap::new(),
             selected: None,
             pinch: None,
             undo: None,
-        }
+            spot: USUAL_SPOT,
+        };
+        editor.spot = editor.find_spot();
+        editor
     }
 
     /// The control the size buttons are for: the last one a finger landed on.
@@ -183,7 +214,11 @@ impl TouchEditor {
 
     /// The window and what the system covers of it ([`TouchControls::set_screen`]).
     pub fn set_screen(&mut self, width: u32, height: u32, insets: (f32, f32, f32, f32)) {
+        let before = self.controls.screen();
         self.controls.set_screen(width, height, insets);
+        if self.controls.screen() != before {
+            self.spot = self.find_spot();
+        }
     }
 
     /// Where the controls are now.
@@ -200,12 +235,70 @@ impl TouchEditor {
     /// The buttons: DONE, RESET and CANCEL in a row, the two size buttons under them, then the ready-made layouts and UNDO; a
     /// window too narrow for them has them smaller.
     pub fn panel(&self) -> [PanelButton; 8] {
+        self.panel_at(self.spot)
+    }
+
+    /// The place for the buttons, clear of every control: the nearest to the usual one at which they are of the usual size, else
+    /// the nearest at the biggest size there is one for. A screen with no such place (big controls on a 4:3 one) has at least the first
+    /// row clear, whose buttons leave the screen or put everything back; the usual place when there is not even that.
+    fn find_spot(&self) -> Spot {
+        let (left, top, right, bottom) = self.controls.safe_edges();
+        let unit = self.unit();
+        let circles: Vec<(Point, f32)> = TouchPart::all()
+            .filter_map(|part| self.controls.place_of(part))
+            .collect();
+        // Clear of the controls: the first `rows` buttons (all of them, or the three of the first row).
+        let clear = |spot: Spot, rows: usize| {
+            let panel = self.panel_at(spot);
+            // The first of them is in the first row: what to do is written above it.
+            panel[0].at.y >= top + HINT_ROOM * unit * spot.scale
+                && panel.iter().enumerate().all(|(i, b)| {
+                    let end = Point::new(b.at.x + b.size.0, b.at.y + b.size.1);
+                    b.at.x >= left
+                        && end.x <= right
+                        && end.y <= bottom
+                        && (i >= rows
+                            || circles.iter().all(|(centre, radius)| {
+                                let near = Point::new(
+                                    centre.x.clamp(b.at.x, end.x),
+                                    centre.y.clamp(b.at.y, end.y),
+                                );
+                                centre.distance(near) >= *radius
+                            }))
+                })
+        };
+        if clear(USUAL_SPOT, EditButton::ALL.len()) {
+            return USUAL_SPOT;
+        }
+        let steps = |reach: f32| {
+            let n = (reach / SPOT_STEP).round() as i32;
+            (-n..=n).map(|i| i as f32 * SPOT_STEP)
+        };
+        let mut places: Vec<(f32, f32)> = steps(SPOT_SIDE)
+            .flat_map(|right| steps(SPOT_HEIGHT).map(move |down| (right, down)))
+            .collect();
+        places.sort_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
+        let sizes = ((1.0 - SPOT_LEAST) / SPOT_SMALLER).round() as u8;
+        [EditButton::ALL.len(), 3]
+            .into_iter()
+            .flat_map(|rows| (0..=sizes).map(move |i| (rows, 1.0 - f32::from(i) * SPOT_SMALLER)))
+            .find_map(|(rows, scale)| {
+                places
+                    .iter()
+                    .map(|&(right, down)| Spot { right, down, scale })
+                    .find(|spot| clear(*spot, rows))
+            })
+            .unwrap_or(USUAL_SPOT)
+    }
+
+    /// The buttons at `spot`.
+    fn panel_at(&self, spot: Spot) -> [PanelButton; 8] {
         let (left, top, right, _) = self.controls.safe_edges();
         let unit = self.unit();
         let wide = 3.0 * BUTTON.0 + 2.0 * GAP;
-        let scale = unit * ((right - left) * 0.96 / (unit * wide)).min(1.0);
-        let middle = (left + right) / 2.0;
-        let y = top + ROW * unit - BUTTON.1 * scale / 2.0;
+        let scale = unit * ((right - left) * 0.96 / (unit * wide)).min(1.0) * spot.scale;
+        let middle = (left + right) / 2.0 + spot.right * unit;
+        let y = top + (ROW + spot.down) * unit - BUTTON.1 * scale / 2.0;
         let factor = self
             .selected
             .map(|part| self.controls.layout().factor(part));
@@ -349,6 +442,7 @@ impl TouchEditor {
                     Some(EditButton::Undo) => {
                         if let Some(before) = self.undo.take() {
                             self.controls.set_layout(&before);
+                            self.spot = self.find_spot();
                         }
                     }
                     Some(EditButton::Smaller) => self.step(-STEP),
@@ -369,6 +463,7 @@ impl TouchEditor {
         if layout != *self.controls.layout() {
             self.undo = Some(self.controls.layout().clone());
             self.controls.set_layout(&layout);
+            self.spot = self.find_spot();
         }
     }
 
@@ -885,6 +980,69 @@ mod tests {
         e.event(1, TouchPhase::Moved, Point::new(at.x, 800.0));
         assert_eq!(e.event(1, TouchPhase::Ended, Point::new(at.x, 800.0)), None);
         assert!((center(&e, FIRE).y - 800.0).abs() < 0.1);
+    }
+
+    /// T03-153: LARGE put the button USE under the editor's CANCEL and the grenade under UNDO, so a tap to select USE left the screen and
+    /// threw the layout away. The editor's buttons go where no control is, and stay big enough to press.
+    #[test]
+    fn no_control_of_a_ready_made_layout_lies_under_a_button_of_the_editor() {
+        for (w, h, insets) in [
+            (2400, 1080, (0.0, 0.0, 0.0, 0.0)),
+            (2400, 1080, (120.0, 0.0, 60.0, 40.0)),
+            (2520, 1080, (0.0, 0.0, 0.0, 0.0)),
+            (1920, 1080, (0.0, 0.0, 0.0, 0.0)),
+            (1280, 720, (0.0, 0.0, 0.0, 0.0)),
+            (2048, 1536, (0.0, 0.0, 0.0, 0.0)),
+        ] {
+            for left_handed in [false, true] {
+                for button in [EditButton::Compact, EditButton::Large, EditButton::Reset] {
+                    let settings = TouchSettings {
+                        left_handed,
+                        ..TouchSettings::default()
+                    };
+                    let mut e = TouchEditor::new(settings, &own_layout(), w, h);
+                    e.set_screen(w, h, insets);
+                    let at = middle(&e, button);
+                    tap(&mut e, at);
+                    let what = format!("{button:?} {w}x{h} {insets:?} left {left_handed}");
+                    let (left, top, right, bottom) = e.controls.safe_edges();
+                    for b in e.panel() {
+                        assert!(
+                            b.at.x >= left
+                                && b.at.y >= top
+                                && b.at.x + b.size.0 <= right
+                                && b.at.y + b.size.1 <= bottom,
+                            "{b:?} is off the screen: {what}"
+                        );
+                        assert!(
+                            b.size.1 >= 0.05 * (bottom - top),
+                            "{b:?} is too small: {what}"
+                        );
+                        // The big controls of LARGE leave a 4:3 screen no room for them all: there it is the first row that is
+                        // clear, where a stray tap would leave the screen or put everything back.
+                        let first = [EditButton::Done, EditButton::Reset, EditButton::Cancel];
+                        if w * 9 < h * 16
+                            && button == EditButton::Large
+                            && !first.contains(&b.button)
+                        {
+                            continue;
+                        }
+                        for part in TouchPart::all() {
+                            let (c, r) = e.controls.place_of(part).unwrap();
+                            let near = Point::new(
+                                c.x.clamp(b.at.x, b.at.x + b.size.0),
+                                c.y.clamp(b.at.y, b.at.y + b.size.1),
+                            );
+                            assert!(
+                                c.distance(near) >= r,
+                                "{part:?} is under {:?}: {what}",
+                                b.button
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

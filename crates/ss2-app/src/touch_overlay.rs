@@ -337,8 +337,8 @@ mod tests {
                         px * 0.7 * wanted.chars().count() as f32 <= button.size.0,
                         "{wanted} is wider than its button: {locale} {w}x{h}"
                     );
-                    // Not smaller than a line of the hint, which the player has to read too.
-                    assert!(px >= 0.03 * h as f32, "{wanted} is too small: {px} on {h}");
+                    // Big enough to read: on a 4:3 screen the buttons are smaller, to be clear of the controls (T03-153).
+                    assert!(px >= 0.025 * h as f32, "{wanted} is too small: {px} on {h}");
                     if !matches!(button.button, EditButton::Smaller | EditButton::Bigger) {
                         seen.insert((locale, button.button.label(), wanted.to_string()));
                     }

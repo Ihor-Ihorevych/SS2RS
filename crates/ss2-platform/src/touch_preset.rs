@@ -19,7 +19,7 @@
 
 use crate::touch::Point;
 use crate::touch_controls::{
-    MAX_PART_SIZE, MIN_PART_SIZE, TouchButton, TouchControls, TouchLayout, TouchPart,
+    MAX_PART_SIZE, MIN_PART_SIZE, TouchButton, TouchControls, TouchLayout, TouchPart, TouchSettings,
 };
 
 /// A ready-made layout.
@@ -129,6 +129,8 @@ pub fn hud_zones(width: u32, height: u32, insets: (f32, f32, f32, f32)) -> Vec<Z
 
 /// How much smaller a preset gets, one try after the other, while it does not fit.
 const TRY_STEP: f32 = 0.05;
+/// Two places nearer than this, in shares of the screen, are the same one (`touch.toml` keeps ten-thousandths).
+const SAME_PLACE: f32 = 0.0006;
 /// A hair of room between two controls, in pixels, that rounding of the saved places cannot take away.
 const AIR: f32 = 0.5;
 
@@ -148,6 +150,47 @@ impl TouchControls {
             }
             factor = (factor - TRY_STEP).max(preset.least());
         }
+    }
+
+    /// The player's layout after they changed the overall size or the hand to those of `settings` (T03-153). A ready-made layout is
+    /// made for the size and the hand it was chosen with: kept as it is, its buttons would grow over one another, or lie over the
+    /// HUD on the other side. So every control that still stands where a preset put it goes where that preset puts it now; what the
+    /// player moved stays, and so does a size of their own. A layout that is no preset's stays as it is.
+    pub fn layout_for(&self, settings: TouchSettings) -> TouchLayout {
+        let settings = settings.sanitized();
+        let (now, mine) = (self.settings(), self.layout());
+        if (settings.scale, settings.left_handed) == (now.scale, now.left_handed) {
+            return mine.clone();
+        }
+        let near = |a: f32, b: f32| (a - b).abs() <= SAME_PLACE;
+        let stands = |made: &TouchLayout, part: TouchPart| matches!((mine.get(part), made.get(part)), (Some(a), Some(b)) if near(a.0, b.0) && near(a.1, b.1));
+        let from = TouchPreset::ALL
+            .map(|preset| {
+                let made = self.preset_layout(preset);
+                let count = TouchPart::all().filter(|p| stands(&made, *p)).count();
+                (count, preset, made)
+            })
+            .into_iter()
+            .max_by_key(|(count, ..)| *count);
+        let Some((1.., preset, made)) = from else {
+            return mine.clone();
+        };
+        let (window, insets) = self.screen();
+        let mut after = TouchControls::new(settings, window.0 as u32, window.1 as u32);
+        after.set_screen(window.0 as u32, window.1 as u32, insets);
+        let anew = after.preset_layout(preset);
+        let mut layout = TouchLayout::default();
+        for part in TouchPart::all() {
+            let follows = stands(&made, part);
+            let place = if follows { &anew } else { mine };
+            if let Some(at) = place.get(part) {
+                layout.put(part, at);
+            }
+            let same_size = (mine.factor(part) - made.factor(part)).abs() < 0.005;
+            let size = if follows && same_size { &anew } else { mine };
+            layout.put_size(part, size.factor(part));
+        }
+        layout
     }
 
     /// The usual layout with every distance from the corner and every size `factor` times as big, and the controls that would lie over the
@@ -247,7 +290,6 @@ impl TouchControls {
 mod tests {
     use super::*;
     use crate::touch::Point;
-    use crate::touch_controls::TouchSettings;
 
     /// The screens of the brief: a phone, a small one, a tablet; and a phone with a notch.
     type Screen = (u32, u32, (f32, f32, f32, f32));
@@ -404,6 +446,69 @@ mod tests {
             // The rest is the mirror image.
             let fire = (at(&r, TouchButton::Fire).x, at(&l, TouchButton::Fire).x);
             assert!((fire.0 + fire.1 - 2400.0).abs() < 1.0);
+        }
+    }
+
+    fn with(scale: f32, left_handed: bool) -> TouchSettings {
+        TouchSettings {
+            scale,
+            left_handed,
+            ..TouchSettings::default()
+        }
+    }
+
+    /// T03-153: the places of a ready-made layout were kept when the player then changed the overall size or the hand, and the buttons
+    /// grew over one another or lay over the health.
+    #[test]
+    fn a_ready_made_layout_is_made_anew_for_another_size_or_hand() {
+        for preset in TouchPreset::ALL {
+            for screen in SCREENS {
+                for (scale, left_handed) in [(1.4, false), (0.6, false), (1.0, true), (1.2, true)] {
+                    let mut c = controls(with(1.0, false), screen);
+                    c.set_layout(&c.preset_layout(preset));
+                    let layout = c.layout_for(with(scale, left_handed));
+                    let wanted = controls(with(scale, left_handed), screen).preset_layout(preset);
+                    let what = format!("{preset:?} {screen:?} {scale} left {left_handed}");
+                    assert_eq!(layout, wanted, "{what}");
+                }
+            }
+        }
+    }
+
+    /// What the player moved or sized by hand stays as they made it, also when it was read back from the file, which rounds.
+    #[test]
+    fn what_the_player_put_somewhere_by_hand_stays_there_at_another_size() {
+        let mut c = controls(with(1.0, false), SCREENS[0]);
+        let fire = TouchPart::Button(TouchButton::Fire);
+        let jump = TouchPart::Button(TouchButton::Jump);
+        let mut mine = TouchLayout::default();
+        let made = c.preset_layout(TouchPreset::Large);
+        for (part, (x, y)) in made.iter() {
+            mine.put(
+                part,
+                (
+                    (x * 10_000.0).round() / 10_000.0,
+                    (y * 10_000.0).round() / 10_000.0,
+                ),
+            );
+            mine.put_size(part, made.factor(part));
+        }
+        mine.put(fire, (0.6, 0.5));
+        mine.put_size(jump, 0.7);
+        c.set_layout(&mine);
+        let new = c.layout_for(with(0.8, false));
+        let wanted = controls(with(0.8, false), SCREENS[0]).preset_layout(TouchPreset::Large);
+        assert_eq!(new.get(fire), Some((0.6, 0.5)));
+        assert_eq!(new.get(jump), wanted.get(jump));
+        assert_eq!(new.size_of(jump), Some(0.7));
+        assert_eq!(new.get(TouchPart::Stick), wanted.get(TouchPart::Stick));
+
+        // An arrangement that is all their own, and the usual one, are left alone.
+        let mut own = TouchLayout::default();
+        own.put(fire, (0.6, 0.5));
+        for layout in [own, TouchLayout::default()] {
+            c.set_layout(&layout);
+            assert_eq!(c.layout_for(with(1.4, true)), layout);
         }
     }
 
