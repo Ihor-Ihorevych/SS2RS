@@ -8,11 +8,14 @@ fn main() -> ExitCode {
     let args = std::env::args_os()
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned());
-    match std::panic::catch_unwind(|| ss2_app::run(args)) {
+    let code = match std::panic::catch_unwind(|| ss2_app::run(args)) {
         Ok(code) => code,
         Err(_) => {
             ss2_app::report_crash();
             ExitCode::from(101)
         }
-    }
+    };
+    // T03-152: the log's own threads end with this one.
+    ss2_app::finish_the_log();
+    code
 }
