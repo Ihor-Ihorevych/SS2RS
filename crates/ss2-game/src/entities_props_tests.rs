@@ -1509,3 +1509,247 @@ fn a_save_holds_the_swing_and_an_older_save_gets_it_from_the_level() {
     stood_on(&mut loaded, id, Vec3::new(0.0, 2.15, 1.5), 30);
     assert!(hung_angle(&loaded, id).abs() > 1e-4);
 }
+
+// ---- T09-917: the later states of a prop: what the walker is stopped by is where the prop is drawn ----
+
+/// The first model of a prop and what its break leaves: boxes 2 and 1 high.
+fn crate_and_remnant() -> [(&'static str, ModelDestruction); 2] {
+    let remnant = ModelDestruction {
+        max: Vec3::new(1.0, 1.0, 1.0),
+        ..data(30, 0, Substitute::None)
+    };
+    [
+        (CRATE, data(50, 0, Substitute::Model(BROKEN.into()))),
+        (BROKEN, remnant),
+    ]
+}
+
+/// The middle of the box of the one collider of the prop `id`, and where its model's origin is drawn.
+fn collider_and_drawn(world: &GameplayWorld, id: EntityId) -> (Vec3, Vec3) {
+    let prop = world.prop(id).unwrap();
+    let own: Vec<_> = world
+        .colliders()
+        .into_iter()
+        .filter(|c| c.id == prop.collider_id())
+        .collect();
+    assert_eq!(own.len(), 1, "one hull");
+    (
+        own[0].position,
+        prop.drawn_transform().transform_point3(Vec3::ZERO),
+    )
+}
+
+#[test]
+fn a_prop_a_spawner_makes_later_is_solid_on_both_layers_where_it_is_drawn() {
+    let (mut world, _) = world_with(&[], &[(CRATE, data(100, 0, Substitute::None))]);
+    let template = prop(200, [50.0, 0.0, 0.0]);
+    let id = world
+        .spawn_copy(&template, Vec3::new(7.0, 3.0, -2.0), [0.0, 0.0, 0.0, 1.0])
+        .expect("the copy is made");
+    let mut copy = world.props.remove(&id).expect("a prop");
+    world.fit_prop(&mut copy);
+    world.props.insert(id, copy);
+    let colliders = world.colliders();
+    assert_eq!(colliders.len(), 1);
+    assert_eq!(colliders[0].layers, FIXED_LAYERS, "the walker's layer too");
+    assert!(colliders[0].layers.0 & Layers::PLATFORM.0 != 0);
+    let (hull, drawn) = collider_and_drawn(&world, id);
+    assert_eq!(drawn, Vec3::new(7.0, 3.0, -2.0));
+    assert_eq!(hull, Vec3::new(7.0, 4.0, -2.0), "the box round the model");
+    let at = dropped(&world, Vec3::new(7.2, 9.0, -2.2));
+    assert!((at.y - 5.0).abs() < 0.05, "stands on the copy: {at}");
+}
+
+#[test]
+fn what_a_broken_prop_leaves_is_solid_where_it_is_drawn_and_nothing_when_it_is_gone() {
+    let (mut world, ids) = world_with(&[prop(1, [4.0, 0.0, 0.0])], &crate_and_remnant());
+    assert!((dropped(&world, Vec3::new(4.0, 6.0, 0.0)).y - 2.0).abs() < 0.05);
+    pellets(&mut world, ids[0], 1, 60.0);
+    assert_eq!(world.sync_deaths(), 1);
+    let p = world.prop(ids[0]).unwrap();
+    assert_eq!(
+        p.model_path.as_deref(),
+        Some(BROKEN),
+        "the remnant is drawn"
+    );
+    assert_eq!(world.colliders()[0].layers, FIXED_LAYERS);
+    // The player no longer stands at the old height: the remnant is half as high, and that is solid.
+    let at = dropped(&world, Vec3::new(4.0, 6.0, 0.0));
+    assert!(
+        (at.y - 1.0).abs() < 0.05,
+        "on the remnant, not in the air: {at}"
+    );
+    // The last phase goes: no collider, and the player falls past where it was.
+    world.think_mechanisms(1.0);
+    pellets(&mut world, ids[0], 1, 31.0);
+    assert_eq!(world.sync_deaths(), 1);
+    assert!(world.colliders().is_empty());
+    assert!(
+        dropped(&world, Vec3::new(4.0, 6.0, 0.0)).y < -5.0,
+        "nothing left to stand on"
+    );
+}
+
+#[test]
+fn a_prop_moved_before_it_breaks_leaves_its_remnant_where_it_lay() {
+    let (mut world, ids) = world_with(&[prop(1, [0.0, 0.0, 0.0])], &crate_and_remnant());
+    world
+        .props
+        .get_mut(&ids[0])
+        .unwrap()
+        .shift(Vec3::new(5.0, 3.0, 1.0));
+    pellets(&mut world, ids[0], 1, 60.0);
+    world.sync_deaths();
+    let (hull, drawn) = collider_and_drawn(&world, ids[0]);
+    assert_eq!(drawn, Vec3::new(5.0, 3.0, 1.0));
+    assert_eq!(
+        hull,
+        Vec3::new(5.0, 3.5, 1.0),
+        "the remnant's box, at the model"
+    );
+}
+
+#[test]
+fn a_prop_in_the_hands_is_no_collider_and_is_one_again_where_it_is_put_down() {
+    let (mut world, ids) = world_with(&[prop(1, [0.0, 0.0, 0.0])], &crate_and_remnant());
+    assert!(world.take_prop(ids[0]));
+    assert!(world.colliders().is_empty(), "it hangs in the hands");
+    world
+        .props
+        .get_mut(&ids[0])
+        .unwrap()
+        .shift(Vec3::new(2.0, 1.5, 0.0));
+    assert!(world.colliders().is_empty());
+    assert!(world.release_prop(Vec3::ZERO));
+    let (hull, drawn) = collider_and_drawn(&world, ids[0]);
+    assert_eq!(drawn, Vec3::new(2.0, 1.5, 0.0));
+    assert_eq!(hull, Vec3::new(2.0, 2.5, 0.0), "put down where it is drawn");
+    assert_eq!(world.colliders()[0].layers, FIXED_LAYERS);
+}
+
+#[test]
+fn a_save_gives_the_broken_and_the_moved_prop_their_collision_back() {
+    let (mut world, ids) = world_with(
+        &[prop(1, [4.0, 0.0, 0.0]), prop(2, [10.0, 0.0, 0.0])],
+        &crate_and_remnant(),
+    );
+    world
+        .props
+        .get_mut(&ids[1])
+        .unwrap()
+        .shift(Vec3::new(0.0, 6.0, 3.0));
+    pellets(&mut world, ids[0], 1, 60.0);
+    world.sync_deaths();
+    let bytes = rmp_serde::to_vec_named(&world).expect("encodes");
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    loaded.adopt_level_data(&world);
+    assert_eq!(loaded.colliders(), world.colliders());
+    for id in &ids {
+        let (hull, drawn) = collider_and_drawn(&loaded, *id);
+        let model = loaded.prop(*id).unwrap().model_path.clone();
+        let height = if model.as_deref() == Some(BROKEN) {
+            0.5
+        } else {
+            1.0
+        };
+        assert_eq!(hull, drawn + Vec3::new(0.0, height, 0.0), "{model:?}");
+    }
+}
+
+/// A weight on a cable that a boss has shoved, and has swung, then breaks: what is left is where it is drawn.
+#[test]
+fn a_swinging_weight_that_breaks_leaves_a_remnant_solid_where_it_is_drawn() {
+    let joint = Record {
+        placement: Some(Transform::from_translation([0.0, 12.0, 0.0])),
+        ..Record::new(50, "CTestJointEntity")
+    }
+    .member("CTestJointEntity", "3", RecordValue::Ref(Some(1)))
+    .member("CTestJointEntity", "5", RecordValue::Ref(None));
+    let (mut world, ids) = world_with(&[prop(1, [0.0, 0.0, 0.0]), joint], &crate_and_remnant());
+    world.set_gravity(Vec3::new(0.0, -30.0, 0.0));
+    world.props.get_mut(&ids[0]).unwrap().mass = 625.0;
+    world.hang_weights();
+    assert!(world.prop(ids[0]).unwrap().pendulum.is_some(), "a weight");
+    // A boss's shove: the weight swings.
+    if let Some((pendulum, _, _)) = world.props.get_mut(&ids[0]).unwrap().pendulum.as_mut() {
+        pendulum.shove(Vec3::new(1.5, 0.0, 0.0), 1.0 / 60.0);
+    }
+    for _ in 0..20 {
+        world.think_mechanisms(1.0 / 60.0);
+    }
+    let (hull, drawn) = collider_and_drawn(&world, ids[0]);
+    let before = world.prop(ids[0]).unwrap().drawn_transform();
+    assert!(drawn.x.abs() > 0.05, "it has swung: {drawn}");
+    // Its hull is the model's box, where the model is drawn.
+    let centre = before.transform_point3(Vec3::new(0.0, 1.0, 0.0));
+    assert!(hull.distance(centre) < 0.05, "{hull} against {centre}");
+    // It breaks while it swings.
+    pellets(&mut world, ids[0], 1, 60.0);
+    world.sync_deaths();
+    for _ in 0..3 {
+        world.think_mechanisms(1.0 / 60.0);
+    }
+    let (hull, _) = collider_and_drawn(&world, ids[0]);
+    let drawn = world.prop(ids[0]).unwrap().drawn_transform();
+    let centre = drawn.transform_point3(Vec3::new(0.0, 0.5, 0.0));
+    assert!(
+        hull.distance(centre) < 0.05,
+        "{hull} against the drawn {centre}"
+    );
+}
+
+/// The same for a body on a hinge of the level that a player sets swinging (the swing of `1_6_inside_temple` is not
+/// breakable: this is for what a mod or a later level may hang so).
+#[test]
+fn a_swing_that_breaks_while_it_swings_leaves_a_remnant_solid_where_it_is_drawn() {
+    let (mut world, id) = swing_world();
+    world.test_give_substitute(id, Vec3::ZERO, Vec3::new(1.0, 0.15, 1.0));
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 45);
+    assert!(hung_angle(&world, id).abs() > 1e-4, "it swings");
+    assert!(world.break_prop(id, false));
+    world.sync_deaths();
+    for _ in 0..30 {
+        world.think_mechanisms(DT);
+    }
+    let prop = world.prop(id).unwrap();
+    assert!(
+        prop.model_path
+            .as_deref()
+            .is_some_and(|p| p.ends_with(".broken"))
+    );
+    let (hull, drawn) = collider_and_drawn(&world, id);
+    assert!(
+        hull.distance(drawn) < 0.05,
+        "{hull} against the drawn {drawn}"
+    );
+}
+
+/// A co-op guest's copy of a prop the host has moved and broken: the collision the guest's own walker meets is where
+/// the model is (the guest predicts his walking against his own copy).
+#[test]
+fn a_guest_s_copy_of_a_moved_and_broken_prop_is_solid_where_the_host_has_it() {
+    let (mut world, ids) = world_with(&[prop(1, [4.0, 0.0, 0.0])], &crate_and_remnant());
+    // The host says: one break done, and the model lies at (6, 0, 5), turned a quarter about Y.
+    let to = Mat4::from_rotation_translation(
+        Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        Vec3::new(6.0, 0.0, 5.0),
+    );
+    let mut copy = world.props.remove(&ids[0]).unwrap();
+    assert!(world.catch_up_substitute(&mut copy, 1));
+    copy.follow(to);
+    world.props.insert(ids[0], copy);
+    let (hull, drawn) = collider_and_drawn(&world, ids[0]);
+    assert_eq!(
+        world.prop(ids[0]).unwrap().model_path.as_deref(),
+        Some(BROKEN)
+    );
+    assert!(drawn.distance(Vec3::new(6.0, 0.0, 5.0)) < 1e-4, "{drawn}");
+    assert!(
+        hull.distance(Vec3::new(6.0, 0.5, 5.0)) < 1e-3,
+        "the remnant's box, {hull}"
+    );
+    assert_eq!(world.colliders()[0].layers, FIXED_LAYERS);
+    // And one the host has in a hand is nobody's collider on the guest.
+    world.props.get_mut(&ids[0]).unwrap().held_elsewhere = true;
+    assert!(world.colliders().is_empty());
+}
