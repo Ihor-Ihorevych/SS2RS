@@ -38,6 +38,8 @@ pub(super) struct PlayerState {
     pub(super) walker: Walker,
     pub(super) rider: Option<crate::entities::Riding>,
     pub(super) door_rider: Option<crate::entities::DoorRiding>,
+    /// What the ground did to him in his last step (T08-157): his own picture is drawn on by it.
+    pub(super) ridden: Vec3,
     pub(super) grip: crate::solid_bodies::Grip,
     pub(super) camera: FreeFlyCamera,
     pub(super) mode: Mode,
@@ -83,6 +85,7 @@ impl PlayerState {
             walker: Walker::new(start),
             rider: None,
             door_rider: None,
+            ridden: Vec3::ZERO,
             grip: Default::default(),
             camera: FreeFlyCamera::new(start, FreeFlyConfig::default()),
             mode: Mode::Walk,
@@ -165,7 +168,7 @@ impl PlaySession {
     fn exchange(&mut self, state: &mut PlayerState) {
         exchange_fields!(
             self, state;
-            walker, rider, door_rider, grip, camera, mode, respawns, view, last_fall_damage,
+            walker, rider, door_rider, ridden, grip, camera, mode, respawns, view, last_fall_damage,
             zoom_fov_multiplier, zoom_damage_scale, fire_before, throw_wound, fire_taken, boot,
             grenade, saw_shake, weapon_contacts, body_terms, drive, third_person, freezing,
             vitals, deaths, serious_bombs_used, death_message, fell, dying, abyss_fall, player_hits, voice, breath, pickups,
