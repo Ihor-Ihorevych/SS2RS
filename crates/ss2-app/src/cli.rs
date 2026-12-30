@@ -45,6 +45,10 @@ pub struct HudShot {
     /// A hit just taken: the direction towards its source in the player's frame (`x` right, `y` up, `z` ahead)
     /// and the damage (`--hit X,Y,Z,AMOUNT`).
     pub hit: Option<[f32; 4]>,
+    /// The weapon in the left hand (`--left-weapon N`, T10-201; default none), with 25 of its ammunition.
+    pub left_weapon: Option<u16>,
+    /// The hand grenades carried (`--grenades N`, T10-201; default none).
+    pub grenades: Option<u32>,
     /// The lives left (default none: no lives element).
     pub lives: Option<u32>,
     /// The score (default 0).
@@ -393,6 +397,20 @@ fn parse_level_screenshot(args: Vec<String>) -> Result<Mode, String> {
                     .parse::<i64>()
                     .map_err(|_| format!("invalid score '{text}' in --score"))?;
                 view.hud.get_or_insert_with(HudShot::default).score = Some(n);
+            }
+            "--left-weapon" => {
+                let text = value("--left-weapon")?;
+                let n = text
+                    .parse::<u16>()
+                    .map_err(|_| format!("invalid weapon '{text}' in --left-weapon"))?;
+                view.hud.get_or_insert_with(HudShot::default).left_weapon = Some(n);
+            }
+            "--grenades" => {
+                let text = value("--grenades")?;
+                let n = text
+                    .parse::<u32>()
+                    .map_err(|_| format!("invalid count '{text}' in --grenades"))?;
+                view.hud.get_or_insert_with(HudShot::default).grenades = Some(n);
             }
             "--ride-ammo" => {
                 let text = value("--ride-ammo")?;

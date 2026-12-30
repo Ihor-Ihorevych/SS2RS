@@ -329,6 +329,10 @@ const BOMBS: SimpleCfg = SimpleCfg {
 const AMMO_POS: (f32, f32) = (610.0, 445.0);
 /// `SLeftAmmoHudElementParams`: the same element for the left hand's weapon (T09-037).
 const LEFT_AMMO_POS: (f32, f32) = (510.0, 445.0);
+/// How far to the left the hand grenades stand while the left hand's ammunition shows (T10-201): their number then as far from its as its
+/// is from the right hand's. The original keeps them where they are, with the two icons one over the other.
+const BOMBS_BESIDE_LEFT_AMMO: f32 =
+    2.0 * LEFT_AMMO_POS.0 - AMMO_POS.0 - (BOMBS.pos.0 + BOMBS.text.0);
 const AMMO_ICON_REL: (f32, f32) = (-40.0, -20.0);
 const AMMO_ICON_STRETCH: f32 = 0.2;
 /// `SPointsSimpleHudElementParams`: the score's text, centred.
@@ -984,14 +988,15 @@ impl Hud {
         }
         if let Some(count) = state.grenades.filter(|&n| n > 0) {
             let m = m.anchored(BOMBS.pos);
+            let mut cfg = BOMBS;
+            if state.left_ammo.is_some() {
+                cfg.pos.0 += BOMBS_BESIDE_LEFT_AMMO;
+            }
             // The icon is a simple element's; its number is right aligned, so drawn here.
             let image = Some(HudImage::Grenade);
-            self.simple(&m, res, out, &BOMBS, S_BOMBS, image, 0.0, 0.0, None);
-            let (sx, sy) = self.shake(S_BOMBS, BOMBS.text.2);
-            let at = m.point(
-                BOMBS.pos.0 + BOMBS.text.0 + sx,
-                BOMBS.pos.1 + BOMBS.text.1 + sy,
-            );
+            self.simple(&m, res, out, &cfg, S_BOMBS, image, 0.0, 0.0, None);
+            let (sx, sy) = self.shake(S_BOMBS, cfg.text.2);
+            let at = m.point(cfg.pos.0 + cfg.text.0 + sx, cfg.pos.1 + cfg.text.1 + sy);
             let (n, scale) = (i64::from(count), NUMBER_SCALE);
             number_text(&m, res, out, n, at, HAlign::Right, scale, WHITE);
         }

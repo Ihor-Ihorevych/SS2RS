@@ -728,6 +728,55 @@ fn armour_is_drawn_only_above_zero_and_ammunition_only_when_there_is_a_weapon_wi
     );
 }
 
+/// T10-201: with another kind of ammunition in the left hand the grenades stand beside it, not under its icon; else where the
+/// original has them.
+#[test]
+fn the_grenades_make_room_for_the_left_hand_s_ammunition() {
+    let hud = Hud::new();
+    let (numbers, messages) = (
+        font(HudImage::NumberFont, 8, 10, 9),
+        font(HudImage::MessageFont, 6, 8, 7),
+    );
+    let res = HudResources {
+        numbers: Some(&numbers),
+        messages: Some(&messages),
+        image_size: &size_of,
+    };
+    for (window, scale) in [((1280, 720), 1.0), ((640, 480), 1.0), ((2400, 1080), 0.7)] {
+        let m = HudMetrics::new(window.0, window.1)
+            .unwrap()
+            .with_user_scale(scale);
+        let with = |left_ammo| {
+            let state = HudState {
+                grenades: Some(12),
+                left_ammo,
+                ..full_state()
+            };
+            let mut out = HudFrame::default();
+            hud.draw_in(&m, &state, &res, &mut out);
+            out
+        };
+        let alone = images(&with(None), HudImage::Grenade)[0];
+        let frame = with(Some(AmmoShown {
+            icon: AmmoIcon::Bullets,
+            count: Some(500),
+        }));
+        let grenade = images(&frame, HudImage::Grenade)[0];
+        // The numbers end as far apart as those of the two hands: the last digits of 24, 500 and 12, drawn in this order.
+        let digits = images(&frame, HudImage::NumberFont);
+        let end = |back: usize| {
+            let r = digits[digits.len() - back];
+            r.x + r.w
+        };
+        let (right, left, bombs) = (end(6), end(3), end(1));
+        assert!(
+            (right - left - (left - bombs)).abs() < 1.0 && right > left,
+            "{window:?}: {right} {left} {bombs}"
+        );
+        assert!(grenade.x < alone.x && (grenade.y - alone.y).abs() < 0.01);
+    }
+}
+
 #[test]
 fn the_hand_grenades_are_counted_only_while_there_is_one() {
     let hud = Hud::new();
