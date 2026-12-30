@@ -619,6 +619,54 @@ fn a_bone_driven_puppet_takes_its_pose_from_its_own_clip_in_the_simulation() {
     assert!(close(centre, AT + Vec3::new(0.0, 2.0, 0.0) * s), "{centre}");
 }
 
+/// T08-150: a replica's puppet is posed from its clips as the host's is: its hulls (what a walking player is stopped by) follow
+/// the bones there too, or a player standing against such a character was corrected at every snapshot, the host and the
+/// guest having the body at two places.
+#[test]
+fn a_replicas_bone_driven_puppet_takes_its_pose_from_its_clip_too() {
+    use crate::bone_pose::tests::rig;
+    let arm = crate::hull::part_id("Arm");
+    let sphere = Primitive {
+        kind: 0,
+        centre: Vec3::new(0.0, 2.0, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.5, 0.0, 0.0],
+        part: arm,
+    };
+    let s = FILE_STRETCH * PLACED_STRETCH;
+    let (mut world, id) = world(
+        PLACED_STRETCH,
+        PuppetBody {
+            health_bar: Default::default(),
+            bones_move_hulls: true,
+            ..body()
+        },
+    );
+    let puppet = world.puppet_mut(id).unwrap();
+    puppet.solids = vec![sphere].into();
+    puppet.params_path = Some("Lizard.ep".to_string());
+    world.anims.puppet_clips.insert(
+        "Lizard.ep".to_string(),
+        (
+            Arc::new(crate::model_clips::ModelClips::default().with_bone_rig(rig())),
+            0.2,
+        ),
+    );
+    world.set_replica_mode(true);
+    world.play_gun_clip(id, "Raise", 2.0, 1.0, false);
+    world.anims.clock = u64::from(TRIGGER_TICK_HZ);
+    world.replica_advance(0.0);
+    let p = world.puppet(id).unwrap();
+    assert_eq!(p.drawn_parts.len(), 1);
+    let [(centre, _)] = p.hit_volumes()[..] else {
+        panic!("one volume");
+    };
+    assert!(
+        close(centre, AT + Vec3::new(-1.0, 1.0, 0.0) * s),
+        "{centre}"
+    );
+}
+
 /// T09-871: what a shot meets of a bone-driven puppet is where its upper body is turned, as the picture and the
 /// barrels have it: the part of the arm that hangs on the bent bone.
 #[test]

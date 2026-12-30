@@ -33,7 +33,10 @@ impl CoopHost for ToyHost {
         }
     }
     fn snapshot(&self, viewer: PlayerSlot) -> Vec<u8> {
-        vec![viewer.0, 1, 2, 3]
+        // The first four bytes are what they were; the body's place follows (T08-150: a guest compares it).
+        let mut bytes = vec![viewer.0, 1, 2, 3];
+        bytes.extend_from_slice(&self.x.to_le_bytes());
+        bytes
     }
     fn take_events(&mut self) -> Vec<Vec<u8>> {
         Vec::new()
@@ -43,14 +46,45 @@ impl CoopHost for ToyHost {
 #[derive(Default)]
 struct ToyReplica {
     x: f32,
+    /// Where the guest's own prediction had the body after each tick it ran.
+    after: std::collections::BTreeMap<u32, f32>,
+    /// T08-150: snapshots whose acknowledged tick could be compared, and the corrections (the host's body was not where the
+    /// guest had predicted it, more than a centimetre off).
+    checks: u32,
+    off: u32,
+    /// The biggest difference, metres.
+    worst: f32,
 }
 
 impl CoopReplica for ToyReplica {
     fn become_replica(&mut self, _local: PlayerSlot) {}
-    fn predict(&mut self, _tick: u32, input: &NetInput, dt: f32) {
+    fn predict(&mut self, tick: u32, input: &NetInput, dt: f32) {
         self.x += f32::from(input.movement[1]) / 127.0 * SPEED * dt;
+        self.after.insert(tick, self.x);
+        while self.after.len() > 256 {
+            self.after.pop_first();
+        }
     }
-    fn apply_snapshot(&mut self, _tick: u32, _acked: u32, _bytes: &[u8]) {}
+    fn apply_snapshot(&mut self, _tick: u32, acked: u32, bytes: &[u8]) {
+        let Some(host) = bytes.get(4..8).and_then(|b| <[u8; 4]>::try_from(b).ok()) else {
+            return;
+        };
+        let Some(mine) = self.after.get(&acked) else {
+            return;
+        };
+        self.checks += 1;
+        let delta = f32::from_le_bytes(host) - mine;
+        let difference = delta.abs();
+        self.worst = self.worst.max(difference);
+        if difference > 0.01 {
+            // What the real prediction does: it takes the host's word for where the body was and goes on from there.
+            self.off += 1;
+            self.x += delta;
+            for v in self.after.values_mut() {
+                *v += delta;
+            }
+        }
+    }
     fn apply_event(&mut self, _bytes: &[u8]) {}
 }
 
@@ -204,4 +238,81 @@ fn a_hitch_of_the_guest_leaves_both_bodies_where_they_were() {
             "a hitch of {seconds} s leaves the bodies {error} m apart"
         );
     }
+}
+
+/// T08-150: a guest who walks straight on a quiet line, with his machine drawing frames every `frame_us` microseconds (a
+/// phone's 60 a second, a PC's 240), against a host that runs its loop every millisecond (a dedicated server): how many of the
+/// snapshots find the host's body where the guest's own prediction put it at the input the snapshot acknowledges (those that do
+/// not make a correction), and how far off the worst was.
+fn quiet_walk(frame_us: u64, jitter_us: u64, hitch: bool) -> (u32, u32, f32) {
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let mut host = host_over(ht);
+    let up = line(10_000, jitter_us);
+    let down = line(10_000, jitter_us);
+    let mut client = client_over(Impaired::asymmetric(ct, up, down, 5), server, "Ann", 0);
+    let (mut hg, mut cg) = (ToyHost::default(), ToyReplica::default());
+    let mut now = 0u64;
+    let (mut next_host, mut next_client) = (0u64, 0u64);
+    let (mut last_host, mut last_client) = (0u64, 0u64);
+    let local = forward();
+    // Forty seconds of play at 250 us a step; the first ten are the join and the settling.
+    let end = 40_000_000u64;
+    let from = 10_000_000u64;
+    // With a hitch of the guest's machine of 50 ms at 20 s, only what follows it counts: the labels must settle again.
+    let count_from = if hitch { 22_000_000u64 } else { from };
+    let mut hitched = false;
+    while now < end {
+        if now >= next_host {
+            let dt = (now - last_host) as f32 / 1e6;
+            last_host = now;
+            host.frame(&mut hg, &NetInput::default(), dt.max(1e-4), now);
+            next_host += 1_000;
+        }
+        if hitch && !hitched && now >= 20_000_000 {
+            hitched = true;
+            next_client = now + 50_000;
+        }
+        if now >= next_client {
+            let dt = (now - last_client) as f32 / 1e6;
+            last_client = now;
+            let input = if now < from { idle() } else { local };
+            client.frame(&mut cg, &input, dt.max(1e-4), now);
+            next_client += frame_us;
+            if now < count_from {
+                (cg.checks, cg.off, cg.worst) = (0, 0, 0.0);
+            }
+        }
+        now += 250;
+    }
+    assert_eq!(*client.state(), ConnState::Connected(PlayerSlot(1)));
+    (cg.checks, cg.off, cg.worst)
+}
+
+/// T08-150: the host's body is where the guest predicted it at every snapshot, on a quiet line, whatever his frame rate. The
+/// labels of the guest's inputs (T08-147) were put ahead of the host's tick by an estimate that moved by a tick with the
+/// frame the snapshot was read in, so that the stream of labels skipped one (the host stood a tick on its held keys) and the
+/// guest then left one out; the snapshot that came between the two found the body one step off, over and over: most of a
+/// walk's snapshots at 60 frames a second. (This toy has no walls and no bodies: on the old rule it shows the cycle after a
+/// hitch of the guest's own machine, 132 of 475 snapshots corrected; the full game showed it on a quiet line too.)
+#[test]
+fn a_quiet_walk_is_predicted_at_every_snapshot() {
+    let mut failed = Vec::new();
+    for (frame_us, jitter_us, hitch) in [
+        (16_667, 2_000, false),
+        (8_333, 2_000, false),
+        (4_250, 2_000, false),
+        (16_667, 0, false),
+        (16_667, 2_000, true),
+        (4_250, 2_000, true),
+    ] {
+        let (checks, off, worst) = quiet_walk(frame_us, jitter_us, hitch);
+        assert!(checks > 500, "{checks} snapshots compared");
+        if off * 50 > checks {
+            failed.push(format!(
+                "frames of {frame_us} us, jitter {jitter_us}, hitch {hitch}: {off} of {checks} snapshots corrected, worst {worst} m"
+            ));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }

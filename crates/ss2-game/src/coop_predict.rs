@@ -127,6 +127,55 @@ struct Predicted {
 /// How long (seconds of predicted time) a position error counts as the knockback of a hit the host reported.
 const HIT_WINDOW: f64 = 0.5;
 
+/// What the walker was against when the host's word put him somewhere else than his prediction did (T08-150): the log of
+/// the corrections says what they came from, so that a session that is played tells more than that it was corrected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    /// A character's body (an enemy, a bystander) within [`TOUCHING`] of him.
+    Character,
+    /// A free prop within [`TOUCHING`] of him.
+    Prop,
+    /// Standing on a mover or a door.
+    Mover,
+    /// Another player within [`TOUCHING_PLAYER`] of him.
+    Player,
+    /// None of these: a free walk.
+    Nothing,
+}
+
+/// How close a body or a prop is to count as touched, metres.
+pub const TOUCHING: f32 = 0.3;
+/// How close another player is to count as touched, metres (the players are not obstacles of each other: this is only the
+/// distance at which a difference in where he stands could be told).
+pub const TOUCHING_PLAYER: f32 = 1.0;
+
+/// How many corrections came with each [`Touch`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchCounts {
+    /// See [`Touch::Character`].
+    pub character: u64,
+    /// See [`Touch::Prop`].
+    pub prop: u64,
+    /// See [`Touch::Mover`].
+    pub mover: u64,
+    /// See [`Touch::Player`].
+    pub player: u64,
+    /// See [`Touch::Nothing`].
+    pub nothing: u64,
+}
+
+impl TouchCounts {
+    fn slot(&mut self, touch: Touch) -> &mut u64 {
+        match touch {
+            Touch::Character => &mut self.character,
+            Touch::Prop => &mut self.prop,
+            Touch::Mover => &mut self.mover,
+            Touch::Player => &mut self.player,
+            Touch::Nothing => &mut self.nothing,
+        }
+    }
+}
+
 /// What the prediction did, for a future `net_graph` overlay ([`PlaySession::prediction_stats`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PredictionStats {
@@ -152,6 +201,8 @@ pub struct PredictionStats {
     pub max_error: f32,
     /// Corrections in the last second (of predicted time).
     pub corrections_per_second: f32,
+    /// What the walker was against at each correction counted in `corrections` (T08-150).
+    pub touched: TouchCounts,
     /// How many ticks of input are still unacknowledged by the host.
     pub unacked: usize,
 }
@@ -173,7 +224,8 @@ pub struct Prediction {
     hit_fixes: u64,
     /// When the host last told this player he was hurt, and the last correction counted (its time and error).
     hurt_at: Option<f64>,
-    last_correction: Option<(f64, f32)>,
+    last_correction: Option<(f64, f32, Touch)>,
+    touched: TouchCounts,
     snaps: u64,
     error_sum: f64,
     max_error: f32,
@@ -215,24 +267,27 @@ impl Prediction {
     /// follows the blow's knockback and is counted as such.
     fn note_hurt(&mut self) {
         self.hurt_at = Some(self.clock);
-        if let Some((at, error)) = self.last_correction.take()
+        if let Some((at, error, touch)) = self.last_correction.take()
             && self.clock - at <= HIT_WINDOW
         {
             self.corrections = self.corrections.saturating_sub(1);
+            let slot = self.touched.slot(touch);
+            *slot = slot.saturating_sub(1);
             self.error_sum -= f64::from(error);
             self.recent.pop_back();
             self.hit_fixes += 1;
         }
     }
 
-    fn note_correction(&mut self, error: f32, snapped: bool) {
+    fn note_correction(&mut self, error: f32, snapped: bool, touch: Touch) {
         if !snapped && self.hurt_at.is_some_and(|t| self.clock - t <= HIT_WINDOW) {
             self.max_error = self.max_error.max(error);
             self.hit_fixes += 1;
             return;
         }
-        self.last_correction = Some((self.clock, error));
+        self.last_correction = Some((self.clock, error, touch));
         self.corrections += 1;
+        *self.touched.slot(touch) += 1;
         self.snaps += u64::from(snapped);
         self.error_sum += f64::from(error);
         self.max_error = self.max_error.max(error);
@@ -254,6 +309,7 @@ impl Prediction {
             },
             max_error: self.max_error,
             corrections_per_second: self.recent.len() as f32,
+            touched: self.touched,
             unacked: self.history.len(),
         }
     }
@@ -470,6 +526,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         }
     }
     // Rewind to the host's state of the acknowledged tick and replay what it has not seen.
+    let touch = s.touching(stored.walker.position, stored.walker.crouched());
     let position = rewind_position(stored.walker.position, host.feet);
     let mut walker = stored.walker;
     walker.position = position;
@@ -492,7 +549,7 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     if error <= POSITION_TOLERANCE {
         pred.velocity_fixes += 1;
     } else {
-        pred.note_correction(error, false);
+        pred.note_correction(error, false, touch);
     }
 }
 
@@ -539,6 +596,7 @@ fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
 /// [`SNAP_DISTANCE`] in a round trip that is far off again, so every snapshot put him back and he hung over the
 /// lift, or fell under it, until it stopped (T07-100).
 fn snap(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet, error: f32) {
+    let touch = s.touching(s.walker.position, s.walker.crouched());
     s.teleport(host.feet);
     s.walker.velocity = host.velocity;
     s.walker.grounded = host.grounded;
@@ -560,7 +618,7 @@ fn snap(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet
     s.camera.set_position(s.walker.eye(&s.walk));
     pred.base = None;
     pred.offset = Vec3::ZERO;
-    pred.note_correction(error, true);
+    pred.note_correction(error, true, touch);
 }
 
 /// How far over and under the feet of another player the lift he stands on is looked for, metres.
@@ -715,6 +773,44 @@ impl PlaySession {
         for (id, old) in moved {
             self.gameplay_mut().replica_set_puppet_position(*id, *old);
         }
+    }
+
+    /// What a walker standing at `feet` is against ([`Touch`], T08-150), for the log of the corrections.
+    fn touching(&self, feet: Vec3, crouched: bool) -> Touch {
+        let height = if crouched {
+            crate::player_hull::PLAYER_HULL_CROUCH_HEIGHT
+        } else {
+            crate::player_hull::PLAYER_HULL_HEIGHT
+        };
+        if self
+            .gameplay()
+            .player_solids(feet)
+            .iter()
+            .any(|b| b.contact(feet, height).is_some_and(|c| c.gap < TOUCHING))
+        {
+            return Touch::Character;
+        }
+        if self
+            .gameplay()
+            .prop_obstacles(feet)
+            .iter()
+            .any(|p| p.side(feet, height).is_some_and(|(gap, _)| gap < TOUCHING))
+        {
+            return Touch::Prop;
+        }
+        if self.rider.is_some() || self.door_rider.is_some() {
+            return Touch::Mover;
+        }
+        let local = self.replica.as_ref().map(|r| r.local);
+        let near_player = self.replica_players().iter().any(|p| {
+            Some(p.slot) != local
+                && Vec3::new(p.feet.x - feet.x, 0.0, p.feet.z - feet.z).length() < TOUCHING_PLAYER
+                && (p.feet.y - feet.y).abs() < height
+        });
+        if near_player {
+            return Touch::Player;
+        }
+        Touch::Nothing
     }
 
     /// The host said the local player was hurt (T08-071): the position errors around it are the blow's.

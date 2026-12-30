@@ -47,6 +47,16 @@ const STALL_US: u64 = 100_000;
 const LEAD_FALL_EVERY_US: u64 = 1_000_000;
 /// How far ahead of the estimate the labels may run before a tick's input is not sent (a clock drift guard).
 const MAX_AHEAD_TICKS: u64 = 8;
+/// T08-150: how far behind the host's clock the labels may fall before they jump up to it (a hitch of this machine puts them
+/// behind by the ticks it lost; the one tick that the estimate wanders by is not a hitch: a jump leaves a hole the host stands
+/// a tick in, and the guest was then corrected for it).
+const JUMP_MIN_TICKS: u64 = 2;
+/// T08-150: how long the arrival times of the snapshots are kept for the host's clock: the best of them (the one read soonest
+/// after it came) is the clock, for a snapshot can only be read later than it came.
+const CLOCK_WINDOW_US: u64 = 3_000_000;
+/// T08-150: a snapshot that shows the host's clock this much behind the best of the window, five times in a row, is a host
+/// whose clock stepped back, not a line that jitters: the window starts again.
+const CLOCK_STEP_US: i64 = 100_000;
 /// The most local input ticks remembered before the first snapshot.
 const MAX_UNSENT: usize = 1024;
 /// Input ticks this far ahead of the host are counted anew: it takes none further ahead (`InputConfig::max_ahead_ticks`).
@@ -370,6 +380,13 @@ pub struct NetClientLink<T: Transport> {
     fall_folds: u32,
     /// What the ticks that were left out asked for once, for the next input that is sent.
     carried: Carried,
+    /// T08-150: the time of the frame whose jump made `pay_folds`: only the ticks that frame still runs are left out (a hitch's
+    /// catch-up, which the host has stood through already); a tick of a later frame is its own.
+    pay_at_us: u64,
+    /// T08-150: for each snapshot of the last [`CLOCK_WINDOW_US`]: when it was read here, and the host time of its tick less that.
+    offsets: VecDeque<(u64, i64)>,
+    /// How many snapshots in a row showed the host's clock far behind the best of the window.
+    low_offsets: u8,
 }
 
 /// T08-147: the one-shot things of inputs that were not sent (folded into the label before), for the next one that is.
@@ -425,6 +442,9 @@ impl<T: Transport> NetClientLink<T> {
             pay_folds: 0,
             fall_folds: 0,
             carried: Carried::default(),
+            pay_at_us: 0,
+            offsets: VecDeque::new(),
+            low_offsets: 0,
         }
     }
 
@@ -465,10 +485,37 @@ impl<T: Transport> NetClientLink<T> {
     }
 
     /// The host tick an input sent now will meet, or `None` before the first snapshot.
+    ///
+    /// T08-150: from the host's clock as the best snapshot of the last seconds shows it, not as the newest one does: each
+    /// snapshot is read at the next frame of this machine, so the newest moved the estimate by up to a frame (a whole tick on a
+    /// phone's 60 frames a second) from one snapshot to the next, and every tick it went up the labels jumped.
     fn expected_host_tick(&self) -> Option<u64> {
-        let (tick, at) = self.last_snapshot?;
-        let since = self.now_us.saturating_sub(at) + self.ep.rtt_us().unwrap_or(0);
-        Some(u64::from(tick) + since * u64::from(TICK_HZ) / 1_000_000)
+        let offset = self.offsets.iter().map(|o| o.1).max()?;
+        let host_us = self.now_us as i64 + offset + self.ep.rtt_us().unwrap_or(0) as i64;
+        Some(u64::try_from(host_us).unwrap_or(0) * u64::from(TICK_HZ) / 1_000_000)
+    }
+
+    /// Note that the snapshot of host tick `tick` was read here at `at_us` ([`Self::expected_host_tick`]).
+    fn note_offset(&mut self, tick: u32, at_us: u64) {
+        let offset = ss2_game::play::coop_predict::tick_time_us(tick) as i64 - at_us as i64;
+        let best = self.offsets.iter().map(|o| o.1).max();
+        if best.is_some_and(|b| offset + CLOCK_STEP_US < b) {
+            self.low_offsets += 1;
+            if self.low_offsets >= 5 {
+                self.offsets.clear();
+                self.low_offsets = 0;
+            }
+        } else {
+            self.low_offsets = 0;
+        }
+        self.offsets.push_back((at_us, offset));
+        while self
+            .offsets
+            .front()
+            .is_some_and(|o| at_us.saturating_sub(o.0) > CLOCK_WINDOW_US)
+        {
+            self.offsets.pop_front();
+        }
     }
 
     /// The host time the other players are drawn at, in the tick clock of [`ss2_game::play::coop_predict::tick_time_us`]:
@@ -560,6 +607,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     // A new session (first, or after a drop): input ticks are counted from the host's snapshots
                     // again, which may have started over.
                     self.last_snapshot = None;
+                    self.offsets.clear();
                     self.last_wire = 0;
                     self.sent.clear();
                     self.render_clock.reset();
@@ -573,7 +621,9 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     acked_input_tick,
                     bytes,
                 } => {
-                    self.last_snapshot = Some((tick, self.arrived_at(tick, gap_us)));
+                    let at = self.arrived_at(tick, gap_us);
+                    self.last_snapshot = Some((tick, at));
+                    self.note_offset(tick, at);
                     ClientLinkEvent::Snapshot {
                         tick,
                         acked_input_tick: self.runtime_ack(acked_input_tick),
@@ -614,10 +664,18 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         // came early, a margin that rose): the host plays the ticks in between with what the player held, so as many of
         // the ticks this machine runs to catch up are not sent. Both then moved the body the same distance; before, the
         // host walked on for the hitch and the guest ran 5 ticks, 0.5 to 1 m apart after 200 ms and 3 m after 2 s.
-        let jumped = self.last_wire != 0 && target > next;
+        let jumped = self.last_wire != 0 && target >= next + JUMP_MIN_TICKS;
         if jumped {
             let held = (target - next).min(u64::from(REPEAT_HELD_TICKS)) as u32;
             self.pay_folds = (self.pay_folds + held).min(REPEAT_HELD_TICKS);
+            self.pay_at_us = self.now_us;
+        }
+        if self.pay_at_us != self.now_us {
+            // T08-150: what the host stood through on its held keys is what this machine runs on in the same frame to catch up.
+            // A tick of a later frame is left out of the stream only by the margin falling: leaving it out for the jump would
+            // put the labels behind the host's clock again, which is a jump again, and so on for ever (the host then stood a
+            // tick in every other one, and the guest was corrected at most snapshots).
+            self.pay_folds = 0;
         }
         let ahead = next > target;
         let pay = !jumped && self.pay_folds > 0;
@@ -634,7 +692,7 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             self.sent.push_back((tick, self.last_wire));
             return;
         }
-        let wire = u32::try_from(next.max(target)).unwrap_or(u32::MAX);
+        let wire = u32::try_from(if jumped { target } else { next }).unwrap_or(u32::MAX);
         self.last_wire = wire;
         self.sent.push_back((tick, wire));
         match self.carried.put_in(bytes) {
