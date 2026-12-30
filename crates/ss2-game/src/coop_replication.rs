@@ -951,6 +951,10 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         }
         return;
     }
+    // T08-154: the end of the level is known at once, so that this player reads its statistics too.
+    if let NetEvent::LevelExit(path) = &event {
+        session.gameplay.replica_level_exit(path);
+    }
     // T08-093: the own shots and breath are shown here as they happen.
     let local = replica.local;
     if event.shown_by() == Some(local) {
