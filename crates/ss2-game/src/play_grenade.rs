@@ -44,7 +44,7 @@ impl PlaySession {
     }
 
     /// The throw button was pressed: one grenade out of `ammo` leaves the eye. `Ok(None)` when
-    /// nothing is thrown (dead, riding, carrying a prop, too soon after the last one, none left).
+    /// nothing is thrown (dead, riding, carrying a prop, a scene playing, too soon after the last one, none left).
     /// Like the original, a press with none left still starts the interval. In a `deathmatch` the grenade is the
     /// deathmatch file's and the serious-damage multiplier is that of a deathmatch (T09-820).
     ///
@@ -59,6 +59,8 @@ impl PlaySession {
         if !self.vitals.is_alive()
             || self.riding().is_some()
             || self.carrying()
+            // T08-160: a scene plays; the key of a guest who does not know yet comes with his input.
+            || self.gameplay.current_camera().is_some()
             // A rounding's worth of slack, so that whole ticks add up.
             || self.grenade.wait > 1.0e-4
         {
@@ -90,6 +92,7 @@ impl PlaySession {
             || !self.vitals.is_alive()
             || self.riding().is_some()
             || self.carrying()
+            || self.gameplay.current_camera().is_some()
             || self.grenade.wait > 1.0e-4
         {
             return Ok(None);

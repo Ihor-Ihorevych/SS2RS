@@ -156,3 +156,42 @@ fn what_a_teammate_carries_does_not_stop_a_grenade() {
     assert!(s.gameplay.take_prop(prop));
     assert!(throw(&mut s, &mut ammo));
 }
+
+/// T08-160: nobody throws one into a scripted scene, whoever asks: a guest's key comes to the host with his input.
+#[test]
+fn no_grenade_is_thrown_while_a_scene_plays() {
+    use ss2_sim::{Record, RecordValue};
+    let (mut s, mut ammo) = armed(3);
+    let camera = Record::new(900, "SCameraEntity")
+        .member("CEntityProperties", "4", RecordValue::Text("Cam900".into()))
+        .member("CEntity", "1", RecordValue::Int(900))
+        .member(
+            "SCameraProperties",
+            "1",
+            RecordValue::Text("Default".into()),
+        );
+    let cam = s.gameplay.spawn_records(&[camera]).entities[0].1.unwrap();
+    s.gameplay.set_camera_animations(
+        cam,
+        vec![ss2_format_ans::Animation {
+            name: "Default".into(),
+            first_frame: 0,
+            last_frame: 300,
+            seconds_per_frame: 1.0 / 30.0,
+            fps: 30.0,
+            translations: Vec::new(),
+            rotations: Vec::new(),
+            scalars: Vec::new(),
+            events: Vec::new(),
+        }],
+    );
+    assert!(s.gameplay.play_camera(cam, "Default"));
+    run(&mut s, 0.5);
+    assert!(s.gameplay.current_camera().is_some(), "the scene plays");
+    assert!(!throw(&mut s, &mut ammo));
+    assert_eq!(ammo.count(AmmoKind::HandGrenades), 3, "and none is spent");
+    s.gameplay.camera_user_break(cam);
+    run(&mut s, 0.5);
+    assert!(s.gameplay.current_camera().is_none());
+    assert!(throw(&mut s, &mut ammo), "after it he can");
+}

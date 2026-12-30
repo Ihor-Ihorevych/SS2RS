@@ -267,9 +267,15 @@ impl SeatWeapons {
             weapons.ask_reload();
         }
         // T09-821: a ride puts this seat's weapons down too, on the host that fires them.
+        // T08-160: and nobody shoots into a scene: his own machine stops him only once it has heard of it.
         let (alive, put_down, busy) = session
             .as_seat(slot, |s| {
-                (s.vitals().is_alive(), s.weapons_put_down(), s.hands_busy())
+                let scene = s.gameplay().current_camera().is_some();
+                (
+                    s.vitals().is_alive(),
+                    s.weapons_put_down(),
+                    s.hands_busy() || scene,
+                )
             })
             .unwrap_or_default();
         session.sync_weapon_rules(weapons);

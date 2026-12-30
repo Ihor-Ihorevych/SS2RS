@@ -4204,7 +4204,10 @@ impl App {
                         {
                             weapons.mark_busy();
                         }
-                        coop.note_grenade(seq.unwrap_or(0));
+                        // T08-160: none in a scene, where the host's own key throws none either.
+                        if playing.session.gameplay().current_camera().is_none() {
+                            coop.note_grenade(seq.unwrap_or(0));
+                        }
                     }
                     // T08-045: the host seat's inventory is the truth. The host tells its clients what its own
                     // player owns; a client's weapons and ammunition are overwritten from the snapshot, but the
