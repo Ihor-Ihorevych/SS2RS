@@ -2602,7 +2602,10 @@ impl App {
         let focused = self.os_focused && !self.in_background;
         self.sound.set_focus(focused);
         self.window_focused = focused;
+        // T03-155: these play on the interface's bus, which a lost focus leaves alone.
+        self.movie_follows_focus();
         if !focused {
+            self.stop_statistics_loop();
             self.controls.release_all();
             self.release_touch();
             self.release_play_touch();
@@ -3930,7 +3933,7 @@ impl App {
             }
             end.screen.update(dt);
             // T10-044: the counting loop plays while a counter rises; the one-shots as they come.
-            match (end.screen.counting(), end.loop_voice) {
+            match (end.screen.counting() && self.window_focused, end.loop_voice) {
                 (true, None) => {
                     end.loop_voice = self.sound.statistics_sound(StatisticsSound::Count, true);
                 }

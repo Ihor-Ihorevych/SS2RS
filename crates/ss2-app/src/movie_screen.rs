@@ -106,7 +106,6 @@ enum Current {
 struct MovieSound {
     voice: VoiceId,
     handle: StreamHandle,
-    paused: bool,
     /// The volume last sent.
     gain: f32,
     /// The furthest the heard position has been (it never goes back, whatever the lead does).
@@ -162,6 +161,12 @@ pub(crate) struct Show {
     /// The next subtitle cue whose voice has not been started.
     next_voice: usize,
     sound: Option<MovieSound>,
+    /// The voice-over lines started so far that may still be heard.
+    spoken: Vec<VoiceId>,
+    /// The window has no focus: the picture, the sound and the voice-over stand still.
+    held: bool,
+    /// The focus is back and no frame has been since.
+    returned: bool,
     /// The movie's time in seconds.
     clock: f64,
     /// Seconds played (the clock without the easing), for the skip gate and the fade in.
@@ -385,6 +390,20 @@ impl MovieScreen {
         }
     }
 
+    /// The focus went or came back: hold the movie or let it go on, now. A phone draws no frame once the app has left the screen, so
+    /// [`Self::update`] would come too late (T03-155).
+    pub(crate) fn follow_focus(&mut self, env: &MovieEnv<'_>) {
+        if let Some(Current::Showing(show)) = &mut self.current {
+            show.hold(env);
+        }
+    }
+
+    /// Whether the movie that plays stands still for want of the focus.
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        matches!(&self.current, Some(Current::Showing(show)) if show.held)
+    }
+
     /// Go on by `dt` seconds. Returns `true` when every movie has been played (or skipped) and nothing is left.
     pub(crate) fn update(&mut self, dt: f64, env: &mut MovieEnv<'_>) -> bool {
         loop {
@@ -502,7 +521,6 @@ impl Show {
                     sound = Some(MovieSound {
                         voice,
                         handle,
-                        paused: false,
                         gain: 0.0,
                         heard: 0.0,
                     });
@@ -526,6 +544,9 @@ impl Show {
             voices,
             next_voice: 0,
             sound,
+            spoken: Vec::new(),
+            held: false,
+            returned: false,
             clock: 0.0,
             real: 0.0,
             waited: 0.0,
@@ -546,19 +567,37 @@ impl Show {
         true
     }
 
+    /// A window without the focus stops the picture, the sound and the line being spoken; with it they go on.
+    fn hold(&mut self, env: &MovieEnv<'_>) {
+        if self.held != env.focused {
+            return;
+        }
+        self.held = !env.focused;
+        self.returned = env.focused;
+        if let Some(audio) = env.audio.as_deref() {
+            for voice in self
+                .sound
+                .iter()
+                .map(|s| s.voice)
+                .chain(self.spoken.iter().copied())
+            {
+                audio.engine().set_voice_paused(voice, self.held);
+            }
+        }
+    }
+
     /// Move the clock by `dt` seconds, following the sound. Returns whether the movie's time is over.
     fn step(&mut self, dt: f64, env: &mut MovieEnv<'_>) -> bool {
-        // A window without the focus stops the picture and the sound.
-        if let Some(sound) = &mut self.sound
-            && sound.paused == env.focused
-            && let Some(audio) = env.audio.as_deref()
-        {
-            sound.paused = !env.focused;
-            audio.engine().set_voice_paused(sound.voice, sound.paused);
-        }
-        if !env.focused {
+        self.hold(env);
+        if self.held {
             return false;
         }
+        // The first frame after it brings the whole time away (a phone draws none in the background).
+        let dt = if std::mem::take(&mut self.returned) {
+            0.0
+        } else {
+            dt
+        };
         self.real += dt;
         if let Some(skip) = &mut self.skip {
             *skip += dt;
@@ -623,9 +662,14 @@ impl Show {
                 (self.voices.get(self.next_voice), env.audio.as_deref_mut())
                 && late <= VOICE_LATE
                 && self.skip.is_none()
-                && let Err(e) = audio.play(*sound, &PlayParams::ui().with_volume(self.volume))
             {
-                tracing::warn!("a movie's voice-over was not played: {e}");
+                match audio.play(*sound, &PlayParams::ui().with_volume(self.volume)) {
+                    Ok(voice) => {
+                        self.spoken.retain(|v| audio.engine().is_playing(*v));
+                        self.spoken.push(voice);
+                    }
+                    Err(e) => tracing::warn!("a movie's voice-over was not played: {e}"),
+                }
             }
             self.next_voice += 1;
         }
@@ -766,4 +810,4 @@ impl Show {
 
 #[cfg(test)]
 #[path = "movie_screen_tests.rs"]
-mod tests;
+pub(crate) mod tests;

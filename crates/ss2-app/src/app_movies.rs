@@ -211,6 +211,14 @@ impl App {
         }
     }
 
+    /// The window got or lost the focus: the movie that plays stands still without it, sound and all.
+    pub(crate) fn movie_follows_focus(&mut self) {
+        if let Some(mut screen) = self.movie.take() {
+            screen.follow_focus(&self.movie_env());
+            self.movie = Some(screen);
+        }
+    }
+
     /// Drop every movie at once (the game was left).
     pub(crate) fn stop_movies(&mut self) {
         if let Some(mut screen) = self.movie.take() {
