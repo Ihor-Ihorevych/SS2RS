@@ -692,7 +692,10 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
             self.sent.push_back((tick, self.last_wire));
             return;
         }
-        let wire = u32::try_from(if jumped { target } else { next }).unwrap_or(u32::MAX);
+        // The first label (of a session, or after the host stood still) is the host's own tick too.
+        let anew = self.last_wire == 0;
+        let label = if jumped || anew { target } else { next };
+        let wire = u32::try_from(label.max(next)).unwrap_or(u32::MAX);
         self.last_wire = wire;
         self.sent.push_back((tick, wire));
         match self.carried.put_in(bytes) {

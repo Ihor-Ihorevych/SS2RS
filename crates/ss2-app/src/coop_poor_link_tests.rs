@@ -240,6 +240,40 @@ fn a_hitch_of_the_guest_leaves_both_bodies_where_they_were() {
     }
 }
 
+/// T08-150: the first input of a guest who joins a host that has run for a while is labelled with the host's tick, not with
+/// the first tick of all, which the host would throw away as long over.
+#[test]
+fn the_first_input_of_a_late_guest_meets_the_hosts_tick() {
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let mut host = host_over(ht);
+    let mut hg = ToyHost::default();
+    let mut now = 0;
+    for _ in 0..600 {
+        now += FRAME_US;
+        host.frame(&mut hg, &NetInput::default(), DT, now);
+    }
+    let quiet = Impaired::asymmetric(ct, line(0, 0), line(0, 0), 1);
+    let mut client = client_over(quiet, server, "Ann", now);
+    let mut cg = ToyReplica::default();
+    for _ in 0..240 {
+        now += FRAME_US;
+        host.frame(&mut hg, &NetInput::default(), DT, now);
+        client.frame(&mut cg, &idle(), DT, now);
+        let link = client.link();
+        if link.last_wire != 0 {
+            let host_tick = link.expected_host_tick().unwrap();
+            assert!(
+                u64::from(link.last_wire) >= host_tick,
+                "label {} at the host's tick {host_tick}",
+                link.last_wire
+            );
+            return;
+        }
+    }
+    panic!("no input was sent");
+}
+
 /// T08-150: a guest who walks straight on a quiet line, with his machine drawing frames every `frame_us` microseconds (a
 /// phone's 60 a second, a PC's 240), against a host that runs its loop every millisecond (a dedicated server): how many of the
 /// snapshots find the host's body where the guest's own prediction put it at the input the snapshot acknowledges (those that do
