@@ -805,6 +805,17 @@ impl GameplayWorld {
         undone
     }
 
+    /// T08-155: the same for what breaks. On a co-op replica a hit of its own asks for no break of a prop or a static
+    /// model: the host tells how far each is broken, and only ever further, so one that broke here alone stayed broken
+    /// (and gone from the walker's way) while the host's stood. Its death spawner fired here too.
+    pub(super) fn replica_drop_local_breaks(&mut self) {
+        if !self.replica_mode {
+            return;
+        }
+        self.drop_asked_prop_breaks();
+        self.drop_asked_static_breaks();
+    }
+
     fn replica_apply_items(
         &mut self,
         items: &[BodyNet],
@@ -919,6 +930,8 @@ impl GameplayWorld {
     }
 
     fn replica_apply_scenery(&mut self, breakables: &[(EntityId, u16)]) {
+        // T08-155: what a hit of this machine's own asked for must not join the host's break.
+        self.replica_drop_local_breaks();
         for &(id, phase) in breakables {
             for _ in 0..8 {
                 if self.static_phase(id) >= usize::from(phase) || !self.break_static(id, false) {

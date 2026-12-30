@@ -154,3 +154,102 @@ fn a_puppet_the_host_shows_or_hides_changes_the_guests_roster_too() {
         assert!(replica.gameplay().roster_serial() > before, "{action}");
     }
 }
+
+/// T08-155: a room of the host and its guest with a box that breaks into another one and a static model that breaks.
+fn pair_with_breakables() -> (PlaySession, PlaySession, EntityId, EntityId) {
+    let (mut host, mut replica) = pair();
+    let mut made = Vec::new();
+    for s in [&mut host, &mut replica] {
+        let world = s.gameplay_mut();
+        let half = Vec3::splat(0.5);
+        let crate_id = world.test_add_box_prop(100, Vec3::new(4.0, 0.5, 4.0), half, 100.0);
+        world.test_give_substitute(crate_id, Vec3::ZERO, half * 0.5);
+        world.test_give_range_damage(
+            crate_id,
+            crate::props::RangeDamage {
+                damage: 1.0,
+                falloff: 1.0,
+                hot_spot: 0.5,
+                impulse: 0.0,
+                up_ratio: 0.0,
+            },
+        );
+        let model = ss2_sim::Record {
+            placement: Some(ss2_sim::Transform::from_translation([0.0, 1.5, -10.0])),
+            ..ss2_sim::Record::new(101, "CStaticModelEntity")
+        }
+        .member("CEntity", "1", ss2_sim::RecordValue::Int(101));
+        let wall = world.spawn_records(&[model]).entities[0].1.unwrap();
+        let mut setup = crate::entities::StaticSetup::vanishing(101);
+        setup.phases[0].custom = Some(crate::props::Custom {
+            health: 10,
+            ..world.test_custom(crate_id)
+        });
+        assert_eq!(world.register_static_breakables(vec![setup]), 1);
+        made.push((crate_id, wall));
+    }
+    assert_eq!(made[0], made[1], "the level's own ids are the same on both");
+    (host, replica, made[0].0, made[0].1)
+}
+
+/// Hits the props and the scenery of `s` that are at `ids`, hard, as a pellet does, and settles it as the app does.
+fn shoot(s: &mut PlaySession, ids: &[EntityId]) {
+    let colliders: Vec<_> = ids
+        .iter()
+        .map(|&id| s.gameplay().test_collider_of(id).unwrap())
+        .collect();
+    for t in s.gameplay_mut().damage_targets_mut() {
+        if colliders.contains(&t.collider_id()) {
+            t.receive_damage(DamageHit {
+                amount: 1.0e4,
+                damage_type: DamageType::Bullet,
+                dealer: crate::play::PLAYER_TARGET,
+                direction: Vec3::NEG_Z,
+                impulse: None,
+                point: Vec3::ZERO,
+            });
+        }
+    }
+    s.gameplay_mut().sync_deaths();
+}
+
+/// How far a prop and a static model are broken.
+fn broken(s: &PlaySession, prop: EntityId, wall: EntityId) -> (u8, usize) {
+    (
+        s.gameplay().test_substituted(prop),
+        s.gameplay().static_breakable(wall).unwrap().phase(),
+    )
+}
+
+/// T08-155: the guest's own shot broke a crate and a wall for good on the guest, while the host's stood: the guest walked
+/// into what was not there, and was set back.
+#[test]
+fn what_only_the_guests_own_shot_broke_stands_on_the_guest_too() {
+    let (mut host, mut replica, prop, wall) = pair_with_breakables();
+    run(&mut host, 5);
+    send(&host, &mut replica, 5);
+    shoot(&mut replica, &[prop, wall]);
+    assert_eq!(broken(&replica, prop, wall), (0, 0), "at once");
+    for tick in 6..12 {
+        run(&mut host, 1);
+        send(&host, &mut replica, tick);
+    }
+    assert_eq!(broken(&host, prop, wall), (0, 0), "the host's stand");
+    assert_eq!(broken(&replica, prop, wall), (0, 0), "and the guest's");
+}
+
+/// T08-155: the host's word still breaks both, by one phase, also right after the guest's own shot at them.
+#[test]
+fn what_the_host_breaks_breaks_on_the_guest_once() {
+    let (mut host, mut replica, prop, wall) = pair_with_breakables();
+    run(&mut host, 5);
+    send(&host, &mut replica, 5);
+    shoot(&mut replica, &[prop, wall]);
+    shoot(&mut host, &[prop, wall]);
+    assert_eq!(broken(&host, prop, wall), (1, 1), "the harness breaks them");
+    for tick in 6..12 {
+        run(&mut host, 1);
+        send(&host, &mut replica, tick);
+    }
+    assert_eq!(broken(&replica, prop, wall), (1, 1));
+}
