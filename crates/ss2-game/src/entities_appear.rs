@@ -134,6 +134,11 @@ impl GameplayWorld {
                         puppet.vanish_at = None;
                         std::mem::take(&mut puppet.hidden)
                     });
+                    // T08-152: the draws of the puppets are made again when the roster changes; one that appears
+                    // belongs to it, or it stays without a draw until something else changes.
+                    if shows {
+                        self.roster_serial += 1;
+                    }
                     if shows
                         && with_animation
                         && self
@@ -166,8 +171,13 @@ impl GameplayWorld {
     fn hide_puppet(&mut self, id: EntityId) {
         if let Some(puppet) = self.puppets.get_mut(&id) {
             puppet.vanish_at = None;
+            let was_shown = !puppet.hidden;
             puppet.hidden = true;
             puppet.blackboard.forget();
+            // T08-152: it leaves the roster of the draws.
+            if was_shown {
+                self.roster_serial += 1;
+            }
         }
     }
 

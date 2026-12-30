@@ -714,6 +714,12 @@ impl GameplayWorld {
         self.chapters.level_exit.as_deref()
     }
 
+    /// T08-154: the host of this replica said that the level is over, with the way on it takes. The snapshot that would
+    /// carry it need not come: the host's world stands from that moment.
+    pub(crate) fn replica_level_exit(&mut self, path: &str) {
+        self.chapters.level_exit = Some(path.to_owned());
+    }
+
     /// Ask for the next level without its trigger (T10-134, the `skip` cheat): the first next level
     /// path along the chapter chain, else of any chapter. `false` when the level has none.
     pub(crate) fn exit_to_next_level(&mut self) -> bool {

@@ -2004,6 +2004,10 @@ impl App {
         self.coop
             .as_ref()
             .and_then(crate::coop_app::CoopApp::banner)
+            // T08-154: the statistics say themselves that the host is waited for; nothing goes over them for it.
+            .filter(|(text, _)| {
+                self.level_end.is_none() || text != crate::coop_app::WAITING_FOR_HOST
+            })
     }
 
     /// T08-145: the banner for a game that is up behind a menu (the pause menu, which a phone opens by itself when it loses the

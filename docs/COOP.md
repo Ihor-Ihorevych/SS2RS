@@ -157,8 +157,10 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Cutscenes (T08-075).** A script's camera sequence runs on the host; each client plays the same clip from its own data (letterbox, fade, no HUD, the listener at the camera) while its world keeps following the snapshots behind it, and it ends when the host's camera ends. Fire or secondary fire on a client is sent to the host, which breaks the camera for the script as if its own player had pressed it: **any player can skip** (the original sends `UserBreak` from a client to the host). A client that joins during a sequence is shown it within a second or two (T08-114); one that leaves ends nothing. Stand-ins: the clip starts on the client when the message arrives (a little after the host's), and a camera or clip the client's data lacks shows nothing.
 - **Weapons and ammo belong to the host's copy of your seat.** What you pick up and which weapon you hold is decided by the
   host and shown to you; your weapon keys are requests.
-- **Host changes level:** the clients load the new level and keep their seats. While the host reads its statistics screen the
-  snapshots stop and clients show "Waiting for the host...".
+- **Host changes level:** the clients load the new level and keep their seats. The end of a level puts its
+  statistics on every screen: a client learns of it from the host's `LevelExit` message, not from a snapshot, since the host's world
+  stands from that moment (T08-154). A client that has read them waits there for the host and follows it at once; a dedicated server
+  goes on after 15 seconds.
 - **A player freezes or drops.** The host forgets a silent client after 10 s but **holds the seat for 60 s**. The client reconnects
   by itself with its seat token and gets the same seat back; it tries for as long as the seat is held and shows the seconds that are left.
   After those 10 s the player lets go of what he carries or drives (an aircraft in the air he keeps), so that nobody waits for it (T08-114).

@@ -645,18 +645,46 @@ impl GameplayWorld {
         let mut missed = 0;
         let mut seen = BTreeSet::new();
         for n in puppets {
+            // T08-152: an id that is tied to a copy that is no longer here (whatever took it) is untied, so that the
+            // record that names it makes it again from the spawner's template, instead of being skipped for good.
+            if let Some(&tied) = self.replica_ids.get(&n.id.to_u64())
+                && !self.puppets.contains_key(&tied)
+            {
+                tracing::warn!(
+                    host = n.id.to_u64(),
+                    spawner = n.spawner.to_u64(),
+                    kind = n.kind,
+                    "T08-152: the local copy of a host puppet was gone; it is made again"
+                );
+                self.replica_untie(&[tied]);
+            }
             let Some(local) =
                 self.replica_find_or_make(n.id, n.spawner, n.kind, n.position, &n.transform)
             else {
                 missed += 1;
+                self.replica_say_missed(n, false);
                 continue;
             };
             let Some(p) = self.puppets.get_mut(&local) else {
                 missed += 1;
+                self.replica_say_missed(n, true);
                 continue;
             };
+            self.replica_said_missed.remove(&n.id.to_u64());
             seen.insert(local);
+            // T08-152: the draws are made again when the roster changes: a puppet that the host shows or hides, or that
+            // lives again here, is a change of it (or an enemy that appears stays without a draw).
+            let flips = p.hidden != n.hidden || p.alive != n.alive;
             apply_puppet(p, n);
+            if flips {
+                self.roster_serial += 1;
+            }
+            // T08-152: what the host says of its health is what a local hit may not settle.
+            if n.alive {
+                self.replica_told.insert(local, n.health);
+            } else {
+                self.replica_told.remove(&local);
+            }
             if let Some(own) = &p.own_model_params
                 && !self.replica_own_models.contains_key(&n.id)
             {
@@ -692,6 +720,7 @@ impl GameplayWorld {
                 self.puppets.remove(id);
                 self.replica_burning.remove(id);
                 self.replica_looks.remove(id);
+                self.replica_told.remove(id);
                 // T08-112: the host drops this when the death is credited; nothing else would here.
                 self.spawned_by.remove(id);
                 let _ = self.model.destroy(*id);
@@ -701,6 +730,79 @@ impl GameplayWorld {
             self.replica_untie(&gone);
         }
         missed
+    }
+
+    /// T08-152: a record of the host's puppet that this world could not place is said in the log, once for each entity
+    /// (until it is placed again): `gone` when it is a copy that was here and is not any more, else one that was never made.
+    fn replica_say_missed(&mut self, n: &PuppetNet, gone: bool) {
+        const MAX_SAID: usize = 4096;
+        if self.replica_said_missed.len() >= MAX_SAID
+            || !self.replica_said_missed.insert(n.id.to_u64())
+        {
+            return;
+        }
+        let reason = if gone && n.spawner.is_null() {
+            "placed by the level, but this world has no such puppet any more"
+        } else if gone {
+            "its copy is tied here but is gone"
+        } else if self.replica_ids.len() >= MAX_REPLICA_MADE {
+            "too many copies are made"
+        } else if !self.spawner_setups.contains_key(&n.spawner) {
+            if self.replica_resolve(n.spawner.to_u64()).is_some() {
+                "a rider that could not be seated in its ride"
+            } else {
+                "its spawner or ride is not known here"
+            }
+        } else if self
+            .replica_unmade
+            .iter()
+            .any(|(s, k)| *s == n.spawner.to_u64() && *k == n.kind)
+        {
+            "no template of its spawner has its kind"
+        } else {
+            "the copy could not be made from the spawner's template"
+        };
+        tracing::warn!(
+            host = n.id.to_u64(),
+            spawner = n.spawner.to_u64(),
+            kind = n.kind,
+            alive = n.alive,
+            hidden = n.hidden,
+            x = n.position.x,
+            y = n.position.y,
+            z = n.position.z,
+            reason,
+            "T08-152: a puppet of the host is not shown here"
+        );
+    }
+
+    /// T08-152: a copy that a hit of this machine's own brought to zero is not dead here: the host says who dies. It
+    /// goes on with the health the host told, and is settled (a body, a cry, a burst, a death spawner) only by the
+    /// host's word, which the snapshots bring. What the host has not told of is left to the old rule. Returns how many.
+    pub(super) fn replica_undo_local_deaths(&mut self) -> usize {
+        if !self.replica_mode {
+            return 0;
+        }
+        let mut undone = 0;
+        for (id, p) in &mut self.puppets {
+            if p.alive {
+                continue;
+            }
+            let Some(&health) = self.replica_told.get(id) else {
+                continue;
+            };
+            p.alive = true;
+            p.health = if health > 0.0 { health } else { 1.0 };
+            p.death_noted = false;
+            undone += 1;
+        }
+        if undone > 0 {
+            tracing::debug!(
+                undone,
+                "T08-152: a hit of this machine's own would have killed a copy; the host decides"
+            );
+        }
+        undone
     }
 
     fn replica_apply_items(

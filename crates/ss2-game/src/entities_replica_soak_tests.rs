@@ -196,6 +196,8 @@ fn census(s: &PlaySession) -> Vec<(&'static str, usize)> {
         ("replica_unmade", g.replica_unmade.len()),
         ("replica_burning", g.replica_burning.len()),
         ("replica_looks", g.replica_looks.len()),
+        ("replica_told", g.replica_told.len()),
+        ("replica_said_missed", g.replica_said_missed.len()),
         ("spawned_by", g.spawned_by.len()),
         ("last_spawned", g.last_spawned.len()),
         ("picked_items", g.picked_items.len()),
@@ -255,4 +257,37 @@ fn a_client_holds_no_more_after_ten_waves_than_after_one() {
     assert!(held("corpses") > Some(0), "bodies lay on the client");
     assert!(held("picked_items") > Some(0), "pickups were taken");
     assert!(grew.is_empty(), "the client's lists grew: {grew:?}");
+}
+
+/// T08-152: a copy of a host puppet that a spawner made, and that is gone here whatever took it, is made again by the next
+/// record of the host that names it, and the first miss of any copy is said in the log once (the counter of what is said
+/// is empty again when the copy is back).
+#[test]
+fn a_copy_that_is_gone_here_is_made_again_from_the_hosts_next_record() {
+    let mut rig = Rig::new();
+    rig.seconds(0.5);
+    rig.spawn(1);
+    rig.seconds(1.0);
+    let host_id = rig.host.gameplay().alive_puppets().last().unwrap().entity;
+    let copy = rig.replica.gameplay().replica_local_id(host_id.to_u64());
+    assert!(rig.replica.gameplay().puppets.contains_key(&copy));
+    // It is made, not placed: tied to the host's id.
+    assert!(
+        rig.replica
+            .gameplay()
+            .replica_ids
+            .contains_key(&host_id.to_u64())
+    );
+    // Whatever took it.
+    rig.replica.gameplay_mut().puppets.remove(&copy);
+    // The host's puppet moves, so that its record is sent again.
+    for i in 0..20 {
+        let g = rig.host.gameplay_mut();
+        g.puppet_mut(host_id).unwrap().position.x += 0.1 * (i % 2) as f32;
+        rig.tick();
+    }
+    let g = rig.replica.gameplay();
+    let again = g.replica_local_id(host_id.to_u64());
+    assert!(g.puppets.contains_key(&again), "the copy is made again");
+    assert!(g.replica_said_missed.is_empty());
 }

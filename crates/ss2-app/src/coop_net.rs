@@ -961,6 +961,10 @@ mod coverage_tests;
 mod prediction_tests;
 
 #[cfg(test)]
+#[path = "coop_guest_sight_tests.rs"]
+mod guest_sight_tests;
+
+#[cfg(test)]
 #[path = "coop_level_change_tests.rs"]
 mod level_change_tests;
 

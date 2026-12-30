@@ -951,6 +951,10 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
         }
         return;
     }
+    // T08-154: the end of the level is known at once, so that this player reads its statistics too.
+    if let NetEvent::LevelExit(path) = &event {
+        session.gameplay.replica_level_exit(path);
+    }
     // T08-093: the own shots and breath are shown here as they happen.
     let local = replica.local;
     if event.shown_by() == Some(local) {
@@ -2389,6 +2393,10 @@ mod tests;
 #[cfg(test)]
 #[path = "coop_pickups_tests.rs"]
 mod pickups_tests;
+
+#[cfg(test)]
+#[path = "coop_local_hits_tests.rs"]
+mod local_hits_tests;
 
 #[cfg(test)]
 #[path = "coop_hardening_tests.rs"]

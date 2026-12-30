@@ -119,6 +119,16 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "replica_told",
+        "co-op replica only",
+    ),
+    (
+        "ss2-game/src/entities.rs",
+        "replica_said_missed",
+        "co-op replica only",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "replica_own_models",
         "co-op replica only",
     ),

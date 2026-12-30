@@ -16,6 +16,11 @@ mod author.
 - Touch screens: on MOVE AND RESIZE BUTTONS there are now two ready-made layouts, COMPACT (buttons closer to the corners and a little smaller, for small hands and small phones) and LARGE (bigger and farther apart), made to fit your screen and clear of the health, ammunition and crosshair; you can move and resize single buttons from either, UNDO takes the last choice (or RESET) back, and CANCEL leaves all as it was. On a phone a button now gives a short tick under the finger when you press it (Options, Controls, Touch button vibration turns it off; it is also off when the phone's own touch vibration is).
 - Android: when you choose the game's folder again over an older copy, the copy now ends up with what the new folder holds: an old patch, another edition's language files or a mod you uninstalled are taken away at the end, but only after the new copy is whole and checked, and never your saves or settings. The first page shows the patch level of your copy, the copy page shows the folder's too, mods that could not be copied are named when it ends, and the first page says that mods are copied too.
 
+### Fixed
+
+- Co-op, as a guest: an enemy that your own shot had brought down on your screen, while the host's enemy lived on, no longer disappears for good (it kept shooting you and could be hit, but you could not see it); the host alone decides who dies, and an enemy that a script shows or hides is drawn or dropped at once.
+- Co-op, as a guest: at the end of a level you see its statistics, with every player's score, while the host gets ready for the next level; before, you often stood in the finished level under "Waiting for the host..." (on a dedicated server for about 15 seconds).
+
 ## [0.1.4] - 2026-12-30
 
 ### Added
