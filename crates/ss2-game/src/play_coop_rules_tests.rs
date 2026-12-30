@@ -768,22 +768,57 @@ fn a_player_who_comes_back_is_protected_from_his_next_action() {
 
 /// A prop in the hands of the player in `slot`.
 fn give_a_prop(s: &mut PlaySession, slot: u32) {
+    let id = a_prop(s, 7);
+    s.gameplay_mut().set_carrier_slot(slot);
+    assert!(s.gameplay_mut().take_prop(id));
+}
+
+/// A prop, by its record, two metres ahead of the active player.
+fn a_prop(s: &mut PlaySession, record: u32) -> ss2_sim::EntityId {
     use ss2_sim::{Record, Transform};
     let at = s.feet() + Vec3::new(0.0, 1.0, -2.0);
     let record = Record {
         placement: Some(Transform::from_translation(at.to_array())),
-        ..Record::new(7, "SPropEntity")
+        ..Record::new(record, "SPropEntity")
     }
     .member(
         "SPropEntity",
         "200",
         ss2_sim::RecordValue::File("Models/Box.mdl".into()),
     );
-    let id = s.gameplay_mut().spawn_records(&[record]).entities[0]
+    s.gameplay_mut().spawn_records(&[record]).entities[0]
         .1
-        .unwrap();
-    s.gameplay_mut().set_carrier_slot(slot);
-    assert!(s.gameplay_mut().take_prop(id));
+        .unwrap()
+}
+
+/// T08-164: what one player carries leaves the hands of the others free; each puts down his own.
+#[test]
+fn two_players_carry_a_thing_each() {
+    let mut s = team();
+    let (one, two) = (a_prop(&mut s, 7), a_prop(&mut s, 8));
+    let world = s.gameplay_mut();
+    world.set_carrier_slot(0);
+    assert!(world.take_prop(one));
+    world.set_carrier_slot(1);
+    assert!(!world.take_prop(one), "it is in the other's hands");
+    assert!(world.take_prop(two), "his own hands are free");
+    for slot in [PlayerSlot(0), PlayerSlot(1)] {
+        assert!(s.seat_hands_busy(slot), "{slot:?}");
+    }
+    // The first puts his down: the second still holds his.
+    assert_eq!(
+        s.as_player(PlayerSlot(0), |s| s.use_object()),
+        Some(Some(one))
+    );
+    assert!(!s.seat_hands_busy(PlayerSlot(0)));
+    assert!(s.seat_hands_busy(PlayerSlot(1)));
+    // He takes it again, and the second leaves the game.
+    s.gameplay_mut().set_carrier_slot(0);
+    assert!(s.gameplay_mut().take_prop(one));
+    s.unseat_player(PlayerSlot(1));
+    assert!(s.seat_hands_busy(PlayerSlot(0)));
+    s.gameplay_mut().set_carrier_slot(2);
+    assert!(s.gameplay_mut().take_prop(two), "it was left behind");
 }
 
 #[test]
