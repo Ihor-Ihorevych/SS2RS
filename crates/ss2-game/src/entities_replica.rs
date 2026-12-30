@@ -785,6 +785,8 @@ impl GameplayWorld {
         }
         let mut undone = 0;
         for (id, p) in &mut self.puppets {
+            // T08-156: nor is it knocked down by it.
+            p.knocked_down_as_told();
             if p.alive {
                 continue;
             }
@@ -950,6 +952,7 @@ fn apply_puppet(p: &mut PuppetRuntime, n: &PuppetNet) {
     p.alive = n.alive;
     p.hidden = n.hidden;
     p.anim = n.intent;
+    p.knocked_down_as_told();
     p.locomotion.clone_from(&n.locomotion);
     p.gun.pitch = f32::from(n.gun) / 1000.0;
 }
