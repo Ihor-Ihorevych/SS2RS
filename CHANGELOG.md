@@ -25,6 +25,7 @@ mod author.
 - The barrels of the minigun and the beam gun and the blade of the circular saw spin after a long time in a level too: they flickered between a few positions after some minutes and stood still after 18. Looping sounds of a level are stopped at the end of their round after hours as well.
 - With a weapon in each hand the grenades no longer lie over the left weapon's ammunition: they stand beside it.
 - Co-op: every player can carry something at the same time. While one held a thing, nobody else could pick anything up.
+- Co-op: a guest with a fast screen no longer sends several times the packets of one with a slow screen (about a fifth of the traffic is left at 240 frames a second), the host sends less than half as many small packets, and what happens in the world gets through a line with short drop-outs, as Wi-Fi has them, sooner. Works with hosts and guests of 0.1.x.
 
 ## [0.1.5] - 2026-12-30
 
