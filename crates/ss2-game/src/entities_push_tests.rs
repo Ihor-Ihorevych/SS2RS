@@ -253,6 +253,7 @@ fn a_prop_on_a_joint_is_not_pushed() {
         break_force: -1.0,
         host: None,
         pullable: false,
+        hinge: None,
     });
     world
         .props
@@ -276,6 +277,7 @@ fn tie(world: &mut GameplayWorld, a: EntityId, break_force: f32, host: Option<En
         break_force,
         host,
         pullable: false,
+        hinge: None,
     });
 }
 

@@ -59,6 +59,7 @@ pub mod hover_joint;
 pub mod hull;
 mod inertia;
 pub mod items;
+pub mod joint_hinges;
 pub mod kill_score;
 pub mod level_files;
 pub mod level_statistics;

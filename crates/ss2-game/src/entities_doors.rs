@@ -54,6 +54,10 @@ pub struct DoorRiding {
     /// How many there were: another count means another set of hulls, and nothing carries.
     count: usize,
     at: Vec3,
+    /// T09-915: the angle of a hung body (`GameplayWorld::swing_hung`) it stood on, when this is that
+    /// and not a door: it goes with the turn since, about the body's hinge.
+    #[serde(default)]
+    swing: Option<f32>,
 }
 
 /// A door's stretch, its hulls and what moves them.
@@ -332,6 +336,15 @@ impl GameplayWorld {
         feet: Vec3,
     ) -> Option<DoorRiding> {
         let door = EntityId::from_u64(ground?.0);
+        if let Some((swing, _, _)) = self.props.get(&door).and_then(|p| p.hung.as_ref()) {
+            return Some(DoorRiding {
+                door,
+                hull: 0,
+                count: 0,
+                at: feet,
+                swing: Some(swing.angle()),
+            });
+        }
         if !self.doors.contains_key(&door) {
             return None;
         }
@@ -345,6 +358,7 @@ impl GameplayWorld {
             hull,
             count: positions.len(),
             at,
+            swing: None,
         })
     }
 
@@ -357,6 +371,18 @@ impl GameplayWorld {
         riding: DoorRiding,
         feet: Vec3,
     ) -> Option<(Vec3, DoorRiding)> {
+        if let Some(then) = riding.swing {
+            // T09-915: a hung body turns about its hinge, and so does what stands on it.
+            let (swing, _, _) = self.props.get(&riding.door)?.hung.as_ref()?;
+            let to = swing.carried(feet, then);
+            return to.is_finite().then_some((
+                to,
+                DoorRiding {
+                    swing: Some(swing.angle()),
+                    ..riding
+                },
+            ));
+        }
         let positions = self.door_hull_positions(riding.door);
         if positions.len() != riding.count {
             return None;

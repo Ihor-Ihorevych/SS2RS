@@ -1262,3 +1262,250 @@ fn a_model_stored_in_the_world_gets_the_hulls_of_what_it_breaks_into() {
     // Read (and here found missing): it is known when the first phase breaks.
     assert!(world.prop_models.contains_key(BROKEN));
 }
+
+// ---- the swing of `1_6_inside_temple` (T09-915) ---------------------------------------------------------
+
+const DT: f32 = 1.0 / 60.0;
+
+/// A plank 2 m over the floor, 12 m under a hinge joint along X, 625 kilograms.
+fn swing_world() -> (GameplayWorld, EntityId) {
+    let mut world = GameplayWorld::new();
+    let id = world.test_hang_box_prop(
+        7,
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(2.0, 0.15, 2.0),
+        625.0,
+        Vec3::new(0.0, 14.0, 0.0),
+    );
+    (world, id)
+}
+
+fn hung_angle(world: &GameplayWorld, id: EntityId) -> f32 {
+    world.prop(id).unwrap().hung().unwrap().angle()
+}
+
+/// Land a player of 100 kilograms on it at `feet` and let `ticks` of 1/60 s go by with him standing there.
+fn stood_on(world: &mut GameplayWorld, id: EntityId, feet: Vec3, ticks: usize) {
+    let on = Some(ColliderId(id.to_u64()));
+    world.hung_stand(on, feet, 100.0, 12.0);
+    for _ in 0..ticks {
+        world.think_mechanisms(DT);
+        world.hung_stand(on, world_feet(world, id, feet), 100.0, 0.0);
+    }
+}
+
+/// Where the point of the plank that was at `feet` is now.
+fn world_feet(world: &GameplayWorld, id: EntityId, feet: Vec3) -> Vec3 {
+    world.prop(id).unwrap().hung().unwrap().carried(feet, 0.0)
+}
+
+#[test]
+fn a_prop_on_a_hinge_joint_hangs_as_a_swing_and_one_on_a_ball_joint_as_a_weight() {
+    let (world, id) = swing_world();
+    let prop = world.prop(id).unwrap();
+    assert!(prop.hung().is_some());
+    assert!(prop.pendulum.is_none(), "not the ball's");
+    assert!(!world.prop_is_free(prop));
+    assert!(prop.swing().is_none(), "and not a platform's slab");
+
+    // The same prop on a joint that is no hinge keeps what 0.1.4 has.
+    let mut world = GameplayWorld::new();
+    let id = world.test_add_box_prop(
+        8,
+        Vec3::new(0.0, 2.0, 0.0),
+        Vec3::new(2.0, 0.15, 2.0),
+        625.0,
+    );
+    world.prop_joints.push(PropJoint {
+        a: Some(id),
+        b: None,
+        anchor: Vec3::new(0.0, 14.0, 0.0),
+        motor: false,
+        entity: None,
+        break_force: -1.0,
+        host: None,
+        pullable: false,
+        hinge: None,
+    });
+    world.hang_weights();
+    let prop = world.prop(id).unwrap();
+    assert!(prop.hung().is_none() && prop.pendulum.is_some());
+}
+
+#[test]
+fn a_landing_moves_the_hulls_and_the_drawn_model_together_and_the_prop_hangs_on_afterwards() {
+    let (mut world, id) = swing_world();
+    let before = world.prop(id).unwrap().hulls()[0];
+    let drawn = world.prop(id).unwrap().model_transform;
+    let revision = world.props_revision();
+    world.think_mechanisms(DT);
+    assert_eq!(
+        world.props_revision(),
+        revision,
+        "hanging still is not a change"
+    );
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 60);
+    assert!(hung_angle(&world, id).abs() > 1e-3);
+    assert!(world.props_revision() > revision);
+    let prop = world.prop(id).unwrap();
+    let hull = prop.hulls()[0];
+    // The collision hull is where the drawn model says: the model's middle goes where the hull's does.
+    let model = prop.model_transform.transform_point3(Vec3::ZERO);
+    assert!(
+        (model - hull.position).length() < 1e-4,
+        "{model} {}",
+        hull.position
+    );
+    assert!(hull.position.distance(before.position) > 0.001);
+    assert!(!prop.model_transform.abs_diff_eq(drawn, 1e-4));
+    let swing = *prop.hung().unwrap();
+    assert!((swing.carry(&before).position - hull.position).length() < 1e-4);
+    // And the position and rotation the snapshot and the readers see.
+    assert!(prop.position.distance(Vec3::new(0.0, 2.0, 0.0)) > 0.001);
+    assert!(prop.rotation.angle_between(Quat::IDENTITY) > 1e-4);
+    // Nobody on it: it swings on by itself and comes to rest.
+    for _ in 0..60 * 100 {
+        world.think_mechanisms(DT);
+    }
+    assert!(world.prop(id).unwrap().hung().unwrap().at_rest());
+    assert!(
+        world
+            .prop(id)
+            .unwrap()
+            .model_transform
+            .abs_diff_eq(drawn, 1e-4)
+    );
+}
+
+#[test]
+fn the_carried_player_goes_with_the_swing_as_he_does_with_a_lift() {
+    use ss2_physics::controller::{WalkConfig, WalkInput, Walker};
+    use ss2_physics::query::QueryWorld;
+    let (mut world, id) = swing_world();
+    let mut physics = QueryWorld::new();
+    physics.set_dynamic(world.colliders());
+    let walk = WalkConfig::default();
+    let gravity = Vec3::new(0.0, -30.0, 0.0);
+    let mut walker = Walker::new(Vec3::new(0.3, 2.15 + 1.0, 1.4));
+    let (mut rider, mut door_rider) = (None, None);
+    let mut landed = false;
+    let mut most = 0.0f32;
+    let mut sway = (f32::MAX, f32::MIN);
+    for tick in 0..600 {
+        // Once he stands, a shove (a hit, a blast) sets the whole swing going well past what a landing does.
+        if tick == 90 {
+            let prop = world.props.get_mut(&id).unwrap();
+            let (swing, _, _) = prop.hung.as_mut().unwrap();
+            swing.kick(Vec3::new(0.0, 2.0, 0.0), Vec3::Z * -8000.0, 625.0);
+            assert!(swing.rate().abs() > 0.5, "{}", swing.rate());
+        }
+        world.think_mechanisms(DT);
+        physics.set_dynamic(world.colliders());
+        let stood = walker.grounded;
+        let fall = walker.velocity.y;
+        crate::play::carry_walker(
+            &mut walker,
+            &mut rider,
+            &mut door_rider,
+            &world,
+            &walk,
+            &physics,
+            DT,
+        );
+        walker.step(&physics, &walk, gravity, &WalkInput::default(), DT);
+        door_rider = world.door_rider_on(walker.ground_collider(), walker.position);
+        crate::play::stand_on_hung(&walker, &mut world, stood, fall, gravity.y, DT);
+        landed |= walker.grounded;
+        if landed {
+            assert!(
+                walker.grounded,
+                "tick {tick}: in the air at {}",
+                walker.position
+            );
+            assert_eq!(walker.ground_collider(), Some(ColliderId(id.to_u64())));
+            // His feet are on the plank's top where he stands.
+            let top = world.prop(id).unwrap().hulls()[0];
+            let up = top.rotation * Vec3::Y;
+            let local = top.rotation.inverse() * (walker.position - top.position);
+            assert!(
+                (local.y - 0.15).abs() < 0.06,
+                "tick {tick}: {local} on {up}"
+            );
+            assert!(local.x.abs() < 2.0 && local.z.abs() < 2.0);
+        }
+        most = most.max(hung_angle(&world, id).abs());
+        if tick > 90 {
+            sway = (sway.0.min(walker.position.z), sway.1.max(walker.position.z));
+        }
+    }
+    assert!(landed && most > 0.3, "{most}");
+    assert!(sway.1 - sway.0 > 2.0, "he went with it: {sway:?}");
+}
+
+#[test]
+fn a_swing_still_in_a_team_s_session_ignores_landings_and_comes_back_to_rest() {
+    let (mut world, id) = swing_world();
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 30);
+    assert!(hung_angle(&world, id).abs() > 1e-4);
+    world.set_hung_still(true);
+    world.think_mechanisms(DT);
+    assert_eq!(hung_angle(&world, id), 0.0, "put back at once");
+    let drawn = world.prop(id).unwrap().model_transform;
+    assert!(drawn.abs_diff_eq(Mat4::from_translation(Vec3::new(0.0, 2.0, 0.0)), 1e-5));
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 120);
+    assert_eq!(hung_angle(&world, id), 0.0);
+    // 0.1.4 has it still and so has a guest: what it sends is the level's pose.
+    let hull = world.prop(id).unwrap().hulls()[0];
+    assert!(hull.position.abs_diff_eq(Vec3::new(0.0, 2.0, 0.0), 1e-5));
+    world.set_hung_still(false);
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 30);
+    assert!(
+        hung_angle(&world, id).abs() > 1e-4,
+        "alone again, it swings"
+    );
+}
+
+#[test]
+fn a_save_holds_the_swing_and_an_older_save_gets_it_from_the_level() {
+    let (mut world, id) = swing_world();
+    stood_on(&mut world, id, Vec3::new(0.0, 2.15, 1.5), 45);
+    let after_a_save = |world: &GameplayWorld| {
+        let bytes = rmp_serde::to_vec_named(world).expect("encodes");
+        let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+        loaded.adopt_level_data(world);
+        loaded
+    };
+    // Saved in mid-swing, the loaded world swings on as the other does, bit for bit.
+    let mut loaded = after_a_save(&world);
+    assert!(hung_angle(&loaded, id).abs() > 1e-4);
+    for _ in 0..600 {
+        world.think_mechanisms(DT);
+        loaded.think_mechanisms(DT);
+    }
+    assert_eq!(
+        rmp_serde::to_vec_named(&loaded).unwrap(),
+        rmp_serde::to_vec_named(&world).unwrap()
+    );
+    // A save of 0.1.4 holds the prop as a weight of a ball joint, at rest, and no joint of a hinge.
+    let (fresh, id) = swing_world();
+    let mut old = fresh.clone();
+    {
+        let prop = old.props.get_mut(&id).unwrap();
+        let centre = Vec3::new(0.0, 2.0, 0.0);
+        prop.hung = None;
+        prop.pendulum = Some((
+            Pendulum::new(Vec3::new(0.0, 14.0, 0.0), centre).unwrap(),
+            prop.position,
+            prop.rotation,
+        ));
+    }
+    old.prop_joints[0].hinge = None;
+    let bytes = rmp_serde::to_vec_named(&old).unwrap();
+    let mut loaded: GameplayWorld = rmp_serde::from_slice(&bytes).expect("decodes");
+    assert!(loaded.prop(id).unwrap().hung().is_none());
+    loaded.adopt_level_data(&fresh);
+    let prop = loaded.prop(id).unwrap();
+    assert!(prop.hung().is_some() && prop.pendulum.is_none());
+    stood_on(&mut loaded, id, Vec3::new(0.0, 2.15, 1.5), 30);
+    assert!(hung_angle(&loaded, id).abs() > 1e-4);
+}
