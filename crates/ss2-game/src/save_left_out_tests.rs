@@ -34,6 +34,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "hung_still",
+        "set before every update from the seats that are connected (a team's session keeps what hangs from a hinge still)",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "coop_strength",
         "set before every update from the seats that are connected",
     ),

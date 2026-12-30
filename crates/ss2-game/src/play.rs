@@ -206,12 +206,94 @@ const MAX_PENDING_HITS: usize = 16;
 /// `ggp_fRayFromViewDistance`: how far the player's view ray looks, metres.
 const VIEW_RAY_DISTANCE: f32 = 1000.0;
 
+/// The world as a walker sees it when one collider is not in his way ([`carry_walker`]).
+struct Apart<'a> {
+    world: &'a dyn SpatialQuery,
+    skip: ss2_physics::query::ColliderId,
+}
+
+impl Apart<'_> {
+    fn without(&self, filter: &QueryFilter) -> QueryFilter {
+        QueryFilter {
+            exclude: filter.exclude.or(Some(self.skip)),
+            ..*filter
+        }
+    }
+}
+
+impl SpatialQuery for Apart<'_> {
+    fn raycast(
+        &self,
+        ray: &Ray,
+        max_distance: f32,
+        filter: &QueryFilter,
+    ) -> Option<ss2_physics::query::Hit> {
+        self.world.raycast(ray, max_distance, &self.without(filter))
+    }
+
+    fn raycast_all(
+        &self,
+        ray: &Ray,
+        max_distance: f32,
+        filter: &QueryFilter,
+        out: &mut Vec<ss2_physics::query::Hit>,
+    ) {
+        self.world
+            .raycast_all(ray, max_distance, &self.without(filter), out);
+    }
+
+    fn shapecast(
+        &self,
+        shape: &ss2_physics::query::Shape,
+        from: Vec3,
+        delta: Vec3,
+        filter: &QueryFilter,
+    ) -> Result<Option<ss2_physics::query::Hit>, ss2_physics::query::QueryError> {
+        self.world
+            .shapecast(shape, from, delta, &self.without(filter))
+    }
+
+    fn overlap(
+        &self,
+        shape: &ss2_physics::query::Shape,
+        at: Vec3,
+        filter: &QueryFilter,
+        out: &mut Vec<ss2_physics::query::Overlap>,
+    ) -> Result<(), ss2_physics::query::QueryError> {
+        self.world.overlap(shape, at, &self.without(filter), out)
+    }
+}
+
+/// T09-915: the walker's weight on what hangs from a hinge, after his step: `stood` is whether he
+/// stood before it, `fall` his vertical speed then and `gravity` the level's pull (negative) over
+/// `dt`. A landing sets it swinging.
+pub(crate) fn stand_on_hung(
+    walker: &Walker,
+    gameplay: &mut GameplayWorld,
+    stood: bool,
+    fall: f32,
+    gravity: f32,
+    dt: f32,
+) {
+    let landed = if !stood && walker.grounded {
+        -(fall + gravity * dt)
+    } else {
+        0.0
+    };
+    gameplay.hung_stand(
+        walker.grounded.then(|| walker.ground_collider()).flatten(),
+        walker.position,
+        crate::solid_bodies::PLAYER_MASS,
+        landed.max(0.0),
+    );
+}
+
 /// T07-056: the mover's part the walker stood on last tick has moved since; the walker goes with
 /// it (a rise or fall at once, a sideways move as a slide that a wall stops), if it still stands
 /// on that part. T07-069: the same for a door's hull it stood on. T07-100: the walker is told how
 /// fast that ground goes, which it takes along when it jumps or walks off; the part it left is kept in
 /// `rider` while it is in the air, and picks it up again if it rises faster than the walker.
-fn carry_walker(
+pub(crate) fn carry_walker(
     walker: &mut Walker,
     rider: &mut Option<crate::entities::Riding>,
     door_rider: &mut Option<crate::entities::DoorRiding>,
@@ -244,7 +326,21 @@ fn carry_walker(
                 .is_some();
         if stands && let Some((to, _)) = gameplay.carry_door_rider(riding, walker.position) {
             let moved = to - walker.position;
-            walker.ride(world, walk, moved);
+            match walker.ground_collider() {
+                // T09-915: what he stands on has already turned under him, and a slope that has come up
+                // against his feet would stop the move along it: it is left out of his way.
+                Some(ground) if gameplay.is_hung(ground) => {
+                    walker.ride(
+                        &Apart {
+                            world,
+                            skip: ground,
+                        },
+                        walk,
+                        moved,
+                    );
+                }
+                _ => walker.ride(world, walk, moved),
+            }
             ground = speed(moved);
         }
     }
@@ -1060,6 +1156,9 @@ impl PlaySession {
             // (`crate::mechanisms` module docs) — before the collider rebuild just below, so a door
             // that just finished opening this frame already shows as non-blocking to this frame's own
             // walker move and hitscan/explosion sweep.
+            // T09-915: in a team's session the swing hangs still.
+            let team = self.is_coop();
+            self.gameplay.set_hung_still(team);
             self.gameplay.think_mechanisms(dt);
             // T09-018/T07-012: advance every running spawner's Simple procedure and register any new
             // puppet's collider at once — otherwise a spawnee made mid-tick would miss this frame's
@@ -1523,6 +1622,8 @@ impl PlaySession {
                 let fields = self.gameplay.barrier_set();
                 let world = fields.around(&self.physics, BarrierMover::Player);
                 let stood = self.walker.grounded;
+                // T09-915: how fast he was falling, for what he lands on.
+                let fall = self.walker.velocity.y;
                 // T07-056: the moving ground under the feet carries the walker first.
                 let before_carry = self.walker.position;
                 carry_walker(
@@ -1554,6 +1655,10 @@ impl PlaySession {
                 self.door_rider = self
                     .gameplay
                     .door_rider_on(self.walker.ground_collider(), self.walker.position);
+                // T09-915: what hangs from a hinge gives way under his weight, and a landing sets it
+                // swinging. Only while he plays alone: a co-op guest's walker is not carried by it, so
+                // there it hangs still (`GameplayWorld::set_hung_still`).
+                stand_on_hung(&self.walker, &mut self.gameplay, stood, fall, gravity.y, dt);
                 self.hear_walk(stood && walk.jump, walk.crouch);
                 self.step_water(dt);
                 // The fall-damage hook (T09-007): `ss2_game::fall_damage` always returns `None`
@@ -4538,3 +4643,7 @@ mod tests;
 #[cfg(test)]
 #[path = "play_states_tests.rs"]
 mod states_tests;
+
+#[cfg(test)]
+#[path = "play_swing_tests.rs"]
+mod swing_tests;

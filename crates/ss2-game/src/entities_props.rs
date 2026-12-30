@@ -18,6 +18,7 @@ use ss2_vfs::{Vfs, VfsPath};
 use super::GameplayWorld;
 use crate::free_body::FreeBody;
 use crate::hanging::{Brace, Pendulum, Swing};
+use crate::joint_hinges::JointHinge;
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::play::PLAYER_TARGET;
 use crate::projectile::{DamageHit, DamageTarget, DamageType, TargetId};
@@ -55,6 +56,10 @@ pub(super) struct PropJoint {
     /// **Stand-in:** the original breaks it by the force of the manipulator; here any grip does.
     #[serde(default)]
     pub pullable: bool,
+    /// The joint is a hinge ([`crate::joint_hinges`], T09-915): a prop it hangs from swings about it
+    /// ([`Swing::hung`]) and does not turn every way ([`Pendulum`]).
+    #[serde(default)]
+    pub hinge: Option<JointHinge>,
 }
 
 /// A joint entity of the level with no ends yet, which a script's `Link` ties at run time
@@ -191,6 +196,10 @@ pub struct PropRuntime {
     /// It hangs from a fixed point by a joint, and a boss walking into it shoves it aside
     /// ([`crate::hanging::Pendulum`], T09-267); with where the level put it.
     pendulum: Option<(Pendulum, Vec3, Quat)>,
+    /// It hangs by its whole body from a hinge joint of the level, and swings under what stands on
+    /// it ([`Swing::hung`], T09-915: the swing of `1_6_inside_temple`); with where the level put it.
+    #[serde(default)]
+    pub(super) hung: Option<(Swing, Vec3, Quat)>,
     /// A hit that bears on a platform has met it since the last [`GameplayWorld::sync_deaths`].
     struck: bool,
     /// What the model it shows now says about taking damage; `None` for a model that does not
@@ -344,6 +353,13 @@ impl PropRuntime {
     #[must_use]
     pub fn hulls(&self) -> &[PlacedHull] {
         &self.hulls
+    }
+
+    /// The body of a prop that hangs from a hinge of the level, with all of it swinging
+    /// ([`Swing::hung`], T09-915).
+    #[must_use]
+    pub fn hung(&self) -> Option<&Swing> {
+        self.hung.as_ref().map(|(swing, _, _)| swing)
     }
 
     /// The swing of a hanging platform's slab ([`crate::hanging`]).
@@ -677,6 +693,7 @@ impl GameplayWorld {
             hanging: None,
             brace: None,
             pendulum: None,
+            hung: None,
             struck: false,
             custom: None,
             mass: 0.0,
@@ -899,6 +916,7 @@ impl GameplayWorld {
                         .and_then(|h| ids.get(h))
                         .copied(),
                     pullable: false,
+                    hinge: self.joint_hinges.get(&record.id).copied(),
                 }
             } else if has("CGenericMotorEntity") {
                 PropJoint {
@@ -911,6 +929,7 @@ impl GameplayWorld {
                     break_force: -1.0,
                     host: None,
                     pullable: false,
+                    hinge: None,
                 }
             } else {
                 continue;
@@ -1025,9 +1044,10 @@ impl GameplayWorld {
 
     /// T09-267: hang every prop that one joint of the level ties to the world or to a model that
     /// is not a prop, below the joint, and that no hinge, slider, brace or motor holds otherwise
-    /// ([`Pendulum`]: the weights on the cranes of `6_5_bossarena`).
+    /// ([`Pendulum`]: the weights on the cranes of `6_5_bossarena`). T09-915: when that joint is a hinge
+    /// of the level the prop swings about it instead ([`Swing::hung`]: the swing of `1_6_inside_temple`).
     fn hang_weights(&mut self) {
-        let hung: Vec<(EntityId, Pendulum)> = self
+        let hung: Vec<(EntityId, Result<Swing, Pendulum>)> = self
             .props
             .iter()
             .filter(|(_, p)| {
@@ -1050,13 +1070,126 @@ impl GameplayWorld {
                 if joints.next().is_some() || joint.motor || !fixed {
                     return None;
                 }
+                if let Some(hinge) = joint.hinge
+                    && let Some(swing) = Swing::hung(
+                        joint.anchor,
+                        hinge.axis,
+                        hinge.low,
+                        hinge.high,
+                        &prop.rest_hulls,
+                        prop.mass,
+                    )
+                {
+                    return Some((id, Ok(swing)));
+                }
                 let centre = prop_hulls::bounds_of(&prop.rest_hulls)?.center();
-                Some((id, Pendulum::new(joint.anchor, centre)?))
+                Some((id, Err(Pendulum::new(joint.anchor, centre)?)))
             })
             .collect();
-        for (id, pendulum) in hung {
+        for (id, body) in hung {
             if let Some(prop) = self.props.get_mut(&id) {
-                prop.pendulum = Some((pendulum, prop.position, prop.rotation));
+                match body {
+                    Ok(swing) => prop.hung = Some((swing, prop.position, prop.rotation)),
+                    Err(pendulum) => {
+                        prop.pendulum = Some((pendulum, prop.position, prop.rotation));
+                    }
+                }
+            }
+        }
+    }
+
+    /// T09-915: the hung bodies swing on by `dt` seconds under the level's gravity, the weight of
+    /// who stands on them and whatever landed on them ([`Swing::hung`]). In a co-op session
+    /// ([`Self::set_hung_still`]) they lie still, as in 0.1.4: a guest's walker is not carried by
+    /// them. A prop whose joint is gone hangs no more.
+    fn swing_hung(&mut self, dt: f32) {
+        if !self.props.values().any(|p| p.hung.is_some()) {
+            return;
+        }
+        let gravity = self.gravity;
+        let still = self.hung_still;
+        let joints = &self.prop_joints;
+        let mut moved = false;
+        for (&id, prop) in &mut self.props {
+            let Some((mut swing, rest_position, rest_rotation)) = prop.hung else {
+                continue;
+            };
+            if prop.destroyed || prop.carried || prop.loose.is_some() {
+                continue;
+            }
+            if !joints.iter().any(|j| j.ties(id)) {
+                prop.hung = None;
+                continue;
+            }
+            let changed = if still {
+                swing.rest()
+            } else {
+                let turned = swing.tick(dt, gravity);
+                let settled = swing.settle();
+                turned || settled
+            };
+            // What stands on it is told again by the session in every step.
+            swing.set_load(None);
+            prop.hung = Some((swing, rest_position, rest_rotation));
+            if !changed {
+                continue;
+            }
+            let turn = swing.turn();
+            prop.hulls = prop.rest_hulls.iter().map(|r| swing.carry(r)).collect();
+            prop.model_transform = swing.motion() * prop.rest_transform;
+            prop.position = swing.pivot + turn * (rest_position - swing.pivot);
+            prop.rotation = (turn * rest_rotation).normalize();
+            moved = true;
+        }
+        if moved {
+            self.props_revision += 1;
+        }
+    }
+
+    /// Whether `collider` is the whole body of a prop that hangs from a hinge ([`Swing::hung`]).
+    #[must_use]
+    pub fn is_hung(&self, collider: ColliderId) -> bool {
+        self.props
+            .get(&EntityId::from_u64(collider.0))
+            .is_some_and(|p| p.hung.is_some())
+    }
+
+    /// T09-915: a co-op session keeps the hung bodies still (`swing_hung`).
+    pub fn set_hung_still(&mut self, still: bool) {
+        self.hung_still = still;
+    }
+
+    /// T09-915: a player of `mass` kilograms stands with his feet at `feet` on the collider `ground`
+    /// (`None`: on nothing that moves), and has just come down on it at `landed` metres per second
+    /// (0: he has not landed this step). If that is a hung body, his weight turns it in the next
+    /// step and a landing sets it off ([`Swing::land`], [`Swing::set_load`]).
+    pub fn hung_stand(&mut self, ground: Option<ColliderId>, feet: Vec3, mass: f32, landed: f32) {
+        if self.hung_still {
+            return;
+        }
+        for prop in self.props.values_mut() {
+            let on = ground == Some(prop.collider_id);
+            if let Some((swing, _, _)) = &mut prop.hung {
+                if on {
+                    swing.land(feet, mass, landed);
+                    swing.set_load(Some((feet, mass)));
+                } else {
+                    swing.set_load(None);
+                }
+            }
+        }
+    }
+
+    /// T09-915: a state loaded from a save made before the swing swung holds the swing as a
+    /// [`Pendulum`] at rest: it becomes the hung body the fresh level has made.
+    pub(super) fn adopt_hung_swings(&mut self, fresh: &GameplayWorld) {
+        for (id, prop) in &mut self.props {
+            if prop.hung.is_none()
+                && prop.pendulum.is_some()
+                && let Some(hung) = fresh.props.get(id).and_then(|p| p.hung)
+            {
+                prop.pendulum = None;
+                prop.hung = Some(hung);
             }
         }
     }
@@ -1363,6 +1496,7 @@ impl GameplayWorld {
         }
         self.swing_hanging(dt);
         self.swing_weights(dt);
+        self.swing_hung(dt);
         self.step_plates(dt);
     }
 
@@ -1717,6 +1851,45 @@ impl GameplayWorld {
         self.fit_prop(&mut prop);
         self.props.insert(id, prop);
         id
+    }
+
+    /// T09-915 harness: [`Self::test_add_box_prop`] hung from a hinge joint at `anchor` about the X
+    /// axis, 30 degrees to each side, as the swing of `1_6_inside_temple` hangs.
+    pub(crate) fn test_hang_box_prop(
+        &mut self,
+        record: u32,
+        at: Vec3,
+        half: Vec3,
+        mass: f32,
+        anchor: Vec3,
+    ) -> EntityId {
+        let id = self.test_add_box_prop(record, at, half, mass);
+        self.prop_joints.push(PropJoint {
+            a: Some(id),
+            b: None,
+            anchor,
+            motor: false,
+            entity: None,
+            break_force: -1.0,
+            host: None,
+            pullable: false,
+            hinge: JointHinge::new(
+                Quat::IDENTITY,
+                Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2),
+                -30.0,
+                30.0,
+            ),
+        });
+        self.hang_weights();
+        id
+    }
+
+    /// T09-915 harness: a hit of `impulse` at `point` on the hung prop `id`.
+    pub(crate) fn test_shove_hung(&mut self, id: EntityId, point: Vec3, impulse: Vec3) {
+        let mass = self.props[&id].mass;
+        if let Some((swing, _, _)) = self.props.get_mut(&id).and_then(|p| p.hung.as_mut()) {
+            swing.kick(point, impulse, mass);
+        }
     }
 
     /// T08-079 harness: a break turns the box prop `id` into a box of `half` extents, `aside` of

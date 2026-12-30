@@ -2913,6 +2913,8 @@ impl GameplayWorld {
         self.music.air_control = fresh.music.air_control;
         self.enemy_heights = fresh.enemy_heights;
         self.surfaces.adopt_colliders(&fresh.surfaces);
+        // T09-915: a save made before the swing of `1_6_inside_temple` swung has it as a weight at rest.
+        self.adopt_hung_swings(fresh);
         // A copy of the router subscribes its own handler again; a read one has none.
         self.triggers = self.triggers.clone();
     }
@@ -3169,6 +3171,13 @@ pub struct GameplayWorld {
     /// The entity each joint of the level hangs on, by record id
     /// ([`ss2_sim::wld_records::joint_hosts`], T09-229), read before the level spawns.
     joint_hosts: BTreeMap<u32, u32>,
+    /// The joints of the level that are hinges, by record id (T09-915, [`crate::joint_hinges`]), read
+    /// before the level spawns.
+    #[serde(default)]
+    joint_hinges: BTreeMap<u32, crate::joint_hinges::JointHinge>,
+    /// A co-op session keeps what hangs from a hinge still ([`Self::set_hung_still`], T09-915).
+    #[serde(skip)]
+    hung_still: bool,
     /// The generic motors and the prop the player carries (T09-158, `plates_glue`).
     motors: BTreeMap<EntityId, plates_glue::MotorState>,
     /// Where each player's feet were when the plates were last stepped (T09-867): who comes down
@@ -3483,6 +3492,8 @@ impl GameplayWorld {
             external_joints: BTreeMap::new(),
             tethers: BTreeMap::new(),
             joint_hosts: BTreeMap::new(),
+            joint_hinges: BTreeMap::new(),
+            hung_still: false,
             motors: BTreeMap::new(),
             plate_feet: BTreeMap::new(),
             hinge_drives: BTreeMap::new(),
@@ -4299,6 +4310,8 @@ impl GameplayWorld {
         }
         // T09-229: what the joints hang on, for the props they tie.
         self.joint_hosts = ss2_sim::wld_records::joint_hosts_in(wld).unwrap_or_default();
+        // T09-915: which of them are hinges, and how far they turn.
+        self.joint_hinges = crate::joint_hinges::read(wld);
         let report = self.spawn_records(&records);
         // T06-005: the level's music records.
         self.collect_music(&records, &report);

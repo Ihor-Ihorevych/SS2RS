@@ -154,6 +154,7 @@ impl GameplayWorld {
                 break_force: own.break_force,
                 host: None,
                 pullable: true,
+                hinge: None,
             });
         }
         self.drop_unheld_slabs(&untied);
