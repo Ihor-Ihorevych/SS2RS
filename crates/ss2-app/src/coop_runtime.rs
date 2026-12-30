@@ -667,6 +667,8 @@ struct RemoteInputs {
     of_old_level: bool,
     /// T08-021b: how many of the client's inputs could not be read or were nothing an honest client sends.
     refused: u32,
+    /// T08-163: how many ticks in a row the player did nothing: no input, or the same one as before, and not a word in the chat.
+    idle_ticks: u32,
     /// T10-014b: what the player said lately, as time in microseconds that has to pass ([`SAY_COST_US`] each), and when
     /// that was worked out.
     say_debt_us: u64,
@@ -674,6 +676,22 @@ struct RemoteInputs {
 }
 
 impl RemoteInputs {
+    /// T08-163: whether `input` shows somebody at the keys: anything but the same stand, look and weapon as before. What the
+    /// client's machine counts by itself (the tick it looks at) is no sign of him.
+    fn is_news(&self, input: &NetInput) -> bool {
+        let does = |i: &NetInput| {
+            (
+                i.movement,
+                i.yaw,
+                i.pitch,
+                i.buttons,
+                i.weapon,
+                i.left_weapon,
+            )
+        };
+        input.pressed != 0 || does(input) != does(&self.last)
+    }
+
     /// T08-147: an input of the client that came after its tick was played. Where it moved is gone with the tick; what it
     /// pressed is kept for the next tick of the seat, and a one-thing button that went down in it (no button of the input
     /// before it was down, and the one after it, if known, does not show it either: that one the host saw) is a tap to be done.
@@ -753,6 +771,10 @@ const MAX_DEFERRED_SAYS: usize = 5;
 /// checksums drop damaged packets before they come here).
 const MAX_REFUSED_INPUTS: u32 = 120;
 
+/// T08-163: on a server nobody watches, a player who does nothing for this long gives his seat up (the owner's choice).
+const IDLE_MINUTES: u32 = 20;
+const IDLE_TICKS: u32 = IDLE_MINUTES * 60 * TICK_HZ;
+
 /// The host's loop: collects inputs, steps the game at [`TICK_HZ`], sends snapshots and events.
 pub struct HostRuntime<L: HostLink> {
     link: L,
@@ -769,6 +791,8 @@ pub struct HostRuntime<L: HostLink> {
     since: SinceTick,
     /// T08-119: what the host's loop itself cost since it was last asked (wall time).
     cost: HostCost,
+    /// T08-163: whether a player who does nothing for [`IDLE_MINUTES`] is sent away.
+    sends_idle_away: bool,
 }
 
 /// T08-119: the host's own time in the loop, wall clock, since it was last taken ([`HostRuntime::take_cost`]).
@@ -807,7 +831,16 @@ impl<L: HostLink> HostRuntime<L> {
             now_us: 0,
             since: SinceTick::default(),
             cost: HostCost::default(),
+            sends_idle_away: false,
         }
+    }
+
+    /// T08-163: players who do nothing for [`IDLE_MINUTES`] lose their seats: nobody is at the server to see to it, and a few of them
+    /// would keep everybody else out.
+    #[must_use]
+    pub fn send_idle_away(mut self, yes: bool) -> Self {
+        self.sends_idle_away = yes;
+        self
     }
 
     /// How far into the next tick the last frame ended, seconds (T03-107): what the game has not been stepped through yet.
@@ -1020,6 +1053,7 @@ impl<L: HostLink> HostRuntime<L> {
                         seat.of_old_level = false;
                         // The silence of a seat is counted from here (T08-147), not from the moment it joined.
                         seat.silent_ticks = 0;
+                        seat.idle_ticks = 0;
                         // Its first snapshot is the whole world as it is now.
                         game.resync_client(slot);
                         self.link.reset_baseline(slot);
@@ -1030,6 +1064,7 @@ impl<L: HostLink> HostRuntime<L> {
                     let Some(seat) = self.remotes.get_mut(&slot) else {
                         continue;
                     };
+                    seat.idle_ticks = 0;
                     let passed = now_us.saturating_sub(seat.say_at_us);
                     let debt = seat.say_debt_us.saturating_sub(passed) + SAY_COST_US;
                     if debt <= MAX_SAY_DEBT_US
@@ -1047,6 +1082,9 @@ impl<L: HostLink> HostRuntime<L> {
                         continue;
                     }
                     if let Some(input) = decode_input(&bytes) {
+                        if seat.is_news(&input) {
+                            seat.idle_ticks = 0;
+                        }
                         seat.note_late(tick, &input);
                     }
                 }
@@ -1123,11 +1161,15 @@ impl<L: HostLink> HostRuntime<L> {
         let mut inputs: Vec<(PlayerSlot, NetInput)> = vec![(PlayerSlot::HOST, local)];
         let now = self.tick;
         for (slot, seat) in &mut self.remotes {
+            seat.idle_ticks = seat.idle_ticks.saturating_add(1);
             if seat.loading_since.is_some() {
                 game.protect_joiner(*slot);
             }
             if let Some((tick, input)) = seat.queue.pop_front() {
                 seat.used_tick = tick;
+                if seat.is_news(&input) {
+                    seat.idle_ticks = 0;
+                }
                 seat.last = input;
                 seat.silent_ticks = 0;
             } else {
@@ -1150,6 +1192,14 @@ impl<L: HostLink> HostRuntime<L> {
             }
             if seat.loading_since.is_none() && seat.shielded(now) {
                 game.protect_joiner(*slot);
+            }
+            if self.sends_idle_away && seat.idle_ticks == IDLE_TICKS {
+                tracing::info!(slot, name = %seat.name, "co-op: a player who did nothing for {IDLE_MINUTES} minutes is sent away");
+                // The number is a part of the sentence the player's game has in his language.
+                self.link.kick(
+                    *slot,
+                    &format!("you did nothing for {IDLE_MINUTES} minutes"),
+                );
             }
             let input = seat.with_late(seat.last);
             inputs.push((PlayerSlot(*slot), input));

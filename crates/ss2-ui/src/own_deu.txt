@@ -176,6 +176,7 @@ SS2RSMsg.HostStopped=Der Gastgeber hat das Spiel beendet
 SS2RSMsg.HostSilent=Gastgeber verloren: seit einer Minute keine Antwort. Prüfe dein Netzwerk und tritt dann erneut bei
 SS2RSMsg.YouLeft=Du hast das Spiel verlassen
 SS2RSMsg.Removed=Der Gastgeber hat dich entfernt: {why}
+SS2RSMsg.Idle=du hast {n} Minuten lang nichts getan
 SS2RSMsg.Lost=Verbindung verloren: {reason}
 SS2RSMsg.LeftCoop=Koop-Spiel verlassen
 SS2RSMsg.WaitLevel=Warte, bis der Gastgeber das Level wählt...

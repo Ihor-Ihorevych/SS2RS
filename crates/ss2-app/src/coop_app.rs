@@ -143,7 +143,8 @@ impl CoopApp {
         let live = match &args.role {
             CoopRole::Host { port } => Live::Host {
                 port: *port,
-                rt: coop_net::app_host(*port, &args.password, seats)?,
+                rt: coop_net::app_host(*port, &args.password, seats)?
+                    .send_idle_away(args.dedicated),
             },
             CoopRole::Client { addr } => {
                 let now = clock.now_us();

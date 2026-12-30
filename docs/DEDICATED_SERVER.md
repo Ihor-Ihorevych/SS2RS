@@ -34,6 +34,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   from its chapter after 8, and after the last level the first one of the command line starts again.
 - **The players can start the chapter again** (T08-162), for a level that is stuck: each writes `!restart` in the chat, or takes *Restart
   Chapter* in the pause menu (newer than 0.1.5), and with more than half of them within a minute it starts again. A level without a chapter begins from its start.
+- **A player who does nothing for 20 minutes gives his seat up** (T08-163): no key, no look around, no word in the chat. He reads why and can join
+  again. A game hosted from the menu sends nobody away.
 - A port that is taken ends the program with the reason in the log (T08-162), so that a service manager sees it.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
   and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
