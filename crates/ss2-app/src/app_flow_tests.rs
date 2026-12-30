@@ -36,6 +36,20 @@ fn the_exit_is_reached(a: &mut App, id: &str) {
     assert!(playing.session.cheat_skip_level(), "the exit is named");
 }
 
+/// T08-159: a chat line that is open when the level ends does not take the keys of the next one; what was said stays to be read.
+#[test]
+fn an_open_chat_line_does_not_go_into_the_next_level() {
+    let mut a = host_in_the_room();
+    a.chat.heard("Bob", "well done");
+    a.chat.open();
+    a.start_loading(TEST_ROOM_ID);
+    until_playing(&mut a);
+    assert!(!a.chat.is_open());
+    let mut list = ss2_ui::DrawList::new();
+    a.chat.draw(&mut list);
+    assert!(!list.texts.is_empty(), "the line of Bob");
+}
+
 /// The main menu is up, where "Continue" is offered when there is a save.
 fn at_the_main_menu(a: &App) -> bool {
     matches!(a.menu.screen(), ScreenId::Title | ScreenId::MainContinue)
