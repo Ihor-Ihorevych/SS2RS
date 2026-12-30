@@ -2260,9 +2260,13 @@ fn shot_hud(
     let crosshair = crate::crosshair::CrosshairChoice::from_imported(
         &crate::controls::import_profile(game.vfs()),
     );
-    let kind = ss2_game::weapon_data::WeaponDataCache::new(false)
-        .get(game.vfs(), weapon)
-        .and_then(|d| d.ammo_kind);
+    let kind_of = |weapon| {
+        ss2_game::weapon_data::WeaponDataCache::new(false)
+            .get(game.vfs(), weapon)
+            .and_then(|d| d.ammo_kind)
+    };
+    let kind = kind_of(weapon);
+    let left = crate::hud_view::left_ammo_kind(kind, shot.left_weapon.and_then(kind_of));
     let state = HudState {
         health: shot.health.unwrap_or(100.0),
         armor: shot.armor.unwrap_or(0.0),
@@ -2272,6 +2276,11 @@ fn shot_hud(
             icon: crate::hud_view::ammo_icon(kind),
             count: Some(shot.ammo.unwrap_or(40)),
         }),
+        left_ammo: left.map(|kind| AmmoShown {
+            icon: crate::hud_view::ammo_icon(kind),
+            count: Some(25),
+        }),
+        grenades: shot.grenades,
         lives: shot.lives,
         freezing: shot.freezing.unwrap_or(0.0),
         air: shot.air,
