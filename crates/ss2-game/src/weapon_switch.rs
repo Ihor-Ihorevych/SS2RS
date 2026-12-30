@@ -23,7 +23,8 @@
 //!   of a change.
 //!
 //! **Out of an empty weapon** (T09-774), and for [`SwitchRequest::Best`]: the first owned weapon of
-//! [`FAVOURITE_ORDER`] that can fire, else the strongest one that can.
+//! [`FAVOURITE_ORDER`] that can fire, else the strongest one that can. A left hand with a weapon of its own does the
+//! same (T09-923), without the Serious Bomb.
 //!
 //! The Serious Bomb's fuse state is entered by [`PlayerWeapons::step`] through
 //! [`crate::weapon_state::WeaponMachine::begin_fuse`] once the bomb's shot has been paid (T09-015).
@@ -517,7 +518,11 @@ impl PlayerWeapons {
             && self.left.as_ref().is_none_or(|l| {
                 matches!(
                     l.machine.state(),
-                    WeaponState::Idle | WeaponState::Boring | WeaponState::BringingUp
+                    // T09-923: and an empty one, which is never at rest.
+                    WeaponState::Idle
+                        | WeaponState::Boring
+                        | WeaponState::BringingUp
+                        | WeaponState::CantFire
                 )
             });
     }
@@ -1240,6 +1245,18 @@ impl PlayerWeapons {
         {
             self.last_chosen = self.heading();
             self.desired = Some(best);
+        }
+        // T09-923: the left hand's own weapon likewise.
+        if self.fires_separately()
+            && let Some(left) = self.left.as_ref()
+            && left.machine.state() == WeaponState::CantFire
+            && self.left_chosen == Some(left.weapon)
+        {
+            let mut owned = self.owned;
+            owned.remove(SERIOUS_BOMB_INDEX);
+            if let Some(best) = best_usable(owned, cache, vfs, &self.ammo) {
+                self.left_chosen = Some(best);
+            }
         }
 
         out
