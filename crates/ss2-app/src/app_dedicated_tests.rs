@@ -230,3 +230,103 @@ fn a_service_manager_stops_the_server_as_quit_does() {
     let line = said.recv_timeout(std::time::Duration::from_secs(10));
     assert_eq!(line.as_deref(), Ok("quit"));
 }
+
+/// T08-162: a server whose port is taken ends and says why. It went on, deaf, and a service manager saw nothing wrong.
+#[test]
+fn a_server_that_cannot_listen_ends() {
+    let taken = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let a = server_on(taken.local_addr().unwrap().port());
+    assert!(a.exit);
+    let why = a.failure.as_deref().unwrap_or_default();
+    assert!(why.contains("cannot listen"), "{why}");
+    assert!(!server().exit);
+}
+
+/// T08-162: more than half of the players start a chapter again, by a word in the chat.
+#[test]
+fn the_players_of_a_server_vote_to_start_the_chapter_again() {
+    let mut a = server();
+    for (slot, name) in [(1, "Ann"), (2, "Bob"), (3, "Cid")] {
+        assert!(session(&mut a).seat_player(PlayerSlot(slot), name));
+    }
+    frames(&mut a, 1.0);
+    let begun_again = |a: &mut App| !a.is_playing() || session(a).stats().time < 0.5;
+    session(&mut a).chat(PlayerSlot(1), "restart?");
+    session(&mut a).chat(PlayerSlot(1), " !Restart ");
+    session(&mut a).chat(PlayerSlot(1), RESTART_WORD);
+    frames(&mut a, 0.2);
+    assert!(!begun_again(&mut a), "one of three");
+    // What was wished long ago does not count.
+    frames(&mut a, VOTE_SECONDS);
+    session(&mut a).chat(PlayerSlot(2), RESTART_WORD);
+    frames(&mut a, 0.2);
+    assert!(!begun_again(&mut a), "one of three");
+    session(&mut a).chat(PlayerSlot(3), RESTART_WORD);
+    frames(&mut a, 0.1);
+    assert!(begun_again(&mut a), "two of three");
+    until_playing(&mut a);
+    assert!(!a.exit && a.dedicated.as_ref().unwrap().votes.is_empty());
+}
+
+/// T08-162: a full disk at one chapter does not make the server forget all that come after it.
+#[test]
+fn a_place_that_could_not_be_written_is_no_end_of_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("later").join("server.toml");
+    let mut server = Dedicated {
+        place_file: Some(file.clone()),
+        ..Dedicated::default()
+    };
+    // A file where its folder has to be: the write fails.
+    std::fs::write(file.parent().unwrap(), "").unwrap();
+    server.is_at("a", Some("One"));
+    std::fs::remove_file(file.parent().unwrap()).unwrap();
+    server.is_at("a", Some("Two"));
+    let place = Place::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(place.chapter.as_deref(), Some("Two"));
+}
+
+/// T08-162: "Restart Chapter" of the menu is that word for a guest of a server.
+#[test]
+fn a_guests_menu_votes_on_a_server() {
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    let mut guest = app();
+    guest.coop_from_menu = true;
+    guest.begin_coop_wait(&CoopArgs {
+        role: CoopRole::Client {
+            addr: format!("127.0.0.1:{port}"),
+        },
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    });
+    let until = Instant::now() + Duration::from_secs(60);
+    let mut asked = false;
+    let mut before = 0.0;
+    loop {
+        assert!(
+            Instant::now() < until,
+            "never started again (asked: {asked})"
+        );
+        frames(&mut a, FRAME.as_secs_f32());
+        frames(&mut guest, FRAME.as_secs_f32());
+        std::thread::sleep(Duration::from_millis(2));
+        if asked {
+            if !a.is_playing() || session(&mut a).stats().time < before {
+                break;
+            }
+        } else if guest.is_playing()
+            && a.is_playing()
+            && session(&mut a).stats().time > 1.0
+            && session(&mut guest).team().is_some()
+        {
+            before = session(&mut a).stats().time;
+            guest.restart_chapter();
+            asked = true;
+        }
+    }
+}

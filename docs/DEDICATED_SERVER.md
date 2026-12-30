@@ -32,6 +32,9 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   the server then looks for a newcomer 15 times a second instead of 60, and its line about the link goes quiet until somebody comes (T08-133).
 - What a host decides with a key, it decides by a clock: the statistics after a level stay 15 seconds, a team out of lives goes on
   from its chapter after 8, and after the last level the first one of the command line starts again.
+- **The players can start the chapter again** (T08-162), for a level that is stuck: each writes `!restart` in the chat, or takes *Restart
+  Chapter* in the pause menu (newer than 0.1.5), and with more than half of them within a minute it starts again. A level without a chapter begins from its start.
+- A port that is taken ends the program with the reason in the log (T08-162), so that a service manager sees it.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
   and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
 - It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
