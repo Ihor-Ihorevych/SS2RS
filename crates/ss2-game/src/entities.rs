@@ -3199,6 +3199,10 @@ pub struct GameplayWorld {
     carrier_proteins: bool,
     /// The slot of the player who carries [`Self::carried`] (T08-052).
     carrier_slot: u32,
+    /// What the other players carry, by slot (T08-164): [`Self::set_carrier_slot`] changes whose hands
+    /// [`Self::carried`] are.
+    #[serde(default)]
+    other_hands: BTreeMap<u32, EntityId>,
     /// The slot of each player the AI was given, by index (T08-052).
     ai_player_slots: Vec<u32>,
     /// A co-op replica's map from the host's entity (as 64 bits) to the one made here for it
@@ -3515,6 +3519,7 @@ impl GameplayWorld {
             carried: None,
             carrier_proteins: false,
             carrier_slot: 0,
+            other_hands: BTreeMap::new(),
             ai_player_slots: Vec::new(),
             replica_ids: BTreeMap::new(),
             replica_made: BTreeSet::new(),
@@ -5035,9 +5040,7 @@ impl GameplayWorld {
     /// Forget `slot`'s player (T08-035: it left the session): its record, hull and seat on a ride.
     pub fn remove_player(&mut self, slot: u32) {
         // T09-855: what he carried stays in the world, for another to take.
-        if self.carried_prop().is_some() && self.carrier_slot() == slot {
-            self.release_prop(Vec3::ZERO);
-        }
+        self.empty_hands(slot);
         let id = player_entity_id(slot);
         let _ = self.leave_ride(id);
         self.forget_owed_birth(slot);

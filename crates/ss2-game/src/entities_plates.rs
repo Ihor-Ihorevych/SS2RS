@@ -16,7 +16,7 @@ use ss2_physics::geometry::{Aabb, Ray};
 use ss2_physics::query::{ColliderId, SpatialQuery};
 use ss2_sim::EntityId;
 
-use super::{GameplayWorld, Riding, player_entity_id};
+use super::{GameplayWorld, Riding, player_entity_id, player_slot_of};
 use crate::fluids::{self, Fluid, PropSplash, Soak};
 use crate::free_body::{FreeBody, Motion, ROLLING, Wet, solid_filter};
 use crate::hull::Hull;
@@ -333,10 +333,45 @@ impl GameplayWorld {
         self.carrier_slot
     }
 
-    /// Say who takes the next prop (a prop already carried keeps its carrier).
+    /// From here on the hands are those of the player in `slot`: what is taken, carried and let go of (T08-164). What the
+    /// one before holds stays in his.
     pub fn set_carrier_slot(&mut self, slot: u32) {
-        if self.carried.is_none() {
-            self.carrier_slot = slot;
+        if slot == self.carrier_slot {
+            return;
+        }
+        if let Some(held) = self.carried.take() {
+            self.other_hands.insert(self.carrier_slot, held);
+        }
+        self.carried = self.other_hands.remove(&slot);
+        self.carrier_slot = slot;
+    }
+
+    /// What the player in `slot` carries.
+    #[must_use]
+    pub fn carried_by(&self, slot: u32) -> Option<EntityId> {
+        if slot == self.carrier_slot {
+            self.carried
+        } else {
+            self.other_hands.get(&slot).copied()
+        }
+    }
+
+    /// The player in `slot` lets go of what he carries, if anything.
+    pub fn empty_hands(&mut self, slot: u32) {
+        if self.carried_by(slot).is_some() {
+            let before = self.carrier_slot;
+            self.set_carrier_slot(slot);
+            self.release_prop(Vec3::ZERO);
+            self.set_carrier_slot(before);
+        }
+    }
+
+    /// Everyone lets go.
+    pub(crate) fn empty_all_hands(&mut self) {
+        let mut slots: Vec<u32> = self.other_hands.keys().copied().collect();
+        slots.push(self.carrier_slot);
+        for slot in slots {
+            self.empty_hands(slot);
         }
     }
 
@@ -355,9 +390,10 @@ impl GameplayWorld {
         }
     }
 
-    /// The mass of what the player has in its hands, kilograms.
-    fn carried_mass(&self) -> f32 {
-        self.carried
+    /// The mass of what the player `id` has in his hands, kilograms.
+    fn carried_mass(&self, id: EntityId) -> f32 {
+        player_slot_of(id)
+            .and_then(|slot| self.carried_by(slot))
             .and_then(|id| self.props.get(&id))
             .map_or(0.0, |p| p.mass)
     }
@@ -388,8 +424,6 @@ impl GameplayWorld {
                     .filter_map(|r| self.props.get(r))
                     .map(|r| r.mass)
                     .sum::<f32>();
-            // T09-855: what is carried weighs under its carrier only.
-            let carrier = player_entity_id(self.carrier_slot);
             // What those who come down on it now bring along, kilograms times metres per second.
             let (mut push, mut landed) = (0.0, 0.0);
             for (&id, player) in self.players.iter().filter(|(_, p)| p.alive) {
@@ -403,10 +437,8 @@ impl GameplayWorld {
                             landed += PLAYER_MASS;
                         }
                     }
-                    mass += PLAYER_MASS;
-                    if id == carrier {
-                        mass += self.carried_mass();
-                    }
+                    // T09-855: what is carried weighs under its carrier only.
+                    mass += PLAYER_MASS + self.carried_mass(id);
                 }
             }
             // T09-298: and the puppets standing on it (a corpse is not counted).
@@ -494,7 +526,7 @@ impl GameplayWorld {
         }
     }
 
-    /// What the player is carrying.
+    /// What the player whose hands are meant ([`Self::set_carrier_slot`]) is carrying.
     #[must_use]
     pub fn carried_prop(&self) -> Option<EntityId> {
         self.carried
@@ -909,14 +941,14 @@ impl GameplayWorld {
         }
     }
 
-    /// The player, who is where `slot` was last seen, lets go of what it holds when it dies.
+    /// A player lets go of what he holds when he dies.
     pub(super) fn drop_if_dead(&mut self) {
-        if self
-            .players
-            .get(&player_entity_id(self.carrier_slot))
-            .is_some_and(|p| !p.alive)
-        {
-            self.release_prop(Vec3::ZERO);
+        let dead: Vec<u32> = (self.players.iter())
+            .filter(|(_, p)| !p.alive)
+            .filter_map(|(&id, _)| player_slot_of(id))
+            .collect();
+        for slot in dead {
+            self.empty_hands(slot);
         }
     }
 }
