@@ -255,7 +255,9 @@ fn the_touch_rows_are_on_the_controls_tab_only_while_the_touch_controls_are_on()
     assert!(!rows_of(None).iter().any(|id| id.starts_with("touch_")));
     let with = rows_of(Some(ss2_platform::touch_controls::TouchSettings::default()));
     let touch: Vec<_> = with.iter().filter(|id| id.starts_with("touch_")).collect();
-    assert_eq!(touch.len(), 4, "{with:?}");
+    assert_eq!(touch.len(), 5, "{with:?}");
+    // The tick under a button came last, so that the rows before it kept their places (T03-073).
+    assert_eq!(touch.last().map(|id| id.as_str()), Some("touch_haptics"));
     // After the mouse rows and before the keys.
     let first = with.iter().position(|id| id.starts_with("touch_")).unwrap();
     let mouse = with

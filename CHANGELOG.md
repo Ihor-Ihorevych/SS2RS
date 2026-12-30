@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- Touch screens: on MOVE AND RESIZE BUTTONS there are now two ready-made layouts, COMPACT (buttons closer to the corners and a little smaller, for small hands and small phones) and LARGE (bigger and farther apart), made to fit your screen and clear of the health, ammunition and crosshair; you can move and resize single buttons from either, UNDO takes the last choice (or RESET) back, and CANCEL leaves all as it was. On a phone a button now gives a short tick under the finger when you press it (Options, Controls, Touch button vibration turns it off; it is also off when the phone's own touch vibration is).
+
 ## [0.1.4] - 2026-12-30
 
 ### Added

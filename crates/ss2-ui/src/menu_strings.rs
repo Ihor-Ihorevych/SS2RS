@@ -902,6 +902,11 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "SS2RSPanel.Hint.weapons_stay",
     ),
     ("Panel", "MOVE AND RESIZE BUTTONS", "SS2RSPanel.Arrange"),
+    (
+        "Panel",
+        "A short tick when you press a button. Off if your phone's touch vibration is off.",
+        "SS2RSPanel.Hint.touch_haptics",
+    ),
     ("Coop", "select", "ServerList.bbrButtonBar.Right00"),
     ("Coop", "back", "ServerList.bbrButtonBar.Left00"),
 ];

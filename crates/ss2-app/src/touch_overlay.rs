@@ -8,15 +8,36 @@
 //! The settings file `touch.toml` and the environment ([`TouchPrefs`]) say whether the controls are on at all, and how big,
 //! how opaque and which hand.
 
+use std::borrow::Cow;
+
 use ss2_platform::touch::Point;
 use ss2_platform::touch_controls::{Shape, ShapeKind, TouchLayout, TouchSettings};
-use ss2_platform::touch_edit::PanelButton;
+use ss2_platform::touch_edit::{EditButton, PanelButton};
 use ss2_render::ImageHandle;
 use ss2_ui::hud::{HAlign, HudCmd, HudFrame, HudImage};
 use ss2_ui::{Color, Rect, Vec2};
 
 /// What to do on the screen on which the controls are arranged, in English (`ss2_ui::own_text::say` puts it into the language in force).
 pub(crate) const EDIT_HINT: &str = "Drag to move. Tap one, then - or + to resize.";
+/// The words of the buttons that choose a ready-made layout and put the last choice back (T03-073), in English; the others are drawn as
+/// they were, in English in every language.
+pub(crate) const EDIT_COMPACT: &str = "COMPACT";
+pub(crate) const EDIT_LARGE: &str = "LARGE";
+pub(crate) const EDIT_UNDO: &str = "UNDO";
+
+/// The word on `button` of the arranging screen in the language of `strings`.
+pub(crate) fn edit_word(
+    strings: &ss2_ui::l10n::StringTable,
+    button: EditButton,
+) -> Cow<'static, str> {
+    let english = match button {
+        EditButton::Compact => EDIT_COMPACT,
+        EditButton::Large => EDIT_LARGE,
+        EditButton::Undo => EDIT_UNDO,
+        other => other.label(),
+    };
+    ss2_ui::own_text::say(strings, english)
+}
 
 /// The fewest and most strips of a disc.
 const STRIPS: (usize, usize) = (8, 64);
@@ -114,8 +135,14 @@ pub(crate) fn fill(
 }
 
 /// Put the buttons of the screen on which the controls are arranged (T03-105) over what is in `out`, and `hint` (what to do there) above
-/// them: on one line that is made smaller where it would be wider than the band it is on.
-pub(crate) fn edit_panel(panel: &[PanelButton], hint: &str, out: &mut HudFrame) {
+/// them: on one line that is made smaller where it would be wider than the band it is on. `word` is what is written on a button; a word
+/// wider than its button is made smaller to fit.
+pub(crate) fn edit_panel(
+    panel: &[PanelButton],
+    hint: &str,
+    word: &dyn Fn(EditButton) -> Cow<'static, str>,
+    out: &mut HudFrame,
+) {
     let Some(first) = panel.first() else {
         return;
     };
@@ -175,10 +202,13 @@ pub(crate) fn edit_panel(panel: &[PanelButton], hint: &str, out: &mut HudFrame) 
                 Color([0.12, 0.08, 0.16, faint.max(0.6)])
             },
         });
-        let px = (h * 0.5).max(10.0);
+        let label = word(button.button);
+        // A capital letter is about 0.7 of its size wide; the word keeps a margin of a twentieth of the button on each side.
+        let fits = w * 0.9 / (label.chars().count().max(1) as f32 * 0.7);
+        let px = (h * 0.5).min(fits).max(8.0);
         middle(
             out,
-            button.button.label(),
+            &label,
             face.x + w / 2.0,
             face.y + (h - px) / 2.0,
             px,
@@ -200,7 +230,7 @@ pub(crate) struct TouchPrefs {
 
 impl TouchPrefs {
     /// The preferences from the text of `touch.toml` (`None`: no file) and an environment lookup (`SS2_TOUCH`,
-    /// `SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`), the environment over the file. A key that is
+    /// `SS2_TOUCH_SCALE`, `SS2_TOUCH_OPACITY`, `SS2_TOUCH_LEFT`, `SS2_TOUCH_LOOK`, `SS2_TOUCH_HAPTICS`), the environment over the file. A key that is
     /// missing or of the wrong kind keeps its default; the values are clamped to their ranges.
     pub(crate) fn from(
         file: Option<&str>,
@@ -232,6 +262,7 @@ impl TouchPrefs {
             opacity: number("opacity", "SS2_TOUCH_OPACITY").unwrap_or(defaults.opacity),
             left_handed: flag("left_handed", "SS2_TOUCH_LEFT").unwrap_or(defaults.left_handed),
             look_gain: number("look_gain", "SS2_TOUCH_LOOK").unwrap_or(defaults.look_gain),
+            haptics: flag("haptics", "SS2_TOUCH_HAPTICS").unwrap_or(defaults.haptics),
         }
         .sanitized();
         Self {
@@ -275,6 +306,66 @@ mod tests {
         assert_eq!(p.settings.look_gain, 2.0, "an integer is a number too");
         let env = |name: &str| (name == "SS2_TOUCH_SCALE").then(|| "0.8".to_owned());
         assert_eq!(TouchPrefs::from(Some(file), &env, true).settings.scale, 0.8);
+    }
+
+    /// T03-073.
+    #[test]
+    fn the_tick_is_on_unless_the_file_or_the_environment_says_otherwise() {
+        assert!(TouchPrefs::from(None, &no_env, true).settings.haptics);
+        let file = "haptics = false\n";
+        assert!(!TouchPrefs::from(Some(file), &no_env, true).settings.haptics);
+        let env = |name: &str| (name == "SS2_TOUCH_HAPTICS").then(|| "1".to_owned());
+        assert!(TouchPrefs::from(Some(file), &env, true).settings.haptics);
+        let off = |name: &str| (name == "SS2_TOUCH_HAPTICS").then(|| "0".to_owned());
+        assert!(!TouchPrefs::from(None, &off, true).settings.haptics);
+        // A file of 0.1.4 has none of it: the tick is on.
+        let old = "enabled = true\nscale = 1.1\n[layout]\nfire = [0.5, 0.5]\n";
+        assert!(TouchPrefs::from(Some(old), &no_env, true).settings.haptics);
+    }
+
+    /// T03-073: the words on the new buttons are in the language and are drawn small enough for their buttons, on a phone and a tablet.
+    #[test]
+    fn the_words_of_the_layout_buttons_fit_them_in_every_language() {
+        use ss2_platform::touch_edit::{EditButton, TouchEditor};
+        let mut seen = std::collections::BTreeSet::new();
+        for locale in ["en", "de", "ru"] {
+            let strings = crate::strings::load(None, locale);
+            for (w, h) in [(2400, 1080), (1280, 720), (2048, 1536)] {
+                let editor =
+                    TouchEditor::new(TouchSettings::default(), &TouchLayout::default(), w, h);
+                let panel = editor.panel();
+                let word = |b| edit_word(&strings, b);
+                let mut frame = HudFrame::default();
+                edit_panel(&panel, "hint", &word, &mut frame);
+                for button in &panel {
+                    let wanted = word(button.button);
+                    let drawn = frame.cmds.iter().find_map(|c| match c {
+                        HudCmd::Text { text, px, .. } if *text == wanted => Some(*px),
+                        _ => None,
+                    });
+                    let px = drawn.unwrap_or_else(|| panic!("{wanted} is drawn: {locale} {w}x{h}"));
+                    assert!(
+                        px * 0.7 * wanted.chars().count() as f32 <= button.size.0,
+                        "{wanted} is wider than its button: {locale} {w}x{h}"
+                    );
+                    // Not smaller than a line of the hint, which the player has to read too.
+                    assert!(px >= 0.03 * h as f32, "{wanted} is too small: {px} on {h}");
+                    if matches!(
+                        button.button,
+                        EditButton::Compact | EditButton::Large | EditButton::Undo
+                    ) {
+                        seen.insert((locale, button.button.label(), wanted.to_string()));
+                    }
+                }
+            }
+        }
+        // Each language says them in its own words, and English as written.
+        for label in ["COMPACT", "LARGE", "UNDO"] {
+            let words: Vec<_> = seen.iter().filter(|(_, l, _)| *l == label).collect();
+            assert_eq!(words.len(), 3, "{label}: {words:?}");
+        }
+        assert!(seen.contains(&("en", "UNDO", "UNDO".to_owned())));
+        assert!(seen.contains(&("de", "UNDO", "ZURÜCK".to_owned())));
     }
 
     #[test]

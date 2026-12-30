@@ -7,7 +7,7 @@
 
 use ss2_platform::system_ui::SafeInsets;
 use ss2_platform::touch::Point;
-use ss2_platform::touch_edit::{EditEnd, TouchEditor};
+use ss2_platform::touch_edit::{EditButton, EditEnd, TouchEditor};
 use ss2_platform_api::{
     GamepadButton, InputEvent, KeyCode, MouseButton, PlatformEvent, TouchPhase,
 };
@@ -142,7 +142,12 @@ impl App {
         let art = &self.touch_art;
         let image_of = |image| art.handle(image);
         crate::touch_overlay::fill(&shapes, &image_of, &mut self.touch_frame);
-        crate::touch_overlay::edit_panel(&panel, &hint, &mut self.touch_frame);
+        let words = EditButton::ALL.map(|b| crate::touch_overlay::edit_word(self.hud.strings(), b));
+        let word = |button: EditButton| {
+            let at = EditButton::ALL.iter().position(|b| *b == button);
+            at.map_or_else(|| button.label().into(), |i| words[i].clone())
+        };
+        crate::touch_overlay::edit_panel(&panel, &hint, &word, &mut self.touch_frame);
         self.hud.add_overlay(&self.touch_frame, window, &image_of);
         true
     }

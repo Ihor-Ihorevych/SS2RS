@@ -161,6 +161,11 @@ pub trait SystemUi: Send + Sync {
     fn answer_input(&self) -> usize {
         0
     }
+
+    /// A short tick under the finger that has pressed a button on the screen (T03-073). It follows the system's own setting for
+    /// touch vibration, so that a player who has turned that off feels nothing. It must not wait for the system, and one the system
+    /// refuses is told once and then left alone. Nothing on a platform that has none.
+    fn haptic_tick(&self) {}
 }
 
 /// Of the refresh rates a screen has (`offered`), the lowest that shows every one of `limit` frames a second for equally long:
@@ -210,6 +215,13 @@ pub fn edge_swipe_strips(density: f32, wide: i32, high: i32) -> Vec<(i32, i32, i
     let strip = ((EDGE_SWIPE_WIDTH_DP * density).round() as i32).min(wide / 2);
     let top = (high - tall).max(0);
     vec![(0, top, strip, high), (wide - strip, top, wide, high)]
+}
+
+/// A short tick under the finger ([`SystemUi::haptic_tick`]); nothing on a PC.
+pub fn haptic_tick() {
+    if let Some(ui) = system_ui() {
+        ui.haptic_tick();
+    }
 }
 
 /// While `on` (a level is played with the touch controls), the system's edge swipes stay off the lower part of the window's

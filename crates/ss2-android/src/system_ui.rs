@@ -7,6 +7,7 @@
 //! reports a failure in the log (`adb logcat -s SS2RS`) and is otherwise ignored, so the worst case is a game with
 //! the system bars showing and no safe margin.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -44,6 +45,10 @@ const KEEP_SCREEN_ON: i32 = 0x80;
 /// under both of their names. What a pad has of them says where its right stick and its triggers are.
 const AXES_ASKED: [i32; 15] = [0, 1, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23];
 
+/// `HapticFeedbackConstants.VIRTUAL_KEY`: the tick of a key that is drawn on the screen. `View.performHapticFeedback(int)`, called without
+/// flags, follows the player's own setting for touch vibration (it does nothing when that is off) and needs no permission (T03-073).
+const VIRTUAL_KEY: i32 = 1;
+
 /// How long the same warning about the pads is kept from being written again.
 const PADS_WARN_EVERY: Duration = Duration::from_secs(60);
 
@@ -62,6 +67,8 @@ pub struct AndroidSystemUi {
     pads_warned: Mutex<Option<(String, Instant)>>,
     /// What the system was last told about its edge swipes (on, width, height), so that it is told again only when that changes.
     edge_swipes: Mutex<Option<(bool, u32, u32)>>,
+    /// The system refused a tick: it was said once, and none is asked for again.
+    tick_refused: Arc<AtomicBool>,
 }
 
 impl AndroidSystemUi {
@@ -73,6 +80,7 @@ impl AndroidSystemUi {
             pads: Mutex::default(),
             pads_warned: Mutex::new(None),
             edge_swipes: Mutex::new(None),
+            tick_refused: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -110,6 +118,19 @@ fn decor_view<'a>(env: &mut Env<'a>, activity: &JObject) -> JniResult<JObject<'a
         &[],
     )?
     .l()
+}
+
+/// The tick under the finger: the decor view's `performHapticFeedback`. Whether the system gave one (`false` when the player has
+/// switched touch vibration off, which is no failure).
+fn tick(env: &mut Env, activity: &JObject) -> JniResult<bool> {
+    let decor = decor_view(env, activity)?;
+    env.call_method(
+        &decor,
+        jni_str!("performHapticFeedback"),
+        jni_sig!("(I)Z"),
+        &[JValue::Int(VIRTUAL_KEY)],
+    )?
+    .z()
 }
 
 /// Hide the bars, and let the picture run under the cut-out.
@@ -688,6 +709,24 @@ impl SystemUi for AndroidSystemUi {
                     set_edge_exclusion(env, activity, on, wide, high)
                 }) {
                     tracing::warn!("the edge swipes were not kept off: {error}");
+                }
+            }
+        }));
+    }
+
+    fn haptic_tick(&self) {
+        if self.tick_refused.load(Ordering::Relaxed) {
+            return;
+        }
+        // Views belong to the Java UI thread, and the frame does not wait for it.
+        let refused = Arc::clone(&self.tick_refused);
+        self.app.run_on_java_main_thread(Box::new({
+            let app = self.app.clone();
+            move || {
+                if let Err(error) = with_activity(&app, tick)
+                    && !refused.swap(true, Ordering::Relaxed)
+                {
+                    tracing::warn!("the system refused a tick for a touch button: {error}; none is asked for again");
                 }
             }
         }));

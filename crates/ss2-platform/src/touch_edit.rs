@@ -2,7 +2,9 @@
 //!
 //! [`TouchEditor`] is a screen of its own: nothing it is given reaches the game. It shows all the controls, also those a game
 //! has only sometimes (the team's, the combo weapons'), and buttons: keep the new places and sizes, put everything back to the
-//! usual ones, or leave without a change; and, for the control the player touched last, smaller and bigger (T03-151). The app
+//! usual ones, or leave without a change; for the control the player touched last, smaller and bigger (T03-151); and a ready-made
+//! layout, compact or large (T03-073, [`crate::touch_preset`]), which only fills the places and sizes the player goes on from. What
+//! RESET or a ready-made layout replaced is kept for UNDO, so that a stray tap loses nothing. The app
 //! draws [`TouchEditor::overlay`] and [`TouchEditor::panel`] and keeps [`TouchEditor::layout`] when the player is done.
 //!
 //! A control may be dropped anywhere, under the buttons too: there a tap is the button's and a drag the control's.
@@ -20,6 +22,7 @@ use crate::touch_controls::{
     MAX_PART_SIZE, MIN_PART_SIZE, Shape, ShapeKind, TouchControls, TouchLayout, TouchPart,
     TouchSettings,
 };
+use crate::touch_preset::TouchPreset;
 
 /// A button of the editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,16 +37,25 @@ pub enum EditButton {
     Smaller,
     /// The selected control one step bigger.
     Bigger,
+    /// The compact ready-made layout.
+    Compact,
+    /// The large ready-made layout.
+    Large,
+    /// Put back what the last ready-made layout or RESET replaced.
+    Undo,
 }
 
 impl EditButton {
-    /// The buttons from left to right.
-    pub const ALL: [EditButton; 5] = [
+    /// The buttons: the first row, the size buttons, the ready-made layouts and UNDO.
+    pub const ALL: [EditButton; 8] = [
         EditButton::Done,
         EditButton::Reset,
         EditButton::Cancel,
         EditButton::Smaller,
         EditButton::Bigger,
+        EditButton::Compact,
+        EditButton::Large,
+        EditButton::Undo,
     ];
 
     /// The word on it.
@@ -54,6 +66,9 @@ impl EditButton {
             EditButton::Cancel => "CANCEL",
             EditButton::Smaller => "-",
             EditButton::Bigger => "+",
+            EditButton::Compact => "COMPACT",
+            EditButton::Large => "LARGE",
+            EditButton::Undo => "UNDO",
         }
     }
 }
@@ -79,7 +94,7 @@ pub struct PanelButton {
     /// A finger is on it.
     pub held: bool,
     /// It does something now: the two size buttons do nothing with no control selected, or when it cannot get smaller or
-    /// bigger (they are drawn faint).
+    /// bigger, UNDO with nothing to put back (they are drawn faint).
     pub enabled: bool,
 }
 
@@ -113,9 +128,13 @@ struct Pinch {
 
 /// The size of a button of the editor, of a size button, the gap between two and the middle of the first row from the top, in
 /// heights of the safe rectangle: high enough to be clear of the usual places of the controls. The size buttons are a second row
-/// under the first.
+/// under the first, the ready-made layouts and UNDO a third.
 const BUTTON: (f32, f32) = (0.26, 0.10);
 const STEP_BUTTON: (f32, f32) = (0.13, 0.10);
+/// The third row (COMPACT, LARGE and UNDO) is a little lower than the second and not as high as the others: it lies in the gap that the usual
+/// places of the buttons leave between the button USE and the grenade on a 16:9 screen, where they reach furthest toward the middle (top of the
+/// row from the top of the first one, and its height, in heights of the safe rectangle).
+const LAYOUT_ROW: (f32, f32) = (0.2675, 0.095);
 const GAP: f32 = 0.03;
 const ROW: f32 = 0.33;
 /// What a size button changes the selected control's size by.
@@ -135,6 +154,8 @@ pub struct TouchEditor {
     /// The control the size buttons are for.
     selected: Option<TouchPart>,
     pinch: Option<Pinch>,
+    /// The places and sizes before the last ready-made layout or RESET.
+    undo: Option<TouchLayout>,
 }
 
 impl TouchEditor {
@@ -151,6 +172,7 @@ impl TouchEditor {
             fingers: BTreeMap::new(),
             selected: None,
             pinch: None,
+            undo: None,
         }
     }
 
@@ -175,9 +197,9 @@ impl TouchEditor {
         bottom - top
     }
 
-    /// The buttons: DONE, RESET and CANCEL in a row, the two size buttons under them; a window too narrow for them has them
-    /// smaller.
-    pub fn panel(&self) -> [PanelButton; 5] {
+    /// The buttons: DONE, RESET and CANCEL in a row, the two size buttons under them, then the ready-made layouts and UNDO; a
+    /// window too narrow for them has them smaller.
+    pub fn panel(&self) -> [PanelButton; 8] {
         let (left, top, right, _) = self.controls.safe_edges();
         let unit = self.unit();
         let wide = 3.0 * BUTTON.0 + 2.0 * GAP;
@@ -187,8 +209,13 @@ impl TouchEditor {
         let factor = self
             .selected
             .map(|part| self.controls.layout().factor(part));
-        let mut i = 0.0;
         EditButton::ALL.map(|button| {
+            // The place in the row of three of the buttons that are in one.
+            let column = match button {
+                EditButton::Done | EditButton::Compact => 0,
+                EditButton::Reset | EditButton::Large => 1,
+                _ => 2,
+            };
             let (at, size, enabled) = match button {
                 EditButton::Smaller | EditButton::Bigger => {
                     let first = f32::from(button == EditButton::Bigger);
@@ -204,12 +231,19 @@ impl TouchEditor {
                     });
                     (at, STEP_BUTTON, enabled)
                 }
+                EditButton::Compact | EditButton::Large | EditButton::Undo => {
+                    let at = Point::new(
+                        middle - wide * scale / 2.0 + column as f32 * (BUTTON.0 + GAP) * scale,
+                        y + LAYOUT_ROW.0 * scale,
+                    );
+                    let size = (BUTTON.0, LAYOUT_ROW.1);
+                    (at, size, button != EditButton::Undo || self.undo.is_some())
+                }
                 _ => {
                     let at = Point::new(
-                        middle - wide * scale / 2.0 + i * (BUTTON.0 + GAP) * scale,
+                        middle - wide * scale / 2.0 + column as f32 * (BUTTON.0 + GAP) * scale,
                         y,
                     );
-                    i += 1.0;
                     (at, BUTTON, true)
                 }
             };
@@ -309,7 +343,14 @@ impl TouchEditor {
                 match hold.button {
                     Some(EditButton::Done) => return Some(EditEnd::Keep),
                     Some(EditButton::Cancel) => return Some(EditEnd::Discard),
-                    Some(EditButton::Reset) => self.controls.set_layout(&TouchLayout::default()),
+                    Some(EditButton::Reset) => self.replace_layout(TouchLayout::default()),
+                    Some(EditButton::Compact) => self.choose(TouchPreset::Compact),
+                    Some(EditButton::Large) => self.choose(TouchPreset::Large),
+                    Some(EditButton::Undo) => {
+                        if let Some(before) = self.undo.take() {
+                            self.controls.set_layout(&before);
+                        }
+                    }
                     Some(EditButton::Smaller) => self.step(-STEP),
                     Some(EditButton::Bigger) => self.step(STEP),
                     None => {}
@@ -321,6 +362,20 @@ impl TouchEditor {
             }
         }
         None
+    }
+
+    /// Put the controls where `layout` says; what was there is kept for UNDO unless nothing changes.
+    fn replace_layout(&mut self, layout: TouchLayout) {
+        if layout != *self.controls.layout() {
+            self.undo = Some(self.controls.layout().clone());
+            self.controls.set_layout(&layout);
+        }
+    }
+
+    /// The ready-made layout `preset`, made for this screen.
+    fn choose(&mut self, preset: TouchPreset) {
+        let layout = self.controls.preset_layout(preset);
+        self.replace_layout(layout);
     }
 
     /// The selected control one step bigger or smaller; nothing with none selected.
@@ -721,6 +776,100 @@ mod tests {
         e.event(1, TouchPhase::Started, at);
         assert_eq!(e.event(1, TouchPhase::Cancelled, at), None);
         assert!(!e.panel()[0].held);
+    }
+
+    /// The player's own arrangement: the fire button moved and made bigger, the stick somewhere else.
+    fn own_layout() -> TouchLayout {
+        let mut l = TouchLayout::default();
+        l.put(FIRE, (0.8, 0.5));
+        l.put_size(FIRE, 1.4);
+        l.put(TouchPart::Stick, (0.2, 0.6));
+        l
+    }
+
+    #[test]
+    fn a_ready_made_layout_fills_the_places_and_sizes_and_the_player_goes_on_from_there() {
+        for (button, preset) in [
+            (EditButton::Compact, TouchPreset::Compact),
+            (EditButton::Large, TouchPreset::Large),
+        ] {
+            let mut e = editor();
+            let wanted = e.controls.preset_layout(preset);
+            let at = middle(&e, button);
+            assert_eq!(tap(&mut e, at), None, "choosing leaves the screen open");
+            assert_eq!(e.layout(), &wanted);
+            assert!(!e.layout().is_empty());
+            // One control moved from it: that is the only change.
+            let fire = center(&e, FIRE);
+            e.event(1, TouchPhase::Started, fire);
+            e.event(1, TouchPhase::Moved, Point::new(fire.x - 30.0, fire.y));
+            e.event(1, TouchPhase::Ended, Point::new(fire.x - 30.0, fire.y));
+            assert_ne!(e.layout().get(FIRE), wanted.get(FIRE));
+            assert_eq!(
+                e.layout().get(TouchPart::Stick),
+                wanted.get(TouchPart::Stick)
+            );
+            let done = middle(&e, EditButton::Done);
+            assert_eq!(tap(&mut e, done), Some(EditEnd::Keep));
+        }
+    }
+
+    #[test]
+    fn a_stray_tap_on_a_ready_made_layout_or_reset_is_put_back_by_undo() {
+        let given = own_layout();
+        let mut e = TouchEditor::new(TouchSettings::default(), &given, 2400, 1080);
+        assert!(!e.panel()[7].enabled, "nothing to put back yet");
+        let undo = middle(&e, EditButton::Undo);
+        assert_eq!(tap(&mut e, undo), None);
+        assert_eq!(
+            e.layout(),
+            &given,
+            "UNDO with nothing to put back does nothing"
+        );
+        for button in [EditButton::Compact, EditButton::Large, EditButton::Reset] {
+            let at = middle(&e, button);
+            tap(&mut e, at);
+            assert_ne!(e.layout(), &given, "{button:?} changed it");
+            assert!(e.panel()[7].enabled, "{button:?}");
+            let undo = middle(&e, EditButton::Undo);
+            assert_eq!(tap(&mut e, undo), None);
+            assert_eq!(e.layout(), &given, "UNDO after {button:?}");
+            assert!(!e.panel()[7].enabled, "once");
+        }
+    }
+
+    #[test]
+    fn choosing_the_same_layout_twice_keeps_the_players_own_for_undo() {
+        let given = own_layout();
+        let mut e = TouchEditor::new(TouchSettings::default(), &given, 2400, 1080);
+        let compact = middle(&e, EditButton::Compact);
+        tap(&mut e, compact);
+        tap(&mut e, compact);
+        let undo = middle(&e, EditButton::Undo);
+        tap(&mut e, undo);
+        assert_eq!(e.layout(), &given);
+        // Reset of what is the usual layout already is no change, and keeps what UNDO has.
+        let (reset, large) = (middle(&e, EditButton::Reset), middle(&e, EditButton::Large));
+        tap(&mut e, large);
+        tap(&mut e, reset);
+        tap(&mut e, reset);
+        let undo = middle(&e, EditButton::Undo);
+        tap(&mut e, undo);
+        assert!(
+            !e.layout().is_empty(),
+            "the large layout is back, not the usual one"
+        );
+    }
+
+    #[test]
+    fn leaving_with_cancel_after_a_ready_made_layout_leaves_what_the_editor_was_given() {
+        let given = own_layout();
+        let mut e = TouchEditor::new(TouchSettings::default(), &given, 2400, 1080);
+        let large = middle(&e, EditButton::Large);
+        tap(&mut e, large);
+        let cancel = middle(&e, EditButton::Cancel);
+        assert_eq!(tap(&mut e, cancel), Some(EditEnd::Discard));
+        assert_eq!(given, own_layout(), "what it was given is not touched");
     }
 
     #[test]
