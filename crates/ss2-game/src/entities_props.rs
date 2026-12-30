@@ -748,15 +748,27 @@ impl GameplayWorld {
             // `2_5` go down as far as whole ones, or they never reach their detectors).
             prop.slider = slider.map(|s| Slider::new(prop.rotation * s.axis, s.min, s.max));
         }
+        // T09-917: what hangs and swings (a weight, a swing) has its rest hulls made where the level hung it
+        // and turned with the swing it has now: made where it has swung to, a break while it swings would
+        // turn them a second time and leave the remnant solid away from where it is drawn.
+        let (position, rotation) = prop
+            .hanging_rest()
+            .unwrap_or((prop.position, prop.rotation));
         prop.rest_hulls = match self.mechanism_of(prop) {
             Some(Ok(m)) => m
                 .hulls
                 .iter()
-                .map(|h| h.place(prop.position, prop.rotation, prop.stretch))
+                .map(|h| h.place(position, rotation, prop.stretch))
                 .collect(),
             _ => Vec::new(),
         };
-        prop.hulls.clone_from(&prop.rest_hulls);
+        prop.hulls = match (&prop.pendulum, &prop.hung) {
+            (Some((pendulum, _, _)), _) => {
+                prop.rest_hulls.iter().map(|r| pendulum.carry(r)).collect()
+            }
+            (None, Some((swing, _, _))) => prop.rest_hulls.iter().map(|r| swing.carry(r)).collect(),
+            _ => prop.rest_hulls.clone(),
+        };
     }
 
     /// The model `prop` turns into when its present one breaks.
@@ -1720,6 +1732,16 @@ impl PropRuntime {
         if let Some(bounds) = prop_hulls::bounds_of(&self.hulls) {
             self.twist += crate::prop_push::twist(&bounds, point, impulse);
         }
+    }
+
+    /// Where the level hung it and how it is turned, for a prop that hangs from a joint and swings
+    /// ([`Pendulum`], [`Swing::hung`]).
+    fn hanging_rest(&self) -> Option<(Vec3, Quat)> {
+        self.pendulum
+            .map(|(_, position, rotation)| (position, rotation))
+            .or(self
+                .hung
+                .map(|(_, position, rotation)| (position, rotation)))
     }
 
     /// Whether it rolls: it is a ball, or a round thing that lies (T09-814).
