@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ss2_game::save_game::{SaveGameError, SaveInfo, SaveTotals, backup_path};
+use ss2_game::save_game::{SaveGameError, SaveInfo, SaveTotals};
 use ss2_platform_api::{InputEvent, KeyCode};
 use ss2_ui::slot_screen::{SlotCommand, SlotEntry, SlotMode, SlotScreen};
 use ss2_ui::{DrawList, UiInput};
@@ -150,19 +150,17 @@ pub(super) fn list_saves(dir: &Path, now: SystemTime) -> Vec<(SlotEntry, SystemT
         .filter_map(|file| {
             let path = dir.join(&file);
             let written = std::fs::metadata(&path).ok()?.modified().ok()?;
-            let info = SaveInfo::read(&path)
-                .or_else(|_| SaveInfo::read(&backup_path(&path)))
-                .unwrap_or_else(|e| {
-                    tracing::warn!("cannot read the save {file}: {e}");
-                    let other = !matches!(
-                        e,
-                        SaveGameError::NotASave | SaveGameError::Damaged | SaveGameError::Io(_)
-                    );
-                    SaveInfo {
-                        level_name: if other { OTHER_VERSION } else { DAMAGED }.to_string(),
-                        ..SaveInfo::default()
-                    }
-                });
+            let info = SaveInfo::read_or_backup(&path).unwrap_or_else(|e| {
+                tracing::warn!("cannot read the save {file}: {e}");
+                let other = !matches!(
+                    e,
+                    SaveGameError::NotASave | SaveGameError::Damaged | SaveGameError::Io(_)
+                );
+                SaveInfo {
+                    level_name: if other { OTHER_VERSION } else { DAMAGED }.to_string(),
+                    ..SaveInfo::default()
+                }
+            });
             let name = slot_name(&file, &info.name);
             let mut entry = SlotEntry::new(&file, &name, &info.level_id, &info.level_name);
             let offset = ss2_platform::local_time::utc_offset_seconds(written);

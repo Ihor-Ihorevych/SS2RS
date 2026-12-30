@@ -2695,6 +2695,44 @@ fn drop_saves(dir: &std::path::Path) {
     let _ = std::fs::remove_dir(dir);
 }
 
+/// T09-921: what a save has to say of its mods is said of a game that is played, not of a save that was refused.
+#[test]
+fn a_refused_save_leaves_no_word_of_its_mods_behind() {
+    let (mut a, dir) = playing_with_saves("refused-mods");
+    let path = dir.join("save_0001.ss2save");
+    let save = ss2_game::save_game::SaveGame {
+        info: ss2_game::save_game::SaveInfo {
+            level_id: TEST_ROOM_ID.into(),
+            mods: vec!["gone".into()],
+            ..Default::default()
+        },
+        weapons: None,
+        state: vec![1, 2, 3],
+    };
+    save.write(&path).unwrap();
+    crate::save_writer::take_problems(&dir);
+    assert!(a.load_save(Some(path.clone())).is_err());
+    assert_eq!(
+        crate::save_writer::take_problems(&dir),
+        Vec::<String>::new()
+    );
+    // A save that is played says it.
+    let good = ss2_game::save_game::SaveGame {
+        info: ss2_game::save_game::SaveInfo {
+            carry: Some(ss2_game::campaign::PlayerCarry::default()),
+            ..save.info
+        },
+        ..save
+    };
+    good.write(&path).unwrap();
+    assert!(a.load_save(Some(path.clone())).is_ok());
+    let said = crate::save_writer::take_problems(&dir);
+    assert!(said.len() == 1 && said[0].contains("gone"), "{said:?}");
+    let _ = std::fs::remove_file(path.with_extension("bak"));
+    let _ = std::fs::remove_file(path);
+    drop_saves(&dir);
+}
+
 /// T09-853: what the host tells a client while his pause menu is up is taken in that frame, not kept for later.
 #[test]
 fn a_co_op_client_takes_the_hosts_events_behind_the_pause_menu() {

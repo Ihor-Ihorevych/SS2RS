@@ -589,6 +589,65 @@ fn file_with_header(header: &rmpv::Value, state: &[u8]) -> Vec<u8> {
     packed.finish().expect("packs")
 }
 
+/// T09-921: the lists and "Continue" go by the files' times, and a clock is set back, or starts years ago until it is set.
+#[test]
+fn a_save_is_newer_than_every_one_before_it_whatever_the_clock_says() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let at = |name: &str| folder.path().join(name);
+    let time = |name: &str| std::fs::metadata(at(name)).unwrap().modified().unwrap();
+    let tomorrow = std::time::SystemTime::now() + std::time::Duration::from_secs(86_400);
+    save_named("one", vec![1; 9])
+        .write(&at("a.ss2save"))
+        .unwrap();
+    let file = File::options().write(true).open(at("a.ss2save")).unwrap();
+    file.set_modified(tomorrow).unwrap();
+    drop(file);
+    save_named("two", vec![2; 9])
+        .write(&at("b.ss2save"))
+        .unwrap();
+    assert!(time("b.ss2save") > time("a.ss2save"));
+    save_named("three", vec![3; 9])
+        .write(&at("a.ss2save"))
+        .unwrap();
+    assert!(time("a.ss2save") > time("b.ss2save"));
+    // With a clock that is right a save has its own time.
+    let other = tempfile::tempdir().expect("a folder");
+    let before = std::time::SystemTime::now();
+    save_named("one", vec![1; 9])
+        .write(&other.path().join("a.ss2save"))
+        .unwrap();
+    let written = std::fs::metadata(other.path().join("a.ss2save"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert!(written < before + std::time::Duration::from_secs(60));
+}
+
+/// T09-921: a list says of a save what a load of it will do: it takes the backup of a damaged one only.
+#[test]
+fn a_list_reads_the_backup_of_a_damaged_save_and_not_of_one_of_another_build() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("quicksave.ss2save");
+    save_named("one", vec![1; 9]).write(&path).expect("writes");
+    save_named("two", vec![2; 9]).write(&path).expect("writes");
+    let foreign = file_with_header(&rmpv::Value::from(7), &[]);
+    std::fs::write(&path, &foreign).expect("writes");
+    let error = SaveInfo::read_or_backup(&path).expect_err("another build's");
+    assert!(matches!(error, SaveGameError::Unreadable), "{error}");
+    // The same head on a file that is cut short is damage.
+    for damaged in [&foreign[..foreign.len() - 4], b"junk", b""] {
+        std::fs::write(&path, damaged).expect("writes");
+        assert_eq!(
+            SaveInfo::read_or_backup(&path).expect("the backup").name,
+            "one"
+        );
+    }
+    // With no backup the error is of the file, not of the backup that is not there.
+    std::fs::remove_file(backup_path(&path)).expect("removes");
+    let error = SaveInfo::read_or_backup(&path).expect_err("damaged");
+    assert!(error.is_damage(), "{error}");
+}
+
 /// The header of `info` as a value, to be taken apart.
 fn header_value(info: &SaveInfo) -> rmpv::Value {
     let mut bytes = Vec::new();
