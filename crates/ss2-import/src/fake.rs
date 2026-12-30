@@ -140,6 +140,14 @@ impl FakeSource {
         self
     }
 
+    /// Add the folder `path` (whose parents are there or are added) with nothing in it.
+    pub fn empty_folder(&mut self, path: &str) -> &mut Self {
+        let inside = format!("{path}/x");
+        self.file(&inside, 1);
+        self.nodes.remove(&inside);
+        self
+    }
+
     /// List a file called `name` (no real path) in the folder `parent`.
     pub fn raw_entry(&mut self, parent: &str, name: &str, size: u64) -> &mut Self {
         self.raw.push((parent.into(), name.into(), size));

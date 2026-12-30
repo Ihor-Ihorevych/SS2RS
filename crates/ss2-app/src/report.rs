@@ -206,6 +206,8 @@ fn trouble(
             &readable(&end.trace, TRACE_MOST),
         );
     }
+    // T03-154: the newest lines, which are the ones that matter, may still wait to be written.
+    ss2_core::logging::flush(std::time::Duration::from_millis(500));
     let log = read(&log_dir.join("ss2-app.log"));
     part("log", &ends_of(&log, LOG_HEAD, LOG_TAIL));
     let report = without_addresses(&report);
