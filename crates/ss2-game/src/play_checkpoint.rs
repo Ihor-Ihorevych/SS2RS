@@ -321,7 +321,7 @@ impl PlaySession {
         self.kills = checkpoint.kills;
         // Nothing the player rode or held is left of the world before.
         let _ = self.gameplay.leave_ride(self.me());
-        self.gameplay.release_prop(Vec3::ZERO);
+        self.gameplay.empty_all_hands();
         let solidity = self.gameplay.static_solidity();
         self.physics.set_static_solid(&solidity);
         // What of the fight is the session's own.

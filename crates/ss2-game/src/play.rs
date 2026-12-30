@@ -3277,9 +3277,16 @@ impl PlaySession {
         self.carrying() || self.fire_taken
     }
 
-    /// Whether the active seat holds the carried prop (T08-052: one carrier at a time).
+    /// Whether the active seat carries a prop.
     fn carrying(&self) -> bool {
-        self.gameplay.carried_prop().is_some() && self.gameplay.carrier_slot() == self.active_slot()
+        self.gameplay.carried_by(self.active_slot()).is_some()
+    }
+
+    /// The hands are the active seat's from here on, with their strength (T08-164: each player has his own).
+    pub(super) fn use_own_hands(&mut self) {
+        self.gameplay.set_carrier_slot(self.active_slot());
+        let on = self.is_power_up_active(PowerUpIndex::Strength);
+        self.gameplay.set_carrier_proteins(on);
     }
 
     /// The fire key with a prop in hand: held, it winds the throw up (full after 0.55 s, when
@@ -3290,11 +3297,8 @@ impl PlaySession {
         if !fire {
             self.fire_taken = false;
         }
-        if self.gameplay.carried_prop().is_none() || self.carrying() {
-            let on = self.is_power_up_active(PowerUpIndex::Strength);
-            self.gameplay.set_carrier_proteins(on);
-        }
-        let Some(id) = self.gameplay.carried_prop().filter(|_| self.carrying()) else {
+        self.use_own_hands();
+        let Some(id) = self.gameplay.carried_prop() else {
             self.throw_wound = None;
             return;
         };
@@ -3324,6 +3328,7 @@ impl PlaySession {
         if !self.carrying() {
             return;
         }
+        self.use_own_hands();
         // The view is not held higher than 75 degrees.
         let forward = self.camera().forward();
         let most = 75.0_f32.to_radians();
@@ -3341,12 +3346,9 @@ impl PlaySession {
     /// gets the player out (T09-162); with nothing usable in view it gets the player into the
     /// ride whose free seat the view points nearest to (T09-233).
     pub fn use_object(&mut self) -> Option<ss2_sim::EntityId> {
-        // T08-052: what a teammate holds is not for this seat to put down; the rest of the use
-        // key is still this seat's.
-        if let Some(id) = self.gameplay.carried_prop()
-            && self.carrying()
-        {
-            self.gameplay.release_prop(Vec3::ZERO);
+        // T08-052: what a teammate holds is not for this seat to put down.
+        if let Some(id) = self.gameplay.carried_by(self.active_slot()) {
+            self.gameplay.empty_hands(self.active_slot());
             return Some(id);
         }
         if self.riding().is_some() {
@@ -3355,7 +3357,7 @@ impl PlaySession {
         match self.used_in_view() {
             Some(InView::Take(prop)) => {
                 let camera = self.camera();
-                self.gameplay.set_carrier_slot(self.active_slot());
+                self.use_own_hands();
                 let taken = self
                     .gameplay
                     .take_prop_from(prop, camera.position, camera.forward());
@@ -3405,7 +3407,7 @@ impl PlaySession {
             }
             Some(InView::Take(prop)) => {
                 let says = self.gameplay.prop(prop).is_some_and(|p| p.says_take());
-                if says && self.gameplay.carried_prop().is_none() {
+                if says && !self.carrying() {
                     return Some(UsePrompt::Take);
                 }
             }

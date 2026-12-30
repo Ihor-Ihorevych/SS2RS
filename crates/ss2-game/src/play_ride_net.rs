@@ -91,8 +91,7 @@ impl PlaySession {
                 .and_then(|p| p.as_ref())
                 .is_some_and(|p| p.fire_taken)
         };
-        let carries = self.gameplay.carried_prop().is_some()
-            && self.gameplay.carrier_slot() == u32::from(slot.0);
+        let carries = self.gameplay.carried_by(u32::from(slot.0)).is_some();
         taken || carries
     }
 

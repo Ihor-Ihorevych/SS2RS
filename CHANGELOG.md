@@ -24,6 +24,7 @@ mod author.
 - The numbers of the players in the statistics of a co-op level are fully in German and Russian, and the language option shows French, Spanish, Italian, Polish and Czech by name.
 - The barrels of the minigun and the beam gun and the blade of the circular saw spin after a long time in a level too: they flickered between a few positions after some minutes and stood still after 18. Looping sounds of a level are stopped at the end of their round after hours as well.
 - With a weapon in each hand the grenades no longer lie over the left weapon's ammunition: they stand beside it.
+- Co-op: every player can carry something at the same time. While one held a thing, nobody else could pick anything up.
 
 ## [0.1.5] - 2026-12-30
 

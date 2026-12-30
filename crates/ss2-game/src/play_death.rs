@@ -173,9 +173,7 @@ impl PlaySession {
     pub(super) fn lie_dead(&mut self) {
         if self.respawn_on_fire {
             self.dying = Some(0.0);
-            if self.carrying() {
-                self.gameplay.release_prop(Vec3::ZERO);
-            }
+            self.gameplay.empty_hands(self.active_slot());
         }
     }
 

@@ -1113,10 +1113,7 @@ impl coop::CoopHost for PlaySession {
 
     fn let_go(&mut self, slot: PlayerSlot) {
         self.as_player(slot, |s| {
-            if s.gameplay.carried_prop().is_some() && s.gameplay.carrier_slot() == u32::from(slot.0)
-            {
-                s.gameplay.release_prop(Vec3::ZERO);
-            }
+            s.gameplay.empty_hands(u32::from(slot.0));
             // Out of a craft in the air he would fall, maybe to his death: it hovers where he left it.
             if s.riding().is_some_and(|ride| !s.gameplay.ride_flies(ride)) {
                 s.dismount();
