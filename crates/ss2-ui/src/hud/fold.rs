@@ -10,7 +10,7 @@
 /// processor. Spaces are not in it ([`stand_in`] takes them as they are).
 const PAIRS: &str = "\
     `'«\"´'·.»\"ÀAÁAÂAÃAÄAÅAÆAÇCÈEÉEÊEËEÌIÍIÎIÏIÐDÑNÒOÓOÔOÕOÖO\
-    ×xØOÙUÚUÛUÜUÝYÞTàaáaâaãaäaåaæaçcèeéeêeëeìiíiîiïiðdñnòoóo\
+    ×xØOÙUÚUÛUÜUÝYÞTßsàaáaâaãaäaåaæaçcèeéeêeëeìiíiîiïiðdñnòoóo\
     ôoõoöoøoùuúuûuüuýyþtÿyĀAāaĂAăaĄAąaĆCćcĈCĉcĊCċcČCčcĎDďdĐD\
     đdĒEēeĔEĕeĖEėeĘEęeĚEěeĜGĝgĞGğgĠGġgĢGģgĤHĥhĦHħhĨIĩiĪIīiĬI\
     ĭiĮIįiİIıiĴJĵjĶKķkĸkĹLĺlĻLļlĽLľlŁLłlŃNńnŅNņnŇNňnŉnŊNŋnŌO\
@@ -89,6 +89,16 @@ mod tests {
         }
         for none in ['字', 'あ', '한', 'A', '?', '\u{200D}'] {
             assert_eq!(stand_in(none), None, "{none}");
+        }
+    }
+
+    /// T10-200: what the keyboard on the screen offers is drawn in a name whatever the font has.
+    #[test]
+    fn every_form_the_keyboard_offers_has_a_letter_to_stand_in() {
+        for letter in ('a'..='z').chain('A'..='Z').chain('А'..='я') {
+            for form in crate::touch_keyboard::forms(letter) {
+                assert!(stand_in(form).is_some(), "{form}");
+            }
         }
     }
 

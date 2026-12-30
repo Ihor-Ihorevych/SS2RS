@@ -221,6 +221,7 @@ SS2RSMsg.OtherVersionSave=Spielstand einer anderen Version
 SS2RSMsg.SavePlayed=gespielt {time}
 SS2RSMsg.SaveScore=Punkte {score}
 SS2RSMsg.SaveKills=Abschüsse {kills}
+SS2RSMsg.SaveDeaths=Tode {deaths}
 SS2RSMsg.SaveSecrets=Geheimnisse {secrets}
 SS2RSMsg.SaveMods=Mods: {mods}
 SS2RSMsg.JustNow=gerade eben

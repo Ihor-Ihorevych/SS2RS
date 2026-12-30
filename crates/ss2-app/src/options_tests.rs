@@ -676,6 +676,9 @@ fn the_language_row_names_each_language_in_its_own_words() {
     }
     assert_eq!(labels::language_name("DEU"), Some("Deutsch"));
     assert_eq!(labels::language_name("english"), Some("English"));
+    assert_eq!(labels::language_name("FRA"), Some("Français"));
+    assert_eq!(labels::language_name("esn"), Some("Español"));
+    assert_eq!(labels::language_name("plk"), Some("Polski"));
     assert_eq!(labels::language_name("xyz"), None);
 }
 

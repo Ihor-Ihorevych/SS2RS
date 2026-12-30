@@ -925,9 +925,9 @@ pub fn menu_text<'a>(strings: &StringTable, page: &str, text: &'a str) -> Cow<'a
 }
 
 /// What the parts of a line about a save stand apart by ("NORMAL   played 1:02:03").
-const PART_GAP: &str = "   ";
+pub(crate) const PART_GAP: &str = "   ";
 
-/// A line about a save in the language of `strings`, part by part (T10-186): the difficulty by the original's own word, the
+/// A line of several parts, as of a save or of a player in the statistics, in the language of `strings`, part by part (T10-186): the difficulty by the original's own word, the
 /// others by ours.
 pub fn detail_text(strings: &StringTable, line: &str) -> String {
     let said = |part| menu_text(strings, "Statistics", part);
@@ -938,6 +938,20 @@ pub fn detail_text(strings: &StringTable, line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::l10n::own_table;
+
+    /// T10-200: the numbers of a player in a co-op game's statistics are said in the language, each of them.
+    #[test]
+    fn the_numbers_of_a_player_are_said_in_the_language() {
+        let line = "score 700   kills 7   deaths 2";
+        for (language, want) in [
+            ("deu", "Punkte 700   Abschüsse 7   Tode 2"),
+            ("rus", "очки 700   убито 7   смерти 2"),
+        ] {
+            assert_eq!(detail_text(&own_table(language), line), want);
+        }
+        assert_eq!(detail_text(&StringTable::new(), line), line);
+    }
 
     #[test]
     fn a_menu_text_is_looked_up_by_the_key_of_its_screen() {

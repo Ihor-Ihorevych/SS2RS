@@ -11,6 +11,10 @@
 //! edge where the system's home swipe begins and the outer keys off the sides where its Back swipe begins (T03-146); the
 //! screens that show a text field above it ask [`TouchKeyboard::top`] where it begins.
 //!
+//! A letter that is held shows its other forms (`é è ê` over `e`, `ё є` over `е`): the finger slides to one and lifts, and it
+//! takes the place of the letter that was typed when the finger landed (T10-200). Without them no French, Polish or Ukrainian
+//! name could be typed. A gamepad has no such choice.
+//!
 //! A gamepad works it too (T10-012b): a focus walks the keys ([`TouchKeyboard::move_focus`]) and
 //! [`TouchKeyboard::press_focus`] types the one it is on.
 
@@ -81,6 +85,111 @@ const LATIN: [&str; 3] = ["qwertyuiop", "asdfghjkl-", "zxcvbnm"];
 const CYRILLIC: [&str; 3] = ["йцукенгшщзх", "фывапролджэ", "ячсмитьбю"];
 const SYMBOLS: [&str; 3] = ["!?@#&()'\",", "+=*%$_;[]~", "<>|\\^{}"];
 
+/// How long a letter is held before its other forms show, seconds.
+const HOLD: f32 = 0.4;
+
+/// A letter and its other forms (T10-200). Where a font of the game lacks one, the letter it is written with is drawn for it.
+const FORMS: [(char, &str); 20] = [
+    ('a', "àáâäãåąæ"),
+    ('c', "çćč"),
+    ('d', "ď"),
+    ('e', "éèêëęě"),
+    ('g', "ğ"),
+    ('i', "íìîïı"),
+    ('l', "ł"),
+    ('n', "ñńň"),
+    ('o', "öóòôõøőœ"),
+    ('r', "ř"),
+    ('s', "ßśšş"),
+    ('t', "ť"),
+    ('u', "üúùûůű"),
+    ('y', "ýÿ"),
+    ('z', "żźž"),
+    ('е', "ёє"),
+    ('г', "ґ"),
+    ('и', "ії"),
+    ('у', "ў"),
+    ('ь', "ъ"),
+];
+
+/// The other forms of `letter`, in capitals for a capital.
+pub(crate) fn forms(letter: char) -> Vec<char> {
+    let one = |mut all: std::char::ToLowercase| all.next().filter(|_| all.next().is_none());
+    let small = one(letter.to_lowercase()).unwrap_or(letter);
+    let Some((_, forms)) = FORMS.iter().find(|(of, _)| *of == small) else {
+        return Vec::new();
+    };
+    let capital = |c: char| match c {
+        // The capital of the Turkish pair that `I` is not.
+        'ı' => Some('İ'),
+        // Two letters.
+        'ß' => None,
+        c => c.to_uppercase().next(),
+    };
+    if small == letter {
+        forms.chars().collect()
+    } else {
+        forms.chars().filter_map(capital).collect()
+    }
+}
+
+/// The forms of a letter that a finger is on.
+#[derive(Clone, Debug)]
+struct Choice {
+    finger: u64,
+    /// The letter as it was typed, then its other forms, and where each stands.
+    cells: Vec<(Rect, char)>,
+    /// How long the finger has been there.
+    held: f32,
+    picked: usize,
+}
+
+impl Choice {
+    /// For `letter`, typed with the key `key` on `screen`: a row over the key that begins with the letter itself above the
+    /// finger and goes to where there is more room.
+    fn new(finger: u64, letter: char, key: Rect, screen: Rect) -> Option<Self> {
+        let forms = forms(letter);
+        if forms.is_empty() {
+            return None;
+        }
+        let to_right = key.x + key.w / 2.0 < screen.x + screen.w / 2.0;
+        let room = if to_right {
+            screen.x + screen.w - key.x
+        } else {
+            key.x + key.w - screen.x
+        };
+        let w = key.w.min(room / (forms.len() + 1) as f32);
+        let first = if to_right { key.x } else { key.x + key.w - w };
+        let step = if to_right { w } else { -w };
+        let cell = |i: usize| Rect {
+            x: first + i as f32 * step,
+            y: key.y - key.h,
+            w,
+            h: key.h,
+        };
+        let letters = std::iter::once(letter).chain(forms);
+        Some(Self {
+            finger,
+            cells: letters.enumerate().map(|(i, c)| (cell(i), c)).collect(),
+            held: 0.0,
+            picked: 0,
+        })
+    }
+
+    fn is_open(&self) -> bool {
+        self.held >= HOLD
+    }
+
+    /// Whether `cell` lies under the row while it shows.
+    fn covers(&self, cell: &Rect) -> bool {
+        let over = |r: &Rect| {
+            let across = r.x + 1.0 < cell.x + cell.w && cell.x + 1.0 < r.x + r.w;
+            across && r.y + 1.0 < cell.y + cell.h && cell.y + 1.0 < r.y + r.h
+        };
+        self.is_open() && self.cells.iter().any(|(r, _)| over(r))
+    }
+}
+
 /// How big the keyboard is for a screen: the whole keyboard and the room round the keys, canvas units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Shape {
@@ -105,6 +214,8 @@ pub struct TouchKeyboard {
     repeat: f32,
     /// The row and key a gamepad is on, while one works the keyboard.
     focus: Option<(usize, usize)>,
+    /// The other forms of the letter that was typed last, while its finger is down.
+    choice: Option<Choice>,
 }
 
 impl TouchKeyboard {
@@ -300,12 +411,16 @@ impl TouchKeyboard {
             x + (at.y - at.y.clamp(r.y, r.y + r.h)).abs()
         };
         let cells = self.cells(screen);
-        let (_, key) = cells
+        let &(cell, key) = cells
             .iter()
             .find(|(r, _)| inside(r))
             .or_else(|| cells.iter().min_by(|a, b| off(&a.0).total_cmp(&off(&b.0))))?;
-        let key = *key;
         self.held.push((finger, key));
+        // A second finger types on: the letter under the first stays as it is.
+        self.choice = match key {
+            Key::Type(Typed::Char(c)) if !self.latin_only => Choice::new(finger, c, cell, screen),
+            _ => None,
+        };
         let typed = self.hit(key);
         if typed.is_some() {
             self.repeat = REPEAT.0;
@@ -391,13 +506,34 @@ impl TouchKeyboard {
         self.shift = !self.shift;
     }
 
-    /// `finger` lifted.
-    pub fn release(&mut self, finger: u64) {
+    /// `finger` is at `at` now: it goes along the forms of the letter it holds.
+    pub fn slide(&mut self, finger: u64, at: Vec2) {
+        let Some(choice) = (self.choice.as_mut()).filter(|c| c.finger == finger && c.is_open())
+        else {
+            return;
+        };
+        let off = |i: &usize| {
+            let r = choice.cells[*i].0;
+            (r.x + r.w / 2.0 - at.x).abs()
+        };
+        choice.picked = (0..choice.cells.len())
+            .min_by(|a, b| off(a).total_cmp(&off(b)))
+            .unwrap_or(0);
+    }
+
+    /// `finger` lifted. The form of the letter it chose, which takes the place of the letter it typed when it landed; `None`
+    /// when that one stays.
+    pub fn release(&mut self, finger: u64) -> Option<char> {
         self.held.retain(|(id, _)| *id != finger);
+        let choice = self.choice.take_if(|c| c.finger == finger)?;
+        (choice.is_open() && choice.picked > 0).then(|| choice.cells[choice.picked].1)
     }
 
     /// `dt` seconds passed: how many more characters a held Backspace deletes.
     pub fn tick(&mut self, dt: f32) -> usize {
+        if let Some(choice) = &mut self.choice {
+            choice.held += dt.clamp(0.0, 0.25);
+        }
         let deleting = self
             .held
             .iter()
@@ -417,6 +553,7 @@ impl TouchKeyboard {
     /// Every finger lifted: the app lost the focus, or the keyboard went away with a finger on it.
     pub fn release_all(&mut self) {
         self.held.clear();
+        self.choice = None;
     }
 
     /// Back to the letters, for the next text. A finger that was on a key is let go of: a held Backspace must not go on
@@ -486,6 +623,29 @@ impl TouchKeyboard {
                     Page::Symbols => "!?#".into(),
                 },
             };
+            // What the forms of a letter cover shows no label: the texts are drawn over all the areas.
+            if self.choice.as_ref().is_some_and(|c| c.covers(&cell)) {
+                continue;
+            }
+            // In the corner of a letter with other forms: the first of them.
+            let form = match key {
+                Key::Type(Typed::Char(c)) if !self.latin_only => forms(c).first().copied(),
+                _ => None,
+            };
+            if let Some(form) = form.filter(|_| !on) {
+                list.texts.push(TextRun {
+                    pos: Vec2 {
+                        x: x + w - 10.0,
+                        y: y + sink + 5.0,
+                    },
+                    text: form.to_string().into(),
+                    size: 24.0,
+                    color: Color([0.62, 0.62, 0.74, 1.0]),
+                    align: TextAlign::Right,
+                    wrap: None,
+                    spans: Vec::new(),
+                });
+            }
             let size = if label.chars().count() == 1 {
                 46.0
             } else {
@@ -503,6 +663,41 @@ impl TouchKeyboard {
                 } else {
                     [1.0, 0.97, 0.88, 1.0]
                 }),
+                align: TextAlign::Center,
+                wrap: None,
+                spans: Vec::new(),
+            });
+        }
+        let Some(choice) = self.choice.as_ref().filter(|c| c.is_open()) else {
+            return;
+        };
+        for (i, (r, letter)) in choice.cells.iter().enumerate() {
+            let (face, ink) = if i == choice.picked {
+                ([1.0, 0.78, 0.2, 1.0], [0.05, 0.02, 0.05, 1.0])
+            } else {
+                ([0.24, 0.25, 0.4, 1.0], [1.0, 0.97, 0.88, 1.0])
+            };
+            let mut quad = |by: f32, color| {
+                list.quads.push(Quad {
+                    rect: Rect {
+                        x: r.x + by,
+                        y: r.y + by,
+                        w: r.w - 2.0 * by,
+                        h: r.h - 2.0 * by,
+                    },
+                    color: Color(color),
+                });
+            };
+            quad(0.0, [1.0, 0.5, 0.1, 1.0]);
+            quad(3.0, face);
+            list.texts.push(TextRun {
+                pos: Vec2 {
+                    x: r.x + r.w / 2.0,
+                    y: r.y + (r.h - 54.0 * 1.25) / 2.0,
+                },
+                text: letter.to_string().into(),
+                size: 54.0,
+                color: Color(ink),
                 align: TextAlign::Center,
                 wrap: None,
                 spans: Vec::new(),
@@ -544,6 +739,105 @@ mod tests {
             y: r.y + r.h / 2.0,
         };
         k.press(1, at, SCREEN).expect("on the keyboard")
+    }
+
+    /// The middle of the key that types `c`.
+    fn middle_of(k: &TouchKeyboard, c: char) -> Vec2 {
+        let cells = k.cells(SCREEN);
+        let key = Key::Type(Typed::Char(c));
+        let (r, _) = cells.iter().find(|(_, k)| *k == key).expect("a key");
+        Vec2 {
+            x: r.x + r.w / 2.0,
+            y: r.y + r.h / 2.0,
+        }
+    }
+
+    /// T10-200: a letter that is held offers its other forms; the finger slides to one and lifts.
+    #[test]
+    fn a_held_letter_offers_its_other_forms() {
+        // Each form of each letter of both pages, small and capital, is reached, and all of them are on the screen.
+        let mut have = std::collections::BTreeSet::new();
+        for (page, shift) in [
+            (Page::Latin, false),
+            (Page::Latin, true),
+            (Page::Cyrillic, false),
+            (Page::Cyrillic, true),
+        ] {
+            let fresh = TouchKeyboard {
+                page,
+                shift,
+                ..TouchKeyboard::default()
+            };
+            for (_, key) in fresh.cells(SCREEN) {
+                let Key::Type(Typed::Char(letter)) = key else {
+                    continue;
+                };
+                for (i, form) in forms(letter).into_iter().enumerate() {
+                    let mut k = fresh.clone();
+                    let at = middle_of(&k, letter);
+                    assert_eq!(k.press(1, at, SCREEN), Some(Some(Typed::Char(letter))));
+                    k.tick(0.25);
+                    k.tick(0.25);
+                    let (r, c) = k.choice.as_ref().expect("a choice").cells[i + 1];
+                    assert_eq!(c, form);
+                    assert!(r.x >= SCREEN.x - 0.1 && r.x + r.w <= SCREEN.x + SCREEN.w + 0.1);
+                    k.slide(
+                        1,
+                        Vec2 {
+                            x: r.x + r.w / 2.0,
+                            y: at.y,
+                        },
+                    );
+                    assert_eq!(k.release(1), Some(form));
+                    assert_eq!(k.release(1), None);
+                    have.insert(form);
+                }
+            }
+        }
+        for c in "äöüßÄÖÜéèçÉñÑłśżŁěšřŘıİёъієїґЁЪІЄЇҐ".chars() {
+            assert!(have.contains(&c), "{c}");
+        }
+    }
+
+    /// T10-200: a tap, a slow tap, a second finger and an address type the letter alone.
+    #[test]
+    fn a_letter_stays_when_no_form_is_chosen() {
+        let far = |at: Vec2| Vec2 {
+            x: at.x + 500.0,
+            ..at
+        };
+        let mut k = TouchKeyboard::default();
+        let at = middle_of(&k, 'e');
+        // A tap that slips.
+        k.press(1, at, SCREEN);
+        k.slide(1, far(at));
+        assert_eq!(k.release(1), None);
+        // A slow tap.
+        k.press(1, at, SCREEN);
+        (0..60).for_each(|_| assert_eq!(k.tick(1.0 / 60.0), 0));
+        k.slide(1, at);
+        assert_eq!(k.release(1), None);
+        // The other thumb typed on.
+        k.press(1, at, SCREEN);
+        k.tick(0.25);
+        k.press(2, middle_of(&k, 'q'), SCREEN);
+        k.tick(0.25);
+        k.slide(1, far(at));
+        assert_eq!(k.release(1), None);
+        k.release(2);
+        // The keyboard went away.
+        k.press(1, at, SCREEN);
+        k.tick(0.25);
+        k.tick(0.25);
+        k.release_all();
+        assert_eq!(k.release(1), None);
+        // An address.
+        k.set_latin_only(true);
+        k.press(1, at, SCREEN);
+        k.tick(0.25);
+        k.tick(0.25);
+        k.slide(1, far(at));
+        assert_eq!(k.release(1), None);
     }
 
     #[test]

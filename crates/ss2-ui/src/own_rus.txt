@@ -221,6 +221,7 @@ SS2RSMsg.OtherVersionSave=Сохранение другой версии
 SS2RSMsg.SavePlayed=сыграно {time}
 SS2RSMsg.SaveScore=очки {score}
 SS2RSMsg.SaveKills=убито {kills}
+SS2RSMsg.SaveDeaths=смерти {deaths}
 SS2RSMsg.SaveSecrets=секреты {secrets}
 SS2RSMsg.SaveMods=моды: {mods}
 SS2RSMsg.JustNow=только что

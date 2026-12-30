@@ -4,6 +4,7 @@
 //! "back" and "continue".
 
 use super::*;
+use crate::menu_strings::{PART_GAP, detail_text};
 use crate::statistics_screen::{MEDAL, StatisticsFont, StatisticsScreen};
 
 /// The scale of `SeriousZurichSmall` (the bonus captions, "YOU CHEATED!").
@@ -37,7 +38,12 @@ impl MenuSkin {
                 TextAlign::Right => HAlign::Right,
             };
             let (x, y, color) = (line.x, line.y, line.color);
-            let text = self.say("Statistics", &line.text);
+            // A player's numbers are three parts (T10-200).
+            let text = if line.text.contains(PART_GAP) {
+                detail_text(&self.strings, &line.text).into()
+            } else {
+                self.say("Statistics", &line.text)
+            };
             Self::text(out, font, scale, &text, x, y, align, color);
         }
 
