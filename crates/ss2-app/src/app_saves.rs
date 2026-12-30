@@ -118,8 +118,7 @@ pub(crate) fn other_mods_text(saved: &[String], now: &[String]) -> Option<String
 /// Whether the header of the save at `path` (or of its backup, which a load takes then) reads and is of a layout this build
 /// loads: a file that fails it cannot be "Continue"d.
 fn header_reads(path: &Path) -> Option<SaveInfo> {
-    SaveInfo::read(path)
-        .or_else(|_| SaveInfo::read(&ss2_game::save_game::backup_path(path)))
+    SaveInfo::read_or_backup(path)
         .ok()
         .filter(|info| info.check_format().is_ok())
 }
@@ -496,9 +495,12 @@ impl App {
         } else {
             self.saved_mods_that_count(&save.info.mods)
         };
-        if let Some(text) = other_mods_text(&stamped, &now) {
-            crate::save_writer::report(&path, text);
-        }
+        // Said once the save is known to load (T09-921).
+        let tell_of_mods = || {
+            if let Some(text) = other_mods_text(&stamped, &now) {
+                crate::save_writer::report(&path, text);
+            }
+        };
         let custom_run = save.info.custom.unwrap_or(
             self.custom_run && !of_campaign && matches!(self.phase, Some(Phase::Playing(_))),
         );
@@ -514,6 +516,7 @@ impl App {
                 self.game.gameplay.difficulty = difficulty;
             }
             self.start_loading(&id);
+            tell_of_mods();
             if from_backup {
                 tell_of_backup(&path);
             }
@@ -530,6 +533,7 @@ impl App {
         save.state = Vec::new();
         // After `start_loading`, which forgets a load that was given up.
         self.pending_load = Some((save, state));
+        tell_of_mods();
         if from_backup {
             tell_of_backup(&path);
         }
