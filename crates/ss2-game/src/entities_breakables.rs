@@ -620,6 +620,7 @@ impl GameplayWorld {
     /// Make the breaks asked for and return the changes of the static collision world since the
     /// last call, for [`ss2_physics::query::QueryWorld::set_static_solid`].
     pub fn settle_scenery(&mut self) -> Vec<(Range<u32>, bool)> {
+        self.replica_drop_local_breaks();
         self.process_static_breaks();
         std::mem::take(&mut self.scenery.changes)
     }
@@ -634,6 +635,13 @@ impl GameplayWorld {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Forget every break asked for and not made yet (T08-155, a co-op replica).
+    pub(super) fn drop_asked_static_breaks(&mut self) {
+        for s in self.scenery.roster.values_mut() {
+            s.pending = None;
         }
     }
 

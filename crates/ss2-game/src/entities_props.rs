@@ -1626,6 +1626,13 @@ impl GameplayWorld {
         })
     }
 
+    /// Forget every break asked for and not made yet (T08-155, a co-op replica).
+    pub(super) fn drop_asked_prop_breaks(&mut self) {
+        for prop in self.props.values_mut() {
+            prop.pending_break = None;
+        }
+    }
+
     /// Make every break a hit (or [`Self::break_prop`]) asked for: the death spawner fires where
     /// the prop stood, the prop turns into the substitute model, and, with none or after the
     /// last, leaves the world. Returns how many props left it entirely or changed model.
@@ -1947,6 +1954,26 @@ impl GameplayWorld {
         );
     }
 
+    /// T08-155 harness: how the model of the prop `id` breaks.
+    pub(crate) fn test_custom(&self, id: EntityId) -> props::Custom {
+        let path = self.props.get(&id).and_then(|p| p.model_path.clone());
+        path.and_then(|p| self.prop_models.get(&p)?.as_ref()?.custom.clone())
+            .expect("a prop that breaks")
+    }
+
+    /// T08-155 harness: how many models on the prop `id` is.
+    pub(crate) fn test_substituted(&self, id: EntityId) -> u8 {
+        self.props[&id].substituted
+    }
+
+    /// T08-155 harness: the collider of the prop or static model `id`.
+    pub(crate) fn test_collider_of(&self, id: EntityId) -> Option<ColliderId> {
+        self.props
+            .get(&id)
+            .map(|p| p.collider_id)
+            .or_else(|| self.scenery.roster.get(&id).map(|s| s.collider_id()))
+    }
+
     /// Harness: the box prop `id` deals `range` around itself when it breaks.
     pub(crate) fn test_give_range_damage(&mut self, id: EntityId, range: props::RangeDamage) {
         let path = self.props.get(&id).and_then(|p| p.model_path.clone());
@@ -1959,6 +1986,9 @@ impl GameplayWorld {
                 health: 10,
                 body_type: 0,
             });
+            if let Some(p) = self.props.get_mut(&id) {
+                p.custom.clone_from(&data.custom);
+            }
         }
     }
 

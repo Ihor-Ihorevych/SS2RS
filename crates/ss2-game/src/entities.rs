@@ -4520,6 +4520,7 @@ impl GameplayWorld {
         // (a predicted shot) is not a death: settling it took the copy out for good, while the host's enemy went on
         // shooting, and was invisible there.
         self.replica_undo_local_deaths();
+        self.replica_drop_local_breaks();
         self.note_deaths();
         // T09-084: the props the last hits broke (their death spawners fire here, so the
         // spawnee exists before the colliders are rebuilt).

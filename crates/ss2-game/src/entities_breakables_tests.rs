@@ -222,10 +222,15 @@ fn a_replica_keeps_no_blast_of_a_broken_model() {
         });
     }
     let (mut world, ids) = world(&[model(1)], vec![setup]);
+    // T08-155: only the host's word breaks a model there.
+    let mut told = world.replica_capture();
+    told.breakables = vec![(ids[0], 1)];
     world.set_replica_mode(true);
-    assert!(world.break_static(ids[0], false));
+    world.replica_apply(&told);
     world.settle_scenery();
-    assert_eq!(world.take_model_breaks().len(), 1);
+    assert_eq!(world.static_breakable(ids[0]).unwrap().phase(), 1);
+    // Its pieces and sounds come with the host's event, not twice.
+    assert!(world.take_model_breaks().is_empty());
     assert!(world.take_death_explosions().is_empty());
 }
 
