@@ -101,6 +101,32 @@ fn the_view_of_a_walker_that_a_platform_carries_is_drawn_on_with_the_platform() 
     assert!((s.camera().position - still).length() < 1.0e-4);
 }
 
+/// T08-157: who hosts and plays is stepped before his guests, and what a lift did to the last of them was left in the place of
+/// what the ground did to him: his picture was drawn on with a lift that somebody else rode, and not with his own.
+#[test]
+fn the_view_of_a_player_is_not_drawn_on_with_the_lift_of_another() {
+    use crate::coop::PlayerSlot;
+    let mut s = session();
+    s.seat_player(PlayerSlot(1), "Guest");
+    run(&mut s, &PlayInput::default(), 1.0);
+    s.set_view_ahead(0.01);
+    let still = s.rendered_camera(16.0 / 9.0).position;
+    let up = Vec3::new(0.0, 5.0, 0.0);
+    // The guest's step on a lift, after the host's own.
+    s.as_seat(PlayerSlot(1), |s| s.ridden = up);
+    let after = s.rendered_camera(16.0 / 9.0).position;
+    assert!((after - still).length() < 1.0e-4, "{:?}", after - still);
+    // His own lift still carries his view when the guest stands.
+    s.ridden = up;
+    s.as_seat(PlayerSlot(1), |s| s.ridden = Vec3::ZERO);
+    let carried = s.rendered_camera(16.0 / 9.0).position;
+    assert!(
+        ((carried - still) - up * 0.01).length() < 1.0e-4,
+        "{:?}",
+        carried - still
+    );
+}
+
 /// T09-891: the option "View bobbing" takes the lean of the view as the player goes sideways, and that only.
 #[test]
 fn the_view_leans_as_the_player_goes_sideways_unless_he_chose_not() {

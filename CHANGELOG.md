@@ -22,6 +22,7 @@ mod author.
 - Co-op, as a guest: a crate or a wall that only your own shot had broken on your screen, while the host's still stood, no longer stays broken for you; you walked into something you could not see and were set back.
 - Co-op, as a guest: an enemy that your own shot would have knocked down stays in your way until the host says that it is down; before, you could walk into it on your screen for the rest of its life and were set back each time. One that the host has knocked down no longer stops you.
 - Co-op: a guest is set back much less in a fight. On a slow screen (60 frames a second, a phone) the host stood a tick behind the guest's inputs over and over, so the guest was set back a step at most snapshots; and an enemy that moves its body while it idles or walks is now in the same place for the guest's walking as for the host's, so standing against one no longer sets you back at every snapshot.
+- Co-op, when you host and play: your picture no longer shakes while a guest rides a lift or a vehicle, and is smooth again on a lift of your own.
 - The picture no longer freezes while the game writes its log: a busy disk or a virus scanner could hold it up for a moment, and marking text in the black console window on Windows stopped the whole game until you let go.
 - Co-op, as a guest: at the end of a level you see its statistics, with every player's score, while the host gets ready for the next level; before, you often stood in the finished level under "Waiting for the host..." (on a dedicated server for about 15 seconds).
 
