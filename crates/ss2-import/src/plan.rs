@@ -158,6 +158,25 @@ pub struct Plan {
     pub mods_left: Vec<LeftMod>,
     /// What lies next to them and is not copied.
     pub skipped: Vec<Skipped>,
+    /// What the source can say about the files of an older copy (T03-150).
+    pub judged: Judged,
+}
+
+/// What the source says about the files an older copy of the game holds (T03-150, [`crate::leftovers`]). A plan that is built by hand
+/// judges nothing: every field reads "no".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Judged {
+    /// Everything that was looked at was listed in full: no folder failed to list and no limit of the walk was reached. Without it nothing
+    /// of the copy is taken away.
+    pub complete: bool,
+    /// The folder of the archives was listed (it always is, or there is no plan).
+    pub archives: bool,
+    /// The source has the folder of the language files (`Content/SeriousSam2`), so its list of them is the whole list.
+    pub languages: bool,
+    /// The source has the folder of the mods (`Content`), so its list of mods is the whole list.
+    pub mods: bool,
+    /// Every mod the source has an entry for, whatever became of it (copied, left behind, a folder with nothing in it), by its id in lower case.
+    pub mod_ids: BTreeSet<String>,
 }
 
 impl Plan {
@@ -177,7 +196,7 @@ impl Plan {
     }
 }
 
-fn is_gro(name: &str) -> bool {
+pub(crate) fn is_gro(name: &str) -> bool {
     name.rsplit_once('.')
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("gro"))
 }
@@ -282,16 +301,25 @@ fn find_install(
     })
 }
 
-/// The entries of `id` that are folders called `name`, ignoring case, in name order.
-fn folders_called(source: &dyn SourceTree, id: &str, name: &str) -> Vec<SourceEntry> {
+/// The entries of `id` that are folders called `name`, ignoring case, in name order; `None` when `id` cannot be listed.
+fn folders_called_checked(
+    source: &dyn SourceTree,
+    id: &str,
+    name: &str,
+) -> Option<Vec<SourceEntry>> {
     let mut found: Vec<SourceEntry> = source
         .list(id)
-        .unwrap_or_default()
+        .ok()?
         .into_iter()
         .filter(|e| e.is_dir && safe_name(&e.name) && e.name.eq_ignore_ascii_case(name))
         .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
+    Some(found)
+}
+
+/// [`folders_called_checked`], with a folder that cannot be listed read as having none.
+fn folders_called(source: &dyn SourceTree, id: &str, name: &str) -> Vec<SourceEntry> {
+    folders_called_checked(source, id, name).unwrap_or_default()
 }
 
 /// What the walk below `Content/SeriousSam2` has seen so far.
@@ -300,16 +328,20 @@ struct LanguageWalk<'a> {
     folders: usize,
     seen: BTreeSet<String>,
     files: Vec<PlanFile>,
+    /// Every folder was listed and no limit was reached (T03-150).
+    complete: bool,
 }
 
 impl LanguageWalk<'_> {
     fn folder(&mut self, id: &str, path: &str, depth: usize) {
         if depth > LANGUAGE_DEPTH || self.folders >= LANGUAGE_FOLDERS {
+            self.complete = false;
             return;
         }
         self.folders += 1;
         // A folder that cannot be listed is left out: the archives are what the game needs, and this is only the edition's extras.
         let Ok(entries) = self.source.list(id) else {
+            self.complete = false;
             return;
         };
         for entry in sorted(entries) {
@@ -319,39 +351,64 @@ impl LanguageWalk<'_> {
             let child = format!("{path}/{}", entry.name);
             if entry.is_dir {
                 self.folder(&entry.id, &child, depth + 1);
-            } else if self.files.len() < LANGUAGE_FILES
-                && safe_path(&child)
-                && ss2_vfs::is_language_path(&child)
-                // Two names that differ only in case are one file to the game: the first is kept.
-                && self.seen.insert(child.to_lowercase())
-            {
-                self.files.push(PlanFile {
-                    id: entry.id,
-                    name: child,
-                    size: entry.size,
-                });
+            } else if safe_path(&child) && ss2_vfs::is_language_path(&child) {
+                if self.files.len() >= LANGUAGE_FILES {
+                    self.complete = false;
+                } else if self.seen.insert(child.to_lowercase()) {
+                    // Two names that differ only in case are one file to the game: the first is kept.
+                    self.files.push(PlanFile {
+                        id: entry.id,
+                        name: child,
+                        size: entry.size,
+                    });
+                }
             }
         }
     }
 }
 
+/// What the walk below `Content/SeriousSam2` found out besides the files (T03-150).
+struct LanguageLook {
+    /// The source has a folder `Content/SeriousSam2`.
+    found: bool,
+    /// Everything in it was listed in full.
+    complete: bool,
+}
+
 /// The loose language files of the install folder `install` (T10-197), found below `Content/SeriousSam2`.
-fn language_files(source: &dyn SourceTree, install: &str) -> Vec<PlanFile> {
+fn language_files(source: &dyn SourceTree, install: &str) -> (Vec<PlanFile>, LanguageLook) {
     let [first, second] = ss2_vfs::LANGUAGE_ROOT;
     let mut walk = LanguageWalk {
         source,
         folders: 0,
         seen: BTreeSet::new(),
         files: Vec::new(),
+        complete: true,
     };
-    for content in folders_called(source, install, first) {
-        for game in folders_called(source, &content.id, second) {
-            let path = format!("{}/{}", content.name, game.name);
-            walk.folder(&game.id, &path, 0);
+    let mut found = false;
+    match folders_called_checked(source, install, first) {
+        None => walk.complete = false,
+        Some(contents) => {
+            for content in contents {
+                match folders_called_checked(source, &content.id, second) {
+                    None => walk.complete = false,
+                    Some(games) => {
+                        for game in games {
+                            found = true;
+                            let path = format!("{}/{}", content.name, game.name);
+                            walk.folder(&game.id, &path, 0);
+                        }
+                    }
+                }
+            }
         }
     }
     walk.files.sort_by(|a, b| a.name.cmp(&b.name));
-    walk.files
+    let look = LanguageLook {
+        found,
+        complete: walk.complete,
+    };
+    (walk.files, look)
 }
 
 /// How many mods, and how many files of one mod, the plan takes at most (a guard against a tree that is huge or loops).
@@ -403,12 +460,32 @@ fn bin_files(source: &dyn SourceTree, install: &str) -> Vec<String> {
     names
 }
 
+/// What the look at the mods found out besides the mods (T03-150).
+struct ModsLook {
+    /// The source has a folder `Content`.
+    found: bool,
+    /// Everything in it that was looked at was listed in full, and no limit was reached.
+    complete: bool,
+    /// The ids (lower case) of everything that is a mod, or may be one, in it.
+    ids: BTreeSet<String>,
+}
+
 /// The mods of the install folder `install` (T03-061): the data-only ones as [`PlannedMod`]s, the others as [`LeftMod`]s. Looks at
 /// `Content` and one folder per mod, nothing deeper, as the engine's finder does.
-fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<LeftMod>) {
+fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<LeftMod>, ModsLook) {
+    let mut look = ModsLook {
+        found: false,
+        complete: true,
+        ids: BTreeSet::new(),
+    };
     let mut found: std::collections::BTreeMap<String, ModCandidate> = Default::default();
-    for content in folders_called(source, install, ss2_vfs::MODS_FOLDER) {
-        for entry in sorted(source.list(&content.id).unwrap_or_default()) {
+    let contents = folders_called_checked(source, install, ss2_vfs::MODS_FOLDER);
+    look.complete &= contents.is_some();
+    for content in contents.unwrap_or_default() {
+        look.found = true;
+        let listed = source.list(&content.id);
+        look.complete &= listed.is_ok();
+        for entry in sorted(listed.unwrap_or_default()) {
             if !safe_name(&entry.name) {
                 continue;
             }
@@ -437,6 +514,7 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
             }
         }
     }
+    look.ids = found.keys().cloned().collect();
     let mut bin: Option<Vec<String>> = None;
     let (mut mods, mut left) = (Vec::new(), Vec::new());
     for (key, candidate) in found {
@@ -452,6 +530,7 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
                 Ok(listed) => listed,
                 Err(error) => {
                     unreadable.get_or_insert(error.message());
+                    look.complete = false;
                     continue;
                 }
             };
@@ -507,6 +586,7 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
             reason,
         };
         if mods.len() + left.len() >= MODS || archives.len() + history.len() > MOD_FILES {
+            look.complete = false;
             left.push(refuse(LeftReason::TooMany));
             continue;
         }
@@ -582,7 +662,7 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
         }
         mods.push(PlannedMod { id, files });
     }
-    (mods, left)
+    (mods, left, look)
 }
 
 /// Find the install in `source` and say what to copy.
@@ -612,14 +692,23 @@ pub fn plan(source: &dyn SourceTree) -> Result<Plan, ImportError> {
             });
         }
     }
-    files.extend(language_files(source, &root_id));
-    let (mods, mods_left) = mods_of(source, &root_id);
+    let (language, language_look) = language_files(source, &root_id);
+    files.extend(language);
+    let (mods, mods_left, mods_look) = mods_of(source, &root_id);
+    let judged = Judged {
+        complete: language_look.complete && mods_look.complete,
+        archives: true,
+        languages: language_look.found,
+        mods: mods_look.found,
+        mod_ids: mods_look.ids,
+    };
     Ok(Plan {
         root_name,
         files,
         mods,
         mods_left,
         skipped,
+        judged,
     })
 }
 
