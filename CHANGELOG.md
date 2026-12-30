@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Changed
+
+- Sprinting (Shift, or RUN on a phone) and combo weapons (a different weapon in each hand: Z, or the button between the weapon arrows) are now on from the start, also for you who played before. To play without them, switch them off once more in Options, Game. In co-op the host still decides whether anybody sprints; a guest of a host that does not allow it is no longer pulled back at every step.
+
 ### Fixed
 
 - Player profiles no longer vanish from the list when the file that lists them is damaged or empty (a power cut, a flat battery, a slip in an editor): the game used to start as the first player, and the next profile made or renamed then dropped the others for good. The list is now mended from its backup and from the profiles' own folders. Settings, key bindings, options, the chosen mods and the game's folder are also written so that a power cut cannot leave an empty file.

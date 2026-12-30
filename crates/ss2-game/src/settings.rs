@@ -433,9 +433,10 @@ pub const SENSITIVITY_RANGE: (f32, f32) = (0.25, 4.0);
 pub struct GameplaySettings {
     /// `sgp_gdGameDifficulty`: **Spec** default Normal (`docs/re/helper-classes-params.md` §4).
     pub difficulty: Difficulty,
-    /// `sgp_bUseComboWeapons`: a different weapon in each hand (T09-192). Off, as in the original.
+    /// `sgp_bUseComboWeapons`: a different weapon in each hand (T09-192). On (T10-202; the original has it off).
     pub combo_weapons: bool,
-    /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, off unless chosen; T10-130).
+    /// `sgp_bEnableSprinting`: the sprint key works (the original's "Enable sprinting" option of the game page, T10-130). On (T10-202;
+    /// the original has it off).
     pub sprinting: bool,
     /// The profile's "Auto aim" (`en_bAutoAiming`, `opslAutoAim`; T09-240): shots bend towards a puppet near the view ray (`crate::auto_aim`). On unless
     /// chosen otherwise, which is the engine's own choice: a new profile of the original has it off (T09-891, `T09-893`).
@@ -477,8 +478,8 @@ impl Default for GameplaySettings {
     fn default() -> Self {
         Self {
             difficulty: Difficulty::default(),
-            combo_weapons: false,
-            sprinting: false,
+            combo_weapons: true,
+            sprinting: true,
             auto_aiming: true,
             auto_weapon_change: AutoChangeWeapon::On,
             view_bobbing: true,
@@ -2553,6 +2554,14 @@ const CORE_ROWS: [&str; 7] = [
 /// The longest monitor name an options file may hold.
 const MONITOR_NAME_MAX: usize = 200;
 
+/// A line of an options file: its "sprinting" was written by a version that starts with it on (T10-202). Before, "off" was what
+/// everybody started with, and it was written down with the first change of any option. (A file that no version of the game wrote,
+/// a server owner's own, has no [`OPTIONS_HEAD`] and is taken at its word.)
+const SPRINTING_KNOWN: &str = "# sprinting is this player's own choice";
+
+/// How every options file that the game wrote begins.
+const OPTIONS_HEAD: &str = "# SS2RS options that settings.toml has no room for.";
+
 /// The smallest and largest window size an options file may ask for, per side, in pixels (a hand-edited file is limited, never trusted).
 const RESOLUTION_LIMITS: (u32, u32) = (320, 16384);
 
@@ -2561,10 +2570,9 @@ impl GameSettings {
     /// quality, the voice and interface volumes, the mouse and the accessibility options) as `name = "value"` lines, in the spelling the screen's rows use. The
     /// app keeps them in a second file beside the settings file; [`GameSettings::with_options_text`] reads them back.
     pub fn options_text(&self) -> String {
-        let mut out = String::from(
-            "# SS2RS options that settings.toml has no room for. Values are the ones of the options screen.
-",
-        );
+        let mut out = format!("{OPTIONS_HEAD} Values are the ones of the options screen.\n");
+        out.push_str(SPRINTING_KNOWN);
+        out.push('\n');
         for (id, text) in values_of(self) {
             // An anti-aliasing level the player has not chosen stays out, so the install's `Sam2.ini` still decides.
             if id == "msaa" && self.video.anti_aliasing.is_none() {
@@ -2658,6 +2666,7 @@ impl GameSettings {
         let mut limit = None;
         let mut last_level = None;
         let mut monitor = None;
+        let sprinting_chosen = text.contains(SPRINTING_KNOWN) || !text.contains(OPTIONS_HEAD);
         for line in text.lines() {
             let line = line.trim();
             if line.starts_with('#') {
@@ -2669,6 +2678,7 @@ impl GameSettings {
             let (id, value) = (id.trim(), value.trim().trim_matches('"'));
             match id {
                 _ if CORE_ROWS.contains(&id) => {}
+                "sprinting" if value == "off" && !sprinting_chosen => {}
                 MAX_MULTIPLIER_LINE => {
                     limit = value.parse().ok().filter(|v| (50..=1000).contains(v));
                 }
