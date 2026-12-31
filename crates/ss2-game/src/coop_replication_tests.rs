@@ -2518,7 +2518,7 @@ fn a_guest_goes_by_the_hosts_rules() {
             use_lives: false,
             enemy_multiplier: 2,
             // Two players: one more.
-            enemy_multiplier_per_player: 50,
+            enemy_multiplier_per_player: 100,
             ..usual
         });
     assert_eq!(host.enemy_multiplier(), 3);
