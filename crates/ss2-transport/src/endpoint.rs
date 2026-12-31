@@ -81,8 +81,8 @@ const INPUT_RESTART_TICKS: u32 = 30;
 const MAX_FIRST_INPUT_AHEAD: u32 = 600;
 /// With no acknowledgement progress for this long the host stops trusting its baseline and sends full snapshots.
 const STALL_US: u64 = 2_000_000;
-/// With no usable baseline the same whole snapshot is sent again after this long (the client merges the
-/// fragments it lacks), up to `MAX_FULL_RESENDS` times.
+/// With no usable baseline the same whole snapshot is sent again after this long, or after the time its confirmation needs to
+/// come back when that is longer (the client merges the fragments it lacks), up to `MAX_FULL_RESENDS` times.
 const FULL_RESEND_US: u64 = 80_000;
 const MAX_FULL_RESENDS: u8 = 4;
 /// A whole snapshot of more fragments than this is not sent in one burst (T08-013b): the first
@@ -93,6 +93,14 @@ const WHOLE_BURST_FRAGMENTS: usize = 32;
 const DRIP_FRAGMENTS_PER_SEC: u64 = 1000;
 /// The most fragments one `flush` sends of such a snapshot.
 const DRIP_MAX_PER_FLUSH: usize = 64;
+/// The host confirms inputs in every snapshot. When none went out for this long it does so by itself, this often.
+const INPUT_ACK_US: u64 = 100_000;
+/// A client says what it has got, and its inputs again, at most this often, however many frames its screen shows in a second
+/// (a little less than a tick, so that a client of 60 frames a second does so in every one).
+const SAY_GAP_US: u64 = 14_000;
+/// The confirmation of events is sent this often after some have come, and then only now and then.
+const EVENT_ACKS: u8 = 3;
+const EVENT_ACK_US: u64 = 250_000;
 /// After those resends a fresh whole snapshot waits this long.
 const FULL_CYCLE_US: u64 = 1_000_000;
 /// A client that plays sends its input in every tick. Of one that was not heard for this long the link is gone (T08-135): until
@@ -257,6 +265,8 @@ struct SnapshotHistory {
     last_progress_us: u64,
     /// The rest of a big whole snapshot that is being sent at a pace (T08-013b).
     drip: Option<Drip>,
+    /// When inputs were last confirmed, in a snapshot or alone.
+    input_ack_us: Option<u64>,
 }
 
 /// A whole snapshot whose fragments go out over several flushes.
@@ -282,6 +292,7 @@ impl SnapshotHistory {
             resends: 0,
             last_progress_us: now_us,
             drip: None,
+            input_ack_us: None,
         }
     }
 }
@@ -298,6 +309,8 @@ struct Answer {
     /// When the first event was sent last, and how long to wait before it goes out again.
     sent_us: Option<u64>,
     pause_us: u64,
+    /// How long the confirmation of an event took that was sent once: the round trip before any snapshot tells it.
+    took_us: Option<u64>,
 }
 
 impl Answer {
@@ -307,6 +320,7 @@ impl Answer {
             ever: false,
             sent_us: None,
             pause_us: FIRST_PAUSE_US,
+            took_us: None,
         }
     }
 
@@ -315,7 +329,10 @@ impl Answer {
         self.pause_us = FIRST_PAUSE_US;
     }
 
-    fn give(&mut self) {
+    fn give(&mut self, now_us: u64) {
+        if !self.given && self.pause_us == FIRST_PAUSE_US {
+            self.took_us = self.sent_us.map(|at| now_us.saturating_sub(at));
+        }
         self.given = true;
         self.ever = true;
     }
@@ -883,7 +900,7 @@ impl<T: Transport> HostEndpoint<T> {
                 if let Some(c) = self.clients.get_mut(&peer) {
                     // A number past the last event is broken, or a guess: it would end the client's events for good.
                     if seq > c.cursor.acked() && seq <= self.log.latest_seq() {
-                        c.answer.give();
+                        c.answer.give(now_us);
                         c.cursor.ack(seq);
                     }
                 }
@@ -1049,11 +1066,15 @@ impl<T: Transport> HostEndpoint<T> {
         }
         let unheard = c.is_unheard(now);
         let lossy = c.is_lossy();
+        let round_trip = c.quality.rtt_us().or(c.answer.took_us);
         let s = &mut c.snaps;
         if s.drip.is_some() {
             // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
             return;
         }
+        let resend_us = round_trip.map_or(FULL_RESEND_US, |rtt| {
+            (rtt * 3 / 2 + REPEAT_SLACK_US).clamp(FULL_RESEND_US, FULL_CYCLE_US)
+        });
         let stalled = unheard || now.saturating_sub(s.last_progress_us) >= STALL_US;
         let base = if stalled {
             None
@@ -1065,14 +1086,14 @@ impl<T: Transport> HostEndpoint<T> {
         {
             let since = now.saturating_sub(last);
             if s.resends < MAX_FULL_RESENDS && !unheard {
-                if since >= FULL_RESEND_US
+                if since >= resend_us
                     && let Some((_, old)) = s.sent.iter().find(|(t, _)| *t == ft)
                 {
                     s.resends += 1;
                     s.last_full_us = Some(now);
                     let old = old.clone();
                     start_whole(&mut self.transport, peer, s, ft, acked_input_tick, old, now);
-                } else if since >= FULL_RESEND_US {
+                } else if since >= resend_us {
                     s.pending_full = None;
                 }
                 return;
@@ -1137,6 +1158,7 @@ impl<T: Transport> HostEndpoint<T> {
                 now,
             );
         } else {
+            c.snaps.input_ack_us = Some(now);
             // (A whole one goes out over a while and is repeated: how long its confirmation takes says nothing of the line.)
             c.pace.note_sent(tick, now);
             send_fragments(
@@ -1241,7 +1263,11 @@ impl<T: Transport> HostEndpoint<T> {
                 }
                 send_events(&mut self.transport, *peer, &mut c.cursor, packet);
             }
-            if let Some(ack) = c.inputs.as_ref().and_then(|b| b.ack_tick()) {
+            let told = c.snaps.input_ack_us;
+            if told.is_none_or(|t| now_us.saturating_sub(t) >= INPUT_ACK_US)
+                && let Some(ack) = c.inputs.as_ref().and_then(|b| b.ack_tick())
+            {
+                c.snaps.input_ack_us = Some(now_us);
                 let tick = u32::try_from(ack).unwrap_or(u32::MAX);
                 send_wire(&mut self.transport, *peer, &Wire::InputAck { tick });
             }
@@ -1574,6 +1600,12 @@ pub struct ClientEndpoint<T: Transport> {
     sender: InputSender<Vec<u8>>,
     last_input_tick: u32,
     sent_input_since_flush: bool,
+    /// When inputs, the newest snapshot and the events that came were last sent or confirmed ([`SAY_GAP_US`]), and how often the
+    /// last events were.
+    input_us: Option<u64>,
+    snapshot_ack_us: Option<u64>,
+    event_ack_us: Option<u64>,
+    event_acks: u8,
     receiver: EventReceiver<Vec<u8>>,
     clock: ClockSync,
     partial: BTreeMap<u32, Partial>,
@@ -1653,6 +1685,10 @@ impl<T: Transport> ClientEndpoint<T> {
             sender: InputSender::new(InputConfig::default()),
             last_input_tick: 0,
             sent_input_since_flush: false,
+            input_us: None,
+            snapshot_ack_us: None,
+            event_ack_us: None,
+            event_acks: 0,
             receiver: EventReceiver::new(EventCursor::new()),
             clock: ClockSync::new(SyncConfig::default()),
             partial: BTreeMap::new(),
@@ -1814,6 +1850,8 @@ impl<T: Transport> ClientEndpoint<T> {
                         })
                         .collect(),
                 };
+                // Also for one it had already: the host has not heard that.
+                self.event_acks = 0;
                 for e in self.receiver.receive(&packet) {
                     self.pending.push(ClientEvent::Event { bytes: e.event });
                 }
@@ -2283,8 +2321,16 @@ impl<T: Transport> ClientEndpoint<T> {
             self.transport.advance(now_us);
             return;
         }
+        let gap = |at: Option<u64>, us: u64| at.is_none_or(|t| now_us.saturating_sub(t) >= us);
         let ack = self.receiver.ack_seq();
-        if ack > 0 {
+        let pause = if self.event_acks < EVENT_ACKS {
+            SAY_GAP_US
+        } else {
+            EVENT_ACK_US
+        };
+        if ack > 0 && gap(self.event_ack_us, pause) {
+            self.event_ack_us = Some(now_us);
+            self.event_acks = self.event_acks.saturating_add(1);
             send_wire(
                 &mut self.transport,
                 self.server,
@@ -2304,7 +2350,10 @@ impl<T: Transport> ClientEndpoint<T> {
             self.say_sent_us = Some(now_us);
             send_wire(&mut self.transport, self.server, &Wire::Say { seq, bytes });
         }
-        if let Some(tick) = self.last_snapshot {
+        if let Some(tick) = self.last_snapshot
+            && gap(self.snapshot_ack_us, SAY_GAP_US)
+        {
+            self.snapshot_ack_us = Some(now_us);
             send_wire(
                 &mut self.transport,
                 self.server,
@@ -2315,7 +2364,10 @@ impl<T: Transport> ClientEndpoint<T> {
             );
         }
         self.ping_if_due(now_us);
-        if !self.sent_input_since_flush {
+        if self.sent_input_since_flush {
+            self.input_us = Some(now_us);
+        } else if gap(self.input_us, SAY_GAP_US) {
+            self.input_us = Some(now_us);
             self.send_input_packet();
         }
         self.sent_input_since_flush = false;
