@@ -26,6 +26,7 @@ mod author.
 - With a weapon in each hand the grenades no longer lie over the left weapon's ammunition: they stand beside it.
 - Co-op: every player can carry something at the same time. While one held a thing, nobody else could pick anything up.
 - With a weapon of its own in each hand, a left weapon that runs out of ammunition gives way to one that can fire, as the right one does. It stayed in the hand before, and the key for the left hand could not change it either.
+- `2_5 Land of Giants`: a match no longer breaks in your hand 15 seconds after you took it, so it can be carried to the dynamite, and it burns now; so does the burning rabbit of `7_2 City Part II`.
 - Co-op: a guest with a fast screen no longer sends several times the packets of one with a slow screen (about a fifth of the traffic is left at 240 frames a second), the host sends less than half as many small packets, and what happens in the world gets through a line with short drop-outs, as Wi-Fi has them, sooner. Works with hosts and guests of 0.1.x.
 
 ## [0.1.5] - 2026-12-30

@@ -428,8 +428,14 @@ fn a_linked_prop_is_held_until_the_player_pulls_it_off() {
     world.props.get_mut(&match_prop).unwrap().position = Vec3::new(0.0, 5.0, 0.0);
     assert_eq!(link(&mut world, "Link"), Some(ActionOutcome::Done));
     assert_eq!(world.prop_joints.len(), 1);
+    world.set_event_log(true);
     assert!(world.take_prop(match_prop));
     assert!(world.prop_joints.is_empty(), "the joint gave way");
+    // T09-924: in this order, or the match's script takes it for fallen and destroys it in the hand.
+    let told = world.take_event_log();
+    let at = |name: &str, id| told.iter().position(|e| *e == (name.to_string(), Some(id)));
+    let (taken, broken) = (at("BeenTaken", match_prop), at("Broken", joint));
+    assert!(taken.is_some() && taken < broken, "{told:?}");
     assert_eq!(world.carried_prop(), Some(match_prop));
 }
 
