@@ -2681,7 +2681,8 @@ fn the_next_level_s_autosave_counts_the_level_just_left() {
 fn playing_with_saves(name: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("ss2rs-test-{name}-{}", std::process::id()));
     crate::save_writer::flush();
-    let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
+    // What an earlier run left that had the same process number: an old "the campaign has ended" kept "Continue" from a save.
+    let _ = std::fs::remove_dir_all(&dir);
     let mut a = app();
     a.save_dir = Some(dir.clone());
     a.start_level = Some(TEST_ROOM_ID.to_string());
@@ -2691,8 +2692,7 @@ fn playing_with_saves(name: &str) -> (App, PathBuf) {
 
 fn drop_saves(dir: &std::path::Path) {
     crate::save_writer::flush();
-    let _ = std::fs::remove_file(dir.join(saves::AUTO_SAVE));
-    let _ = std::fs::remove_dir(dir);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// T09-921: what a save has to say of its mods is said of a game that is played, not of a save that was refused.
