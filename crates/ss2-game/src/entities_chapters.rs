@@ -509,6 +509,7 @@ impl GameplayWorld {
         // T09-930: the copy of the level is from before the session said how many play, and the scripts boot at once.
         next.set_single_player(self.is_single_player());
         next.keep_enemy_multiplier_of(self);
+        next.keep_effect_starts_of(self);
         // T08-125: whose screen this is, and whose turn: the copy of the level is from before anybody had a seat.
         next.local_slot = self.local_slot;
         next.acting_slot = self.acting_slot;
@@ -547,7 +548,7 @@ impl GameplayWorld {
     /// Empties what the new world would otherwise play of the old one, and shuts down the static
     /// sounds the old one started.
     fn quiet_reset(&self, next: &mut Self) {
-        next.sounds = Default::default();
+        next.sounds = self.sounds.silenced();
         next.effect_events.clear();
         next.death_bursts.clear();
         next.corpse_sinks.clear();
