@@ -182,6 +182,7 @@ fn word(shot: Shot) -> &'static str {
             | ScreenId::Difficulty
             | ScreenId::PauseOriginal
             | ScreenId::PauseHost
+            | ScreenId::PauseServer
             | ScreenId::Cheats,
         ) => unreachable!("{ORIGINAL}"),
         Shot::Console => "console",
@@ -235,6 +236,7 @@ fn menu_at(screen: ScreenId) -> Menu {
         | ScreenId::Difficulty
         | ScreenId::PauseOriginal
         | ScreenId::PauseHost
+        | ScreenId::PauseServer
         | ScreenId::Cheats => unreachable!("{ORIGINAL}"),
     }
     assert_eq!(

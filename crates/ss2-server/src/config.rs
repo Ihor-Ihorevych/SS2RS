@@ -42,6 +42,8 @@ pub struct ServerSettings {
     pub password: Option<String>,
     /// `--level`: the level to start in (`last`: where the game was when the server ended).
     pub level: Option<String>,
+    /// `--vote-level`: the players may choose the level.
+    pub vote_level: bool,
     /// `--data`: the folder with the Serious Sam 2 install.
     pub data_dir: Option<String>,
     /// `--log-level`: `off`, `error`, `warn`, `info`, `debug` or `trace`.
@@ -82,6 +84,7 @@ impl fmt::Debug for ServerSettings {
             .field("max_players", &self.max_players)
             .field("password", &self.password.as_ref().map(|_| "<set>"))
             .field("level", &self.level)
+            .field("vote_level", &self.vote_level)
             .field("data_dir", &self.data_dir)
             .field("log_level", &self.log_level)
             .field("difficulty", &self.difficulty)
@@ -178,6 +181,9 @@ impl ServerSettings {
                 out.extend([option.to_owned(), value.clone()]);
             }
         }
+        if self.vote_level && !given.iter().any(|word| word == "--vote-level") {
+            out.push("--vote-level".to_owned());
+        }
         // `--set` may stand there many times, and the last one wins: those on the command line come after these.
         let difficulty = self.difficulty.iter().map(|d| ("difficulty", d.clone()));
         let rules = self.rules.iter().map(|(r, v)| (r.as_str(), v.to_string()));
@@ -204,6 +210,8 @@ impl ServerSettings {
              # password = \"a word\"\n\n\
              # The level to start in; \"last\" goes on where the game was when the server ended.\n\
              # level = \"1_1_jungle\"\n\n\
+             # Whether the players may choose another level: more than half of them write !map LEVEL in the chat.\n\
+             # vote_level = false\n\n\
              # off, error, warn, info, debug or trace.\n\
              # log_level = \"info\"\n\n\
              # tourist, easy, normal, hard or serious.\n\
@@ -323,6 +331,7 @@ mod tests {
             max_players: Some(8),
             password: Some("x".repeat(200)),
             level: Some("--dedicated".into()),
+            vote_level: false,
             data_dir: Some(String::new()),
             log_level: Some("loud".into()),
             difficulty: Some(String::new()),
@@ -372,5 +381,9 @@ mod tests {
         let s = ServerSettings::from_toml(&used).unwrap();
         assert!(s.problems().is_empty(), "{:?}", s.problems());
         assert_eq!(s.arguments(&[]).len(), 2 * (8 + 14), "every key: {used}");
+        // T08-177: a switch, which has no value of its own.
+        let votes = ServerSettings::from_toml("vote_level = true").unwrap();
+        assert_eq!(votes.arguments(&[]), ["--vote-level"]);
+        assert!(votes.arguments(&["--vote-level".to_owned()]).is_empty());
     }
 }

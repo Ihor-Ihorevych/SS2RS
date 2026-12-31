@@ -112,6 +112,7 @@ mod console_audio;
 mod coop_flow;
 #[path = "app_dedicated.rs"]
 mod dedicated;
+pub(crate) use dedicated::take_argument as take_dedicated_argument;
 #[path = "app_demos.rs"]
 pub(crate) mod demos;
 #[path = "app_device.rs"]
@@ -1529,6 +1530,14 @@ fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
     }
 }
 
+/// T08-162: whether `session` is a guest's of a server: nobody sits in the host's seat.
+fn nobody_hosts(session: &PlaySession) -> bool {
+    session.is_replica()
+        && session
+            .team()
+            .is_some_and(|team| !team.contains_key(&ss2_game::coop::PlayerSlot::HOST.0))
+}
+
 impl App {
     fn new(
         settings: Settings,
@@ -2671,6 +2680,11 @@ impl App {
         }
     }
 
+    /// T08-177: whether this player is on a server, where what a host decides is a vote of the players.
+    fn is_on_a_server(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Playing(p)) if nobody_hosts(&p.session))
+    }
+
     fn pause(&mut self) {
         self.hud.close_netricsa();
         self.state.scene = Scene::Menu;
@@ -2683,6 +2697,7 @@ impl App {
             Some(_) => ss2_ui::CoopRole::Host,
             None => ss2_ui::CoopRole::None,
         });
+        self.menu.set_votes(self.is_on_a_server());
         match &self.phase {
             Some(Phase::Playing(p)) if !client && p.session.game_over() => {
                 let frozen = p.session.game_mode().frozen_at().is_some();
@@ -3392,8 +3407,7 @@ impl App {
             return false;
         };
         // T08-162: nobody sits at a server, so there it is a vote, and the server says what came of it.
-        let nobodys = client && (playing.session.team()).is_some_and(|team| !team.contains_key(&0));
-        let voted = nobodys
+        let voted = nobody_hosts(&playing.session)
             && (self.coop.as_mut())
                 .is_some_and(|c| c.say(&mut playing.session, dedicated::RESTART_WORD));
         let restarted = !client && playing.session.restart_chapter();
@@ -4442,7 +4456,8 @@ impl App {
                 // T09-035: every projectile `session.update` just stepped that exploded this
                 // frame (there are no puppets yet, so only against the level's own walls).
                 for explosion in playing.session.last_explosions() {
-                    tracing::info!(
+                    // Not `info`: a fight wrote ten lines a second into a server's log.
+                    tracing::debug!(
                         position = ?explosion.position,
                         direct_damage = explosion.direct_damage,
                         area_damage = explosion.area_damage,

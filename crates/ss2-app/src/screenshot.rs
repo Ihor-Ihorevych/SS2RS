@@ -223,6 +223,10 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.set_coop_role(ss2_ui::CoopRole::Host);
             menu.open_pause();
         }
+        ScreenId::PauseServer => {
+            menu.set_votes(true);
+            menu.open_pause();
+        }
         ScreenId::Cheats => {
             menu.open_pause();
             menu.open_cheats();

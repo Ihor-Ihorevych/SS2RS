@@ -269,6 +269,123 @@ fn the_players_of_a_server_vote_to_start_the_chapter_again() {
     assert!(!a.exit && a.dedicated.as_ref().unwrap().votes.is_empty());
 }
 
+fn team(names: &[&str]) -> Vec<(u8, String)> {
+    let seat = |(i, name): (usize, &&str)| (i as u8 + 1, (*name).to_owned());
+    names.iter().enumerate().map(seat).collect()
+}
+
+fn levels() -> Vec<String> {
+    ["1_1_jungle", "1_2_village", "1_10_town", "2_1_swamp"]
+        .map(str::to_owned)
+        .into()
+}
+
+/// T08-177: a name is meant by its beginning when no other begins like it; `1_1` is not `1_10_town`.
+#[test]
+fn a_vote_names_a_player_or_a_level_by_its_beginning() {
+    let all = [
+        "1_1_jungle",
+        "1_10_town",
+        "1_2_village",
+        "Ann",
+        "Anna",
+        "Bob",
+    ];
+    let meant = |w| super::meant(w, all.iter().copied());
+    assert_eq!(meant("1_1"), Some("1_1_jungle"));
+    assert_eq!(meant("1_10"), Some("1_10_town"));
+    assert_eq!(meant("1_2_VILLAGE"), Some("1_2_village"));
+    assert_eq!(meant("ann"), Some("Ann"), "the name itself");
+    assert_eq!(meant("an"), None, "two begin so");
+    assert_eq!(meant("b"), Some("Bob"));
+    assert_eq!((meant(""), meant("x")), (None, None));
+    assert_eq!(word("hello !kick Bob"), None);
+    assert_eq!(word("!restart now"), None);
+    assert_eq!(word(" !KICK  Big Bob "), Some(Word::Kick("Big Bob".into())));
+    assert_eq!(word("!map"), Some(Word::Map(String::new())));
+}
+
+/// T08-177: more than half of the others throw a player out, and never one alone.
+#[test]
+fn the_players_vote_somebody_out() {
+    let mut server = Dedicated::default();
+    let all = team(&["Ann", "Big Bob", "Cid", "Dee"]);
+    let mut say = |by: u8, text: &str, seated: &[(u8, String)]| {
+        server.heard(PlayerSlot(by), text);
+        server.count(0.1, seated, levels)
+    };
+    let (said, out) = say(1, "!kick big", &all);
+    assert_eq!(
+        said,
+        ["Throw Big Bob out? 1 of 2 votes. To agree, write !kick Big Bob"]
+    );
+    assert_eq!(out, None);
+    assert_eq!(say(1, "!kick big bob", &all), (vec![], None), "once each");
+    let (said, out) = say(4, "!kick Big Bob", &all);
+    assert_eq!(said, ["Big Bob was voted out"]);
+    assert_eq!(out, Some(Wish::Out(2, "Big Bob".into())));
+    // Himself, nobody, and with two in the game.
+    assert!(say(2, "!kick big", &all).0[0].starts_with("Who?"));
+    assert!(say(1, "!kick Zed", &all).0[0].starts_with("Who?"));
+    assert!(say(1, "!kick Big", &all[..2]).0[0].starts_with("It takes"));
+    // Three: both of the others.
+    assert_eq!(say(1, "!kick Cid", &all[..3]).1, None);
+    assert!(say(2, "!kick Cid", &all[..3]).1.is_some());
+    // The seat of who left is somebody else's now: the vote was not against him.
+    assert_eq!(say(1, "!kick Dee", &all).1, None);
+    let mut others = all.clone();
+    others[3].1 = "Eve".into();
+    let (said, out) = say(2, "!kick Eve", &others);
+    assert!(said[0].contains("1 of 2") && out.is_none(), "{said:?}");
+}
+
+/// T08-177: the players choose the level where the server's owner lets them. A vote for one thing is none for another.
+#[test]
+fn the_players_vote_for_a_level_when_they_may() {
+    let mut server = Dedicated::default();
+    let all = team(&["Ann", "Bob", "Cid"]);
+    server.heard(PlayerSlot(1), "!map 2_1");
+    let (said, out) = server.count(0.1, &all, levels);
+    assert!(said[0].contains("does not let") && out.is_none());
+    server.level_votes = true;
+    for (by, text, wanted) in [
+        (
+            1,
+            "!map 2_1",
+            "Go to 2_1_swamp? 1 of 2 votes. To agree, write !map 2_1_swamp",
+        ),
+        (
+            2,
+            "!restart",
+            "Start the chapter again? 1 of 2 votes. To agree, write !restart",
+        ),
+        (
+            3,
+            "!map 1_2",
+            "Go to 1_2_village? 1 of 2 votes. To agree, write !map 1_2_village",
+        ),
+    ] {
+        server.heard(PlayerSlot(by), text);
+        let (said, out) = server.count(0.1, &all, levels);
+        assert_eq!((said.as_slice(), out), (&[wanted.to_owned()][..], None));
+    }
+    server.heard(PlayerSlot(2), "!map 1_2");
+    let (said, out) = server.count(0.1, &all, levels);
+    assert_eq!(said, ["The game goes to 1_2_village"]);
+    assert_eq!(out, Some(Wish::Level("1_2_village".into())));
+    assert!(server.votes.is_empty());
+    // One who is alone decides alone.
+    server.heard(PlayerSlot(1), "!map 1_10");
+    assert!(server.count(0.1, &all[..1], levels).1.is_some());
+}
+
+#[test]
+fn the_flag_of_the_level_votes_is_taken_out() {
+    let args = ["--dedicated", LEVEL_VOTES_FLAG, "--level", "a"];
+    let rest = take_argument(args.map(str::to_owned).into());
+    assert_eq!(rest, ["--dedicated", "--level", "a"]);
+}
+
 /// T08-162: a full disk at one chapter does not make the server forget all that come after it.
 #[test]
 fn a_place_that_could_not_be_written_is_no_end_of_it() {
@@ -336,6 +453,51 @@ fn a_guests_menu_votes_on_a_server() {
             asked = true;
         }
     }
+}
+
+/// T08-177: two of three guests throw the third out from the pause menu; he reads why, and does not get back in at once.
+#[test]
+fn guests_vote_a_player_out_from_the_menu() {
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    let mut guests = ["Ann", "Bob", "Cid"].map(|name| guest_of(port, name));
+    let until = Instant::now() + Duration::from_secs(60);
+    let step = |a: &mut App, guests: &mut [App]| {
+        assert!(Instant::now() < until, "it never came to an end");
+        frames(a, FRAME.as_secs_f32());
+        for guest in guests {
+            frames(guest, FRAME.as_secs_f32());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    let sees_all =
+        |g: &mut App| g.is_playing() && session(g).team().is_some_and(|team| team.len() == 3);
+    while !guests.iter_mut().all(sees_all) {
+        step(&mut a, &mut guests);
+    }
+    for guest in &mut guests[..2] {
+        guest.menu.set_original(true);
+        guest.pause();
+        assert_eq!(guest.menu.screen(), ss2_ui::ScreenId::PauseServer);
+        guest.open_players();
+        let list = guest.other_players();
+        assert_eq!(list.len(), 2, "the others");
+        let cid = list.iter().find(|e| e.name == "Cid").unwrap().file.clone();
+        guest.throw_out(&cid);
+    }
+    while guests[2].coop.is_some() {
+        step(&mut a, &mut guests);
+    }
+    assert_eq!(session(&mut a).seat_count(), 2);
+    // Back at once under the same name: not for ten minutes.
+    guests[2] = guest_of(port, "Cid");
+    while guests[2].coop.is_some() {
+        step(&mut a, &mut guests);
+        assert!(!guests[2].is_playing());
+    }
+    assert_eq!(session(&mut a).seat_count(), 2);
 }
 
 /// T08-171, the owner's report: while one player still saw a movie the other had skipped it and played. A server without a

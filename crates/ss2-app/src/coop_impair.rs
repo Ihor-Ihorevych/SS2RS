@@ -112,6 +112,15 @@ impl AppTransport {
 }
 
 impl Transport for AppTransport {
+    fn origin(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        match self {
+            Self::Plain(t) => t.origin(peer),
+            Self::Impaired(t) => t.origin(peer),
+            #[cfg(test)]
+            Self::Test(t) => t.origin(peer),
+        }
+    }
+
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
         match self {
             Self::Plain(t) => t.send(to, bytes),

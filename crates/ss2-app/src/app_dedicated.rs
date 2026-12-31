@@ -86,16 +86,112 @@ pub(super) struct Dedicated {
     /// Where the game was last seen, and the file that says so.
     place: Place,
     place_file: Option<PathBuf>,
-    /// T08-162: the players who want the chapter started again, by seat, and the seconds their word still counts.
-    votes: BTreeMap<u8, f32>,
-    /// Somebody new is among them.
-    voted: bool,
+    /// T08-162: what the players voted for last, by seat, and the seconds their word still counts.
+    votes: BTreeMap<u8, (Wish, f32)>,
+    /// The words of a vote that were written since the last frame.
+    asked: Vec<(u8, Word)>,
+    /// T08-177: the players may choose the level.
+    level_votes: bool,
 }
 
 /// T08-162: what a player writes in the chat of a server to have the chapter started again: nobody sits at the host, whose choice it is.
 pub(super) const RESTART_WORD: &str = "!restart";
+/// T08-177: this and a player's name: he shall go.
+pub(super) const KICK_WORD: &str = "!kick";
+/// T08-177: this and a level's name: the game shall go there.
+const MAP_WORD: &str = "!map";
 /// How long such a word counts, seconds.
 const VOTE_SECONDS: f32 = 60.0;
+
+/// `--vote-level` (T08-177): the players of the server may choose the level.
+const LEVEL_VOTES_FLAG: &str = "--vote-level";
+static LEVEL_VOTES: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// Takes [`LEVEL_VOTES_FLAG`] out of the program's arguments.
+pub(crate) fn take_argument(mut args: Vec<String>) -> Vec<String> {
+    let before = args.len();
+    args.retain(|a| a != LEVEL_VOTES_FLAG);
+    let _ = LEVEL_VOTES.set(args.len() < before);
+    args
+}
+
+/// What was written in the chat, when it is a word of a vote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Word {
+    Restart,
+    Kick(String),
+    Map(String),
+}
+
+/// What somebody votes for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Wish {
+    Restart,
+    /// This level, by its id.
+    Level(String),
+    /// The player of that name in that seat goes.
+    Out(u8, String),
+}
+
+fn word(text: &str) -> Option<Word> {
+    let text = text.trim();
+    let (first, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+    let rest = rest.trim().to_owned();
+    match first.to_ascii_lowercase().as_str() {
+        RESTART_WORD if rest.is_empty() => Some(Word::Restart),
+        KICK_WORD => Some(Word::Kick(rest)),
+        MAP_WORD => Some(Word::Map(rest)),
+        _ => None,
+    }
+}
+
+/// The one of `all` that `wanted` means: the name itself, or the only one that begins with it. `2_1` is not `2_10_...`: after a
+/// digit the name has to go on with something else.
+fn meant<'a>(wanted: &str, all: impl Iterator<Item = &'a str> + Clone) -> Option<&'a str> {
+    let wanted = wanted.to_lowercase();
+    if let Some(same) = all.clone().find(|n| n.to_lowercase() == wanted) {
+        return Some(same);
+    }
+    let number = wanted.ends_with(|c: char| c.is_ascii_digit());
+    let mut begin = all.filter(|n| {
+        let name = n.to_lowercase();
+        let rest = name.strip_prefix(&wanted);
+        rest.is_some_and(|r| !(number && r.starts_with(|c: char| c.is_ascii_digit())))
+    });
+    begin
+        .next()
+        .filter(|_| !wanted.is_empty() && begin.next().is_none())
+}
+
+impl Wish {
+    /// How many of the `seated` have to want it: more than half, without the one who shall go, and never one alone.
+    fn needs(&self, seated: usize) -> usize {
+        match self {
+            Self::Out(..) => (seated.saturating_sub(1) / 2 + 1).max(2),
+            _ => seated / 2 + 1,
+        }
+    }
+
+    /// What the server says to `have` votes of the `need` it takes.
+    fn told(&self, have: usize, need: usize) -> String {
+        let (question, agree) = match self {
+            Self::Restart => (
+                "Start the chapter again?".to_owned(),
+                RESTART_WORD.to_owned(),
+            ),
+            Self::Level(level) => (format!("Go to {level}?"), format!("{MAP_WORD} {level}")),
+            Self::Out(_, name) => (format!("Throw {name} out?"), format!("{KICK_WORD} {name}")),
+        };
+        if have < need {
+            return format!("{question} {have} of {need} votes. To agree, write {agree}");
+        }
+        match self {
+            Self::Restart => "The chapter starts again".to_owned(),
+            Self::Level(level) => format!("The game goes to {level}"),
+            Self::Out(_, name) => format!("{name} was voted out"),
+        }
+    }
+}
 
 /// What was typed on the server's console.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,25 +251,103 @@ impl Dedicated {
         }
     }
 
-    /// T08-162: what the player in `slot` wrote; [`RESTART_WORD`] is a vote.
+    /// T08-162: what the player in `slot` wrote; a [`Word`] is a vote.
     pub(super) fn heard(&mut self, slot: PlayerSlot, text: &str) {
-        if text.trim().eq_ignore_ascii_case(RESTART_WORD) {
-            self.voted |= self.votes.insert(slot.0, VOTE_SECONDS).is_none();
+        self.asked.extend(word(text).map(|w| (slot.0, w)));
+    }
+
+    /// What the word of the player in seat `by` means among the `seated` and the game's `levels`.
+    ///
+    /// # Errors
+    /// Why it is no vote, for the chat.
+    fn wish(
+        &self,
+        by: u8,
+        word: Word,
+        seated: &[(u8, String)],
+        levels: &[String],
+    ) -> Result<Wish, String> {
+        match word {
+            Word::Restart => Ok(Wish::Restart),
+            Word::Map(_) if !self.level_votes => {
+                Err("This server does not let its players choose the level".to_owned())
+            }
+            Word::Map(wanted) => meant(&wanted, levels.iter().map(String::as_str))
+                .map(|level| Wish::Level(level.to_owned()))
+                .ok_or_else(|| {
+                    format!("Which level? Write {MAP_WORD} and the beginning of its name, like {MAP_WORD} 1_2")
+                }),
+            Word::Kick(wanted) => {
+                let others = seated.iter().filter(|(slot, _)| *slot != by);
+                let name = meant(&wanted, others.map(|(_, name)| name.as_str()));
+                let found = name.and_then(|n| seated.iter().find(|(_, name)| name == n));
+                let (slot, name) = found.ok_or_else(|| {
+                    format!("Who? Write {KICK_WORD} and the name of another player")
+                })?;
+                if seated.len() < 3 {
+                    return Err("It takes two players to vote a third one out".to_owned());
+                }
+                Ok(Wish::Out(*slot, name.clone()))
+            }
         }
     }
 
-    /// Lets `dt` seconds pass for the votes of the players in `seated`: how many there are and how many it takes, when one is new.
-    fn count(&mut self, dt: f32, seated: &[PlayerSlot]) -> Option<(usize, usize)> {
-        self.votes.retain(|slot, left| {
+    /// Lets `dt` seconds pass for the votes of the `seated`, and counts the new ones: what the server says to each, and what was
+    /// decided.
+    fn count(
+        &mut self,
+        dt: f32,
+        seated: &[(u8, String)],
+        levels: impl FnOnce() -> Vec<String>,
+    ) -> (Vec<String>, Option<Wish>) {
+        self.votes.retain(|slot, (wish, left)| {
             *left -= dt;
-            *left > 0.0 && seated.contains(&PlayerSlot(*slot))
+            let is_there = |s: &u8, n: Option<&String>| {
+                seated
+                    .iter()
+                    .any(|(slot, name)| slot == s && n.is_none_or(|n| n == name))
+            };
+            let still = match wish {
+                Wish::Out(who, name) => is_there(who, Some(name)),
+                _ => true,
+            };
+            *left > 0.0 && still && is_there(slot, None)
         });
-        std::mem::take(&mut self.voted).then(|| (self.votes.len(), seated.len() / 2 + 1))
+        let asked = std::mem::take(&mut self.asked);
+        if asked.is_empty() {
+            return (Vec::new(), None);
+        }
+        let levels = levels();
+        let mut said = Vec::new();
+        for (by, word) in asked {
+            if !seated.iter().any(|(slot, _)| *slot == by) {
+                continue;
+            }
+            let wish = match self.wish(by, word, seated, &levels) {
+                Ok(wish) => wish,
+                Err(why) => {
+                    said.push(why);
+                    continue;
+                }
+            };
+            let before = self.votes.insert(by, (wish.clone(), VOTE_SECONDS));
+            if before.is_some_and(|(b, _)| b == wish) {
+                continue;
+            }
+            let have = self.votes.values().filter(|(w, _)| *w == wish).count();
+            let need = wish.needs(seated.len());
+            said.push(wish.told(have, need));
+            if have >= need {
+                self.forget_votes();
+                return (said, Some(wish));
+            }
+        }
+        (said, None)
     }
 
     fn forget_votes(&mut self) {
         self.votes.clear();
-        self.voted = false;
+        self.asked.clear();
     }
 }
 
@@ -235,6 +409,7 @@ impl App {
         self.dedicated = Some(Dedicated {
             first,
             place_file: self.place_file(),
+            level_votes: LEVEL_VOTES.get().copied().unwrap_or_default(),
             ..Dedicated::default()
         });
     }
@@ -398,24 +573,34 @@ impl App {
                 let _ = playing.session.gameplay_mut().take_effect_events();
                 if !playing.session.game_over() {
                     server.waited = 0.0;
-                    let Some((have, need)) = server.count(dt, &playing.session.seated()) else {
-                        return;
+                    let named = |slot: PlayerSlot| {
+                        let name = playing.session.player_name(slot).unwrap_or("");
+                        (slot.0, name.to_owned())
                     };
-                    let again = have >= need;
-                    let said = if again {
-                        "The chapter starts again".to_owned()
-                    } else {
-                        format!(
-                            "Start the chapter again? {have} of {need} votes. To agree, write {RESTART_WORD}"
-                        )
+                    let seated: Vec<_> = playing.session.seated().into_iter().map(named).collect();
+                    let levels = || {
+                        let all = self.levels.entries().into_iter().map(|e| e.id);
+                        all.filter(|id| id != TEST_ROOM_ID).collect()
                     };
-                    playing.session.chat(PlayerSlot::HOST, &said);
-                    if again {
-                        server.forget_votes();
-                        let level = playing.level_id.clone();
-                        tracing::info!("the players start the chapter again");
-                        if !self.restart_chapter() {
+                    let (said, decided) = server.count(dt, &seated, levels);
+                    for line in said {
+                        playing.session.chat(PlayerSlot::HOST, &line);
+                    }
+                    let here = playing.level_id.clone();
+                    match decided {
+                        None => {}
+                        Some(Wish::Restart) => {
+                            tracing::info!("the players start the chapter again");
+                            if !self.restart_chapter() {
+                                self.change_level(here);
+                            }
+                        }
+                        Some(Wish::Level(level)) => {
+                            tracing::info!("the players chose the level");
                             self.change_level(level);
+                        }
+                        Some(Wish::Out(slot, _)) => {
+                            let _ = self.coop.as_mut().and_then(|c| c.vote_out(slot));
                         }
                     }
                     return;

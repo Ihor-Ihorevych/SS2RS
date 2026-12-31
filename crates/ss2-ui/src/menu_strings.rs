@@ -116,6 +116,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "InGameMenu.lnkPlayerSettings.Name",
     ),
     ("InGameMenu", "PLAYERS", "SS2RSMenu.Players"),
+    ("InGameMenu", "RESTART CHAPTER", "SS2RSMenu.RestartChapter"),
     ("Players", "PLAYERS", "SS2RSMenu.Players"),
     ("Players", "throw out", "SS2RSMenu.ThrowOut"),
     ("Players", "back", "SelectMovie.bbrButtonBar.Left00"),

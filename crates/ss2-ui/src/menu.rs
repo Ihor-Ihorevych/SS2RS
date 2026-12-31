@@ -40,6 +40,9 @@ pub enum ScreenId {
     PauseOriginal,
     /// The pause menu of a co-op host: with the list of the players (T10-018b).
     PauseHost,
+    /// The pause menu of a guest of a server nobody sits at (T08-177): with what its players vote on, and without the saves, which are
+    /// the host's.
+    PauseServer,
     /// The cheat panel over the pause menu (T10-157).
     Cheats,
 }
@@ -234,7 +237,9 @@ pub(crate) fn title(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Single Player",
         ScreenId::Difficulty => "Select Difficulty",
         ScreenId::Options => "Options",
-        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost => "Paused",
+        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer => {
+            "Paused"
+        }
         ScreenId::About => "About",
         ScreenId::GameOver => "Game Over",
         ScreenId::Cheats => "Cheats",
@@ -540,6 +545,32 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Ask(Question::LeaveGame),
             },
         ],
+        ScreenId::PauseServer => &[
+            Item::Button {
+                label: "CONTINUE PLAYING",
+                action: Resume,
+            },
+            Item::Button {
+                label: "PLAYERS",
+                action: Players,
+            },
+            Item::Button {
+                label: "RESTART CHAPTER",
+                action: AskRestartChapter,
+            },
+            Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
+            },
+            Item::Button {
+                label: "OPTIONS",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "QUIT",
+                action: Ask(Question::LeaveGame),
+            },
+        ],
         ScreenId::Cheats => &[
             Item::Button {
                 label: "GIVE ALL ITEMS",
@@ -582,7 +613,7 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
 fn is_pause(screen: ScreenId) -> bool {
     matches!(
         screen,
-        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost
+        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer
     )
 }
 
@@ -650,6 +681,8 @@ pub struct Menu {
     pub(crate) question: Option<Asked>,
     /// T08-073: the co-op part of this machine (words the Quit question of the pause menu).
     coop_role: CoopRole,
+    /// T08-177: this player is on a server, where the players vote.
+    votes: bool,
     /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
     score_frozen: bool,
     /// An automatic save of the campaign is there, which a new game replaces: the new game asks first (T09-912).
@@ -687,6 +720,7 @@ impl Menu {
             options: None,
             question: None,
             coop_role: CoopRole::None,
+            votes: false,
             score_frozen: false,
             replaces_autosave: false,
             new_game: 0,
@@ -730,10 +764,17 @@ impl Menu {
         self.coop_role = role;
     }
 
+    /// T08-177: whether the pause menu is that of a server's guest.
+    pub fn set_votes(&mut self, votes: bool) {
+        self.votes = votes;
+    }
+
     /// Show the pause screen (used when the player presses Escape in game).
     pub fn open_pause(&mut self) {
         self.stack = vec![if self.coop_role == CoopRole::Host {
             ScreenId::PauseHost
+        } else if self.original && self.votes {
+            ScreenId::PauseServer
         } else if self.original {
             ScreenId::PauseOriginal
         } else {
@@ -1932,6 +1973,28 @@ mod tests {
             vec![MenuCommand::OpenPlayers]
         );
         assert_eq!(nav(&mut m, NavInput::Back), vec![MenuCommand::Resume]);
+    }
+
+    /// T08-177: the guest of a server finds the players and the chapter's restart, and no saves, which are not theirs to make.
+    #[test]
+    fn a_server_s_guest_has_the_votes_in_the_pause_menu() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        m.set_coop_role(CoopRole::Client);
+        m.set_votes(true);
+        m.open_pause();
+        assert_eq!(m.screen(), ScreenId::PauseServer);
+        nav(&mut m, NavInput::Down);
+        let chosen = nav(&mut m, NavInput::Activate);
+        assert_eq!(chosen, vec![MenuCommand::OpenPlayers]);
+        nav(&mut m, NavInput::Down);
+        let chosen = nav(&mut m, NavInput::Activate);
+        assert_eq!(chosen, vec![MenuCommand::RestartChapter]);
+        let saves = |i: &Item| matches!(i, Item::Button { action, .. } if matches!(action, Action::SaveGame | Action::LoadGame));
+        assert!(!items(ScreenId::PauseServer).iter().any(saves));
+        m.set_votes(false);
+        m.open_pause();
+        assert_eq!(m.screen(), ScreenId::PauseOriginal);
     }
 
     #[test]

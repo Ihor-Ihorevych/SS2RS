@@ -130,7 +130,9 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::Title | ScreenId::Main | ScreenId::MainContinue => "MainMenu",
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
-        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Pause => "InGameMenu",
+        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer | ScreenId::Pause => {
+            "InGameMenu"
+        }
         ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
@@ -156,7 +158,7 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
         ScreenId::SingleContinue => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::Difficulty => (180.0, 200.0 + 25.0 * i, 256.0, HAlign::Right),
-        ScreenId::PauseOriginal | ScreenId::Cheats => {
+        ScreenId::PauseOriginal | ScreenId::PauseServer | ScreenId::Cheats => {
             (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
         }
         // The in-game menu with one row more, in the same box.
@@ -195,9 +197,11 @@ fn room(screen: ScreenId) -> Option<Room> {
         // Under the caption and over the line that describes the choice.
         ScreenId::Difficulty => (222.0, 822.0, 1),
         // Inside the box, which widens for a second column.
-        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats | ScreenId::GameOver => {
-            (262.0, 818.0, 2)
-        }
+        ScreenId::PauseOriginal
+        | ScreenId::PauseHost
+        | ScreenId::PauseServer
+        | ScreenId::Cheats
+        | ScreenId::GameOver => (262.0, 818.0, 2),
         _ => return None,
     };
     Some(Room {
@@ -325,7 +329,10 @@ pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
         ScreenId::SingleNew | ScreenId::SingleContinue | ScreenId::Difficulty | ScreenId::About => {
             crate::side_actions::BAR_LEFT
         }
-        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::Cheats => 169.0,
+        ScreenId::PauseOriginal
+        | ScreenId::PauseHost
+        | ScreenId::PauseServer
+        | ScreenId::Cheats => 169.0,
         _ => return None,
     };
     Some(crate::side_actions::bar_back(x))
@@ -708,6 +715,7 @@ impl MenuSkin {
             }
             ScreenId::PauseOriginal
             | ScreenId::PauseHost
+            | ScreenId::PauseServer
             | ScreenId::GameOver
             | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
@@ -793,7 +801,11 @@ impl MenuSkin {
         // The button bar: what Enter and Escape do.
         let boxed = matches!(
             screen,
-            ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::GameOver | ScreenId::Cheats
+            ScreenId::PauseOriginal
+                | ScreenId::PauseHost
+                | ScreenId::PauseServer
+                | ScreenId::GameOver
+                | ScreenId::Cheats
         );
         let right = if boxed { 465.0 } else { 591.5 };
         self.draw_choose(page_of(screen), "select", right, out);

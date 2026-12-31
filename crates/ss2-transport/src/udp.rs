@@ -87,6 +87,10 @@ impl UdpTransport {
 }
 
 impl Transport for UdpTransport {
+    fn origin(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        self.by_peer.get(&peer).map(SocketAddr::ip)
+    }
+
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
         if bytes.len() > MAX_DATAGRAM {
             return Err(TransportError::TooLarge(bytes.len()));
