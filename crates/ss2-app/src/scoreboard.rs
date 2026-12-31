@@ -122,8 +122,8 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         let color = match (row.alive, row.local) {
             (true, true) => Color([1.0, 0.95, 0.6, 1.0]),
             (true, false) => Color([1.0, 1.0, 1.0, 1.0]),
-            (false, true) => Color([0.8, 0.45, 0.25, 1.0]),
-            (false, false) => Color([0.75, 0.38, 0.38, 1.0]),
+            (false, true) => Color([1.0, 0.79, 0.52, 1.0]),
+            (false, false) => Color([1.0, 0.7, 0.68, 1.0]),
         };
         let mut texts = cells(row);
         texts[0] = if row.local {
