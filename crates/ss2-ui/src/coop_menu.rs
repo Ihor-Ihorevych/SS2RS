@@ -953,16 +953,9 @@ impl CoopMenu {
             Build::Older => Some("an older build. The host needs to update."),
             Build::Newer => Some("a newer build. Update this game."),
             Build::Other => Some("another build. Use the same one."),
+            // T13-006b: asked all the same: the host's refusal says which mods it plays with.
             Build::OtherMods => None,
         };
-        if game.build == Build::OtherMods {
-            let text = format!(
-                "Different mods: {} plays with other mods than you. Ask the host which mods are on and use the same ones, in the same order (MODS page of the main menu). If the host plays without mods, switch yours off.",
-                game.name
-            );
-            self.tell(&text, None);
-            return None;
-        }
         if let Some(fix) = fix {
             let text = format!("Different version: {} runs {fix}", game.name);
             self.tell(&text, None);
@@ -970,7 +963,7 @@ impl CoopMenu {
         }
         self.address = game.address.clone();
         self.join_password.clear();
-        if game.locked {
+        if game.locked && game.build != Build::OtherMods {
             self.ask(Field::JoinPassword, "");
             return None;
         }

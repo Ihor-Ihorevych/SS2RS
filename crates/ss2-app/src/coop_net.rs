@@ -156,21 +156,95 @@ pub fn hash_of_mods(mods: &[(&str, u64)]) -> u64 {
     hash.max(1)
 }
 
-/// The names of the mods this run plays with, for the sentence a refused guest reads.
-static MOD_NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+/// A mod as the two sides of a refusal compare it: its id, its display name and the digest of its files.
+type ModFacts = (String, String, u64);
+
+/// The mods this run plays with, in load order, for the sentence a refused guest reads.
+static MODS: std::sync::Mutex<Vec<ModFacts>> = std::sync::Mutex::new(Vec::new());
+
+/// The most bytes of a mod's id or name that a refused guest is told (T13-006b).
+const MOD_TEXT: usize = 48;
 
 /// Tell the co-op code which mods this run plays with (at start-up, and when the player switches mods in the menu).
 pub fn set_mods(active: &[ss2_vfs::ActiveMod]) {
     let mods: Vec<(&str, u64)> = active.iter().map(|m| (m.id.as_str(), m.content)).collect();
     MODS_HASH.store(hash_of_mods(&mods), std::sync::atomic::Ordering::Relaxed);
-    if let Ok(mut names) = MOD_NAMES.lock() {
-        *names = active.iter().map(|m| m.name.clone()).collect();
+    if let Ok(mut mods) = MODS.lock() {
+        let facts = |m: &ss2_vfs::ActiveMod| (m.id.clone(), m.name.clone(), m.content);
+        *mods = active.iter().map(facts).collect();
     }
+}
+
+/// The mods this run plays with, in load order (empty: the plain game).
+fn own_mods() -> Vec<ModFacts> {
+    MODS.lock().map(|m| m.clone()).unwrap_or_default()
 }
 
 /// The display names of the mods this run plays with, in load order (empty: the plain game).
 pub fn mod_names() -> Vec<String> {
-    MOD_NAMES.lock().map(|n| n.clone()).unwrap_or_default()
+    own_mods().into_iter().map(|m| m.1).collect()
+}
+
+/// `text` as it goes out and is shown: one line of at most [`MOD_TEXT`] bytes.
+fn mod_text(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().filter(|c| !c.is_control()) {
+        if out.len() + c.len_utf8() > MOD_TEXT {
+            break;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// What a host tells a guest it refuses for its mods (T13-006b, `HostConfig::mods`): how many it plays with, then for each the
+/// digest of its files, its id and its name, each text behind its length. Too many for one message are not told (the endpoint
+/// leaves them out).
+fn encode_mods(mods: &[ModFacts]) -> Vec<u8> {
+    let Ok(count) = u8::try_from(mods.len()) else {
+        return Vec::new();
+    };
+    let mut out = vec![count];
+    for (id, name, content) in mods {
+        out.extend_from_slice(&content.to_le_bytes());
+        for text in [mod_text(id), mod_text(name)] {
+            out.push(text.len() as u8);
+            out.extend_from_slice(text.as_bytes());
+        }
+    }
+    out
+}
+
+/// What [`encode_mods`] wrote; `None` for anything else.
+fn decode_mods(bytes: &[u8]) -> Option<Vec<ModFacts>> {
+    fn text(rest: &mut &[u8]) -> Option<String> {
+        let (len, tail) = rest.split_first()?;
+        let (text, tail) = tail.split_at_checked(usize::from(*len))?;
+        *rest = tail;
+        Some(mod_text(std::str::from_utf8(text).ok()?))
+    }
+    let (count, mut rest) = bytes.split_first()?;
+    let mut mods = Vec::new();
+    for _ in 0..*count {
+        let (content, tail) = rest.split_first_chunk::<8>()?;
+        rest = tail;
+        let id = text(&mut rest)?;
+        mods.push((id, text(&mut rest)?, u64::from_le_bytes(*content)));
+    }
+    rest.is_empty().then_some(mods)
+}
+
+/// Why the host refused, with which mods differ when it said which it plays with (T13-006b).
+fn refusal(reason: String, host_mods: Option<&[u8]>) -> String {
+    match host_mods.and_then(decode_mods) {
+        Some(theirs) if ss2_ui::coop_addr::is_refused_for_mods(&reason) => {
+            let own: Vec<ModFacts> = (own_mods().into_iter())
+                .map(|(id, name, content)| (mod_text(&id), mod_text(&name), content))
+                .collect();
+            ss2_ui::coop_addr::mods_facts(&own, &theirs)
+        }
+        _ => reason,
+    }
 }
 
 /// Whether a host whose handshake or LAN answer says `theirs` plays with other mods than we do (T13-006): the player is told
@@ -621,7 +695,9 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     self.render_clock.reset();
                     ClientLinkEvent::Connected { slot }
                 }
-                ClientEvent::Refused { reason } => ClientLinkEvent::Refused { reason },
+                ClientEvent::Refused { reason } => ClientLinkEvent::Refused {
+                    reason: refusal(reason, self.ep.host_mods()),
+                },
                 ClientEvent::Disconnected { reason } => ClientLinkEvent::Disconnected { reason },
                 ClientEvent::Event { bytes } => ClientLinkEvent::Event { bytes },
                 ClientEvent::Snapshot {
@@ -788,6 +864,7 @@ pub(crate) fn host_for<T: Transport>(
     cfg.max_players = seats;
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = mod_hash();
+    cfg.mods = encode_mods(&own_mods());
     cfg.password = (!password.is_empty()).then(|| password.as_bytes().to_vec());
     HostRuntime::new(NetHostLink::new(HostEndpoint::new(transport, cfg)))
 }

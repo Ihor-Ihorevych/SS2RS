@@ -168,6 +168,9 @@ pub struct HostEvents {
     puppets: BTreeMap<EntityId, (f32, bool)>,
     players: BTreeMap<u8, (bool, f32)>,
     fire: BTreeMap<u8, f32>,
+    /// T08-175: whether the app tells the shots, and the tick of the last one told of each seat.
+    shots_told: bool,
+    shot_at: BTreeMap<u8, u32>,
     exit_told: bool,
     /// T09-269: the campaign's end was told.
     end_told: bool,
@@ -209,6 +212,20 @@ pub struct Ping {
 
 /// Ticks between two marks of one player: a held or hammered key is no flood (chosen).
 const PING_GAP: u32 = 20;
+/// Ticks between two shots told of one player: twelve a second, more than an eye or an ear tells apart (chosen).
+const SHOT_GAP: u32 = 5;
+
+/// Whether the sound of `weapon` is one loop while its trigger is held (the minigun, the saw, the beam gun): the guests are
+/// told of the trigger, not of its shots.
+fn is_held_gun(weapon: u16) -> bool {
+    const MINIGUN: u16 = 5;
+    [
+        MINIGUN,
+        crate::circular_saw::CIRCULAR_SAW,
+        crate::beam_gun::BEAM_GUN,
+    ]
+    .contains(&weapon)
+}
 /// The most things said that are kept for an app that does not take them.
 const MAX_CHAT_KEPT: usize = 32;
 /// The most marks kept for an app that does not take them.
@@ -703,6 +720,15 @@ fn write_shared(
         w.u8(ADDED_FULL_HEALTH);
         w.blob(&full.0);
     }
+    // T08-176: nothing with the rules a guest takes for granted.
+    let rules = HostRules::of(session);
+    if rules != HostRules::default() {
+        let mut all = Writer::default();
+        all.u8(u8::from(rules.infinite_ammo) | u8::from(rules.no_lives) << 1);
+        all.u32(rules.enemies.unsigned_abs());
+        w.u8(ADDED_RULES);
+        w.blob(&all.0);
+    }
     parts.close(Part::Tail, w.0.len());
     w.0
 }
@@ -714,7 +740,68 @@ const ADDED_DEEDS: u8 = 1;
 /// health of each.
 const ADDED_FULL_HEALTH: u8 = 2;
 
-/// Reads that addition.
+/// The kind of the addition with the host's rules that a guest's screen needs (T08-176): a byte (bit 0 infinite ammunition,
+/// bit 1 no lives are counted) and a `u32`, how many times over the enemies come. Left out: as without any rule set.
+const ADDED_RULES: u8 = 3;
+
+/// The rules of the host's session that a guest shows or counts by (T08-176).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostRules {
+    infinite_ammo: bool,
+    no_lives: bool,
+    enemies: i32,
+}
+
+impl Default for HostRules {
+    fn default() -> Self {
+        Self {
+            infinite_ammo: false,
+            no_lives: false,
+            enemies: 1,
+        }
+    }
+}
+
+impl HostRules {
+    fn of(session: &PlaySession) -> Self {
+        let rules = crate::rules::GameMode::rules(&session.game_mode);
+        Self {
+            infinite_ammo: rules.infinite_ammo(),
+            no_lives: !rules.use_lives(),
+            enemies: session.enemy_multiplier(),
+        }
+    }
+
+    fn read(blob: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(blob);
+        let bits = r.u8()?;
+        Some(Self {
+            infinite_ammo: bits & 1 != 0,
+            no_lives: bits & 2 != 0,
+            // The most that the host's own options give is far below.
+            enemies: r.u32()?.clamp(1, 1000) as i32,
+        })
+    }
+
+    /// The guest's session `s` goes by them.
+    fn follow(self, s: &mut PlaySession) {
+        if Self::of(s) == self {
+            return;
+        }
+        let rules = s.game_mode.rules_mut();
+        rules.set_toggles(crate::rules::GameRuleToggles {
+            infinite_ammo: self.infinite_ammo,
+            use_lives: !self.no_lives,
+            enemy_multiplier: self.enemies,
+            // The host has counted the players in.
+            enemy_multiplier_per_player: -1,
+            ..*rules.toggles()
+        });
+        s.push_session_rules();
+    }
+}
+
+/// Reads the addition of the full health.
 fn read_full_health(blob: &[u8]) -> Option<Vec<(EntityId, f32)>> {
     let mut r = Reader::new(blob);
     let mut all = Vec::new();
@@ -923,6 +1010,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     );
     let listed: Vec<PlayerSlot> = decoded.players.iter().map(|p| p.slot).collect();
     session.keep_only_seats(&listed);
+    decoded.rules.follow(session);
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {
@@ -1328,6 +1416,7 @@ struct Decoded {
     /// Those of them that it says nothing new of, where the host last said they are (T08-170).
     still: Vec<super::coop_predict::PuppetRef>,
     projectiles: Vec<u8>,
+    rules: HostRules,
 }
 
 fn place_of(b: &BodyNet) -> super::coop_predict::PuppetRef {
@@ -1457,6 +1546,7 @@ fn decode_snapshot(
     for _ in 0..n {
         world.destroyed.push(EntityId::from_u64(r.u64()?));
     }
+    let mut rules = HostRules::default();
     // T08-151: a host up to 0.1.5 ends here.
     while r.at < bytes.len() {
         let kind = r.u8()?;
@@ -1465,6 +1555,8 @@ fn decode_snapshot(
             world.deeds = Some(read_deeds(blob)?);
         } else if kind == ADDED_FULL_HEALTH {
             world.full_health = read_full_health(blob)?;
+        } else if kind == ADDED_RULES {
+            rules = HostRules::read(blob)?;
         }
     }
     Some(Decoded {
@@ -1478,6 +1570,7 @@ fn decode_snapshot(
         listed,
         still,
         projectiles,
+        rules,
     })
 }
 
@@ -1914,18 +2007,12 @@ impl PlaySession {
         if !self.coop_host.on {
             return;
         }
-        let firing = input.buttons & held::FIRE != 0;
-        let Some(info) = self.player_info(slot) else {
-            return;
-        };
-        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
-        // throws the prop): nobody is to hear and see a gun that is not fired.
-        let gun_free = !self.seat_weapons_put_down(slot)
-            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
-        if !firing || !info.alive || !gun_free {
+        let weapon = self.trigger_on(slot, input);
+        // T08-175: the others are told by the shot.
+        let Some(weapon) = weapon.filter(|w| !self.coop_host.shots_told || is_held_gun(*w)) else {
             self.coop_host.fire.remove(&slot.0);
             return;
-        }
+        };
         let due = match self.coop_host.fire.get_mut(&slot.0) {
             None => true,
             Some(left) => {
@@ -1935,10 +2022,47 @@ impl PlaySession {
         };
         if due {
             self.coop_host.fire.insert(slot.0, FIRE_REPEAT);
-            if let Some(weapon) = info.held_weapon {
-                self.coop_note(NetEvent::WeaponFired { slot, weapon });
-            }
+            self.coop_note(NetEvent::WeaponFired { slot, weapon });
         }
+    }
+
+    /// The weapon in the hand of the player in `slot` whose trigger `input` holds down.
+    fn trigger_on(&mut self, slot: PlayerSlot, input: &NetInput) -> Option<u16> {
+        let info = self.player_info(slot)?;
+        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
+        // throws the prop): nobody is to hear and see a gun that is not fired.
+        let holds = input.buttons & held::FIRE != 0
+            && info.alive
+            && !self.seat_weapons_put_down(slot)
+            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
+        info.held_weapon.filter(|_| holds)
+    }
+
+    /// The weapon whose trigger the player in `slot` holds down now, by the input the host has of him (T08-175).
+    pub fn trigger_of(&mut self, slot: PlayerSlot) -> Option<u16> {
+        let input = self.last_input(slot)?;
+        self.trigger_on(slot, &input)
+    }
+
+    /// The player in `slot` has just fired `weapon` (T08-175): the guests hear and see it. Guests were told of the fire
+    /// key, five times a second whatever the gun: a shotgun of another player went off several times for each of its shots.
+    /// Nothing on a session that tells nobody. The guns whose trigger is one long sound are told of by the key still.
+    pub fn coop_note_shot(&mut self, slot: PlayerSlot, weapon: u16) {
+        if !self.coop_host.on || is_held_gun(weapon) {
+            return;
+        }
+        let now = self.net_tick;
+        let last = self.coop_host.shot_at.get(&slot.0);
+        if last.is_some_and(|at| now.wrapping_sub(*at) < SHOT_GAP) {
+            return;
+        }
+        self.coop_host.shot_at.insert(slot.0, now);
+        self.coop_note(NetEvent::WeaponFired { slot, weapon });
+    }
+
+    /// The app of this host says when a weapon fires ([`Self::coop_note_shot`]).
+    pub fn coop_shots_are_told(&mut self) {
+        self.coop_host.shots_told = true;
     }
 
     /// T08-075: what the clients are to show of the camera the host last told.

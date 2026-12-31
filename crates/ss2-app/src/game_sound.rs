@@ -57,6 +57,7 @@ use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
 use crate::minigun_sound::MinigunAudio;
 use crate::model_sounds::{Alternative, WeaponClip, weapon_cues};
+use crate::other_guns::OtherGuns;
 use crate::player_sound::PlayerAudio;
 use crate::puppet_loops::PuppetLoops;
 use crate::puppet_render::Playing;
@@ -860,6 +861,8 @@ pub(crate) struct LevelAudio {
     player: PlayerAudio,
     /// What the other players' bodies make of their steps, jumps and landings (T08-063).
     feels: BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
+    /// The other players' minigun, saw and beam (T08-175, `crate::other_guns`).
+    others: OtherGuns,
     /// What the level's scripts say (T06-030, `crate::speech_sound`).
     speech: SpeechAudio,
     /// The doors (T06-030, `crate::door_sound`).
@@ -895,6 +898,7 @@ impl LevelAudio {
             fight: FightAudio::new(materials.to_vec()),
             player: PlayerAudio::new(materials.to_vec()),
             feels: BTreeMap::new(),
+            others: OtherGuns::default(),
             speech: SpeechAudio::default(),
             doors: DoorAudio::new(),
             burning: BurningAudio::default(),
@@ -913,6 +917,7 @@ impl LevelAudio {
             // The next game's own.
             level: _,
             feels: _,
+            others: _,
             speech: _,
             ears: _,
             weapons,
@@ -934,6 +939,7 @@ impl LevelAudio {
         Self {
             level: LevelSounds::empty(),
             feels: BTreeMap::new(),
+            others: OtherGuns::default(),
             speech: SpeechAudio::default(),
             ears: Vec3::ZERO,
             weapons: weapons.begun_anew(),
@@ -1347,6 +1353,7 @@ impl AppAudio {
             level: _,
             left: _,
             feels: _,
+            others: _,
             speech: _,
             ears: _,
         } = &mut sounds;
@@ -1787,6 +1794,33 @@ impl AppAudio {
     ) {
         if let Some(audio) = &mut self.audio {
             sounds.weapons.fired_at(audio, vfs, weapon, position);
+        }
+    }
+
+    /// The trigger of the other player in `slot` is down on `weapon` (T08-175).
+    pub(crate) fn other_trigger(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        slot: ss2_game::coop::PlayerSlot,
+        weapon: u16,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.others.trigger(audio, vfs, slot, weapon);
+        }
+    }
+
+    /// A frame of the guns the other players hold (T08-175).
+    pub(crate) fn other_guns(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        session: &PlaySession,
+        spin_up: &mut dyn FnMut(u16) -> f32,
+        dt: f32,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.others.frame(audio, vfs, session, spin_up, dt);
         }
     }
 

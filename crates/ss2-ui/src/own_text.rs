@@ -217,8 +217,12 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "{level}   {players}/{max}   OTHER MODS",
     ),
     (
-        "SS2RSMsg.JoinOtherMods",
-        "Different mods: {name} plays with other mods than you. Ask the host which mods are on and use the same ones, in the same order (MODS page of the main menu). If the host plays without mods, switch yours off.",
+        "SS2RSMsg.ModsTheirs",
+        "Different mods: the host plays with {theirs}, and you with {own}. Pick the same ones in the same order on the MODS page of the main menu",
+    ),
+    (
+        "SS2RSMsg.ModsFiles",
+        "Different mods: the host has other files than you of {mods}. Install the same version as the host",
     ),
     (
         "SS2RSMsg.ModsDifferNone",

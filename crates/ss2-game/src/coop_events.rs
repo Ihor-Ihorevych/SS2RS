@@ -17,8 +17,9 @@
 //! [`super::PlaySession::take_replica_events`], for the app to turn into HUD and sound.
 //!
 //! **Stand-ins.** A puppet's "hit" has no kind in the data: it is a loss of health, heavy from
-//! [`HEAVY_HIT`]. A remote player's weapon is reported on the first tick the fire key is down and
-//! then every [`FIRE_REPEAT`] seconds, not once per shot. The bones of a broken model are not
+//! [`HEAVY_HIT`]. A remote player's weapon is reported when it fires, up to twelve times a second
+//! (T08-175); one whose sound is a loop (the minigun, the saw, the beam gun) on the first tick the fire key is down and
+//! then every [`FIRE_REPEAT`] seconds, and so is every weapon of a host whose app does not tell the shots. The bones of a broken model are not
 //! sent. The steps, jumps and landings of other players are not sent: every machine derives them from the
 //! replicated body ([`crate::seat_feel`], T08-063); pain and death cries come from the player events.
 

@@ -3965,17 +3965,14 @@ impl PlaySession {
     }
 
     /// Tell `weapons` what the session's rules say about ammunition (T09-774,
-    /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client takes the host's counts.
+    /// [`crate::weapon_data::Inventory::set_session_rules`]). A co-op client goes by the host's rules (T08-176).
     pub fn sync_weapon_rules(&self, weapons: &mut PlayerWeapons) {
-        if self.replica.is_some() {
-            return;
-        }
         let rules = self.game_mode.rules();
         weapons
             .ammo_mut()
             .set_session_rules(self.enemy_multiplier(), rules.infinite_ammo());
         // T10-151: whatever gave it (a chapter's start too), nobody keeps a disabled bomb.
-        if self.player_count > 1 && rules.coop().disable_serious_bombs {
+        if self.replica.is_none() && self.player_count > 1 && rules.coop().disable_serious_bombs {
             weapons.lose_weapon(crate::weapon_data::SERIOUS_BOMB_INDEX);
         }
     }

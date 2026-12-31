@@ -39,6 +39,7 @@ const TAG_CAN: u8 = 0x1C;
 const TAG_SNAPSHOT_MOVED: u8 = 0x1D;
 const TAG_WORD: u8 = 0x1E;
 const TAG_TOGETHER: u8 = 0x1F;
+const TAG_MODS: u8 = 0x20;
 
 /// [`Wire::Can`]: understands snapshots coded by [`crate::delta::encode_moved`] (T08-168).
 pub const CAN_MOVED: u32 = 1;
@@ -46,6 +47,9 @@ pub const CAN_MOVED: u32 = 1;
 pub const CAN_TOGETHER: u32 = 2;
 /// The most messages of one [`Bundle`] that are read: an honest one has five or so, and each may ask for an answer.
 const MAX_TOGETHER: usize = 16;
+
+/// The most bytes of one [`Wire::Mods`].
+pub const MAX_MODS_BYTES: usize = 800;
 
 /// The most bytes of one [`Wire::Say`].
 pub const MAX_SAY_BYTES: usize = 800;
@@ -160,6 +164,12 @@ pub enum Wire {
     SayAck {
         /// The number.
         seq: u32,
+    },
+    /// Host to a guest that is refused because its mods differ, just before the refusal: which mods the host plays with
+    /// (T13-006b).
+    Mods {
+        /// The app's bytes, at most [`MAX_MODS_BYTES`].
+        bytes: Vec<u8>,
     },
 }
 
@@ -349,6 +359,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.push(TAG_SAY_ACK);
             o.extend_from_slice(&seq.to_le_bytes());
         }
+        Wire::Mods { bytes } => {
+            o.push(TAG_MODS);
+            put_blob(&mut o, bytes);
+        }
     }
     debug_assert!(o.len() <= MAX_DATAGRAM, "wire datagram too large");
     o
@@ -436,6 +450,13 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             Wire::Say { seq, bytes }
         }
         TAG_SAY_ACK => Wire::SayAck { seq: r.u32()? },
+        TAG_MODS => {
+            let bytes = r.blob()?;
+            if bytes.len() > MAX_MODS_BYTES {
+                return Err(WireError::Invalid);
+            }
+            Wire::Mods { bytes }
+        }
         _ => return Err(WireError::BadTag),
     })
 }
@@ -483,6 +504,9 @@ mod tests {
                 frames: vec![(5, vec![1, 2]), (6, vec![])],
             },
             Wire::InputAck { tick: 9 },
+            Wire::Mods {
+                bytes: vec![1, 2, 3],
+            },
             Wire::Events {
                 oldest_seq: 3,
                 events: vec![WireEvent {
