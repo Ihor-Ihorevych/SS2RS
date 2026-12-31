@@ -185,10 +185,9 @@ fn level_sounds(
         dt,
         ears.as_ref(),
     );
-    // T08-175: the guns of the others that are one long sound while the trigger is held.
-    if let Some(vfs) = vfs
-        && playing.session.has_remote_seats()
-    {
+    // T08-175: the guns of the others that are one long sound while the trigger is held. Also when the last of them is gone: it is
+    // here that his gun falls silent.
+    if let Some(vfs) = vfs {
         // A guest hears of the triggers ([`NetEvent::WeaponFired`]); a host sees the keys.
         if !playing.session.is_replica() {
             let me = playing.session.local_player();
