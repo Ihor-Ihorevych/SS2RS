@@ -617,6 +617,22 @@ impl SettingsScreen {
         }
     }
 
+    /// Let *Reset to defaults* return the rows of the preset selector `id` to its preset `word`: the one the machine started with
+    /// (T10-205). A word that is no preset, or a row that is no selector, changes nothing.
+    pub fn default_to_preset(&mut self, id: &str, word: &str) {
+        for k in 0..self.presets.len() {
+            let row = self.presets[k].row;
+            if self.rows[row].id != id {
+                continue;
+            }
+            let table = self.presets[k].tables.iter().find(|(w, _)| w == word);
+            for (i, value) in table.map(|(_, t)| t.clone()).into_iter().flatten() {
+                self.defaults[i] = value;
+            }
+            self.defaults[row] = self.preset_word(k, &self.defaults);
+        }
+    }
+
     /// Every word row `id` can show with its English text, before any translation: the words of a choice row, `on` and
     /// `off` of a toggle. Empty for any other row, and for one that shows somebody's name for a thing
     /// ([`ValueFormat::Verbatim`]).

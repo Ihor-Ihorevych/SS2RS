@@ -523,7 +523,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
-        "Sam jumps onto low things by himself. In a friend's game he always does.",
+        "Sam jumps onto low things by himself.",
         "SS2RSPanel.RowAutoJump",
     ),
     (
@@ -535,6 +535,21 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "Panel",
         "In a friend's co-op game the host's difficulty holds. This is the difficulty of your own next game.",
         "SS2RSPanel.RowDifficultyGuest",
+    ),
+    (
+        "Panel",
+        "In a friend's co-op game the host's rule holds. This is for your own next game.",
+        "SS2RSPanel.RowRuleGuest",
+    ),
+    (
+        "Panel",
+        "For a key or a gamepad's button. The RUN button on the screen always switches.",
+        "SS2RSPanel.RowSprintTouch",
+    ),
+    (
+        "Panel",
+        "The view a level or a new life starts with.",
+        "SS2RSPanel.RowThirdPerson",
     ),
     (
         "Panel",
