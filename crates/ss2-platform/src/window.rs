@@ -824,6 +824,17 @@ impl Driver<'_> {
     }
 }
 
+/// T03-159: how long the loop of a phone's app may sleep before it looks again, `None` while it draws. Android gives an app
+/// that is not in front no frames, but the loop turned on as fast as a core can: with no window, and with one under
+/// another app's page (a folder picker, a question for a permission). What happens to the app ends the sleep at once, and so
+/// does a frame that is due; the look now and then is for the activity's end, which nobody tells (T03-097).
+fn nap_unseen(window: bool, since_the_last_frame: Option<Duration>) -> Option<Duration> {
+    const NAP: Duration = Duration::from_millis(100);
+    const NO_FRAMES_AFTER: Duration = Duration::from_millis(250);
+    let draws = window && since_the_last_frame.is_none_or(|since| since < NO_FRAMES_AFTER);
+    (!draws).then_some(NAP)
+}
+
 impl ApplicationHandler for Driver<'_> {
     fn new_events(&mut self, event_loop: &ActiveEventLoop, _cause: StartCause) {
         // Android has one queue for all input, and `winit` empties it right after this.
@@ -1021,6 +1032,14 @@ impl ApplicationHandler for Driver<'_> {
             // end: with it running on, the process stays with its main thread stuck, and the app opened again hangs in it.
             event_loop.exit();
         }
+        if cfg!(target_os = "android") {
+            let now = Instant::now();
+            let since = self.last_frame.map(|last| now.duration_since(last));
+            event_loop.set_control_flow(match nap_unseen(self.window.is_some(), since) {
+                Some(nap) => ControlFlow::WaitUntil(now + nap),
+                None => ControlFlow::Poll,
+            });
+        }
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
@@ -1051,6 +1070,19 @@ mod tests {
         );
         assert!(server.unwrap().contains("ss2-server"));
         assert_eq!(said("anything else"), None);
+    }
+
+    /// T03-159.
+    #[test]
+    fn a_phones_loop_sleeps_while_the_app_gets_no_frames() {
+        let ms = Duration::from_millis;
+        assert_eq!(nap_unseen(true, Some(ms(16))), None, "it plays");
+        assert_eq!(nap_unseen(true, None), None, "the first frame is due");
+        assert!(nap_unseen(true, Some(ms(300))).is_some(), "paused");
+        for since in [None, Some(ms(0)), Some(ms(9_000))] {
+            let nap = nap_unseen(false, since).expect("no window");
+            assert!(nap >= ms(50) && nap <= ms(250), "{nap:?}");
+        }
     }
 
     #[test]
