@@ -274,3 +274,130 @@ fn a_full_line_is_not_filled_with_repeated_events() {
     assert!(whole <= 2, "{whole} whole ones");
     assert!(events >= 2300, "{events} events");
 }
+
+/// What a pair of machines sends in ten seconds of play over `link`: datagrams and bytes of the client, datagrams of the host,
+/// the milliseconds from an event to its arrival (the median, the 95th of a hundred, the longest) and the longest wait for a
+/// snapshot. The screens show `client_hz` and `host_hz` frames a second; the game has 60 ticks.
+fn traffic(link: LinkConfig, host_hz: u64, client_hz: u64) -> (u64, u64, u64, [u64; 3], u64) {
+    let net = LoopbackNet::new();
+    let (ht, ct) = (net.node(), net.node());
+    let server = ht.peer_id();
+    let up = Rc::new(Cell::new((0u64, 0u64)));
+    let down = Rc::new(Cell::new((0u64, 0u64)));
+    let mut host = HostEndpoint::new(
+        Tally(
+            Impaired::asymmetric(ht, link.clone(), link, 5),
+            Rc::clone(&down),
+        ),
+        HostConfig::new(hs()),
+    );
+    let mut client = ClientEndpoint::connect(
+        Tally(ct, Rc::clone(&up)),
+        server,
+        ClientConfig::new(hs(), "Sam"),
+        0,
+    );
+    let (mut host_tick, mut client_tick) = (0u32, 0u32);
+    let (mut waits, mut last, mut longest) = (Vec::new(), 0, 0);
+    let mut start = ((0, 0), (0, 0));
+    for now in (0..15_000_000u64).step_by(500) {
+        if now == 5_000_000 {
+            start = (up.get(), down.get());
+            last = now;
+        }
+        if now % (1_000_000 / host_hz) < 500 {
+            let _ = host.poll(now);
+            while u64::from(host_tick) * STEP <= now {
+                host_tick += 1;
+                host.set_tick(host_tick);
+                if host_tick % 2 == 0 {
+                    let ack = host.input_ack(1).unwrap_or(0);
+                    host.send_snapshot(1, host_tick, ack, &world(host_tick / 2, 400));
+                }
+                if host_tick % 12 == 0 {
+                    host.send_event(&now.to_le_bytes());
+                }
+            }
+            host.flush(now);
+        }
+        if now % (1_000_000 / client_hz) < 500 {
+            for e in client.poll(now) {
+                match e {
+                    ClientEvent::Event { bytes } if now >= 5_000_000 => {
+                        let sent = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+                        waits.push((now - sent) / 1000);
+                    }
+                    ClientEvent::Snapshot { .. } if now >= 5_000_000 => {
+                        longest = longest.max((now - last) / 1000);
+                        last = now;
+                    }
+                    _ => {}
+                }
+            }
+            while u64::from(client_tick) * STEP <= now {
+                client_tick += 1;
+                client.send_input(client_tick + 6, &[1; 18]);
+            }
+            client.flush(now);
+        }
+    }
+    waits.sort_unstable();
+    let n = waits.len();
+    assert!(n >= 45, "the events came: {n}");
+    let (u, d) = (up.get(), down.get());
+    (
+        (u.0 - start.0.0) / 10,
+        (u.1 - start.0.1) / 10,
+        (d.0 - start.1.0) / 10,
+        [n / 2, n * 95 / 100, n - 1].map(|i| waits[i]),
+        longest,
+    )
+}
+
+/// Counts what is sent through a transport.
+struct Tally<T>(T, Rc<Cell<(u64, u64)>>);
+
+impl<T: Transport> Transport for Tally<T> {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
+        let (n, sum) = self.1.get();
+        self.1.set((n + 1, sum + bytes.len() as u64 + 28));
+        self.0.send(to, bytes)
+    }
+
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        self.0.recv()
+    }
+
+    fn forget(&mut self, peer: PeerId) {
+        self.0.forget(peer);
+    }
+
+    fn advance(&mut self, now_us: u64) {
+        self.0.advance(now_us);
+    }
+}
+
+/// T08-166: a player with a fast screen sends no more than one with a slow one, and the host confirms the inputs in the snapshots.
+#[test]
+fn a_fast_screen_sends_no_more_than_a_slow_one() {
+    let link = LinkConfig {
+        latency_us: 40_000,
+        ..LinkConfig::default()
+    };
+    let slow = traffic(link.clone(), 60, 60);
+    let fast = traffic(link, 60, 240);
+    println!("60 Hz {slow:?}, 240 Hz {fast:?}");
+    assert!(fast.0 <= slow.0 * 3 / 2, "{slow:?} {fast:?}");
+    assert!(slow.0 <= 165, "{slow:?}");
+    assert!(slow.2 <= 60, "{slow:?}");
+}
+
+/// T08-166: events get through a line that is dead for a moment now and then.
+#[test]
+fn events_get_through_a_line_with_outages() {
+    for host_hz in [60, 240] {
+        let seen = traffic(LinkConfig::bursty_wifi(), host_hz, 60);
+        println!("host {host_hz} Hz: {seen:?}");
+        assert!(seen.3[0] <= 70 && seen.3[1] <= 130, "{seen:?}");
+    }
+}

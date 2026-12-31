@@ -26,6 +26,10 @@ const MAX_PENDING: u64 = 4_096;
 /// The most events a packet may say were lost. A larger jump is a broken number, which would end delivery for good.
 const MAX_SKIP: u64 = 1 << 32;
 
+/// The least time from the first copy of an event to the second; to the third it is four times that, 70 ms in all: a radio
+/// line is dead for some tens of milliseconds at a time, and what one such gap takes, not all copies may be in (T08-166).
+const COPY_GAP_US: u64 = 14_000;
+
 /// How many calls of [`EventCursor::next_round`] without a new acknowledgement make what was sent count as lost.
 const LOST_AFTER: u32 = 30;
 
@@ -176,7 +180,9 @@ impl EventCursor {
     fn is_due(&self, seq: u64) -> bool {
         self.sent.get(&seq).is_none_or(|s| {
             if s.copies < self.repeat.copies {
-                self.round - s.round >= u64::from(s.copies)
+                let copies = u64::from(s.copies);
+                self.round - s.round >= copies
+                    && self.now_us.saturating_sub(s.at_us) >= copies * copies * COPY_GAP_US
             } else {
                 self.round > s.round && self.now_us.saturating_sub(s.at_us) >= self.repeat.pause_us
             }

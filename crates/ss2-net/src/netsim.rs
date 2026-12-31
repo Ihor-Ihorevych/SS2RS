@@ -32,6 +32,11 @@ pub struct LinkConfig {
     pub reorder_ppm: u32,
     /// The extra delay of a reordered packet.
     pub reorder_delay_us: u64,
+    /// How long the line is dead at a time: every packet sent meanwhile is lost (T08-166). Radio loses packets like that, in
+    /// a row, where [`LinkConfig::loss_ppm`] loses each by itself.
+    pub outage_us: u64,
+    /// The time from the end of one outage to the start of the next: anything from 0 to twice this. 0 means no outages.
+    pub outage_every_us: u64,
     /// The link rate in bytes per second; `None` means no limit.
     pub bandwidth_bytes_per_sec: Option<u64>,
     /// How many bytes may wait for the link before newer packets are dropped (a tail-drop queue);
@@ -49,6 +54,8 @@ impl Default for LinkConfig {
             duplicate_ppm: 0,
             reorder_ppm: 0,
             reorder_delay_us: 0,
+            outage_us: 0,
+            outage_every_us: 0,
             bandwidth_bytes_per_sec: None,
             queue_limit_bytes: usize::MAX,
         }
@@ -93,6 +100,17 @@ impl LinkConfig {
             loss_ppm: 50_000,
             reorder_ppm: 20_000,
             reorder_delay_us: 30_000,
+            ..Self::default()
+        }
+    }
+
+    /// A phone on wireless that something else uses too: 30 ms, and twice a second nothing gets through for 60 ms.
+    pub fn bursty_wifi() -> Self {
+        Self {
+            latency_us: 30_000,
+            jitter_us: 10_000,
+            outage_us: 60_000,
+            outage_every_us: 500_000,
             ..Self::default()
         }
     }
@@ -224,6 +242,8 @@ pub struct NetSim<T> {
     /// Accepted packets that have not started transmitting: (start time, size).
     waiting: VecDeque<(u64, usize)>,
     in_flight: BTreeMap<(u64, u64), T>,
+    /// When the present or next outage begins.
+    dead: Option<u64>,
     stats: NetStats,
 }
 
@@ -239,8 +259,31 @@ impl<T: Clone> NetSim<T> {
             busy_until_us: 0,
             waiting: VecDeque::new(),
             in_flight: BTreeMap::new(),
+            dead: None,
             stats: NetStats::default(),
         }
+    }
+
+    /// Whether the line is dead at `at_us` ([`LinkConfig::outage_us`]).
+    fn is_dead(&mut self, at_us: u64) -> bool {
+        let LinkConfig {
+            outage_us,
+            outage_every_us,
+            ..
+        } = self.config;
+        if outage_us == 0 || outage_every_us == 0 {
+            return false;
+        }
+        let mut from = match self.dead {
+            Some(from) => from,
+            None => at_us.saturating_add(self.rng.up_to(outage_every_us.saturating_mul(2))),
+        };
+        while from.saturating_add(outage_us) <= at_us {
+            let pause = self.rng.up_to(outage_every_us.saturating_mul(2));
+            from = from.saturating_add(outage_us).saturating_add(pause);
+        }
+        self.dead = Some(from);
+        from <= at_us
     }
 
     /// Hand a packet of `size_bytes` bytes to the link at time `at_us`. Times should not go
@@ -270,7 +313,7 @@ impl<T: Clone> NetSim<T> {
             departs_us = start_us.saturating_add(transmit_us);
             self.busy_until_us = departs_us;
         }
-        if self.rng.chance(self.config.loss_ppm) {
+        if self.is_dead(at_us) || self.rng.chance(self.config.loss_ppm) {
             self.stats.dropped_loss += 1;
             return SendOutcome::DroppedLoss;
         }
@@ -392,6 +435,21 @@ mod tests {
         assert_eq!(sim.next_delivery_us(), Some(51_000));
         assert_eq!(drain(&mut sim, 51_000), [(51_000, 7)]);
         assert_eq!(sim.next_delivery_us(), None);
+    }
+
+    /// T08-166: an outage loses what is sent in it, all of it, and nothing else is lost.
+    #[test]
+    fn an_outage_loses_packets_in_a_row() {
+        let mut sim = NetSim::new(LinkConfig::bursty_wifi(), 3);
+        let lost: Vec<bool> = (0..60_000u64)
+            .map(|ms| sim.send(ms * 1000, 0, 10) == SendOutcome::DroppedLoss)
+            .collect();
+        let share = lost.iter().filter(|l| **l).count() as f64 / lost.len() as f64;
+        assert!((0.07..0.15).contains(&share), "{share}");
+        let runs: Vec<usize> = lost.split(|l| !l).map(<[bool]>::len).collect();
+        let of_one_outage = runs.iter().filter(|n| **n > 0);
+        assert!(of_one_outage.clone().count() > 60);
+        assert!(of_one_outage.min().is_some_and(|n| *n >= 59), "{runs:?}");
     }
 
     #[test]
