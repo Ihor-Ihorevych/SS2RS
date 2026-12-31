@@ -115,14 +115,18 @@ fn a_crosshair_pick_overrides_the_profile_and_is_kept_over_a_restart() {
 fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app_in(dir.path());
+    assert!(
+        a.state.settings.combo_weapons,
+        "on from the start (T10-202)"
+    );
     // Options, the Game page, its first row, then down past the six speech boxes and the two puppet radar rows to "Combo weapons" and flip it
     let mut keys = vec![Down, Enter, Enter];
     keys.extend([Down; 9]);
     keys.push(Enter);
     taps(&mut a, &keys);
-    assert!(a.state.settings.combo_weapons, "the settings file's value");
-    assert!(a.game.gameplay.combo_weapons);
-    assert!(combo_option(false, &a.state.settings));
+    assert!(!a.state.settings.combo_weapons, "the settings file's value");
+    assert!(!a.game.gameplay.combo_weapons);
+    assert!(!combo_option(false, &a.state.settings));
     // back to the hub and the Game page again, its first button (up to the last, left to the first) opens Controls, whose first row is the mouse
     // sensitivity, a step up
     taps(
@@ -141,7 +145,7 @@ fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     );
     assert_eq!(a.game.gameplay.mouse_sensitivity, 1.25);
     let settings = std::fs::read_to_string(dir.path().join("settings.toml")).unwrap();
-    assert!(settings.contains("combo_weapons = true"), "{settings}");
+    assert!(settings.contains("combo_weapons = false"), "{settings}");
     let options = std::fs::read_to_string(dir.path().join("options.toml")).unwrap();
     assert!(
         options.contains("mouse_sensitivity = \"1.25\""),
@@ -149,7 +153,7 @@ fn an_edit_reaches_the_settings_the_game_reads_and_both_files() {
     );
     // a restart finds it all
     let b = app_in(dir.path());
-    assert!(b.state.settings.combo_weapons);
+    assert!(!b.state.settings.combo_weapons);
     assert_eq!(b.game.gameplay.mouse_sensitivity, 1.25);
     assert_eq!(b.game, a.game);
 }

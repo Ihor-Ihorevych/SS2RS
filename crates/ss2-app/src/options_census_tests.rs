@@ -311,9 +311,9 @@ fn toggles_of(a: &App) -> ss2_game::rules::GameRuleToggles {
 fn the_rules_of_the_game_page_reach_a_running_level_of_a_host_and_not_of_a_guest() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = paused_in_the_test_room(dir.path());
-    assert!(!toggles_of(&a).sprint_enabled && !toggles_of(&a).infinite_ammo);
+    assert!(toggles_of(&a).sprint_enabled && !toggles_of(&a).infinite_ammo);
     for (id, value) in [
-        ("sprinting", "on"),
+        ("sprinting", "off"),
         ("infinite_ammo", "on"),
         ("rocket_jumping", "on"),
     ] {
@@ -322,7 +322,7 @@ fn the_rules_of_the_game_page_reach_a_running_level_of_a_host_and_not_of_a_guest
     a.options_applied();
     let t = toggles_of(&a);
     assert!(
-        t.sprint_enabled && t.infinite_ammo && t.rocket_jumping_enabled,
+        !t.sprint_enabled && t.infinite_ammo && t.rocket_jumping_enabled,
         "{t:?}"
     );
     // a guest plays the host's rules: his rows are kept for his own games and change nothing of this one
