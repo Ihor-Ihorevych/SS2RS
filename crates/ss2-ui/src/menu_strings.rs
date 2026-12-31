@@ -117,6 +117,15 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     ("InGameMenu", "PLAYERS", "SS2RSMenu.Players"),
     ("InGameMenu", "RESTART CHAPTER", "SS2RSMenu.RestartChapter"),
+    ("InGameMenu", "CHANGE LEVEL", "SS2RSMenu.ChangeLevel"),
+    (
+        "Levels",
+        "SELECT LEVEL",
+        "SelectSessionLevel.lblCaption.Name",
+    ),
+    ("Levels", "vote", "SS2RSMenu.Vote"),
+    ("Levels", "back", "SelectMovie.bbrButtonBar.Left00"),
+    ("Levels", "No levels.", "SS2RSMenu.NoLevels"),
     ("Players", "PLAYERS", "SS2RSMenu.Players"),
     ("Players", "throw out", "SS2RSMenu.ThrowOut"),
     ("Players", "back", "SelectMovie.bbrButtonBar.Left00"),
@@ -126,6 +135,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
         "SS2RSMenu.NobodyElse",
     ),
     ("Popup", "THROW OUT?", "SS2RSMenu.ThrowOutAsk"),
+    ("Popup", "VOTE FOR IT?", "SS2RSMenu.VoteAsk"),
     ("Cheats", "GIVE ALL ITEMS", "Cheats.btnGiveAllItems.Name"),
     ("Cheats", "GOD MODE", "Cheats.btnGodMode.Name"),
     (

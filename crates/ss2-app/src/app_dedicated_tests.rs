@@ -455,6 +455,48 @@ fn a_guests_menu_votes_on_a_server() {
     }
 }
 
+/// T10-151: where the server lets its players choose the level, the pause menu of its guests has a page for the vote, and the
+/// vote for a level the server has not is answered in the chat.
+#[test]
+fn guests_choose_the_level_from_the_menu_where_they_may() {
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    let mut guest = guest_of(port, "Ann");
+    guest.menu.set_original(true);
+    let until = Instant::now() + Duration::from_secs(60);
+    let step = |a: &mut App, guest: &mut App| {
+        assert!(Instant::now() < until, "it never came to an end");
+        frames(a, FRAME.as_secs_f32());
+        frames(guest, FRAME.as_secs_f32());
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    while !(guest.is_playing() && session(&mut guest).team().is_some()) {
+        step(&mut a, &mut guest);
+    }
+    guest.pause();
+    assert_eq!(guest.menu.screen(), ss2_ui::ScreenId::PauseServer);
+    a.dedicated.as_mut().unwrap().level_votes = true;
+    while !session(&mut guest).level_votes() {
+        step(&mut a, &mut guest);
+    }
+    guest.pause();
+    assert_eq!(guest.menu.screen(), ss2_ui::ScreenId::PauseServerLevels);
+    guest.open_level_vote();
+    guest.vote_for_level("no_such_level");
+    let said = guest.slots.as_ref().unwrap().view().message;
+    assert_eq!(said, Some("You voted for no_such_level."));
+    let answered = |g: &mut App| {
+        let mut list = ss2_ui::DrawList::default();
+        g.chat.draw(&mut list);
+        list.texts.iter().any(|t| t.text.contains("Which level?"))
+    };
+    while !answered(&mut guest) {
+        step(&mut a, &mut guest);
+    }
+}
+
 /// T08-177: two of three guests throw the third out from the pause menu; he reads why, and does not get back in at once.
 #[test]
 fn guests_vote_a_player_out_from_the_menu() {
