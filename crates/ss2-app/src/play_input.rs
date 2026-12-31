@@ -408,6 +408,11 @@ impl PlayControls {
         self.touch_choose_left || self.action_held(CHOOSE_LEFT)
     }
 
+    /// The combo weapons key or button, held (T10-206).
+    pub(crate) fn toggle_dual_held(&self) -> bool {
+        self.action_held(crate::controls::TOGGLE_DUAL)
+    }
+
     /// The touch controls' sprint button was tapped, or the key of the same switch was pressed (T09-892).
     pub(crate) fn switch_touch_sprint(&mut self) {
         self.touch_sprint = !self.touch_sprint;

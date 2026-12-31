@@ -113,11 +113,14 @@ points and re-ran them to see them fail.
 - **Aim help:** the original helps no pad in particular. It has the "Auto aim" option, on by default, which bends the shots of every device towards an
   enemy near the crosshair and never turns the view; it is ported (`ss2_game::auto_aim`, T09-236) and works the same with a pad.
 - **Standard buttons:** `docs/PLAYING.md` has the table. Start always opens and closes the pause menu and cannot be bound.
-- **What needs a binding of the player's own** on a pad: the weapon slots, the last weapon, choosing the left hand's weapon, quick save and quick
+- **The combo weapons' button** (D-pad left) does two things (T10-206): a tap switches the second weapon on or off; held for a fifth of a second, the
+  shoulder buttons choose the left hand's weapon, as with the keyboard's left Alt.
+- **What needs a binding of the player's own** on a pad: the weapon slots, the last weapon, quick save and quick
   load (the pause menu saves and loads), flying. The keyboard-only parts are the developer console and the cheats page it opens.
 
 ## Not covered
 
+- **The names of a PlayStation pad's buttons**: every pad is told of A, B, X and Y by their places, so "X" is its square button (T10-207).
 - **Stick curves and aim assist** (T03-025), **gyro**, **rumble in play** (the original has five patterns and plays none of them: no level places a
   `CStaticVibrationEntity`, the only thing that would) and **per-pad bindings**.
 - Several pads as several players (the events carry a `GamepadId`; the game has one local player).

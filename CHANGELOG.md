@@ -13,6 +13,7 @@ mod author.
 ### Added
 
 - On a phone, the import reads the game out of a ZIP file: copy the packed game to the phone as one file. With access to all files the game finds it by itself, also in Download; without, put it into a folder of its own and choose that folder.
+- With a gamepad you can choose the weapon in your left hand: hold D-pad left and press a shoulder button. A tap still switches the second weapon on or off.
 
 ### Changed
 

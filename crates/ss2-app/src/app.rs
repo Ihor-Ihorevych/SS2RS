@@ -1094,6 +1094,8 @@ struct App {
     touch_art: crate::touch_art::TouchArt,
     /// What the touch controls feed in is the app's own, not the player's: the mouse stand-in leaves it alone.
     touch_synthetic: bool,
+    /// A pad's combo weapons button (T10-206).
+    pad_combo: crate::pad_combo::PadCombo,
     /// Whether the mouse events being handled are a menu finger's ([`app_touch`]): it acts when lifted.
     finger_click: bool,
     /// The mouse's left button that went down over a menu and is not up yet: whether it has already clicked what it
@@ -1652,6 +1654,7 @@ impl App {
             touch_frame: ss2_ui::hud::HudFrame::default(),
             touch_art: crate::touch_art::TouchArt::default(),
             touch_synthetic: false,
+            pad_combo: Default::default(),
             finger_click: false,
             menu_press: None,
             #[cfg(test)]
@@ -3723,10 +3726,21 @@ impl App {
                     self.toggle_sniper_zoom();
                 }
                 // T09-037: the combo weapons keys (nothing without the option).
-                if self.controls.is_bound(TOGGLE_DUAL, binding) {
+                if self.controls.is_bound(TOGGLE_DUAL, binding)
+                    && (!controls::is_pad(binding)
+                        || self.pad_combo.press(self.clock, self.both_hands_armed()))
+                {
                     self.toggle_dual_wielding();
                 }
             }
+        }
+        if !pressed
+            && controls::is_pad(binding)
+            && self.controls.is_bound(TOGGLE_DUAL, binding)
+            && self.pad_combo.release(self.clock)
+            && !cutscene
+        {
+            self.toggle_dual_wielding();
         }
         // T10-010b: the scope of a player who holds it goes with the button.
         if !pressed
@@ -3837,6 +3851,12 @@ impl App {
             let zoomed = zoom.toggle();
             tracing::info!(zoomed, "sniper zoom");
         }
+    }
+
+    /// Whether the combo weapons are switched on in the level being played.
+    fn both_hands_armed(&self) -> bool {
+        matches!(&self.phase, Some(Phase::Playing(playing))
+            if playing.weapons.as_ref().is_some_and(|w| w.fires_separately()))
     }
 
     /// The combo weapons key (T09-037); ignored while riding, carrying or zoomed.
@@ -4582,7 +4602,10 @@ impl App {
                         &playing.session,
                         playing.sniper_zoom.as_ref(),
                     ));
-                    weapons.hold_choose_left(self.controls.choose_left_held());
+                    let on_the_pad = self
+                        .pad_combo
+                        .chooses(self.clock, self.controls.toggle_dual_held());
+                    weapons.hold_choose_left(self.controls.choose_left_held() || on_the_pad);
                     // T03-105: refused (a busy hand, one weapon only): the switch does not stay on for nothing.
                     if !weapons.choosing_left() {
                         self.controls.set_touch_choose_left(false);

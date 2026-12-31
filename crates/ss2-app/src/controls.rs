@@ -499,7 +499,7 @@ pub(crate) fn binding_named(name: &str) -> Option<Binding> {
         })
 }
 
-fn is_pad(binding: Binding) -> bool {
+pub(crate) fn is_pad(binding: Binding) -> bool {
     matches!(
         binding,
         Binding::GamepadButton(_) | Binding::GamepadAxis { .. }
