@@ -174,6 +174,10 @@ pub trait CoopHost {
     /// others to use; his body stays until his seat is given up. May be called again while he is silent.
     fn let_go(&mut self, _slot: PlayerSlot) {}
 
+    /// Whether the player in `slot` is `away` now: his game loads, or nothing was heard of him for some seconds (T08-180).
+    /// Called every tick; nobody waits for the vote of one who is.
+    fn set_away(&mut self, _slot: PlayerSlot, _away: bool) {}
+
     /// The player in `slot` said `text` (T10-014b): everybody is told.
     fn say(&mut self, _slot: PlayerSlot, _text: &str) {}
 

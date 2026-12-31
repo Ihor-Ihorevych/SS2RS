@@ -46,6 +46,7 @@ struct FakeGame {
     resynced: Vec<u8>,
     protected: Vec<u8>,
     let_go: Vec<u8>,
+    away: bool,
     said: Vec<(u8, String)>,
 }
 
@@ -81,6 +82,9 @@ impl CoopHost for FakeGame {
     }
     fn let_go(&mut self, slot: PlayerSlot) {
         self.let_go.push(slot.0);
+    }
+    fn set_away(&mut self, _slot: PlayerSlot, away: bool) {
+        self.away = away;
     }
 }
 
@@ -239,6 +243,32 @@ fn a_player_who_is_silent_for_ten_seconds_lets_go_of_what_he_holds() {
         "a silence his line may come back from"
     );
     assert_eq!(run(&mut rt, 20), [1]);
+}
+
+/// T08-180: who loads is away, and who is silent for three seconds, until he is heard again.
+#[test]
+fn a_player_who_loads_or_is_silent_is_away() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    rt.link_mut().incoming.push(HostLinkEvent::Joined {
+        slot: 1,
+        name: "A".into(),
+    });
+    let mut run = |rt: &mut HostRuntime<FakeHostLink>, ticks: u32| {
+        for _ in 0..ticks {
+            rt.frame(&mut game, &NetInput::default(), TICK, 0);
+        }
+        game.away
+    };
+    assert!(run(&mut rt, 2), "he loads");
+    rt.link_mut().incoming.extend([
+        HostLinkEvent::Ready { slot: 1, stamp: 1 },
+        input_event(1, 1, 0.0),
+    ]);
+    assert!(!run(&mut rt, 170), "a hitch");
+    assert!(run(&mut rt, 20));
+    rt.link_mut().incoming.push(input_event(1, 2, 0.0));
+    assert!(!run(&mut rt, 2), "back again");
 }
 
 #[test]

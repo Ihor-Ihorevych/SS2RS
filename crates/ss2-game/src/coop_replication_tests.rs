@@ -1971,6 +1971,35 @@ fn a_scene_is_skipped_when_most_of_the_players_want_it() {
     assert!(!shown(&host));
 }
 
+/// T08-180: who loads or has lost the line cannot vote, and the others do not wait for him; back again, he counts.
+#[test]
+fn a_scene_is_skipped_without_the_vote_of_one_who_is_away() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    let shown = |host: &PlaySession| host.gameplay().current_camera().is_some();
+    host.gameplay_mut().play_camera(cam, "Default");
+    host.step_seats(&[], DT);
+    host_agrees(&mut host);
+    host.step_seats(&[], DT);
+    assert!(shown(&host), "the other one is here");
+    crate::coop::CoopHost::set_away(&mut host, PlayerSlot(1), true);
+    assert_eq!(host.skip_votes(), Some((1, 1)));
+    host.step_seats(&[], DT);
+    assert!(!shown(&host));
+    // The vote of one who is away does not count either.
+    crate::coop::CoopHost::set_away(&mut host, PlayerSlot(1), false);
+    host.gameplay_mut().play_camera(cam, "Default");
+    host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    assert_eq!(host.skip_votes(), Some((1, 2)));
+    crate::coop::CoopHost::set_away(&mut host, PlayerSlot(1), true);
+    host.step_seats(&[], DT);
+    assert!(shown(&host));
+    assert_eq!(host.skip_votes(), None);
+    // His seat given to somebody else: that one is here.
+    host.unseat_player(PlayerSlot(1));
+    assert!(host.away.is_empty());
+}
+
 /// A client's skip reaches the host and breaks the camera for the script, once per press.
 #[test]
 fn a_clients_skip_breaks_the_hosts_camera() {

@@ -568,6 +568,8 @@ pub struct PlaySession {
         ss2_sim::EntityId,
         std::collections::BTreeSet<crate::coop::PlayerSlot>,
     )>,
+    /// T08-180: the players who load or are not heard of: a vote does not wait for them.
+    away: std::collections::BTreeSet<crate::coop::PlayerSlot>,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
     auto_aim_angle: AutoAimAngle,
     /// The player's own auto-aim option (`en_bAutoAiming`).
@@ -782,6 +784,7 @@ impl PlaySession {
             coop_views: Default::default(),
             spawn_protection: 0.0,
             skip_votes: None,
+            away: std::collections::BTreeSet::new(),
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
