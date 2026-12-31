@@ -1532,7 +1532,7 @@ impl PlaySession {
             self.switch_fly_mode();
         }
         match self.mode {
-            // T08-091: on a co-op client the ride is the host's.
+            // T08-091, T08-167: on a co-op client what the ride does to others is the host's.
             Mode::Walk if self.drive.is_some() && !host => {
                 let from = self.ride_rig().map(|(target, _)| target);
                 self.sit_in_ride(input, dt);
@@ -3605,7 +3605,10 @@ impl PlaySession {
     pub fn rendered_camera(&self, aspect: f32) -> Camera {
         let mut camera = self.unshaken_camera(aspect);
         // T08-043: a co-op client's view carries the correction that is still fading (zero elsewhere).
-        camera.position += self.visual_feet() - self.feet();
+        // In a ride it is the ride that is drawn beside its place, and the view hangs on it (T08-167).
+        if self.drive.is_none() {
+            camera.position += self.visual_feet() - self.feet();
+        }
         // T09-255: a level's shakers (`SShakerEffectEntity`) move whatever view is looking, the
         // third person and a ride's too.
         let shake = self

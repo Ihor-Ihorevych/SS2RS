@@ -5461,6 +5461,9 @@ impl App {
                 playing
                     .puppet_draws
                     .glide_between_ticks(self.coop.as_ref().is_some_and(|c| c.is_host()));
+                // T08-167: a guest's own vehicle goes with his steps, not with the host's snapshots.
+                let own = playing.session.own_ride();
+                playing.puppet_draws.glide_ride(own);
                 {
                     profiling::profile_scope!("pose");
                     if let Some(renderer) = self.renderer.as_mut()
