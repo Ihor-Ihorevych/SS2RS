@@ -190,11 +190,18 @@ impl CoopPrefs {
         out
     }
 
-    /// Loads the file; missing or unreadable gives the empty value.
+    /// Loads the file; missing or unreadable (which is kept under another name, T10-208) gives the empty value.
     pub(crate) fn load(path: &Path) -> Self {
-        std::fs::read_to_string(path)
-            .map(|t| Self::parse(&t))
-            .unwrap_or_default()
+        let Some(bytes) = ss2_core::replace::read_or_set_aside(path) else {
+            return Self::default();
+        };
+        match std::str::from_utf8(&bytes) {
+            Ok(text) if !text.contains('\0') => Self::parse(text),
+            _ => {
+                ss2_core::replace::set_aside(path, &"it is not a text");
+                Self::default()
+            }
+        }
     }
 
     /// T08-139: gives the player a name to begin with, unless he has one. It is written down with the next thing that is.

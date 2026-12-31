@@ -58,7 +58,7 @@ pub(crate) fn start(name: &str) -> Option<Recorder> {
     match Recorder::create(&dir, name) {
         Ok(recorder) => Some(recorder),
         Err(e) => {
-            tracing::warn!("co-op: this game is not recorded: {e}");
+            crate::write_trouble::failed(crate::write_trouble::Kind::Recording, &dir, &e);
             None
         }
     }
@@ -91,13 +91,15 @@ pub(crate) struct Recorder {
 impl Recorder {
     pub(crate) fn create(dir: &Path, name: &str) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        make_room(dir);
         let since = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         let path = dir.join(format!("co-op-{since}.{EXTENSION}"));
         let file = File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         tracing::info!("co-op: this game is recorded in {}", path.display());
+        crate::write_trouble::fine(crate::write_trouble::Kind::Recording);
+        // Only now: where none can be made, the old ones stay.
+        make_room(dir);
         Self::over(Box::new(BufWriter::new(file)), path, name)
     }
 
@@ -191,6 +193,7 @@ impl Recorder {
         let bytes = writer.drain();
         self.bytes += bytes.len() as u64;
         if let Err(e) = self.out.write_all(&bytes).and_then(|()| self.out.flush()) {
+            crate::write_trouble::failed(crate::write_trouble::Kind::Recording, &self.path, &e);
             self.stop(&e.to_string());
         } else if self.bytes > MOST_BYTES {
             self.stop("it is as long as a recording gets");
@@ -268,10 +271,10 @@ fn newest_first(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
         .collect()
 }
 
-/// Deletes the oldest recordings in `dir` until there is room for one more.
+/// Deletes the oldest recordings in `dir` beyond the [`KEPT`] newest.
 fn make_room(dir: &Path) {
     let ours = ours_in(dir);
-    let over = (ours.len() + 1).saturating_sub(KEPT);
+    let over = ours.len().saturating_sub(KEPT);
     for (_, path) in ours.into_iter().take(over) {
         if let Err(e) = std::fs::remove_file(&path) {
             tracing::warn!("co-op: an old recording stays ({}): {e}", path.display());

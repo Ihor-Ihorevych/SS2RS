@@ -433,6 +433,14 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "Your choice of character could not be saved.\nThe disk may be full or the folder may be read-only.",
     ),
     (
+        "SS2RSMsg.WriteRecording",
+        "This game is not recorded any more.\nThe disk may be full or the folder may be read-only.",
+    ),
+    (
+        "SS2RSMsg.FileSetAside",
+        "One of your files could not be read, and the game goes on without it.\nIt is kept in its folder, with \".damaged\" after its name.",
+    ),
+    (
         "SS2RSMsg.SlowPicture",
         "The picture is drawn by the processor, so the game is very slow.\nInstall the newest driver of your graphics card (NVIDIA, AMD or Intel).",
     ),

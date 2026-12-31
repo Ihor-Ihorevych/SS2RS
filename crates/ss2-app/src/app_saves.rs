@@ -262,7 +262,8 @@ impl App {
         self.menu.set_can_continue(can);
         let replaces = self
             .save_path(AUTO_SAVE)
-            .is_some_and(|path| header_reads(&path).is_some());
+            // Also one of a newer version, which this one cannot continue: the player can, with that version.
+            .is_some_and(|path| SaveInfo::read_or_backup(&path).is_ok());
         self.menu.set_replaces_autosave(replaces);
     }
 

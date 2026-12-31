@@ -228,22 +228,15 @@ impl Settings {
     }
 
     /// Load settings from `path`. Never fails: a missing, unreadable or malformed file yields
-    /// the platform defaults (with a warning for the latter two), files from older builds are
-    /// migrated, and values are clamped.
+    /// the platform defaults (the latter two are kept under another name, [`crate::replace::set_aside`]),
+    /// files from older builds are migrated, and values are clamped.
     pub fn load_from(path: &std::path::Path) -> Settings {
         let defaults = || Settings::for_platform(PlatformClass::current());
         // T10-169: a file saved by hand in another editor may be UTF-16 or have a byte-order mark or an 8-bit code page.
-        let text = match std::fs::read(path) {
-            Ok(bytes) => crate::text::decode_text(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return defaults(),
-            Err(e) => {
-                tracing::warn!(
-                    "cannot read settings {}: {e}; using defaults",
-                    path.display()
-                );
-                return defaults();
-            }
+        let Some(bytes) = crate::replace::read_or_set_aside(path) else {
+            return defaults();
         };
+        let text = crate::text::decode_text(&bytes);
         let parsed = text
             .parse::<toml::Table>()
             .map_err(|e| e.to_string())
@@ -284,7 +277,7 @@ impl Settings {
         match parsed {
             Ok(settings) => settings.clamped(),
             Err(e) => {
-                tracing::warn!("malformed settings {}: {e}; using defaults", path.display());
+                crate::replace::set_aside(path, &e);
                 defaults()
             }
         }
@@ -367,6 +360,10 @@ mod tests {
             Settings::load_from(&path),
             Settings::for_platform(PlatformClass::current())
         );
+        // T10-208: the next save does not write over it.
+        Settings::default().save_to(&path).unwrap();
+        let kept = std::fs::read_to_string(crate::replace::aside(&path)).unwrap();
+        assert_eq!(kept, "master_volume = 0.3\n[broken");
     }
 
     #[test]

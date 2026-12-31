@@ -284,7 +284,8 @@ impl ProfileStore {
         if entry.folder.is_empty() {
             return Err(ProfileProblem::Kept);
         }
-        for dir in [&self.config_dir, &self.save_dir] {
+        // The saves first: a file in use is likelier there, and the profile that stays keeps its settings then.
+        for dir in [&self.save_dir, &self.config_dir] {
             match std::fs::remove_dir_all(dir.join(FOLDERS).join(&entry.folder)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

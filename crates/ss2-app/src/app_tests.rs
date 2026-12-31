@@ -3173,6 +3173,15 @@ fn a_save_that_cannot_be_loaded_says_why_and_leaves_the_game_and_the_file_alone(
     assert!(said.contains("a_level_of_a_mod_that_is_gone"), "{said}");
     // Nothing was given up for any of them.
     assert!(a.is_playing() && a.pending_load.is_none());
+    // T10-208: "New Game" asks before it takes the place of a newer version's automatic save.
+    for name in std::fs::read_dir(folder.path()).unwrap() {
+        std::fs::remove_file(name.unwrap().path()).unwrap();
+    }
+    a.refresh_continue();
+    assert!(!a.menu.replaces_autosave());
+    file(saves::AUTO_SAVE, TEST_ROOM_ID, FORMAT + 1);
+    a.refresh_continue();
+    assert!(a.menu.replaces_autosave());
     crate::save_writer::flush();
 }
 

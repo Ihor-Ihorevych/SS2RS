@@ -783,3 +783,18 @@ fn default_settings_are_those_the_machine_started_with() {
         }
     }
 }
+
+/// T10-208: a file that a power cut left as zeros is not the player's options, and is not written over.
+#[test]
+fn a_file_that_is_no_text_is_kept_under_another_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("options.toml");
+    std::fs::write(&path, [0; 64]).unwrap();
+    let loaded = load(&Settings::default(), Some(&path));
+    save(&path, &loaded.game).unwrap();
+    let kept = std::fs::read(ss2_core::replace::aside(&path)).unwrap();
+    assert_eq!(kept, [0; 64]);
+    assert!(crate::write_trouble::take_notice().is_some());
+    let _ = load(&Settings::default(), Some(&path));
+    assert_eq!(crate::write_trouble::take_notice(), None);
+}

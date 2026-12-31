@@ -18,13 +18,18 @@ const FILE: &str = "level_records.toml";
 pub(crate) struct LevelRecords(BTreeMap<String, SaveTotals>);
 
 impl LevelRecords {
-    /// The records of `dir`. A missing or damaged file has none.
+    /// The records of `dir`. A missing or damaged file has none; a damaged one is kept under another name (T10-208).
     pub(crate) fn load(dir: &Path) -> Self {
-        let Some(table) = std::fs::read_to_string(dir.join(FILE))
-            .ok()
-            .and_then(|text| text.parse::<toml::Table>().ok())
-        else {
+        let path = dir.join(FILE);
+        let Some(bytes) = ss2_core::replace::read_or_set_aside(&path) else {
             return Self::default();
+        };
+        let table = match String::from_utf8_lossy(&bytes).parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(e) => {
+                ss2_core::replace::set_aside(&path, &e);
+                return Self::default();
+            }
         };
         let record = |value: &toml::Value| {
             let number = |key: &str| value.get(key).and_then(toml::Value::as_integer);
@@ -79,6 +84,18 @@ impl LevelRecords {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T10-208: the level finished next does not take the place of all the others.
+    #[test]
+    fn a_damaged_file_is_kept_beside_the_new_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, "[one]\nseconds = 5\nsco").unwrap();
+        LevelRecords::finish(dir.path(), "two", of(400, 70)).unwrap();
+        assert_eq!(LevelRecords::load(dir.path()).0.len(), 1);
+        let kept = std::fs::read_to_string(ss2_core::replace::aside(&path)).unwrap();
+        assert!(kept.starts_with("[one]"));
+    }
 
     const fn of(seconds: u32, score: i64) -> SaveTotals {
         SaveTotals { seconds, score }

@@ -815,20 +815,17 @@ impl KeyMap {
         self
     }
 
-    /// These bindings with the player's `bindings.toml` over them. A missing file changes nothing; a file that cannot be read is logged and ignored.
+    /// These bindings with the player's `bindings.toml` over them. A missing file changes nothing, nor does one that cannot be read, which is kept under
+    /// another name (T10-208).
     #[must_use]
     pub(crate) fn load_over(self, path: Option<&Path>) -> Self {
         let Some(path) = path else {
             return self;
         };
-        let text = match std::fs::read(path) {
-            Ok(bytes) => ss2_core::text::decode_text(&bytes),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return self,
-            Err(e) => {
-                tracing::warn!("cannot read the bindings {}: {e}", path.display());
-                return self;
-            }
+        let Some(bytes) = ss2_core::replace::read_or_set_aside(path) else {
+            return self;
         };
+        let text = ss2_core::text::decode_text(&bytes);
         // One without a number is of a build that wrote none, or was written by hand.
         let revision = |text: &str| {
             text.parse::<toml::Table>()
@@ -841,10 +838,7 @@ impl KeyMap {
                 .with_file(&file)
                 .with_added(revision(&text).unwrap_or(0)),
             Err(e) => {
-                tracing::warn!(
-                    "the bindings {} are not understood ({e}); using the defaults",
-                    path.display()
-                );
+                ss2_core::replace::set_aside(path, &e);
                 self
             }
         }
