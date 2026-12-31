@@ -4456,7 +4456,8 @@ impl App {
                 // T09-035: every projectile `session.update` just stepped that exploded this
                 // frame (there are no puppets yet, so only against the level's own walls).
                 for explosion in playing.session.last_explosions() {
-                    tracing::info!(
+                    // Not `info`: a fight wrote ten lines a second into a server's log.
+                    tracing::debug!(
                         position = ?explosion.position,
                         direct_damage = explosion.direct_damage,
                         area_damage = explosion.area_damage,

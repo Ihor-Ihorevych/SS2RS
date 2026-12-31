@@ -331,6 +331,7 @@ mod tests {
             max_players: Some(8),
             password: Some("x".repeat(200)),
             level: Some("--dedicated".into()),
+            vote_level: false,
             data_dir: Some(String::new()),
             log_level: Some("loud".into()),
             difficulty: Some(String::new()),
