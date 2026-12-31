@@ -1760,6 +1760,8 @@ pub struct ClientEndpoint<T: Transport> {
     /// T08-143: what the host said he understands, and what goes to him with the next flush in one datagram when he does.
     host_can: u32,
     bundle: wire::Bundle,
+    /// When the last flush with a new input was.
+    played_us: Option<u64>,
 }
 
 /// How many things said wait for the host at most; more are dropped.
@@ -1841,6 +1843,7 @@ impl<T: Transport> ClientEndpoint<T> {
             host_word: None,
             host_can: 0,
             bundle: wire::Bundle::default(),
+            played_us: None,
         }
     }
 
@@ -2491,14 +2494,17 @@ impl<T: Transport> ClientEndpoint<T> {
             return;
         }
         let gap = |at: Option<u64>, us: u64| at.is_none_or(|t| now_us.saturating_sub(t) >= us);
-        // T08-143: what travels together waits for the next input, unless there is none.
-        let say_gap = if self.host_can & CAN_TOGETHER == 0 {
-            SAY_GAP_US
-        } else if self.sent_input_since_flush {
-            0
-        } else {
-            2 * SAY_GAP_US
+        // T08-143: what travels together goes with the next input, when inputs come.
+        let together = self.host_can & CAN_TOGETHER != 0;
+        let plays = !gap(self.played_us, 2 * SAY_GAP_US);
+        let say_gap = match (together, self.sent_input_since_flush, plays) {
+            (true, true, _) => 0,
+            (true, false, true) => 2 * SAY_GAP_US,
+            _ => SAY_GAP_US,
         };
+        if self.sent_input_since_flush {
+            self.played_us = Some(now_us);
+        }
         let ack = self.receiver.ack_seq();
         let pause = if self.event_acks < EVENT_ACKS {
             say_gap
