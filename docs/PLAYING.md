@@ -42,7 +42,7 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Use | E or F | X |
 | Jump (walking), rise (flying) | Space | South (A / Cross) |
 | Crouch, sink (flying) | Ctrl or C | B |
-| Sprint (if "Enable sprinting" is on, Options, Game: off as in the original), fly faster | Shift | left stick click |
+| Sprint ("Enable sprinting" in Options, Game: on unless switched off; in co-op the host's counts too), fly faster | Shift | left stick click |
 | Sprint without holding the key: on / off (if "Enable sprinting" is on) | X | |
 | Reload (the Colts) | R | |
 | Netricsa | Tab | Back |
@@ -52,7 +52,7 @@ folder (`1_1_jungle`, `dm_dockingbay`) or its world file name, in any case.
 | Next / previous weapon | mouse wheel up / down, `B` / `V` (on release) | right / left shoulder button |
 | Toggle last weapon | not bound by default | |
 | Switch walking / flying (a cheat: the level then gives no bonus) | L | not bound by default |
-| Combo wielding on / off (with `--combo-weapons` or "Combo weapons" in Options, Game) | Z | D-pad left |
+| Combo wielding on / off ("Combo weapons" in Options, Game: on unless switched off) | Z | D-pad left |
 | Choose the left hand's weapon (with combo weapons) | hold Left Alt, then a number or the wheel | |
 | Pause menu (Resume, Save Game, Load Game, Options, Quit to Menu) | Esc, or the mouse's Back side button | Start |
 | Quick save / quick load | F6 / F9 | through the pause menu |

@@ -38,7 +38,7 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   again. A game hosted from the menu sends nobody away.
 - A port that is taken ends the program with the reason in the log (T08-162), so that a service manager sees it.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
-  and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under.
+  and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under. Players sprint unless `options.toml` there says `sprinting = "off"` (T10-202).
 - It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
   Started with **`--level last`** it goes on there after a restart, a crash or an update (T08-140): the players begin at the chapter with the
   weapons it gives, not with what they had. With another `--level` a restart begins there again.

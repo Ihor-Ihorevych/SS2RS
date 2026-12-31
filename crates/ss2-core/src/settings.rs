@@ -9,7 +9,7 @@
 use crate::{Error, Result};
 
 /// The version of the settings file format written by this build.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// One step of the migration chain: rewrites the table of a file by one version.
 pub type Migration = fn(&mut toml::Table);
@@ -17,10 +17,18 @@ pub type Migration = fn(&mut toml::Table);
 /// `MIGRATIONS[n]` upgrades a version-`n` file to version `n + 1`. Add a function here (and bump
 /// [`SCHEMA_VERSION`]) whenever a key is renamed, removed or changes meaning; adding a field with
 /// a default needs no migration.
-pub const MIGRATIONS: [Migration; SCHEMA_VERSION as usize] = [v0_to_v1];
+pub const MIGRATIONS: [Migration; SCHEMA_VERSION as usize] = [v0_to_v1, v1_to_v2];
 
 /// Version 0 files had no version stamp and the same fields as version 1.
 fn v0_to_v1(_table: &mut toml::Table) {}
+
+/// T10-202: the combo weapons were off unless chosen, and a file names every value, chosen or not: an "off" of then is no
+/// choice, and takes the default of now.
+fn v1_to_v2(table: &mut toml::Table) {
+    if table.get("combo_weapons").and_then(toml::Value::as_bool) == Some(false) {
+        table.remove("combo_weapons");
+    }
+}
 
 /// Run the migrations from version `from` on and return the version the table has now. A
 /// table that is already at or beyond `migrations.len()` is left alone.
@@ -100,7 +108,8 @@ pub struct Settings {
     /// this type).
     pub difficulty: String,
     /// The session option that lets a different weapon be held in each hand (`sgp_bUseComboWeapons`, T09-192; the
-    /// `--combo-weapons` command line option turns it on for one run). Off by default, as in the original.
+    /// `--combo-weapons` command line option turns it on for one run). On by default (T10-202, the owner's choice; the
+    /// original has it off).
     pub combo_weapons: bool,
     /// The profile option "weapons list" (T09-186): `false` is `HORIZONTAL`, the original's default, the list across the
     /// top of the screen; `true` is `VERTICAL`, the list at the right edge.
@@ -122,7 +131,7 @@ impl Default for Settings {
             sfx_volume: 0.8,
             sky_fog: false,
             difficulty: DEFAULT_DIFFICULTY.to_owned(),
-            combo_weapons: false,
+            combo_weapons: true,
             vertical_weapons_list: false,
         }
     }
