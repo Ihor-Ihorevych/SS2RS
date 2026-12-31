@@ -934,3 +934,51 @@ fn a_load_keeps_the_view_and_a_restart_ends_the_old_weapons_beam() {
     assert!(!playing(&mut app).muzzle.beam_on());
     assert!(!playing(&mut app).session.renders_in_third_person());
 }
+
+/// T08-165: the levels that put a ball or a hovercraft where they go on in one have one for each player, also for those who
+/// come in later: how many there are for one, two and three. In the eighth chapter of `1_4` the script adds one of its own
+/// for a team; the last fight of `7_7` makes its fighter some seconds after the chapter's start.
+#[test]
+fn who_comes_in_late_finds_a_craft_of_their_own() {
+    let _ = ss2_testkit::require_game_data!();
+    let folder = tempfile::tempdir().unwrap();
+    for (level, chapter, wanted) in [
+        ("1_4_ApproachingCity", "Chapter005", [1, 2, 3]),
+        ("1_4_ApproachingCity", "Chapter008", [1, 3, 4]),
+        ("1_4_ApproachingCity", "Chapter009", [1, 2, 3]),
+        ("5_1_Village", "Chapter004", [1, 2, 3]),
+        ("5_2_SeasideTownApproaching", "Chapter004", [1, 2, 3]),
+        ("5_2_SeasideTownApproaching", "Chapter005", [1, 2, 3]),
+        ("7_7_Mental", "Chapter016", [0, 1, 3]),
+    ] {
+        let mut app = app(folder.path()).expect("the game data");
+        app.start_level = Some(level.to_string());
+        app.start_chapter = Some(chapter.to_string());
+        until_playing(&mut app);
+        frames(&mut app, 240);
+        let session = &mut playing(&mut app).session;
+        for (slot, wanted) in (0..3).zip(wanted) {
+            if slot > 0 {
+                assert!(session.seat_player(ss2_game::coop::PlayerSlot(slot), "Ann"));
+                for _ in 0..240 {
+                    session.step_seats(&[], 1.0 / 60.0);
+                }
+            }
+            let gameplay = session.gameplay();
+            let craft: Vec<_> = gameplay
+                .rides()
+                .filter(|r| {
+                    gameplay
+                        .puppet(*r)
+                        .and_then(|p| p.params_path.as_deref())
+                        .is_some_and(|p| p.contains("/Vehicles/"))
+                })
+                .map(|r| gameplay.entity_position(r).unwrap())
+                .collect();
+            assert_eq!(craft.len(), wanted, "{level} {chapter}: {craft:?}");
+            for (i, a) in craft.iter().enumerate() {
+                assert!(craft[i + 1..].iter().all(|b| (*a - *b).length() > 2.0));
+            }
+        }
+    }
+}

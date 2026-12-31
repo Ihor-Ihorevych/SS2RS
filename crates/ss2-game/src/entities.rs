@@ -175,6 +175,9 @@ mod replica_mechanisms;
 mod replica_pose;
 #[path = "entities_rides.rs"]
 mod rides_glue;
+// T08-165: a craft for each player of a team.
+#[path = "entities_team_craft.rs"]
+mod team_craft;
 // T09-245: a tilted ride and its "to fix" prompt.
 #[path = "entities_ride_fix.rs"]
 mod ride_fix;

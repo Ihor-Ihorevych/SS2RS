@@ -25,6 +25,7 @@ mod author.
 - The barrels of the minigun and the beam gun and the blade of the circular saw spin after a long time in a level too: they flickered between a few positions after some minutes and stood still after 18. Looping sounds of a level are stopped at the end of their round after hours as well.
 - With a weapon in each hand the grenades no longer lie over the left weapon's ammunition: they stand beside it.
 - Co-op: every player can carry something at the same time. While one held a thing, nobody else could pick anything up.
+- Co-op: every player has a vehicle of their own where a level puts one ball or one hovercraft for all (the ball of "Approaching the City", `1_4`, and the hovercraft of `1_4`, `1_7`, `5_1`, `5_2` and `7_7`), also who joins later. Hovercraft that hung in the air out of reach (`5_2`, the last fight of `7_7`) come down to the floor, in single player too.
 
 ## [0.1.5] - 2026-12-30
 

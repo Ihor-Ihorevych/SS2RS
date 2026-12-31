@@ -1130,6 +1130,15 @@ impl GameplayWorld {
         self.start_spawner(spawner, effective, SpawnerKind::Group)
     }
 
+    /// [`Self::trigger_spawner_group`] on a spawner that nothing has started yet; no other is touched (T08-165).
+    pub(super) fn start_spawner_group_once(
+        &mut self,
+        spawner: EntityId,
+        effective: &Effective,
+    ) -> bool {
+        self.start_spawner(spawner, effective, SpawnerKind::Group)
+    }
+
     /// `SpawnMaintainGroup` (`spawner-state-machine.md` sections 4 and 7): start `spawner`'s
     /// **maintain group** procedure — keep `ep_ctGroup` spawnees alive, topping up a death
     /// (credited through [`Self::credit_spawnee_death`]) after `en_fSpawneeDeathDelay`, until
@@ -1425,6 +1434,17 @@ impl GameplayWorld {
         self.last_spawned.get(&spawner).copied()
     }
 
+    /// Whether this is one of the three arenas ([`Self::set_arena_level`]).
+    pub(super) fn arena_level(&self) -> bool {
+        self.slots.arena_level
+    }
+
+    /// Whether `spawner` runs, or ran, the procedure `kind`.
+    pub(super) fn spawner_runs_as(&self, spawner: EntityId, kind: SpawnerKind) -> bool {
+        self.runtime_index(spawner)
+            .is_some_and(|i| self.spawners[i].kind == kind)
+    }
+
     /// The runtime of `spawner`, if one has been started.
     fn runtime_index(&self, spawner: EntityId) -> Option<usize> {
         self.spawners.iter().position(|s| s.entity == spawner)
@@ -1500,6 +1520,10 @@ impl GameplayWorld {
         let Some(spawner) = self.spawned_by.remove(&spawnee) else {
             return;
         };
+        // T08-165: the spawner never made it.
+        if self.copied_from(spawnee).is_some() {
+            return;
+        }
         let Some(i) = self.runtime_index(spawner) else {
             // T09-162: a spawner only ever asked for `SpawnOne` counts its dead too
             // (`5_2_seasidetownapproaching` waits for such a spawner's `AllKilled`).
@@ -2650,6 +2674,7 @@ impl GameplayWorld {
             puppet.purge.spawned_at = Some(self.ai_time);
         }
         self.last_spawned.insert(spawner, id);
+        self.note_team_craft(spawner, id);
         self.raise_spawner_event("SpawneeAvailable", spawner);
         // T06-030: it is heard as it appears, unless the level keeps the spawner quiet.
         if self
