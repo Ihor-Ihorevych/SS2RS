@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::net::IpAddr;
 
 use ss2_net::events::{
     EventConfig, EventCursor, EventEntry, EventLog, EventPacket, EventReceiver, Repeat,
@@ -479,6 +480,59 @@ fn token_of(bytes: &[u8]) -> Option<Token> {
     Token::try_from(bytes).ok()
 }
 
+/// How many wrong passwords from one address, whatever its ports, are looked at in [`GUESS_WINDOW_US`] (T08-184, chosen: more than a
+/// household mistypes, and far too few to guess a word by trying).
+const MAX_GUESSES: u32 = 10;
+const GUESS_WINDOW_US: u64 = 60_000_000;
+/// The most addresses that are remembered for it.
+const MAX_GUESSERS: usize = 1024;
+
+/// The wrong passwords by address (T08-184). The session counts them by [`PeerId`], which is an address and a port: who tries each
+/// word from a new port was never stopped.
+#[derive(Default)]
+struct Guesses {
+    /// How many, and since when.
+    by: BTreeMap<IpAddr, (u32, u64)>,
+    /// Those the app has not taken yet.
+    fresh: u32,
+}
+
+impl Guesses {
+    /// What one household is known by: the address, of a v6 one its network.
+    fn home(addr: IpAddr) -> IpAddr {
+        match addr {
+            IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => v4.into(),
+                None => (v6.to_bits() & (u128::MAX << 64)).to_be_bytes().into(),
+            },
+            v4 => v4,
+        }
+    }
+
+    fn note(&mut self, from: Option<IpAddr>, now_us: u64) {
+        self.fresh = self.fresh.saturating_add(1);
+        let Some(home) = from.map(Self::home) else {
+            return;
+        };
+        (self.by).retain(|_, (_, since)| now_us.saturating_sub(*since) < GUESS_WINDOW_US);
+        if self.by.len() >= MAX_GUESSERS
+            && !self.by.contains_key(&home)
+            && let Some(oldest) = self.by.iter().min_by_key(|(_, g)| g.1).map(|(a, _)| *a)
+        {
+            self.by.remove(&oldest);
+        }
+        self.by.entry(home).or_insert((0, now_us)).0 += 1;
+    }
+
+    /// For how many milliseconds more nobody from there is let try.
+    fn wait_ms(&self, from: Option<IpAddr>, now_us: u64) -> Option<u32> {
+        let (count, since) = self.by.get(&Self::home(from?))?;
+        let left = (since + GUESS_WINDOW_US).checked_sub(now_us)?;
+        (*count >= MAX_GUESSES && left > 0)
+            .then(|| u32::try_from(left.div_ceil(1000)).unwrap_or(u32::MAX))
+    }
+}
+
 /// A client that was thrown out.
 struct Kicked {
     goodbye: Message,
@@ -506,6 +560,7 @@ pub struct HostEndpoint<T: Transport> {
     refused: VecDeque<PeerId>,
     /// Addresses refused because their mods differ from ours, not yet taken by [`HostEndpoint::take_mod_refusals`] (T13-041).
     mod_refusals: u32,
+    guesses: Guesses,
     /// Which mods the host plays with ([`HostConfig::mods`]), and when a refused guest was last told.
     mods: Vec<u8>,
     mods_told_us: Option<u64>,
@@ -547,6 +602,7 @@ impl<T: Transport> HostEndpoint<T> {
             kicked: BTreeMap::new(),
             refused: VecDeque::new(),
             mod_refusals: 0,
+            guesses: Guesses::default(),
             mods: cfg.mods,
             mods_told_us: None,
             log: EventLog::starting_at(EventConfig::default(), cfg.first_event),
@@ -625,6 +681,7 @@ impl<T: Transport> HostEndpoint<T> {
             ("strangers", self.strangers.len()),
             ("kicked", self.kicked.len()),
             ("refused", self.refused.len()),
+            ("password guessers", self.guesses.by.len()),
             ("event log", self.log.len()),
             ("pending events", self.pending.len()),
             ("seats seated", self.seats.active_count()),
@@ -687,6 +744,11 @@ impl<T: Transport> HostEndpoint<T> {
     /// why a guest does not get in.
     pub fn take_mod_refusals(&mut self) -> u32 {
         std::mem::take(&mut self.mod_refusals)
+    }
+
+    /// How many wrong passwords were tried since the last call (T08-184), for the app's log.
+    pub fn take_wrong_passwords(&mut self) -> u32 {
+        std::mem::take(&mut self.guesses.fresh)
     }
 
     fn send_outgoing(&mut self, out: Vec<Outgoing>) {
@@ -824,7 +886,23 @@ impl<T: Transport> HostEndpoint<T> {
             c.back_us = now_us;
             self.pending.push(HostEvent::Rejoined { slot: c.slot });
         }
+        // T08-184: too many wrong passwords from there. Whoever has a seat here (his token said so above) is not a guesser.
+        if matches!(msg, Message::Hello { .. })
+            && !self.clients.contains_key(&peer)
+            && self.resume.is_none()
+            && let Some(retry_after_ms) =
+                (self.guesses).wait_ms(self.transport.origin(peer), now_us)
+        {
+            let wait = Message::Refused(RefuseReason::RateLimited { retry_after_ms });
+            send_session(&mut self.transport, peer, &wait);
+            self.hello_token = None;
+            self.note_refused(peer);
+            return;
+        }
         let out = self.server.handle(peer, msg, now_us);
+        if (out.iter()).any(|o| matches!(o.message, Message::Refused(RefuseReason::BadPassword))) {
+            self.guesses.note(self.transport.origin(peer), now_us);
+        }
         // T13-041: a guest with other mods, counted once for its address (its hello comes again and again until it gives up).
         let other_mods = out.iter().any(|o| {
             o.to == peer && matches!(o.message, Message::Refused(RefuseReason::ModMismatch))

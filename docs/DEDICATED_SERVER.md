@@ -54,7 +54,8 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
   the players wait for the time-out.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
-  password too; limit who reaches the port with a firewall where that matters.
+  password too; limit who reaches the port with a firewall where that matters. After ten wrong ones in a minute from one address nobody new
+  from there is let in for the rest of that minute, and the log says how many were tried (T08-184).
 - Tried by unit tests, among them a client joining over a local socket, and for real on Windows and on Linux (below). **No level was run on macOS yet.**
 
 ### Mods (T13-041)
