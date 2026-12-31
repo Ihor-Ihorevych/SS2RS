@@ -555,6 +555,7 @@ impl PlayControls {
             fire: self.fire_held(),
             alt_fire: self.alt_fire_held(),
             toggle_view: std::mem::take(&mut self.toggle_view),
+            ..PlayInput::default()
         }
     }
 }

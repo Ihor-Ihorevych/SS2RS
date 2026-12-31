@@ -24,6 +24,7 @@ mod author.
 - Co-op: the guns of the other players sound and flash when they fire. Guests heard and saw every gun go off five times a second while its trigger was held, a shotgun too and an empty one; and the minigun, the circular saw and the beam gun of another player made no sound at all, for the host neither.
 - Co-op: whoever cannot join because the mods differ now reads which mods the host plays with, or of which mod they have another version, instead of having to ask.
 - Co-op guests go by the host's rules: with infinite ammunition their guns no longer count down, no lives show when the host turned lives off, and with more enemies they can carry the extra ammunition and see the right totals at the end of a level.
+- Sprinting also makes a swimmer and a diver faster, as in the original. In co-op both the host and the guest need this version for it.
 - Co-op guests no longer see enemies and players slide on past the spot where they stopped and jump back when they move again.
 - Co-op: movies and cut-scenes are skipped by a vote. Before, one player could skip a movie and play on while another still watched it, and a single press ended a cut-scene for everybody. Now more than half of the players have to press skip, the count is on the screen, and the level waits until the movie is over for all. Everybody needs the new version for this; a player with 0.1.x still skips movies alone.
 - The narrator of a movie stops when the movie is skipped; the line being spoken went on over what came next.

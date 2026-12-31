@@ -167,7 +167,8 @@ fn a_replica_knows_what_a_puppet_does() {
     assert!((seconds - 0.5 - DT).abs() < 1.0e-3, "{seconds}");
 
     // An older host does not say: nothing changes. This one says that it is over.
-    let tail = bytes.len() - 1 - 4 - 4 - (8 + 4 + 1 + 1 + 4 + 1 + "Attack_Bite".len());
+    let rules = 1 + 4 + 1 + 4;
+    let tail = bytes.len() - rules - 1 - 4 - 4 - (8 + 4 + 1 + 1 + 4 + 1 + "Attack_Bite".len());
     apply_snapshot(&mut replica, 3, 0, &bytes[..tail]);
     assert_eq!(
         replica.replica_progress().2,
@@ -2526,6 +2527,34 @@ fn a_guest_goes_by_the_hosts_rules() {
     host.game_mode_mut().rules_mut().set_toggles(usual);
     assert_eq!(show(&host, &mut replica), (false, true, 1));
     assert_eq!(encode_snapshot(&host, PlayerSlot(1)).len(), plain);
+}
+
+/// T09-896: a guest sprints in the water only under a host that said that it knows of it, and his input tells the host.
+#[test]
+fn a_guest_sprints_in_the_water_with_a_host_that_knows_it() {
+    use crate::coop::held;
+    use crate::play::seats::play_input_of;
+    let (host, mut replica) = pair();
+    assert!(host.sprints_in_water());
+    assert!(!replica.sprints_in_water(), "nothing said yet");
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    // A host of 0.1.5 ends with what is before the additions: without the rules' five bytes, their count and their kind.
+    let old = &bytes[..bytes.len() - 10];
+    apply_snapshot(&mut replica, 1, 0, old);
+    assert!(!replica.sprints_in_water());
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    assert!(replica.sprints_in_water());
+    for (buttons, on_land_only) in [
+        (held::SPRINT, true),
+        (held::SPRINT | held::SPRINTS_IN_WATER, false),
+    ] {
+        let input = play_input_of(&NetInput {
+            buttons,
+            ..NetInput::default()
+        });
+        assert!(input.sprint);
+        assert_eq!(input.sprint_on_land_only, on_land_only);
+    }
 }
 
 /// T09-012: a press of the mark key marks what the player looks at, once, for everybody.

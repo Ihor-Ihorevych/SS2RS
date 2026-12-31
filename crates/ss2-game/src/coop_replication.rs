@@ -95,6 +95,8 @@ pub struct ReplicaState {
     pub(super) remote: super::coop_predict::RemoteWorld,
     players: Vec<PlayerNet>,
     pub(super) last_tick: u32,
+    /// The host lets a sprint count in the water (T09-896); one of 0.1.5 or older does not.
+    water_sprint: bool,
     acked_input_tick: u32,
     applied: u32,
     refused: u32,
@@ -720,11 +722,12 @@ fn write_shared(
         w.u8(ADDED_FULL_HEALTH);
         w.blob(&full.0);
     }
-    // T08-176: nothing with the rules a guest takes for granted.
+    // T08-176: nothing with the rules a guest takes for granted (which a host of this version has not: T09-896).
     let rules = HostRules::of(session);
     if rules != HostRules::default() {
         let mut all = Writer::default();
-        all.u8(u8::from(rules.infinite_ammo) | u8::from(rules.no_lives) << 1);
+        let bits = [rules.infinite_ammo, rules.no_lives, rules.water_sprint];
+        all.u8((0..).zip(bits).map(|(at, on)| u8::from(on) << at).sum());
         all.u32(rules.enemies.unsigned_abs());
         w.u8(ADDED_RULES);
         w.blob(&all.0);
@@ -741,7 +744,7 @@ const ADDED_DEEDS: u8 = 1;
 const ADDED_FULL_HEALTH: u8 = 2;
 
 /// The kind of the addition with the host's rules that a guest's screen needs (T08-176): a byte (bit 0 infinite ammunition,
-/// bit 1 no lives are counted) and a `u32`, how many times over the enemies come. Left out: as without any rule set.
+/// bit 1 no lives are counted, bit 2 a sprint counts in the water, T09-896) and a `u32`, how many times over the enemies come. Left out: as without any rule set.
 const ADDED_RULES: u8 = 3;
 
 /// The rules of the host's session that a guest shows or counts by (T08-176).
@@ -749,6 +752,8 @@ const ADDED_RULES: u8 = 3;
 struct HostRules {
     infinite_ammo: bool,
     no_lives: bool,
+    /// This host knows [`held::SPRINTS_IN_WATER`].
+    water_sprint: bool,
     enemies: i32,
 }
 
@@ -757,6 +762,7 @@ impl Default for HostRules {
         Self {
             infinite_ammo: false,
             no_lives: false,
+            water_sprint: false,
             enemies: 1,
         }
     }
@@ -768,6 +774,7 @@ impl HostRules {
         Self {
             infinite_ammo: rules.infinite_ammo(),
             no_lives: !rules.use_lives(),
+            water_sprint: session.sprints_in_water(),
             enemies: session.enemy_multiplier(),
         }
     }
@@ -778,6 +785,7 @@ impl HostRules {
         Some(Self {
             infinite_ammo: bits & 1 != 0,
             no_lives: bits & 2 != 0,
+            water_sprint: bits & 4 != 0,
             // The most that the host's own options give is far below.
             enemies: r.u32()?.clamp(1, 1000) as i32,
         })
@@ -787,6 +795,9 @@ impl HostRules {
     fn follow(self, s: &mut PlaySession) {
         if Self::of(s) == self {
             return;
+        }
+        if let Some(replica) = &mut s.replica {
+            replica.water_sprint = self.water_sprint;
         }
         let rules = s.game_mode.rules_mut();
         rules.set_toggles(crate::rules::GameRuleToggles {
@@ -1818,6 +1829,13 @@ impl PlaySession {
     #[must_use]
     pub fn world_epoch(&self) -> u8 {
         self.world_epoch
+    }
+
+    /// Whether a sprint counts in the water here (T09-896): everywhere but on a guest whose host has not said that it knows of
+    /// it.
+    #[must_use]
+    pub fn sprints_in_water(&self) -> bool {
+        self.replica.as_ref().is_none_or(|r| r.water_sprint)
     }
 
     /// Whether this session is a co-op replica.

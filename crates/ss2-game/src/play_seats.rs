@@ -1118,6 +1118,7 @@ pub(super) fn play_input_of(n: &NetInput) -> PlayInput {
         jump: n.buttons & held::JUMP != 0,
         crouch: n.buttons & held::CROUCH != 0,
         sprint: n.buttons & held::SPRINT != 0,
+        sprint_on_land_only: n.buttons & held::SPRINTS_IN_WATER == 0,
         boost: false,
         toggle_fly: false,
         use_object: n.pressed & pressed::USE != 0,

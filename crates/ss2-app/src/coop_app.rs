@@ -461,6 +461,10 @@ impl CoopApp {
         if !session.sprint_button_counts() {
             local.buttons &= !ss2_game::coop::held::SPRINT;
         }
+        // T09-896: said with every input, so that the host and this machine take the same step.
+        if session.sprints_in_water() {
+            local.buttons |= ss2_game::coop::held::SPRINTS_IN_WATER;
+        }
         local.buttons |= aim_buttons(session);
         self.keys.apply(&mut local, dt);
         match &mut self.live {

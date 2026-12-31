@@ -1302,6 +1302,39 @@ fn a_swimmer_swims_at_the_water_speed_and_a_wader_walks_at_the_land_speed() {
     assert!(!q.footsteps().is_empty() || q.fluid_ratio() > 0.0);
 }
 
+/// T09-896: a sprint counts in the water where the input says so, along the level axes only.
+#[test]
+fn a_sprint_makes_a_swimmer_and_a_diver_faster_but_not_up_and_down() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let (w, water) = pool(0.8);
+    let speeds = |input: WalkInput, start: Vec3, seconds: f32| {
+        [(false, false), (true, false), (true, true)].map(|(sprint, sprint_in_water)| {
+            let mut p = Walker::new(start);
+            let input = WalkInput {
+                sprint,
+                sprint_in_water,
+                ..input
+            };
+            run(&w, &mut p, &swim(input, water), seconds);
+            assert_ne!(p.pose(), WaterPose::Land);
+            (Vec2::new(p.velocity.x, p.velocity.z).length(), p.velocity.y)
+        })
+    };
+    let fast = cfg.swim_speed * cfg.sprint_multiplier;
+    let [plain, on_land, too] = speeds(forward(), Vec3::new(0.0, -0.5, 10.0), 1.5);
+    assert!((plain.0 - cfg.swim_speed).abs() < 0.1, "{plain:?}");
+    assert_eq!(on_land, plain, "as before without the word");
+    assert!((too.0 - fast).abs() < 0.1, "{too:?}");
+    // A diver who swims up the straight way is no faster.
+    let rise = WalkInput {
+        rise: 1.0,
+        ..idle()
+    };
+    let [plain, _, too] = speeds(rise, Vec3::new(0.0, -2.9, 0.0), 0.2);
+    assert!(plain.1 > 1.0, "{plain:?}");
+    assert_eq!(too, plain);
+}
+
 #[test]
 fn the_crouch_key_dives_a_diver_hovers_and_the_jump_key_brings_it_back_up() {
     let cfg = WalkConfig::PROVISIONAL;
