@@ -81,6 +81,10 @@ newest ten are kept, one ends by itself at 512 MiB, and it is handed to the syst
 PLAY DEMOS in the main menu lists them, and `ss2-app --replay FILE` plays one too: the level loads as in the recorded game, the recorded player walks and shoots with what they pressed, and at the end the
 screen says that the recording is over.
 
+While one is watched, the jump key plays it 2, 4 and 8 times as fast, then as it was again, and the screen says how far it is; a menu (or Netricsa, or the
+console) over the game stops it (`coop_watch.rs`, T08-025e). Faster is more steps of the whole game in one frame, not longer ones, so what happens is the same;
+a machine that cannot keep up plays less fast. The recording's clock is what was played of it.
+
 What is in the file is what the client loop took in, in its order: an `Input` record for each tick the recorded player was stepped (the co-op input,
 22 bytes), and an `Event` record for each thing the host said. The first byte of an event is its kind:
 
@@ -93,7 +97,7 @@ What is in the file is what the client loop took in, in its order: an `Input` re
 | 6 word on a showing | u32 |
 
 There are no `Snapshot` records: a state of the world says nothing of what events did before (doors, chapters, broken things), so a recording plays from its
-start and cannot be searched. Playing takes the place of the network under the same loop as a live game (`ClientLink`): a recorded tick is a tick of the
+start and cannot be searched, only played faster. Playing takes the place of the network under the same loop as a live game (`ClientLink`): a recorded tick is a tick of the
 game, and what the host said before it is heard before it, at any frame rate. So the played game goes through the code of the build that plays it,
 which is what a fault is looked for with. A recording of another network version or with other mods is refused with a sentence.
 

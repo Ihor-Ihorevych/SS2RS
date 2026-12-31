@@ -5,7 +5,7 @@
 //! - what: `board` (the score table), `names` (the names over the heads, `bunch` puts them close together), `chat` (six lines),
 //!   `team` (the death lines), `watch` (dead and watching somebody), `out` (out of lives and watching), `dead` (the prompt to
 //!   come back), `wait` (the host does not answer), `loading` (the host is loading a level), `mission` (a line of the mission),
-//!   `guest` (the score table of seat 1, not of the host).
+//!   `tape` (the line of a recording that is watched), `guest` (the score table of seat 1, not of the host).
 
 use ss2_core::math::Vec3;
 use ss2_render_api::Camera;
@@ -218,6 +218,10 @@ impl TeamShot {
         }
         if self.has("wait") {
             crate::coop_app::draw_banner(&mut list, "Waiting for the host...", false);
+        }
+        if self.has("tape") {
+            let line = "Recording: 0:05 of 1:07:05\nJump: play faster. Menu: pause";
+            crate::coop_watch::draw(&mut list, &ss2_ui::own_text::say(strings, line));
         }
         if self.has("loading") {
             crate::coop_app::draw_banner(

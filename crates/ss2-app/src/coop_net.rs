@@ -258,6 +258,8 @@ pub fn mods_differ(theirs: u64) -> bool {
 /// A monotonic microsecond clock.
 pub struct AppClock {
     start: Instant,
+    /// T08-025e: a recording's own time, and when it last went on: it stands while nothing is played, and runs faster with it.
+    played: Option<(u64, Instant)>,
     /// T08-116: a test that plays host and guest in one process keeps the time itself.
     #[cfg(test)]
     manual: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
@@ -268,8 +270,32 @@ impl AppClock {
     pub fn new() -> Self {
         Self {
             start: Instant::now(),
+            played: None,
             #[cfg(test)]
             manual: None,
+        }
+    }
+
+    /// The clock of a recording: it goes on with what is played ([`Self::play`], [`Self::wait`]).
+    pub(crate) fn of_a_recording() -> Self {
+        Self {
+            played: Some((0, Instant::now())),
+            ..Self::new()
+        }
+    }
+
+    /// `dt` seconds of a recording were played; no other clock is moved.
+    pub(crate) fn play(&mut self, dt: f32) {
+        if let Some((now, at)) = &mut self.played {
+            *now += (f64::from(dt.max(0.0)) * 1e6) as u64;
+            *at = Instant::now();
+        }
+    }
+
+    /// A recording waits (for a level that loads): the real time goes by, a tenth of a second at most.
+    pub(crate) fn wait(&mut self) {
+        if let Some((_, at)) = &self.played {
+            self.play(at.elapsed().as_secs_f32().min(0.1));
         }
     }
 
@@ -278,6 +304,7 @@ impl AppClock {
     pub fn manual(now_us: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
         Self {
             start: Instant::now(),
+            played: None,
             manual: Some(now_us),
         }
     }
@@ -287,6 +314,9 @@ impl AppClock {
         #[cfg(test)]
         if let Some(now) = &self.manual {
             return now.load(std::sync::atomic::Ordering::Relaxed);
+        }
+        if let Some((now, _)) = self.played {
+            return now;
         }
         u64::try_from(self.start.elapsed().as_micros()).unwrap_or(u64::MAX)
     }

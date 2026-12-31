@@ -34,6 +34,7 @@ mod coop_shot;
 mod coop_showing;
 mod coop_tape;
 mod coop_upnp;
+mod coop_watch;
 mod crosshair;
 mod cutscene_view;
 mod data_location;
