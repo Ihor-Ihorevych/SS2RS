@@ -184,3 +184,21 @@ fn a_list_of_overrides_applies_all_or_nothing() {
     assert!(!s.vsync);
     assert_eq!(s.master_volume, 0.1);
 }
+
+/// T10-202: the combo weapons are on unless a player of this version switched them off; the "off" of an older file was the
+/// default of then.
+#[test]
+fn an_older_file_s_combo_weapons_come_on_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    for (text, want) in [
+        ("version = 1\ncombo_weapons = false\nvsync = false\n", true),
+        ("version = 1\ncombo_weapons = true\nvsync = false\n", true),
+        ("version = 2\ncombo_weapons = false\nvsync = false\n", false),
+    ] {
+        std::fs::write(&path, text).unwrap();
+        let read = Settings::load_from(&path);
+        assert_eq!((read.combo_weapons, read.vsync), (want, false), "{text}");
+    }
+    assert!(Settings::default().combo_weapons);
+}

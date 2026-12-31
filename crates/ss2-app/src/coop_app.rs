@@ -356,6 +356,10 @@ impl CoopApp {
             session.toggle_third_person();
         }
         let mut local: NetInput = net_from_play(input, yaw, pitch, 0, 0, 0);
+        // T10-202: the host sprints a guest by its own rule.
+        if !session.sprint_button_counts() {
+            local.buttons &= !ss2_game::coop::held::SPRINT;
+        }
         local.buttons |= aim_buttons(session);
         self.keys.apply(&mut local, dt);
         match &mut self.live {

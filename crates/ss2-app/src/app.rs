@@ -1241,7 +1241,7 @@ struct App {
     /// `--debug-shots`: draw the debug marks of shots over the game ([`draw_shot_marks`]). Off by default.
     debug_shots: bool,
     /// `--combo-weapons`: the session's combo weapons option (T09-037), as well as the settings' own
-    /// `combo_weapons` ([`combo_option`]). Off by default.
+    /// `combo_weapons` ([`combo_option`]).
     combo_weapons: bool,
     /// What the cursor was last asked to be (tests have no window to ask).
     #[cfg(test)]
