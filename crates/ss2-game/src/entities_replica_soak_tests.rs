@@ -350,3 +350,51 @@ fn the_hosts_list_brings_back_who_is_missing_and_takes_who_is_left_over() {
     rig.stands(1);
     assert_eq!(count(&rig.replica), all + 1, "he is here with the next");
 }
+
+/// T08-170: who stops is drawn where he stopped. The host has nothing more to say of one who stands, and a guest took the
+/// silence for a late snapshot: he was carried on for 150 ms, stood there, and jumped back when he moved again. Also when the
+/// snapshot with the last of his way is lost.
+#[test]
+fn who_stops_is_drawn_where_he_stopped_and_not_past_it() {
+    for lost in [false, true] {
+        let mut rig = Rig::new();
+        rig.seconds(0.5);
+        rig.spawn(1);
+        rig.seconds(1.0);
+        let id = rig.host.gameplay().alive_puppets().last().unwrap().entity;
+        let start = rig.host.gameplay().puppets[&id].position;
+        // The host's world stands but for him: 6 m/s for 20 snapshots, then he stands.
+        const STEP: f32 = 0.2;
+        const LAST: u32 = 20;
+        let end = start.x + STEP * LAST as f32;
+        let mut drawn = Vec::new();
+        for n in 1..=60_u32 {
+            let p = rig.host.gameplay_mut().puppet_mut(id).unwrap();
+            let x = start.x + STEP * n.min(LAST) as f32;
+            p.model_transform.w_axis.x += x - p.position.x;
+            p.position.x = x;
+            rig.tick += 2;
+            if lost && n == LAST {
+                rig.host.coop_set_client_ack(1, rig.tick, &rig.acked);
+                let _ = encode_snapshot_budgeted(&rig.host, PlayerSlot(1));
+            } else {
+                rig.exchange();
+            }
+            // As the app: a little behind the newest.
+            let at = crate::play::coop_predict::tick_time_us(rig.tick.saturating_sub(4));
+            rig.replica.set_render_time_us(at);
+            let g = rig.replica.gameplay();
+            drawn.push(g.puppets[&g.replica_local_id(id.to_u64())].position.x);
+        }
+        let most = drawn.iter().copied().fold(f32::MIN, f32::max);
+        assert!(most < end + 0.01, "{lost}: {} m past his place", most - end);
+        for (n, x) in drawn.iter().enumerate().skip(LAST as usize + 3) {
+            assert!((x - end).abs() < 0.01, "{lost}: {} m off at {n}", x - end);
+        }
+        let jump = drawn[5..]
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f32::max);
+        assert!(jump < STEP * 1.6, "{lost}: a step of {jump} m");
+    }
+}
