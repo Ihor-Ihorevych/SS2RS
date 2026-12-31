@@ -213,6 +213,24 @@ What follows for the AI budget (the constants stay):
 
 Not measured: a phone, the draw and upload of these hordes, and a horde that the player shoots.
 
+## What a co-op guest's game costs (T08-179)
+
+`the_guest_meets_what_the_host_meets` (`docs/SCENARIOS.md`) times each frame of a guest: what arrives is read and applied, his own
+moves are predicted, the others are placed. Its `GUEST OWN COST` lines sort the frames by how many characters he had. Measured
+2026-12-31 on the owner's PC, a release build, one guest on a clean link, up to 103 s from each chapter's start, enemies living
+20 s:
+
+| Level | Characters | Mean, us | 99 of 100 frames under, us | Worst, us |
+|---|---|---|---|---|
+| `7_4_arenas_junglestadium` | 0 to 5 | 149 to 246 | 449 to 643 | 8753 |
+| `7_4_arenas_junglestadium` | 6 to 15 | 169 to 229 | 630 to 681 | 4164 |
+| `2_4_woodstock` | 0 to 5 | 52 to 299 | 205 to 1012 | 6055 |
+| `2_4_woodstock` | 6 to 15 | 276 to 480 | 804 to 1313 | 9465 |
+
+The host's whole frame took 0.3 to 1.7 ms on average in the same runs, so a guest pays about a third of it, and nothing was changed.
+*Not measured:* a phone, more than 15 characters, a bad link, and what follows in the app's frame and is the same for everybody
+(posing and drawing the characters, the sound).
+
 ## The busiest moment of every chapter (T03-104)
 
 `busy_moment_tests::the_busiest_moments` in `ss2-app` measures, without a window, what the processor pays for the

@@ -356,6 +356,8 @@ struct Guest {
     rate: Vec<u32>,
     /// How far behind the host he draws the others, the most, microseconds.
     delay: u64,
+    /// T08-179: what each of his frames took, wall clock, microseconds, and how many characters he had then.
+    cost: Vec<(u32, u32)>,
     /// The seat he was given.
     seat: Option<u8>,
     /// How long his game took to build, wall clock.
@@ -399,7 +401,12 @@ impl Guest {
         if self.hops && self.frames % 60 < 3 {
             input.buttons |= ss2_game::coop::held::JUMP;
         }
+        let began = Instant::now();
         self.rt.frame(&mut self.s, &input, self.dt, now);
+        self.cost.push((
+            began.elapsed().as_micros() as u32,
+            self.s.gameplay().alive_puppets().count() as u32,
+        ));
         if let ConnState::Connected(slot) = self.rt.state() {
             self.seat = Some(slot.0);
         }
@@ -1582,6 +1589,7 @@ impl Run {
             bytes: 0,
             rate: Vec::new(),
             delay: 0,
+            cost: Vec::new(),
             seat: None,
             built,
             waiting: BTreeMap::new(),
@@ -2185,6 +2193,18 @@ impl Run {
 
     /// Tell what lasted.
     fn report(&self, g: &Guest, what: &str) {
+        for (least, most) in [(0, 5), (6, 15), (16, 40), (41, 80), (81, u32::MAX)] {
+            let with = |c: &&(u32, u32)| (least..=most).contains(&c.1);
+            let mut took: Vec<u32> = g.cost.iter().filter(with).map(|c| c.0).collect();
+            if !took.is_empty() {
+                eprintln!(
+                    "GUEST OWN COST {} {} with {least} to {most} characters: frame us {}",
+                    self.level,
+                    g.name,
+                    spread_of(&mut took)
+                );
+            }
+        }
         let mut open: Vec<(&String, &Open)> = g
             .ledger
             .open
