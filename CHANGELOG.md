@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-31
+
 ### Added
 
 - On a phone, the import reads the game out of a ZIP file: copy the packed game to the phone as one file. With access to all files the game finds it by itself, also in Download; without, put it into a folder of its own and choose that folder.
