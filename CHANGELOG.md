@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- What you carry comes with you through a co-op portal instead of flying after you through the walls, and you let go of it when the game puts you into a vehicle.
 - When a chapter starts again, the smoke, sparks and blasts its scripts start at once play again, for co-op guests too.
 - Co-op: a teammate's mark stands on its place on phones and wide monitors too, the score table shows who is dead, and on a phone the deaths are no longer written over the chat.
 - Co-op: when a chapter starts again after the team died, its first enemies come in the number for all players, not for one.
