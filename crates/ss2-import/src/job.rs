@@ -122,15 +122,21 @@ impl ImportJob {
 }
 
 /// What to copy from `source`, and the tree to copy it from: `source` itself, or a ZIP file in it that holds the game (T03-156).
-fn find(source: Arc<dyn SourceTree>) -> Result<(Arc<dyn SourceTree>, Plan), ImportError> {
+fn find(
+    source: Arc<dyn SourceTree>,
+    cancel: &Cancel,
+) -> Result<(Arc<dyn SourceTree>, Plan), ImportError> {
     let error = match plan(&*source) {
         Ok(plan) => return Ok((source, plan)),
         Err(e @ (ImportError::PackedCopy { .. } | ImportError::NotThisGame { .. })) => e,
         Err(e) => return Err(e),
     };
     for entry in zip_files(&*source) {
+        if cancel.requested() {
+            return Err(ImportError::Cancelled);
+        }
         if let Some(tree) = ZipTree::open(source.clone(), &entry)
-            && let Ok(plan) = plan(&tree)
+            && let Some(plan) = tree.plan()
         {
             return Ok((Arc::new(tree), plan));
         }
@@ -145,8 +151,9 @@ fn run(
     progress: &Progress,
     cancel: &Cancel,
 ) -> JobState {
-    let (source, plan) = match find(source) {
+    let (source, plan) = match find(source, cancel) {
         Ok((source, plan)) => (source, Arc::new(plan)),
+        Err(ImportError::Cancelled) => return JobState::Cancelled,
         Err(e) => return JobState::Failed(e),
     };
     if cancel.requested() {

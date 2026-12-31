@@ -147,6 +147,15 @@ fn behind_the_piece(
     Some((reader, dest.append(&file.name).ok()?))
 }
 
+/// Whether a read failed because the packed file is damaged (T03-158). That is noticed late, at the latest by the check sum at the end:
+/// what was read before may be bad already, and the next try must not go on from it.
+fn is_damage(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        ErrorKind::InvalidData | ErrorKind::InvalidInput | ErrorKind::UnexpectedEof
+    )
+}
+
 /// What one try at a file counted.
 #[derive(Clone, Copy, Debug, Default)]
 struct Counted {
@@ -193,6 +202,10 @@ fn copy_one(
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
             Err(e) => {
+                if is_damage(&e) {
+                    drop(writer);
+                    dest.abandon(&file.name);
+                }
                 return Err(ImportError::Source {
                     file: file.name.clone(),
                     reason: e.to_string(),
