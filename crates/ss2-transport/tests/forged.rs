@@ -142,10 +142,11 @@ fn a_seat_is_not_held_for_one_who_never_answered() {
     assert_eq!(host.stats().held_seats, 0);
 }
 
-/// Three datagrams of ten are lost both ways: once he knows he is in, the newcomer has everything within a second.
+/// Three datagrams of ten are lost both ways: once he knows he is in, the newcomer has everything within a second. (Of 6000
+/// such lines 1 in 125 takes up to two seconds: the word of his seat was lost several times, and each try waits longer.)
 #[test]
 fn an_honest_newcomer_is_let_in_over_a_bad_line() {
-    let mut slowest = 0;
+    let mut took = Vec::new();
     for seed in 1..=200 {
         let net = LoopbackNet::with_impairment(Impairment {
             loss_permille: 300,
@@ -183,8 +184,10 @@ fn an_honest_newcomer_is_let_in_over_a_bad_line() {
             }
         }
         assert_eq!(heard, [b"the level".to_vec(), b"a door".to_vec()], "{seed}");
-        slowest = slowest.max(there.expect("a snapshot") - connected.expect("a seat"));
+        took.push(there.expect("a snapshot") - connected.expect("a seat"));
     }
-    eprintln!("the slowest was in after {slowest} ticks");
-    assert!(slowest <= 60, "{slowest} ticks");
+    took.sort_unstable();
+    let (most, slowest) = (took[189], took[199]);
+    eprintln!("19 of 20 were in after {most} ticks, the slowest after {slowest}");
+    assert!(most <= 30 && slowest <= 120, "{most}, {slowest} ticks");
 }

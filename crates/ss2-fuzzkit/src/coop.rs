@@ -116,6 +116,7 @@ fn every_datagram() -> Vec<(&'static str, Wire)> {
                 baseline_tick: wire::NO_BASELINE,
                 index: 0,
                 count: 1,
+                moved: false,
                 data: vec![7; 40],
             },
         ),
@@ -127,6 +128,7 @@ fn every_datagram() -> Vec<(&'static str, Wire)> {
                 baseline_tick: 40,
                 index: 1,
                 count: 3,
+                moved: false,
                 data: vec![7; 10],
             },
         ),
@@ -487,6 +489,7 @@ pub fn coop_client_seeds() -> Vec<Seed> {
                 baseline_tick: tick - 1,
                 index: 0,
                 count: 1,
+                moved: false,
                 data,
             }),
         ));
