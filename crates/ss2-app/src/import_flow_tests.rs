@@ -1210,7 +1210,7 @@ mod said_in_the_language {
         assert!(checked >= 10, "{checked}");
     }
 
-    /// T10-195: a label in German or Russian is not wider than its button (the estimate of `text_fit`, with a margin of 20 units each side).
+    /// T10-195: a label in German or Russian is not wider than its button (as the font draws it, with a margin of 20 units each side).
     #[test]
     fn every_translated_button_label_fits_its_button() {
         use ss2_ui::import_screen::{AccessState, CopyView, ImportScreen, ImportView};
@@ -1255,7 +1255,7 @@ mod said_in_the_language {
                             };
                             let room = rect.w - 40.0;
                             checked += 1;
-                            if crate::text_fit::width(&said, run.size) > room {
+                            if ss2_render::text_width(&said, run.size) > room {
                                 too_wide.push(format!("{folder}: {said} ({label})"));
                             }
                         }
@@ -1409,7 +1409,7 @@ mod over_an_older_copy {
                     "{folder}: {said}"
                 );
                 assert!(
-                    crate::text_fit::width(&said, run.size) < ss2_ui::geometry::CANVAS_W - 120.0,
+                    ss2_render::text_width(&said, run.size) < ss2_ui::geometry::CANVAS_W - 120.0,
                     "{folder}: {said}"
                 );
             }

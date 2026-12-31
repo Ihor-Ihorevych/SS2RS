@@ -1,6 +1,6 @@
 //! A guess of how wide a name is drawn (T08-120): the font's metrics are not known where a name is put on the screen, so a
 //! name that is wider than its place is cut by this guess. The widths are those of the placeholder font (Inter) to within a few
-//! per cent, tuned on a picture of the score table: a letter's width in em, and an em is about three quarters of the size of a run.
+//! per cent (a test measures them): a letter's width in em, and an em is the size of a run.
 
 /// The width of `c` in em of the font.
 fn em_of(c: char) -> f32 {
@@ -11,14 +11,19 @@ fn em_of(c: char) -> f32 {
         c if c.is_ascii_digit() => 0.58,
         // Chinese, Japanese and Korean letters are as wide as they are tall.
         c if (c as u32) >= 0x2E80 => 1.0,
+        'ж' | 'м' | 'ф' | 'ш' | 'щ' | 'ы' | 'ю' | 'Ж' | 'М' | 'Ф' | 'Ш' | 'Щ' | 'Ы' | 'Ю' => {
+            0.85
+        }
         c if c.is_uppercase() => 0.7,
+        // The small Cyrillic letters are a little wider than the Latin ones.
+        'а'..='ӿ' => 0.58,
         _ => 0.55,
     }
 }
 
 /// How many canvas units `text` takes in a run of `size`.
 pub(crate) fn width(text: &str, size: f32) -> f32 {
-    text.chars().map(em_of).sum::<f32>() * size * 0.75
+    text.chars().map(em_of).sum::<f32>() * size
 }
 
 /// `text` cut, with an ellipsis, so that it takes no more than `room` canvas units in a run of `size`.
@@ -30,7 +35,7 @@ pub(crate) fn fit(text: &str, size: f32, room: f32) -> String {
     let mut out = String::new();
     let mut used = dots;
     for c in text.chars() {
-        used += em_of(c) * size * 0.75;
+        used += em_of(c) * size;
         if used > room {
             break;
         }
@@ -43,6 +48,25 @@ pub(crate) fn fit(text: &str, size: f32, room: f32) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T10-203: the guess was a quarter too small, so strips were narrower than their lines and subtitles ran over the screen.
+    #[test]
+    fn the_guess_is_near_what_the_font_takes() {
+        for text in [
+            "Mouse Button 2: next player   Space: previous player",
+            "Watching AnnTheKleerHunte",
+            "SeriousSamTheHero0012345",
+            "Find the way to the temple and destroy the generators.",
+            "Find den Weg zum Tempel und zerstöre die Generatoren.",
+            "Прыжок: быстрее. Меню: пауза",
+            "АннаМисливиця10123456789",
+            "THE WHOLE TEAM IS DEAD",
+        ] {
+            let (guess, drawn) = (width(text, 30.0), ss2_render::text_width(text, 30.0));
+            let part = guess / drawn;
+            assert!((0.93..1.12).contains(&part), "{text}: {guess} of {drawn}");
+        }
+    }
 
     #[test]
     fn a_name_that_fits_is_left_alone() {
