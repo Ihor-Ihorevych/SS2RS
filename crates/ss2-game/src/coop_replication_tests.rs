@@ -2529,6 +2529,25 @@ fn a_guest_goes_by_the_hosts_rules() {
     assert_eq!(encode_snapshot(&host, PlayerSlot(1)).len(), plain);
 }
 
+/// T10-151: a guest knows whether the players of the server may vote for a level; a host without that says nothing of it.
+#[test]
+fn a_guest_knows_whether_the_level_may_be_voted_on() {
+    let (mut host, mut replica) = pair();
+    let mut tick = 0;
+    let mut told = |host: &PlaySession| {
+        tick += 1;
+        let bytes = encode_snapshot(host, PlayerSlot(1));
+        apply_snapshot(&mut replica, tick, 0, &bytes);
+        (replica.level_votes(), bytes.len())
+    };
+    let (before, length) = told(&host);
+    assert!(!before);
+    host.set_level_votes(true);
+    assert_eq!(told(&host), (true, length), "not a byte more");
+    host.set_level_votes(false);
+    assert!(!told(&host).0);
+}
+
 /// T09-896: a guest sprints in the water only under a host that said that it knows of it, and his input tells the host.
 #[test]
 fn a_guest_sprints_in_the_water_with_a_host_that_knows_it() {

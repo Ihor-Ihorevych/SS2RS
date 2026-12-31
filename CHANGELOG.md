@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Changed
+
+- On a server whose owner allows it (`--vote-level`), Change Level in the pause menu shows the levels with their pictures, and the players vote for one there. Before, it took `!map` in the chat.
+
 ## [0.1.6] - 2026-12-31
 
 ### Changed

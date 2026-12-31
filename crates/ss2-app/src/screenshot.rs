@@ -223,8 +223,9 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
             menu.set_coop_role(ss2_ui::CoopRole::Host);
             menu.open_pause();
         }
-        ScreenId::PauseServer => {
+        ScreenId::PauseServer | ScreenId::PauseServerLevels => {
             menu.set_votes(true);
+            menu.set_level_votes(screen == ScreenId::PauseServerLevels);
             menu.open_pause();
         }
         ScreenId::Cheats => {
@@ -756,6 +757,7 @@ fn slots_shot(
     let mods = mode == "mods";
     let players = mode == "players";
     let demos = mode == "demos";
+    let vote = mode == "levels";
     let mode = if mode == "save" {
         SlotMode::Save
     } else {
@@ -875,6 +877,14 @@ fn slots_shot(
         // T10-165: the PLAY DEMOS list of this install.
         let entries = levels.data_folder().map(crate::app::demos::demo_list);
         screen = SlotScreen::new(SlotMode::Demos, entries.unwrap_or_default());
+    }
+    if vote {
+        // T10-151: the levels a server's players may vote for.
+        screen = crate::app::coop_flow::level_vote(&levels);
+        if std::env::var("SS2_SHOT_SLOTS_ASK").is_ok() {
+            screen.handle(UiInput::Nav(NavInput::Down));
+            screen.handle(UiInput::Nav(NavInput::Activate));
+        }
     }
     let picture = screen
         .focused()

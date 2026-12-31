@@ -120,6 +120,7 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
         ScreenId::PauseOriginal,
         ScreenId::PauseHost,
         ScreenId::PauseServer,
+        ScreenId::PauseServerLevels,
         ScreenId::Cheats,
     ] {
         let mut m = Menu::new(Settings::default());
@@ -148,6 +149,12 @@ fn pointer_and_nav_fuzz_never_panics_and_keeps_focus_valid() {
             }
             ScreenId::PauseOriginal => {
                 m.set_original(true);
+                m.open_pause();
+            }
+            ScreenId::PauseServerLevels => {
+                m.set_original(true);
+                m.set_votes(true);
+                m.set_level_votes(true);
                 m.open_pause();
             }
             ScreenId::PauseServer => {

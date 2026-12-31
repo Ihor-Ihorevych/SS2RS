@@ -294,6 +294,14 @@ impl App {
             {
                 self.throw_out(&player);
             }
+            SlotCommand::Load(level)
+                if self
+                    .slots
+                    .as_ref()
+                    .is_some_and(|s| s.mode() == SlotMode::Levels) =>
+            {
+                self.vote_for_level(&level);
+            }
             SlotCommand::Load(file) => {
                 let path = self.save_dir.as_ref().map(|dir| dir.join(&file));
                 if let Err(e) = self.load_save(path) {

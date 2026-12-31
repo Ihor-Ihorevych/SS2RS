@@ -257,6 +257,20 @@ fn a_player_is_thrown_out_only_after_a_yes() {
     );
 }
 
+/// T10-151: a level is voted for after a question that opens on "yes": nothing is lost by a vote.
+#[test]
+fn a_level_is_voted_for_after_a_question() {
+    let level = |id: &str, name: &str| SlotEntry::new(id, name, id, name);
+    let levels = vec![level("1_1", "Jungle"), level("1_2", "Village")];
+    let mut screen = SlotScreen::new(SlotMode::Levels, levels);
+    nav(&mut screen, NavInput::Down);
+    assert_eq!(nav(&mut screen, NavInput::Activate), None);
+    assert_eq!(screen.view().confirm.unwrap().name, "Village");
+    let chosen = nav(&mut screen, NavInput::Activate);
+    assert_eq!(chosen, Some(SlotCommand::Load("1_2".to_string())));
+    assert!(!screen.asking());
+}
+
 #[test]
 fn the_question_goes_when_the_player_it_is_about_leaves() {
     let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");
@@ -375,6 +389,7 @@ fn the_empty_mod_page_says_how_a_mod_gets_in() {
         SlotMode::Movies,
         SlotMode::Demos,
         SlotMode::Players,
+        SlotMode::Levels,
     ] {
         assert_eq!(mode.nothing_to_do(), None);
     }

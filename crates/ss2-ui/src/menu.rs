@@ -43,6 +43,8 @@ pub enum ScreenId {
     /// The pause menu of a guest of a server nobody sits at (T08-177): with what its players vote on, and without the saves, which are
     /// the host's.
     PauseServer,
+    /// [`Self::PauseServer`] where the players may vote for another level too (T10-151).
+    PauseServerLevels,
     /// The cheat panel over the pause menu (T10-157).
     Cheats,
 }
@@ -111,6 +113,8 @@ pub enum MenuCommand {
     RestartProgram,
     /// "Players" of a co-op host's pause menu (T10-018b): the host shows who is in the game, to throw one out.
     OpenPlayers,
+    /// "Change Level" of a server's pause menu (T10-151): the host shows the levels, to vote for one.
+    OpenLevelVote,
     /// Open the single-player set-up over the difficulty screen (T10-164).
     OpenSetup,
     /// A setting changed; carries the full new settings. Only the built-in options screen (no panel attached, see [`Menu::set_options_panel`]) sends this.
@@ -192,6 +196,8 @@ pub(crate) enum Action {
     Group,
     /// The players of the game this machine hosts (T10-018b).
     Players,
+    /// The levels to vote for (T10-151).
+    Levels,
     /// Ask the question first (the original's screens): "yes" does what the plain quit would.
     Ask(Question),
     Back,
@@ -237,9 +243,11 @@ pub(crate) fn title(screen: ScreenId) -> &'static str {
         ScreenId::SingleNew | ScreenId::SingleContinue => "Single Player",
         ScreenId::Difficulty => "Select Difficulty",
         ScreenId::Options => "Options",
-        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer => {
-            "Paused"
-        }
+        ScreenId::Pause
+        | ScreenId::PauseOriginal
+        | ScreenId::PauseHost
+        | ScreenId::PauseServer
+        | ScreenId::PauseServerLevels => "Paused",
         ScreenId::About => "About",
         ScreenId::GameOver => "Game Over",
         ScreenId::Cheats => "Cheats",
@@ -571,6 +579,36 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
                 action: Ask(Question::LeaveGame),
             },
         ],
+        ScreenId::PauseServerLevels => &[
+            Item::Button {
+                label: "CONTINUE PLAYING",
+                action: Resume,
+            },
+            Item::Button {
+                label: "PLAYERS",
+                action: Players,
+            },
+            Item::Button {
+                label: "RESTART CHAPTER",
+                action: AskRestartChapter,
+            },
+            Item::Button {
+                label: "CHANGE LEVEL",
+                action: Levels,
+            },
+            Item::Button {
+                label: "PROFILE SETTINGS",
+                action: ProfileSettings,
+            },
+            Item::Button {
+                label: "OPTIONS",
+                action: Open(ScreenId::Options),
+            },
+            Item::Button {
+                label: "QUIT",
+                action: Ask(Question::LeaveGame),
+            },
+        ],
         ScreenId::Cheats => &[
             Item::Button {
                 label: "GIVE ALL ITEMS",
@@ -613,7 +651,11 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
 fn is_pause(screen: ScreenId) -> bool {
     matches!(
         screen,
-        ScreenId::Pause | ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer
+        ScreenId::Pause
+            | ScreenId::PauseOriginal
+            | ScreenId::PauseHost
+            | ScreenId::PauseServer
+            | ScreenId::PauseServerLevels
     )
 }
 
@@ -683,6 +725,8 @@ pub struct Menu {
     coop_role: CoopRole,
     /// T08-177: this player is on a server, where the players vote.
     votes: bool,
+    /// T10-151: and they may vote for another level.
+    level_votes: bool,
     /// The level's score is frozen already: "Continue Playing" has nothing left to ask.
     score_frozen: bool,
     /// An automatic save of the campaign is there, which a new game replaces: the new game asks first (T09-912).
@@ -721,6 +765,7 @@ impl Menu {
             question: None,
             coop_role: CoopRole::None,
             votes: false,
+            level_votes: false,
             score_frozen: false,
             replaces_autosave: false,
             new_game: 0,
@@ -769,10 +814,17 @@ impl Menu {
         self.votes = votes;
     }
 
+    /// T10-151: whether the players of that server may vote for another level.
+    pub fn set_level_votes(&mut self, votes: bool) {
+        self.level_votes = votes;
+    }
+
     /// Show the pause screen (used when the player presses Escape in game).
     pub fn open_pause(&mut self) {
         self.stack = vec![if self.coop_role == CoopRole::Host {
             ScreenId::PauseHost
+        } else if self.original && self.votes && self.level_votes {
+            ScreenId::PauseServerLevels
         } else if self.original && self.votes {
             ScreenId::PauseServer
         } else if self.original {
@@ -1371,6 +1423,7 @@ impl Menu {
             Action::Mods => vec![MenuCommand::OpenMods],
             Action::Group => vec![MenuCommand::OpenGroup],
             Action::Players => vec![MenuCommand::OpenPlayers],
+            Action::Levels => vec![MenuCommand::OpenLevelVote],
             Action::Ask(question) => {
                 self.pressed = None;
                 let question = if question == Question::LeaveGame {
@@ -1992,6 +2045,13 @@ mod tests {
         assert_eq!(chosen, vec![MenuCommand::RestartChapter]);
         let saves = |i: &Item| matches!(i, Item::Button { action, .. } if matches!(action, Action::SaveGame | Action::LoadGame));
         assert!(!items(ScreenId::PauseServer).iter().any(saves));
+        // T10-151: and the levels where they may choose one.
+        m.set_level_votes(true);
+        m.open_pause();
+        assert_eq!(m.screen(), ScreenId::PauseServerLevels);
+        nav_n(&mut m, NavInput::Down, 3);
+        let chosen = nav(&mut m, NavInput::Activate);
+        assert_eq!(chosen, vec![MenuCommand::OpenLevelVote]);
         m.set_votes(false);
         m.open_pause();
         assert_eq!(m.screen(), ScreenId::PauseOriginal);

@@ -394,6 +394,8 @@ pub struct PlaySession {
     /// The player's options "View bobbing" and "Use auto jump" ([`Self::set_view_bobbing`], [`Self::set_auto_jump`]).
     view_bobbing: bool,
     auto_jump: bool,
+    /// The players of this server may vote for another level ([`Self::set_level_votes`]).
+    pub(crate) level_votes: bool,
     /// Seconds the frame being drawn is past the time the game was stepped to ([`Self::set_view_ahead`]).
     view_ahead: f32,
     /// How fast the ground the walker stood on carried him in the last step, metres a second (T09-882): a co-op host
@@ -716,6 +718,7 @@ impl PlaySession {
             shake_strength: 1.0,
             view_bobbing: true,
             auto_jump: true,
+            level_votes: false,
             view_ahead: 0.0,
             ridden: Vec3::ZERO,
             zoom_damage_scale: 1.0,

@@ -279,6 +279,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.ThrownOut", "{name} was thrown out."),
     ("SS2RSMsg.PlayerLeft", "That player has left."),
     ("SS2RSMsg.VotedToThrow", "You voted to throw {name} out."),
+    ("SS2RSMsg.VotedForLevel", "You voted for {name}."),
+    (
+        "SS2RSMsg.LevelVoteNote",
+        "On this server the players choose the level: more than half of them have to agree.",
+    ),
     (
         "SS2RSMsg.VoteNote",
         "On this server the players decide together: more than half of the others have to agree.",
