@@ -9,6 +9,7 @@ use ss2_net::session::PeerId;
 use ss2_transport::{
     ClientConfig, ClientEndpoint, ClientEvent, HostConfig, HostEndpoint, HostEvent, Impaired,
     Impairment, LoopbackNet, LoopbackTransport, Transport, TransportError,
+    wire::{self, Wire},
 };
 
 const STEP: u64 = 16_667;
@@ -52,6 +53,28 @@ fn blob(tick: u32) -> Vec<u8> {
         }
     }
     b
+}
+
+/// The line of a guest whose game is of a version before T08-168: it never says what it understands.
+struct Older<T>(T, bool);
+
+impl<T: Transport> Transport for Older<T> {
+    fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
+        if self.1 && matches!(wire::decode(bytes), Ok(Wire::Can { .. })) {
+            return Ok(());
+        }
+        self.0.send(to, bytes)
+    }
+    fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
+        let got = self.0.recv()?;
+        if let (true, Ok(Wire::Snapshot { moved, .. })) = (self.1, wire::decode(&got.1)) {
+            assert!(!moved, "an older game cannot read it");
+        }
+        Some(got)
+    }
+    fn forget(&mut self, peer: PeerId) {
+        self.0.forget(peer);
+    }
 }
 
 struct Rig<H: Transport, C: Transport> {
@@ -630,12 +653,13 @@ fn world(n: u32) -> Vec<u8> {
 
 /// The snapshots of ten seconds over `link`: the bytes a second, how many arrived of how many, and the longest gap between two
 /// that arrived (in snapshots).
-fn snapshots_over(link: LinkConfig) -> (u64, usize, u32, u32) {
+fn snapshots_over(link: LinkConfig, older: bool) -> (u64, usize, u32, u32) {
     const N: u32 = 300;
     let net = LoopbackNet::new();
     let (ht, ct) = (net.node(), net.node());
     let server = ht.peer_id();
     let mut host = HostEndpoint::new(Impaired::new(ht, link, 5), HostConfig::new(hs()));
+    let ct = Older(ct, older);
     let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
     let mut now = 0;
     let mut before = 0;
@@ -672,12 +696,36 @@ fn a_far_players_snapshots_do_not_repeat_a_shifted_world() {
         loss_ppm,
         ..LinkConfig::default()
     };
-    let (near, ..) = snapshots_over(line(0, 0));
-    let (far, got, of, gap) = snapshots_over(line(90_000, 0));
+    let (near, ..) = snapshots_over(line(0, 0), true);
+    let (far, got, of, gap) = snapshots_over(line(90_000, 0), true);
     println!("near {near} bytes a second, far {far}");
     assert!(far <= near * 3, "{far} bytes a second, near {near}");
     assert_eq!((got, gap), (of as usize, 1), "and all of them arrive");
-    let (sent, got, _, gap) = snapshots_over(line(90_000, 80_000));
+    let (sent, got, _, gap) = snapshots_over(line(90_000, 80_000), true);
     println!("over a bad line {sent}: {got} arrive, {gap} apart at most");
     assert!(got >= 180 && gap <= 7, "{got} arrive, {gap} apart at most");
+}
+
+/// T08-168: with a guest whose game knows it, who appears costs his own record wherever he stands in the bytes. Each snapshot
+/// fits a datagram then, and a bad line loses only the snapshots whose one datagram it loses.
+#[test]
+fn who_appears_costs_his_own_record_and_not_the_world_after_it() {
+    for (latency_us, loss_ppm) in [(0, 0), (90_000, 0), (90_000, 80_000)] {
+        let link = || LinkConfig {
+            latency_us,
+            loss_ppm,
+            ..LinkConfig::default()
+        };
+        let (older, older_got, of, older_gap) = snapshots_over(link(), true);
+        let (sent, got, _, gap) = snapshots_over(link(), false);
+        let said = format!(
+            "{} ms, {} % lost: {older} bytes a second and {older_got} of {of} arrive, {older_gap} apart at most; now {sent}, {got}, {gap}",
+            latency_us / 1000,
+            loss_ppm / 10_000
+        );
+        println!("{said}");
+        assert!(sent * 2 < older, "{said}");
+        assert!(got >= older_got && gap <= older_gap.max(4), "{said}");
+        assert!(got * 100 >= of as usize * 88, "{said}");
+    }
 }

@@ -35,6 +35,11 @@ const TAG_UNKNOWN: u8 = 0x18;
 const TAG_READY: u8 = 0x19;
 const TAG_SAY: u8 = 0x1A;
 const TAG_SAY_ACK: u8 = 0x1B;
+const TAG_CAN: u8 = 0x1C;
+const TAG_SNAPSHOT_MOVED: u8 = 0x1D;
+
+/// [`Wire::Can`]: understands snapshots coded by [`crate::delta::encode_moved`] (T08-168).
+pub const CAN_MOVED: u32 = 1;
 
 /// The most bytes of one [`Wire::Say`].
 pub const MAX_SAY_BYTES: usize = 800;
@@ -87,6 +92,9 @@ pub enum Wire {
         index: u16,
         /// How many fragments the snapshot has.
         count: u16,
+        /// Coded by [`crate::delta::encode_moved`] and not by [`crate::delta::encode_delta`] (T08-168; a tag of its own,
+        /// sent only to a client that said [`CAN_MOVED`]).
+        moved: bool,
         /// The fragment's bytes.
         data: Vec<u8>,
     },
@@ -109,6 +117,13 @@ pub enum Wire {
         /// Which of the 64 snapshot ticks before `tick` were rebuilt too: bit `i` is tick `tick - 1 - i` (T08-069).
         /// The host counts a snapshot as lost only when its bit is clear.
         recent: u64,
+    },
+    /// Client to host (T08-168): what this client understands beyond the first version of the protocol, a bit each
+    /// ([`CAN_MOVED`]). Sent with every ping, so that it needs no answer; a host that does not know the tag ignores it, and a
+    /// client that never says it is sent what every version understands.
+    Can {
+        /// The bits; unknown ones mean nothing.
+        bits: u32,
     },
     /// Host to client: "I do not know you (any more); join again with your token". One byte, sent
     /// in reply to a datagram from an address that has no connection (for example after a long stall).
@@ -220,9 +235,14 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             baseline_tick,
             index,
             count,
+            moved,
             data,
         } => {
-            o.push(TAG_SNAPSHOT);
+            o.push(if *moved {
+                TAG_SNAPSHOT_MOVED
+            } else {
+                TAG_SNAPSHOT
+            });
             o.extend_from_slice(&tick.to_le_bytes());
             o.extend_from_slice(&acked_input_tick.to_le_bytes());
             o.extend_from_slice(&baseline_tick.to_le_bytes());
@@ -246,6 +266,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.push(TAG_SNAPSHOT_ACK);
             o.extend_from_slice(&tick.to_le_bytes());
             o.extend_from_slice(&recent.to_le_bytes());
+        }
+        Wire::Can { bits } => {
+            o.push(TAG_CAN);
+            o.extend_from_slice(&bits.to_le_bytes());
         }
         Wire::Unknown => o.push(TAG_UNKNOWN),
         Wire::Ready { stamp } => {
@@ -300,7 +324,7 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             Wire::Events { oldest_seq, events }
         }
         TAG_EVENT_ACK => Wire::EventAck { seq: r.u64()? },
-        TAG_SNAPSHOT => {
+        TAG_SNAPSHOT | TAG_SNAPSHOT_MOVED => {
             let tick = r.u32()?;
             let acked_input_tick = r.u32()?;
             let baseline_tick = r.u32()?;
@@ -320,9 +344,11 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
                 baseline_tick,
                 index,
                 count,
+                moved: tag == TAG_SNAPSHOT_MOVED,
                 data,
             }
         }
+        TAG_CAN => Wire::Can { bits: r.u32()? },
         TAG_PING => Wire::Ping {
             client_us: r.u64()?,
         },
@@ -375,8 +401,19 @@ mod tests {
                 baseline_tick: NO_BASELINE,
                 index: 1,
                 count: 3,
+                moved: false,
                 data: vec![9; 100],
             },
+            Wire::Snapshot {
+                tick: 4,
+                acked_input_tick: 2,
+                baseline_tick: 1,
+                index: 0,
+                count: 1,
+                moved: true,
+                data: vec![9; 10],
+            },
+            Wire::Can { bits: CAN_MOVED },
             Wire::Ping { client_us: 5 },
             Wire::Pong {
                 client_us: 5,
@@ -410,6 +447,7 @@ mod tests {
             baseline_tick: 0,
             index: 0,
             count: 1,
+            moved: false,
             data: vec![],
         });
         let mut bad = bad;
