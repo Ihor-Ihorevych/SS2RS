@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a teammate's mark stands on its place on phones and wide monitors too, the score table shows who is dead, and on a phone the deaths are no longer written over the chat.
 - Co-op: when a chapter starts again after the team died, its first enemies come in the number for all players, not for one.
 - Weapons: a cannon or grenade launcher you were charging no longer goes off when you die, a Serious Bomb thrown just before you get into a vehicle explodes, and with "only if stronger" a weaker weapon taken right after a stronger one no longer replaces it.
 - Co-op: while you lie dead and watch a teammate, you hear what happens around them, not around your own body. A saw's engine and the sound of diving stop when you die.

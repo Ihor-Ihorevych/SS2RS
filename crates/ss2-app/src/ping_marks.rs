@@ -80,7 +80,7 @@ impl PingMarks {
                 },
             })
             .collect();
-        self.markers.draw_into(&projections, list);
+        self.markers.draw_in(area, &projections, list);
     }
 }
 

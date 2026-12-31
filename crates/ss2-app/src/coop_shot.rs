@@ -5,7 +5,7 @@
 //! - what: `board` (the score table), `names` (the names over the heads, `bunch` puts them close together), `chat` (six lines),
 //!   `team` (the death lines), `watch` (dead and watching somebody), `out` (out of lives and watching), `dead` (the prompt to
 //!   come back), `wait` (the host does not answer), `loading` (the host is loading a level), `mission` (a line of the mission),
-//!   `tape` (the line of a recording that is watched), `guest` (the score table of seat 1, not of the host).
+//!   `marks` (four marked places), `phone` (the chat where it stands with the touch controls), `tape` (the line of a recording that is watched), `guest` (the score table of seat 1, not of the host).
 
 use ss2_core::math::Vec3;
 use ss2_render_api::Camera;
@@ -173,6 +173,8 @@ impl TeamShot {
             let tags = crate::name_tags::name_tags(camera, aspect, &others);
             crate::name_tags::draw(&tags, &mut list, area);
         }
+        let mut chat = crate::chat::Chat::default();
+        chat.set_touch(self.has("phone"));
         // The death lines are not drawn under the table (as the app does it).
         if self.has("team") && !self.has("board") {
             let mut notes = crate::team_notes::TeamNotes::default();
@@ -184,10 +186,9 @@ impl TeamShot {
                     |s| self.names.get(usize::from(s.0)).map(String::as_str),
                 ));
             }
-            notes.draw(&mut list, area);
+            notes.draw(&mut list, area, chat.clear_below());
         }
         if self.has("chat") {
-            let mut chat = crate::chat::Chat::default();
             for (i, name) in self.names.iter().enumerate().skip(1).take(3) {
                 chat.heard(
                     name,
@@ -215,6 +216,26 @@ impl TeamShot {
             )
         {
             crate::spectate_hud::draw(&mut list, area, &lines);
+        }
+        if self.has("marks") {
+            // One near each edge of the picture, one in the middle and one behind.
+            let mut marks = crate::ping_marks::PingMarks::default();
+            let right = camera.rotation * Vec3::X;
+            let ahead = camera.rotation * Vec3::NEG_Z;
+            let ss2_render_api::Projection::Perspective { fov_y, .. } = camera.projection else {
+                return list;
+            };
+            let half = 20.0 * (fov_y / 2.0).tan() * aspect;
+            for (i, (x, d)) in [(0.88, 20.0), (-0.88, 20.0), (0.1, 20.0), (0.5, -20.0)]
+                .into_iter()
+                .enumerate()
+            {
+                let at = camera.position + ahead * d + right * (half * x);
+                let name = &self.names[i % self.names.len()];
+                marks.add(ss2_game::coop::PlayerSlot(i as u8), name, at, i == 2);
+            }
+            marks.update(0.0, camera, aspect);
+            marks.draw(&mut list, area);
         }
         if self.has("wait") {
             crate::coop_app::draw_banner(&mut list, "Waiting for the host...", false);
