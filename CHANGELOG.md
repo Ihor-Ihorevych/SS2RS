@@ -22,6 +22,7 @@ mod author.
 
 ### Fixed
 
+- Dedicated server: a player who does nothing for 20 minutes is also sent away when their connection was lost at that very moment.
 - Co-op: a player who is still loading or has lost the connection no longer holds up the vote to skip a cutscene.
 - On a phone, the NETRICSA page no longer names keyboard keys: its bottom line says what to tap and drag, and a tap on "exit" closes the page. While an old demo plays, a tap pauses it.
 - "Default settings" goes back to the graphics quality the game chose for your device at the first start. Before, it set High everywhere, too much for most phones and laptops. The rules a co-op guest cannot change now say so.
