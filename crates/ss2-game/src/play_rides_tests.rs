@@ -2919,3 +2919,210 @@ mod sound;
 
 #[path = "play_ride_boarding_tests.rs"]
 mod boarding;
+
+/// T08-167: a guest and his host on a line that takes `delay` ticks each way, the guest in the ride of `profile`.
+struct Line {
+    host: PlaySession,
+    guest: PlaySession,
+    ride: ss2_sim::EntityId,
+    own: ss2_sim::EntityId,
+    delay: usize,
+    up: std::collections::VecDeque<(u32, crate::coop::NetInput)>,
+    down: std::collections::VecDeque<(u32, u32, Vec<u8>)>,
+    tick: u32,
+    host_tick: u32,
+}
+
+impl Line {
+    fn new(profile: RideProfile, delay: usize) -> Self {
+        use crate::coop::{CoopReplica, PlayerSlot};
+        let (mut host, ride) = session_with(profile.clone());
+        let (mut guest, own) = session_with(profile);
+        guest.become_replica(PlayerSlot(1));
+        host.seat_player(PlayerSlot(1), "Second");
+        host.as_seat(PlayerSlot(1), |s| assert!(s.enter_ride(ride, 0)));
+        Self {
+            host,
+            guest,
+            ride,
+            own,
+            delay,
+            up: Default::default(),
+            down: Default::default(),
+            tick: 0,
+            host_tick: 100,
+        }
+    }
+
+    /// One tick of both; where the ride is on the guest's screen after it.
+    fn step(&mut self, input: crate::coop::NetInput) -> Vec3 {
+        use crate::coop::{CoopHost, CoopReplica, PlayerSlot};
+        use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+        let seat = PlayerSlot(1);
+        if self.down.len() > self.delay
+            && let Some((tick, acked, bytes)) = self.down.pop_front()
+        {
+            apply_snapshot(&mut self.guest, tick, acked, &bytes);
+        }
+        self.tick += 1;
+        self.guest.predict(self.tick, &input, DT);
+        self.up.push_back((self.tick, input));
+        self.host_tick += 1;
+        let mut acked = 0;
+        if self.up.len() > self.delay
+            && let Some((tick, input)) = self.up.pop_front()
+        {
+            self.host.step(&[(seat, input)], DT);
+            acked = tick;
+        }
+        self.down
+            .push_back((self.host_tick, acked, encode_snapshot(&self.host, seat)));
+        self.guest_ride()
+    }
+
+    fn guest_ride(&self) -> Vec3 {
+        self.guest.gameplay.puppet(self.own).unwrap().position
+    }
+
+    fn host_ride(&self) -> Vec3 {
+        self.host.gameplay.puppet(self.ride).unwrap().position
+    }
+}
+
+fn held_keys(movement: [i8; 3], yaw: f32) -> crate::coop::NetInput {
+    crate::coop::NetInput {
+        movement,
+        yaw,
+        ..Default::default()
+    }
+}
+
+/// T08-167: the guest's vehicle goes with his keys and not a round trip after them, and it goes where the host's goes.
+#[test]
+fn a_guest_s_ride_answers_his_keys_at_once_and_goes_where_the_host_s_goes() {
+    for (name, profile) in [
+        ("hovercraft", session_profile()),
+        ("banking", banking_craft()),
+        ("jets", jet_craft()),
+        ("aircraft", aircraft(None)),
+        ("turret", gun_turret()),
+        ("ball", rolling_ball()),
+        ("dinosaur", dinosaur()),
+    ] {
+        let mut line = Line::new(profile, 6);
+        for _ in 0..30 {
+            line.step(held_keys([0; 3], 0.0));
+        }
+        assert_eq!(line.guest.own_ride(), Some(line.own), "{name}");
+        let from = line.guest_ride();
+        let corrected = line.guest.prediction_stats().corrections;
+        // Away from the wall ahead: back, to and fro, with a turn of the look.
+        let mut guest = Vec::new();
+        let mut host = Vec::new();
+        for t in 0..90_u32 {
+            let keys = if t < 40 { [0, 0, -127] } else { [90, 0, 60] };
+            guest.push(line.step(held_keys(keys, t as f32 * 0.01)));
+            host.push(line.host_ride());
+            if t == 3 && name != "turret" {
+                assert!(from.distance(guest[3]) > 0.01, "{name}: he is under way");
+                assert!(from.distance(host[3]) < 0.02, "{name}: the host is not");
+            }
+        }
+        // The same way, a trip apart.
+        for (t, at) in host.iter().enumerate().skip(6) {
+            let off = at.distance(guest[t - 6]);
+            assert!(off < 0.06, "{name}: {off} m apart at {t}");
+        }
+        let stats = line.guest.prediction_stats();
+        assert_eq!(stats.corrections, corrected, "{name}: {stats:?}");
+    }
+}
+
+/// A rolling ball: its seat turns to the way the keys send it.
+fn rolling_ball() -> RideProfile {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.jump = 20.0;
+        mobility.seat_follows_keys = true;
+        mobility.ball_jump = Some(crate::hover::BallJump {
+            jump: (10.0, 20.0),
+            slope_cos: 60f32.to_radians().cos(),
+        });
+    }
+    profile
+}
+
+/// A ridden walker: it turns to where the keys send it.
+fn dinosaur() -> RideProfile {
+    let mut profile = session_profile();
+    if let RideKind::Ground(mobility) = &mut profile.kind {
+        mobility.side = 0.0;
+        mobility.turns_to_walk = true;
+        mobility.accel = 200.0;
+        mobility.decel = 200.0;
+    }
+    profile
+}
+
+/// T08-167: what the guest cannot know (here a shove by the host's world) puts his ride right without a jump on his screen.
+#[test]
+fn a_ride_the_host_shoved_slides_to_its_place_on_the_guest_s_screen() {
+    let mut line = Line::new(session_profile(), 6);
+    for _ in 0..40 {
+        line.step(held_keys([0; 3], 0.0));
+    }
+    line.host.as_seat(crate::coop::PlayerSlot(1), |s| {
+        s.drive.as_mut().unwrap().body.position.x += 0.8;
+    });
+    let mut last = line.guest_ride();
+    let mut most = 0.0_f32;
+    for _ in 0..90 {
+        let now = line.step(held_keys([0; 3], 0.0));
+        most = most.max(now.distance(last));
+        last = now;
+    }
+    assert!(most < 0.25, "it does not jump: {most}");
+    assert!(last.distance(line.host_ride()) < 0.05);
+    assert!(line.guest.prediction_stats().corrections > 0);
+}
+
+/// T08-167: a guest is not told how high a script lets an aircraft climb; he learns it and does not go on rising.
+#[test]
+fn a_guest_learns_how_high_his_aircraft_climbs() {
+    let mut line = Line::new(aircraft(None), 6);
+    let at = line.host_ride();
+    let ride = line.ride;
+    (line.host.gameplay.puppet_mut(ride).unwrap().script).max_altitude = Some(at.y + 0.6);
+    for _ in 0..20 {
+        line.step(held_keys([0; 3], 0.0));
+    }
+    let mut worst = 0.0_f32;
+    for t in 0..120 {
+        let guest = line.step(held_keys([0, 127, 0], 0.0));
+        if t > 60 {
+            worst = worst.max((guest.y - line.host_ride().y).abs());
+        }
+    }
+    assert!(worst < 0.3, "{worst}");
+}
+
+/// T08-167: a ride whose player got off on the host is left on the guest's screen too, and he walks.
+#[test]
+fn a_guest_who_got_off_walks_again() {
+    let mut line = Line::new(session_profile(), 4);
+    for _ in 0..30 {
+        line.step(held_keys([0, 0, -127], 0.0));
+    }
+    line.host
+        .as_seat(crate::coop::PlayerSlot(1), |s| s.dismount());
+    for _ in 0..12 {
+        line.step(held_keys([0; 3], 0.0));
+    }
+    assert_eq!(line.guest.riding(), None);
+    assert_eq!(line.guest.own_ride(), None);
+    let from = line.guest.feet();
+    for _ in 0..30 {
+        line.step(held_keys([0, 0, 127], 0.0));
+    }
+    assert!(line.guest.feet().distance(from) > 0.3);
+}
