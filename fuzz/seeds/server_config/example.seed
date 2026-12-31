@@ -19,6 +19,9 @@
 # The level to start in; "last" goes on where the game was when the server ended.
 # level = "1_1_jungle"
 
+# Whether the players may choose another level: more than half of them write !map LEVEL in the chat.
+# vote_level = false
+
 # off, error, warn, info, debug or trace.
 # log_level = "info"
 
