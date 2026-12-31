@@ -183,6 +183,7 @@ fn pose(x: f32) -> PlayerPose {
         pitch: 0.0,
         velocity: Vec3::ZERO,
         grounded: true,
+        crouched: false,
     }
 }
 
@@ -438,6 +439,71 @@ fn the_replica_places_remote_players_at_the_render_time() {
     assert!((mid.z + 3.0).abs() < 0.05, "{mid:?}");
     // The local player is never moved by it.
     assert!(replica.is_local(PlayerSlot(1)));
+}
+
+/// T08-173: another player crouches, swims, dives and falls on this screen as he does on the host's.
+#[test]
+fn the_others_crouch_swim_and_fall_as_on_the_host() {
+    const POOL: Vec3 = Vec3::new(40.0, 0.0, 0.0);
+    let (me, other) = (PlayerSlot(1), PlayerSlot(2));
+    let mut host = session();
+    host.seat_player(me, "Client");
+    host.seat_player(other, "Other");
+    let mut replica = session();
+    replica.become_replica(me);
+    for s in [&mut host, &mut replica] {
+        let pool = crate::fluids::Fluid {
+            min: POOL - Vec3::new(5.0, 10.0, 5.0),
+            max: POOL + Vec3::new(5.0, 0.0, 5.0),
+            density: 1000.0,
+            damping: 0.85,
+        };
+        s.gameplay
+            .insert_fluid(ss2_sim::EntityId::new(9_000, 0), pool);
+    }
+    let mut tick = 0;
+    let mut pose = |feet: Vec3, grounded: bool, rise: f32, crouched: bool, ticks: u32| {
+        let mut seen = 0;
+        for _ in 0..ticks {
+            tick += 1;
+            host.as_player(other, |s| {
+                s.teleport(feet);
+                s.walker.grounded = grounded;
+                s.walker.velocity.y = rise;
+                s.walker.show_as(crouched, WaterPose::Land);
+            });
+            let bytes = encode_snapshot(&host, me);
+            apply_snapshot(&mut replica, tick, 0, &bytes);
+            replica.set_render_time_us(tick_time_us(tick));
+            seen = replica
+                .as_player(other, |s| s.body_motion(Vec::new()).pose)
+                .unwrap();
+        }
+        let eyes = replica.as_player(other, |s| s.camera.position().y - feet.y);
+        (seen, eyes.unwrap())
+    };
+    let floor = Vec3::ZERO;
+    let (standing, eyes) = pose(floor, true, 0.0, false, 5);
+    let (crouched, low) = pose(floor, true, 0.0, true, 1);
+    assert_ne!(standing, crouched);
+    // The eyes go down, not at once.
+    assert!(low < eyes && low > eyes - 0.2, "{low} from {eyes}");
+    assert!(pose(floor, true, 0.0, true, 20).1 < low - 0.2);
+    let (jumping, _) = pose(floor + Vec3::Y, false, 5.0, false, 3);
+    assert_ne!(jumping, standing);
+    // A step down a stair is no fall, a long way down is.
+    pose(floor, true, 0.0, false, 5);
+    assert_eq!(pose(floor, false, -1.0, false, 3).0, standing);
+    assert_eq!(pose(floor, false, -5.0, false, 90).0, jumping);
+    let (swimming, _) = pose(POOL - Vec3::Y * 1.5, false, 0.0, false, 5);
+    let (diving, _) = pose(POOL - Vec3::Y * 5.0, false, 0.0, false, 5);
+    let poses = [standing, crouched, jumping, swimming, diving];
+    let all: BTreeSet<_> = poses.into_iter().collect();
+    assert_eq!(all.len(), poses.len(), "{poses:?}");
+    // A wave that lets go of him for a moment does not stand him up.
+    pose(POOL - Vec3::Y * 1.5, false, 0.0, false, 5);
+    assert_eq!(pose(POOL - Vec3::Y * 0.2, false, 0.0, false, 5).0, swimming);
+    assert_eq!(pose(floor, true, 0.0, false, 5).0, standing);
 }
 
 // ---- rewound shots -----------------------------------------------------------------------------

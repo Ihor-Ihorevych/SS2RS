@@ -221,6 +221,9 @@ pub fn explain_end(raw: &str) -> String {
 
 /// [`explain_end`] for a game that has `own_mods` (display names) on, which a refusal over mods names (T13-006).
 pub fn explain_end_with_mods(raw: &str, own_mods: &[String]) -> String {
+    if raw.contains(MODS_REFUSED) {
+        return mods_refused_text(raw, own_mods);
+    }
     let lower = raw.to_ascii_lowercase();
     if lower.contains("cannot resolve") || lower.contains("has no address") {
         return "Could not resolve that address. Check how it is spelled and try again".to_owned();
@@ -229,9 +232,6 @@ pub fn explain_end_with_mods(raw: &str, own_mods: &[String]) -> String {
         let r = reason.to_ascii_lowercase();
         if r.contains("protocol") || r.contains("message formats") {
             return format!("Different version: {reason}");
-        }
-        if r.contains("mods do not match") {
-            return mods_differ_text(own_mods);
         }
         return format!("Refused: {reason}");
     }
@@ -247,7 +247,7 @@ pub fn refused_text(reason: &str, addr: &str) -> String {
 }
 
 /// What the guest reads when the host refused because the mods differ (T13-006): which mods this game has on and what to do. The
-/// refusal does not carry the host's list (that needs a change of the messages, a later network version), so the host is asked.
+/// refusal of a host of 0.1.5 or older does not come with its list ([`mods_facts`]), so the host is asked.
 pub fn mods_differ_text(own_mods: &[String]) -> String {
     let own = if own_mods.is_empty() {
         "You have no mod on".to_owned()
@@ -259,8 +259,59 @@ pub fn mods_differ_text(own_mods: &[String]) -> String {
     )
 }
 
+/// What [`mods_facts`] begins with: the guest's own sentence of the refusal, which the host's list follows.
+const MODS_REFUSED: &str = "your mods do not match the server's";
+
+/// Whether the host refused because the mods differ.
+pub fn is_refused_for_mods(reason: &str) -> bool {
+    reason.contains(MODS_REFUSED)
+}
+
+/// The reason of a refusal over mods when the host said which it plays with (T13-006b): `reason` itself when that tells nothing.
+/// Each mod is its id, its display name and a digest of its files, in load order. [`refused_text_with_mods`] and
+/// [`explain_end_with_mods`] make the player's sentence of it.
+pub fn mods_facts(own: &[(String, String, u64)], hosts: &[(String, String, u64)]) -> String {
+    let names = |mods: &[(String, String, u64)]| {
+        let names: Vec<&str> = mods.iter().map(|m| m.1.as_str()).collect();
+        if names.is_empty() {
+            "no mods".to_owned()
+        } else {
+            names.join(", ")
+        }
+    };
+    if !own.iter().map(|m| &m.0).eq(hosts.iter().map(|m| &m.0)) {
+        return format!(
+            "{MODS_REFUSED}: the host plays with {}, and you with {}. Pick the same ones in the same order on the MODS page of the main menu",
+            names(hosts),
+            names(own)
+        );
+    }
+    let other: Vec<_> = (hosts.iter().zip(own).filter(|(h, o)| h.2 != o.2))
+        .map(|(h, _)| h.clone())
+        .collect();
+    if other.is_empty() {
+        return MODS_REFUSED.to_owned();
+    }
+    format!(
+        "{MODS_REFUSED}: the host has other files than you of {}. Install the same version as the host",
+        names(&other)
+    )
+}
+
+/// The sentence of a refusal over mods: with what the host said ([`mods_facts`]), else [`mods_differ_text`].
+fn mods_refused_text(reason: &str, own_mods: &[String]) -> String {
+    match reason.split_once(MODS_REFUSED) {
+        Some((_, facts)) if facts.starts_with(": ") => format!("Different mods{facts}"),
+        _ => mods_differ_text(own_mods),
+    }
+}
+
 /// [`refused_text`] for a game that has `own_mods` (display names, in load order) on.
 pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> String {
+    // Ahead of the others: a mod may be called anything.
+    if reason.contains(MODS_REFUSED) {
+        return mods_refused_text(reason, own_mods);
+    }
     let r = reason.to_ascii_lowercase();
     if let Some(seconds) = lockout_seconds(reason) {
         return locked_out_text(seconds);
@@ -288,8 +339,6 @@ pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> 
         "Different version: the builds are not from the same source".to_owned()
     } else if r.contains("banned") {
         "You are banned from this host".to_owned()
-    } else if r.contains("mods do not match") {
-        mods_differ_text(own_mods)
     } else {
         format!("Refused: {reason}")
     }
@@ -317,6 +366,42 @@ mod tests {
 
     fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
         Ipv4Addr::new(a, b, c, d)
+    }
+
+    /// T13-006b: a refused guest reads which mods the host plays with, or of which he has another version.
+    #[test]
+    fn a_refusal_names_the_mods_that_differ() {
+        let m = |id: &str, files| (id.to_lowercase(), id.to_owned(), files);
+        let say = |own: &[_], hosts: &[_]| {
+            let reason = mods_facts(own, hosts);
+            let text = refused_text_with_mods(&reason, "10.0.0.2:25600", &["Ren".to_owned()]);
+            assert_eq!(
+                explain_end_with_mods(&format!("Refused: {reason}"), &["Ren".to_owned()]),
+                text
+            );
+            text
+        };
+        assert_eq!(
+            say(&[], &[m("Ren", 1), m("Banned", 2)]),
+            "Different mods: the host plays with Ren, Banned, and you with no mods. Pick the same ones in the same order on the MODS page of the main menu"
+        );
+        assert!(
+            say(&[m("Ren", 1)], &[]).contains("the host plays with no mods, and you with Ren.")
+        );
+        let order = say(&[m("A", 1), m("B", 2)], &[m("B", 2), m("A", 1)]);
+        assert!(
+            order.contains("the host plays with B, A, and you with A, B."),
+            "{order}"
+        );
+        assert_eq!(
+            say(&[m("A", 1), m("B", 2)], &[m("A", 1), m("B", 3)]),
+            "Different mods: the host has other files than you of B. Install the same version as the host"
+        );
+        // Nothing told: as from an older host.
+        assert_eq!(
+            say(&[m("A", 1)], &[m("A", 1)]),
+            mods_differ_text(&["Ren".to_owned()])
+        );
     }
 
     #[test]

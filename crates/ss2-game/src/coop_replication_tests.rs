@@ -2977,6 +2977,49 @@ fn others_are_not_told_of_a_gun_that_is_not_fired() {
     assert!(fired(&mut host), "a shot is told");
 }
 
+/// T08-175: with an app that tells the shots the guests hear of each, not of the key; of the guns that are one long sound
+/// they hear by the key as before.
+#[test]
+fn others_are_told_of_each_shot_and_not_of_the_key() {
+    use crate::coop::held;
+    let (mut host, _) = pair();
+    let slot = PlayerSlot(1);
+    host.seat_player(slot, "Two");
+    host.step_seats(&[], DT);
+    let fire = NetInput {
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let second = |host: &mut PlaySession, weapon: u16, every: Option<u32>| {
+        host.set_held_weapon(slot, Some(weapon));
+        host.step_seats(&[(slot, NetInput::default())], DT);
+        let _ = take_events(host);
+        let mut told = 0;
+        for tick in 0..60 {
+            host.step_seats(&[(slot, fire)], DT);
+            if every.is_some_and(|n| tick % n == 0) {
+                host.coop_note_shot(slot, weapon);
+            }
+            let events = take_events(host);
+            told += (events.iter().filter_map(|b| NetEvent::decode(b)))
+                .filter(|e| matches!(e, NetEvent::WeaponFired { .. }))
+                .count();
+        }
+        told
+    };
+    const SHOTGUN: u16 = 3;
+    const SAW: u16 = crate::circular_saw::CIRCULAR_SAW;
+    // An app that does not say: by the key.
+    let by_key = second(&mut host, SHOTGUN, None);
+    assert!((4..=6).contains(&by_key), "{by_key}");
+    host.coop_shots_are_told();
+    assert_eq!(second(&mut host, SHOTGUN, None), 0, "an empty gun");
+    assert_eq!(second(&mut host, SHOTGUN, Some(30)), 2);
+    // A gun that fires in every tick is told of twelve times a second.
+    assert_eq!(second(&mut host, SHOTGUN, Some(1)), 12);
+    assert_eq!(second(&mut host, SAW, Some(1)), by_key);
+}
+
 /// T08-113: what the host tells once is kept for a player whose connection came back, also before his first snapshot
 /// (after the end of the campaign no other comes); a sound of ten seconds ago is not played late.
 #[test]

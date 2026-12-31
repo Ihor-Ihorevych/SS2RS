@@ -183,9 +183,9 @@ and CRC-32 of every entry, read from the archive's directory that is already in 
 gigabytes costs nothing extra and the digest is made once, when the mod is mounted), then the pairs of its
 `ReplaceHistory.txt`. Another version of a mod, another file in it or another order is another hash; no mod is 0, as before,
 so players without mods still join a 0.1.1 host. A host that plays with fewer mods than its player chose (one was removed from the disk) hashes the mods it really has. A host and a guest with other mods refuse each other, and the guest reads
-which mods it has on and what to do (ask the host which mods are on and pick the same ones; the refusal does not carry the
-host's list, which needs a change of the messages and waits for the next network version). The LAN list marks a game with
-other mods ("OTHER MODS") before the guest tries. A 0.1.1 build with a mod on computes the older id-only hash, so it and a
+which mods the host plays with and which it has on itself, or of which mods it has other files than the host (T13-006b: the host
+sends its list, ids, names and digests, just before the refusal). A host of 0.1.5 or older does not say; then the guest is told to ask
+it. The LAN list marks a game with other mods ("OTHER MODS") before the guest tries; choosing it asks the host and shows its answer. A 0.1.1 build with a mod on computes the older id-only hash, so it and a
 newer build with a mod refuse each other; with no mod on they play together.
 
 ## How it was verified
