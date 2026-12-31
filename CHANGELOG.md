@@ -22,6 +22,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a player who is still loading or has lost the connection no longer holds up the vote to skip a cutscene.
 - On a phone, the NETRICSA page no longer names keyboard keys: its bottom line says what to tap and drag, and a tap on "exit" closes the page. While an old demo plays, a tap pauses it.
 - Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
 - A thing you carry no longer goes through the end of a wall when you turn quickly; one thrown at that moment was lost behind the wall.

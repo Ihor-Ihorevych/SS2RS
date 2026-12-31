@@ -222,6 +222,7 @@ session_state! {
         coop_host: "what a co-op host watches to make its events; it watches again from the load",
         coop_views: "what each co-op client was sent; a client that follows the host into the loaded level is sent it whole",
         skip_votes: "who wants to skip the scene that plays; they press again after a load",
+        away: "co-op: who loads or is not heard of; the host says it every tick",
         spectate: "whom a dead player watches; nobody is dead in a save",
         scene: "the level's own, the fresh session has it",
         usage_boxes: "found again in the scene when they are asked for",
