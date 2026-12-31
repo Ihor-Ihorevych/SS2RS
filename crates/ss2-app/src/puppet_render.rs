@@ -2149,8 +2149,8 @@ fn scripted_play(puppet: &PuppetRuntime) -> Option<(String, ClipPlay)> {
     if puppet.anim != AnimIntent::Scripted {
         return None;
     }
-    let id = puppet.actions.animation()?.to_string();
-    Some((id, puppet.actions.animation_play()))
+    let (id, play) = puppet.deed()?;
+    Some((id.to_string(), play))
 }
 
 /// The model-to-world matrix a living slot's draw is to have: its puppet's place and heading (`None` for a corpse slot,

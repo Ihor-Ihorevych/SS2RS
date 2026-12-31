@@ -232,17 +232,34 @@ pub struct ActionClock {
 }
 
 impl ActionClock {
+    /// Start `serial` of `clip` has played for `seconds` (a guest is told, T08-151).
+    pub(crate) fn put(&mut self, clip: &str, serial: u64, seconds: f32) {
+        if !self.times(clip, serial) {
+            self.key = Some((clip.to_string(), serial));
+        }
+        self.seconds = seconds;
+    }
+
+    /// For how long start `serial` of `clip` has played; 0 when it is another one that is timed.
+    pub(crate) fn seconds_of(&self, clip: &str, serial: u64) -> f32 {
+        if self.times(clip, serial) {
+            self.seconds
+        } else {
+            0.0
+        }
+    }
+
+    fn times(&self, clip: &str, serial: u64) -> bool {
+        (self.key.as_ref()).is_some_and(|(c, s)| c == clip && *s == serial)
+    }
+
     /// Move the clock on by `dt`; a clip other than the last, or the same one started again,
     /// starts it from 0, and none stops it.
-    fn advance(&mut self, now: Option<(&str, u64)>, dt: f32) {
+    pub(crate) fn advance(&mut self, now: Option<(&str, u64)>, dt: f32) {
         match now {
             None => *self = Self::default(),
             Some((clip, serial)) => {
-                if self
-                    .key
-                    .as_ref()
-                    .is_some_and(|(c, s)| c == clip && *s == serial)
-                {
+                if self.times(clip, serial) {
                     self.seconds += dt.max(0.0);
                 } else {
                     self.key = Some((clip.to_string(), serial));
@@ -264,19 +281,15 @@ fn pace(speed: f32) -> f32 {
 
 impl PuppetRuntime {
     /// Move [`Self::drawn_parts`] to where the clips this puppet shows now put its parts
-    /// (module docs), `dt` seconds on. Only a puppet whose hulls follow its bones has them.
+    /// (module docs). Only a puppet whose hulls follow its bones has them.
     pub(crate) fn follow_bones(
         &mut self,
         rig: &BoneRig,
         spine: Option<&crate::spine_look::LookParams>,
-        dt: f32,
         scripts: &[crate::entities::MacroAnimation],
         macro_now: f32,
     ) {
-        let action = self.actions.animation().map(str::to_string);
-        let play = self.actions.animation_play();
-        self.action_clock
-            .advance(action.as_deref().map(|c| (c, play.serial)), dt);
+        let deed = self.deed().map(|(clip, play)| (clip.to_string(), play));
         let mut layers: Vec<Layer<'_>> = Vec::with_capacity(4);
         if let Some(playing) = self.locomotion.playing() {
             layers.push(Layer {
@@ -294,7 +307,7 @@ impl PuppetRuntime {
                 });
             }
         }
-        if let Some(clip) = action.as_deref() {
+        if let Some((clip, play)) = &deed {
             let length = rig.seconds_of(clip).unwrap_or(0.0);
             let elapsed = self.action_clock.seconds * play.speed.abs();
             layers.push(Layer {
