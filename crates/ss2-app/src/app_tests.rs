@@ -4804,11 +4804,9 @@ fn a_recorded_co_op_game_is_watched_again() {
     let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
     let file = file.unwrap().path();
     let mut b = app();
-    b.begin_coop_wait(&client(format!(
-        "{}{}",
-        crate::coop_tape::ADDRESS,
-        file.display()
-    )));
+    b.run_menu_commands(vec![MenuCommand::OpenDemos]);
+    b.play_demo(&file.to_string_lossy());
+    assert!(b.slots.is_none(), "the list is gone");
     assert!(b.failure.is_none() && b.coop_lookup.is_none());
     run_script(&mut b, [key(KeyCode::S, true)]);
     let mut seen = Vec::new();
@@ -4830,4 +4828,14 @@ fn a_recorded_co_op_game_is_watched_again() {
     assert!(walked.iter().all(|p| nearest(*p) < 0.2), "the same way");
     assert!(seen.last().unwrap().distance(to) < 0.2);
     assert_eq!(said, "The recording is over");
+    // T08-025c: back to the list it was chosen from.
+    assert!(b.state.scene == Scene::Menu && b.failure.is_none());
+    let mode = b.slots.as_ref().map(ss2_ui::slot_screen::SlotScreen::mode);
+    assert_eq!(mode, Some(ss2_ui::slot_screen::SlotMode::Demos));
+    // One that is none: the list says why.
+    std::fs::write(&file, "nothing").unwrap();
+    b.play_demo(&file.to_string_lossy());
+    let list = b.slots.as_ref().unwrap();
+    assert!(list.view().message.unwrap().starts_with("Cannot play: "));
+    assert!(b.coop.is_none());
 }

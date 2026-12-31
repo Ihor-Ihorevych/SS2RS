@@ -178,5 +178,10 @@ fn only_the_newest_recordings_are_kept_and_no_other_file_is_touched() {
     let left = (1..=12).filter(|n| mine(*n).exists()).collect::<Vec<_>>();
     assert_eq!(left, [4, 5, 6, 7, 8, 9, 10, 11, 12]);
     assert!(others.iter().all(|o| dir.join(o).exists()));
+    // T08-025c: the list has them the newest first, each with its time.
+    let list = newest_first(&dir);
+    assert_eq!((list.len(), &list[0].0), (KEPT, &path));
+    let second = std::time::UNIX_EPOCH + std::time::Duration::from_millis(12);
+    assert_eq!(list[1], (mine(12), second));
     std::fs::remove_dir_all(&dir).unwrap();
 }

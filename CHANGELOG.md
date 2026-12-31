@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Changed
+
+- The co-op games you recorded (Options, Network, Record joined games) are in the list of PLAY DEMOS in the main menu and play from there, also on a phone.
+
 ## [0.1.6] - 2026-12-31
 
 ### Changed
