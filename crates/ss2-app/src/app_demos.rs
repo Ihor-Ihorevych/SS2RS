@@ -213,6 +213,7 @@ impl App {
             },
             Some(Demo::Playing(player)) => {
                 player.controls.pad = self.pad_in_use;
+                player.controls.finger = self.touch_prefs.enabled;
                 if !player.controls.dragging {
                     player.controls.playback.advance(dt);
                 }

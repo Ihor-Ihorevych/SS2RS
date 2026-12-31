@@ -516,6 +516,9 @@ impl Stage {
         }
         let key = if controls.pad { "Y" } else { "F" };
         let camera_name = match controls.camera {
+            CameraMode::Follow if controls.finger && !controls.pad => {
+                "camera: original player's eyes".into()
+            }
             CameraMode::Follow => format!("camera: original player's eyes ({key}: free)"),
             CameraMode::Free => format!("camera: free ({key}: back to the player)"),
         };
@@ -533,6 +536,8 @@ impl Stage {
             CANVAS_H - 78.0,
             if controls.pad {
                 crate::demo_view_model::PAD_HELP
+            } else if controls.finger {
+                crate::demo_view_model::FINGER_HELP
             } else {
                 crate::demo_view_model::HELP
             }

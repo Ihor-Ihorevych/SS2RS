@@ -204,6 +204,9 @@ pub struct NetricsaPage {
     moved: [f32; 2],
     /// Set while a pad is in use.
     pad: Option<PadPrompts>,
+    /// Set while the page is worked by fingers (T10-204), and where a tap closes it, in window pixels as last drawn.
+    finger: bool,
+    exit_at: Option<Rect>,
     /// The clock at the last [`Self::refresh_due`].
     refreshed: f32,
     /// What the frame's drawing would otherwise work out again (T10-196): the statistic rows, the wrapped objectives and the
@@ -295,6 +298,8 @@ impl NetricsaPage {
             clock: 0.0,
             moved: [f32::MIN; 2],
             pad: None,
+            finger: false,
+            exit_at: None,
             refreshed: 0.0,
             stat_rows: None,
             list_rows: None,
@@ -350,6 +355,17 @@ impl NetricsaPage {
     /// Show the pad's buttons (`Some`, while a pad is in use) or the keyboard's on the button bar.
     pub fn set_pad(&mut self, pad: Option<PadPrompts>) {
         self.pad = pad;
+    }
+
+    /// Name taps and drags on the button bar instead of keys, while no pad is in use (T10-204).
+    pub fn set_finger(&mut self, finger: bool) {
+        self.finger = finger;
+    }
+
+    /// Whether a tap at `at` (window pixels) is one on the word that closes the page. Never when the page is not worked by fingers.
+    #[must_use]
+    pub fn exit_tapped(&self, at: Vec2) -> bool {
+        self.finger && self.exit_at.is_some_and(|word| word.contains(at))
     }
 
     /// A label of the page in the language in force.
@@ -593,7 +609,7 @@ impl NetricsaPage {
 
         self.left(m, res, out, left_box, pitch);
         self.right(m, res, out, right_box, pitch);
-        self.button_bar(m, res, out, (px, py));
+        self.exit_at = Some(self.button_bar(m, res, out, (px, py)));
     }
 
     /// The sign: the still ring, the two that turn, the letter N that spins, `Etricsa` and `v2.0 LITE`.
@@ -869,14 +885,15 @@ impl NetricsaPage {
         }
     }
 
-    /// The button bar under the boxes: the key that closes the page and the one that switches the left box.
+    /// The button bar under the boxes: the key that closes the page and the one that switches the left box. Returns the place of the
+    /// first, big enough for a finger: from the bar's end to the second word, and down past the hint.
     fn button_bar(
         &self,
         m: &HudMetrics,
         res: &HudResources<'_>,
         out: &mut HudFrame,
         (px, py): (f32, f32),
-    ) {
+    ) -> Rect {
         let size_of = |image| (res.image_size)(image).map(|(w, h)| (w as f32, h as f32));
         let g = grow(m, res.messages);
         let (bx, by) = (px + BAR_REL.0, py + BAR_REL.1);
@@ -890,7 +907,7 @@ impl NetricsaPage {
         }
         // A pad button whose picture the install lacks leaves the key's picture in its place.
         let picture = |key: HudImage, button: fn(PadPrompts) -> Option<PadPicture>| match self.pad {
-            None => Some(key),
+            None => (!self.finger).then_some(key),
             Some(pad) => button(pad).map(|b| {
                 let image = HudImage::NetricsaPad(b);
                 if size_of(image).is_some() { image } else { key }
@@ -950,6 +967,10 @@ impl NetricsaPage {
             self.say(
                 "SS2RSNetricsa.HintPad=D-PAD UP / DOWN: objectives    LEFT / RIGHT: description",
             )
+        } else if self.finger {
+            self.say("SS2RSNetricsa.HintFinger=TAP \"{exit}\": close    TAP the page: {other}    DRAG: scroll")
+                .replace("{exit}", &exit)
+                .replace("{other}", &toggle)
         } else {
             self.say(
                 "SS2RSNetricsa.HintKeys=UP / DOWN: objectives    PAGE UP / PAGE DOWN: description",
@@ -971,6 +992,8 @@ impl NetricsaPage {
             HAlign::Center,
             Color([red, green, blue, 0.7]),
         );
+        let top = BAR_REL.1 - 12.0;
+        rect_of(m, px, py + top, use_x - 10.0, PANEL.3 + 24.0 - top)
     }
 }
 
@@ -1652,6 +1675,37 @@ mod tests {
         assert_eq!(shown(&mut page), [HudImage::NetricsaKeyTab]);
         page.set_pad(None);
         assert_eq!(shown(&mut page), keys);
+        // Fingers have neither, and a pad attached to a phone comes first (T10-204).
+        page.set_finger(true);
+        assert_eq!(shown(&mut page), []);
+        page.set_pad(Some(PadPrompts {
+            exit: Some(PadPicture::Y),
+            toggle: None,
+        }));
+        assert_eq!(shown(&mut page), [HudImage::NetricsaPad(PadPicture::Y)]);
+    }
+
+    /// T10-204: with fingers the hint names no key, and a tap on "exit" closes the page, one elsewhere does not.
+    #[test]
+    fn fingers_read_of_taps_and_find_the_exit() {
+        let f = font();
+        for window in [(1280, 720), (2400, 1080), (1024, 768)] {
+            let mut page = NetricsaPage::new(objectives(2)).with_level(level());
+            page.set_finger(true);
+            let said = texts(&draw_with(&mut page, false, &all_pictures)).join("|");
+            let hint = "TAP \"exit\": close    TAP the page: description    DRAG: scroll";
+            assert!(said.contains(hint), "{said}");
+            assert!(!said.contains("PAGE UP"), "{said}");
+            frame_with(&mut page, &f, window);
+            let m = HudMetrics::new(window.0, window.1).unwrap();
+            let at = |x: f32, y: f32| m.point(PANEL.0 + x, PANEL.1 + y);
+            assert!(page.exit_tapped(at(EXIT_TEXT_REL.0 + 5.0, EXIT_TEXT_REL.1 + 5.0)));
+            for (x, y) in [(USE_TEXT_REL.0 + 5.0, USE_TEXT_REL.1 + 5.0), (60.0, 200.0)] {
+                assert!(!page.exit_tapped(at(x, y)), "{x} {y}");
+            }
+            page.set_finger(false);
+            assert!(!page.exit_tapped(at(EXIT_TEXT_REL.0 + 5.0, EXIT_TEXT_REL.1 + 5.0)));
+        }
     }
 
     /// A frame of the page with one font, so that its place (a cache key) is the same from frame to frame.

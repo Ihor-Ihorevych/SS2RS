@@ -475,6 +475,7 @@ SS2RSOptions.Page.Accessibility=BARRIEREFREIHEIT
 SS2RSOptions.Page.Controller=CONTROLLER
 SS2RSNetricsa.HintPad=STEUERKREUZ HOCH / RUNTER: Ziele    LINKS / RECHTS: Beschreibung
 SS2RSNetricsa.HintKeys=HOCH / RUNTER: Ziele    BILD HOCH / BILD RUNTER: Beschreibung
+SS2RSNetricsa.HintFinger=TIPPE auf "{exit}": schließen    TIPPE auf die Seite: {other}    ZIEHEN: blättern
 SS2RSScores.You=(du)
 SS2RSHUD.TheEnd=ENDE
 SS2RSPanel.Arrange=TASTEN: ORT UND GRÖSSE

@@ -440,6 +440,8 @@ pub(crate) struct Controls {
     shift: bool,
     /// A pad is in the player's hands: the help names its buttons.
     pub pad: bool,
+    /// Fingers work the viewer (T10-204): the help names taps, and one beside the bar pauses.
+    pub finger: bool,
     /// The mouse button went down on the scrub bar and is still held.
     pub dragging: bool,
     /// Where the pointer is, on the canvas.
@@ -460,6 +462,7 @@ impl Controls {
             rise: false,
             shift: false,
             pad: false,
+            finger: false,
             dragging: false,
             cursor: (0.0, 0.0),
         }
@@ -483,6 +486,8 @@ impl Controls {
             && (BAR_X - 16.0..=BAR_X + BAR_W + 16.0).contains(&x);
         if self.dragging {
             self.seek_to_pointer();
+        } else if pressed && self.finger {
+            self.key(KeyCode::Space, true);
         }
     }
 
@@ -676,6 +681,9 @@ pub(crate) const HELP: &str = "Space pause  1/2/3 speed  arrows scrub (Shift: 5 
 /// The same for a pad (T10-166).
 pub(crate) const PAD_HELP: &str =
     "A pause  LB / RB speed  D-pad left / right scrub  Y camera (sticks move it)  B back";
+
+/// The same for fingers (T10-204).
+pub(crate) const FINGER_HELP: &str = "Tap: pause  Drag the bar: scrub  Back: leave";
 
 #[cfg(test)]
 mod tests {
@@ -905,6 +913,23 @@ mod tests {
         c.pointer_button(true);
         assert!(!c.dragging, "a click elsewhere does nothing");
         assert_eq!(c.playback.time, 100.0);
+    }
+
+    /// T10-204: a finger has no Space: its tap beside the bar pauses and goes on, one on the bar only scrubs.
+    #[test]
+    fn a_fingers_tap_beside_the_bar_pauses() {
+        let mut c = Controls::new(100.0);
+        c.finger = true;
+        let was = c.playback.paused;
+        let mut tap = |x: f32, y: f32| {
+            c.pointer_moved(x, y);
+            c.pointer_button(true);
+            c.pointer_button(false);
+            c.playback.paused
+        };
+        assert_eq!(tap(BAR_X, BAR_Y - 300.0), !was);
+        assert_eq!(tap(BAR_X + 9.0, BAR_Y + 5.0), !was, "on the bar");
+        assert_eq!(tap(BAR_X, BAR_Y - 300.0), was);
     }
 
     #[test]
