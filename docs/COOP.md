@@ -187,9 +187,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   - *Events.* A guest that has more than 256 events to read in a frame keeps the rest and reads them in order the next frame (it threw
     them away, though the transport had confirmed them: a sound, a death or even the end of the level could be lost). Beyond 4,096 waiting
     the sounds and sparks go first, the key events stay.
-  - *Not done:* the rules (infinite ammunition, lives off) are not sent to the guest, so with the host's infinite ammunition his gun
-    counts down while he fires, and a lives figure shows though the host turned lives off; both are the host's options that he cannot
-    know. The pointers are in the roadmap line.
+  - *The host's rules* (T08-176): infinite ammunition, lives off and how many times over the enemies come reach the guest with the
+    snapshots, so his gun does not count down, no lives figure shows, and the totals of the end-of-level page are right.
 - **Everybody out of lives, and somebody joins:** he has a full set, so the team plays on; "Game over" goes from every screen, and the
   others watch him until the next chapter restart or extra life (T08-114).
 - **Joining a running game** works at any time while there is a free seat: the new player loads the host's level, says

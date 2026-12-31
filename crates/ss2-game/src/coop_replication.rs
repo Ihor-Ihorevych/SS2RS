@@ -703,6 +703,15 @@ fn write_shared(
         w.u8(ADDED_FULL_HEALTH);
         w.blob(&full.0);
     }
+    // T08-176: nothing with the rules a guest takes for granted.
+    let rules = HostRules::of(session);
+    if rules != HostRules::default() {
+        let mut all = Writer::default();
+        all.u8(u8::from(rules.infinite_ammo) | u8::from(rules.no_lives) << 1);
+        all.u32(rules.enemies.unsigned_abs());
+        w.u8(ADDED_RULES);
+        w.blob(&all.0);
+    }
     parts.close(Part::Tail, w.0.len());
     w.0
 }
@@ -714,7 +723,68 @@ const ADDED_DEEDS: u8 = 1;
 /// health of each.
 const ADDED_FULL_HEALTH: u8 = 2;
 
-/// Reads that addition.
+/// The kind of the addition with the host's rules that a guest's screen needs (T08-176): a byte (bit 0 infinite ammunition,
+/// bit 1 no lives are counted) and a `u32`, how many times over the enemies come. Left out: as without any rule set.
+const ADDED_RULES: u8 = 3;
+
+/// The rules of the host's session that a guest shows or counts by (T08-176).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HostRules {
+    infinite_ammo: bool,
+    no_lives: bool,
+    enemies: i32,
+}
+
+impl Default for HostRules {
+    fn default() -> Self {
+        Self {
+            infinite_ammo: false,
+            no_lives: false,
+            enemies: 1,
+        }
+    }
+}
+
+impl HostRules {
+    fn of(session: &PlaySession) -> Self {
+        let rules = session.game_mode.rules();
+        Self {
+            infinite_ammo: rules.infinite_ammo(),
+            no_lives: !rules.use_lives(),
+            enemies: session.enemy_multiplier(),
+        }
+    }
+
+    fn read(blob: &[u8]) -> Option<Self> {
+        let mut r = Reader::new(blob);
+        let bits = r.u8()?;
+        Some(Self {
+            infinite_ammo: bits & 1 != 0,
+            no_lives: bits & 2 != 0,
+            // The most that the host's own options give is far below.
+            enemies: r.u32()?.clamp(1, 1000) as i32,
+        })
+    }
+
+    /// The guest's session `s` goes by them.
+    fn follow(self, s: &mut PlaySession) {
+        if Self::of(s) == self {
+            return;
+        }
+        let rules = s.game_mode.rules_mut();
+        rules.set_toggles(crate::rules::GameRuleToggles {
+            infinite_ammo: self.infinite_ammo,
+            use_lives: !self.no_lives,
+            enemy_multiplier: self.enemies,
+            // The host has counted the players in.
+            enemy_multiplier_per_player: -1,
+            ..*rules.toggles()
+        });
+        s.push_session_rules();
+    }
+}
+
+/// Reads the addition of the full health.
 fn read_full_health(blob: &[u8]) -> Option<Vec<(EntityId, f32)>> {
     let mut r = Reader::new(blob);
     let mut all = Vec::new();
@@ -923,6 +993,7 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     );
     let listed: Vec<PlayerSlot> = decoded.players.iter().map(|p| p.slot).collect();
     session.keep_only_seats(&listed);
+    decoded.rules.follow(session);
     for p in &decoded.players {
         // A slot past the seats the game has is a lie (or a newer host): not seated, not touched.
         if p.slot.index() >= crate::coop::MAX_PLAYERS {
@@ -1328,6 +1399,7 @@ struct Decoded {
     /// Those of them that it says nothing new of, where the host last said they are (T08-170).
     still: Vec<super::coop_predict::PuppetRef>,
     projectiles: Vec<u8>,
+    rules: HostRules,
 }
 
 fn place_of(b: &BodyNet) -> super::coop_predict::PuppetRef {
@@ -1457,6 +1529,7 @@ fn decode_snapshot(
     for _ in 0..n {
         world.destroyed.push(EntityId::from_u64(r.u64()?));
     }
+    let mut rules = HostRules::default();
     // T08-151: a host up to 0.1.5 ends here.
     while r.at < bytes.len() {
         let kind = r.u8()?;
@@ -1465,6 +1538,8 @@ fn decode_snapshot(
             world.deeds = Some(read_deeds(blob)?);
         } else if kind == ADDED_FULL_HEALTH {
             world.full_health = read_full_health(blob)?;
+        } else if kind == ADDED_RULES {
+            rules = HostRules::read(blob)?;
         }
     }
     Some(Decoded {
@@ -1478,6 +1553,7 @@ fn decode_snapshot(
         listed,
         still,
         projectiles,
+        rules,
     })
 }
 

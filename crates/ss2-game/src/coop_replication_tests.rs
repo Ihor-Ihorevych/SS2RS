@@ -2494,6 +2494,45 @@ fn a_clients_respawn_prompt_and_lives_follow_the_host() {
     assert!(replica.out_of_lives_in_team());
 }
 
+/// T08-176: a guest shows and counts by the host's rules: no lives, endless ammunition, more enemies; and by the usual ones
+/// when the host sets them back, or is too old to say.
+#[test]
+fn a_guest_goes_by_the_hosts_rules() {
+    use crate::rules::{GameMode as _, GameRuleToggles};
+    let (mut host, mut replica) = replica_with_two();
+    let mut tick = 10;
+    let mut show = |host: &PlaySession, replica: &mut PlaySession| {
+        tick += 1;
+        assert!(apply_snapshot(
+            replica,
+            tick,
+            0,
+            &encode_snapshot(host, PlayerSlot(1))
+        ));
+        let endless = replica.game_mode().rules().infinite_ammo();
+        let lives = replica.game_mode().lives_left().is_some();
+        (endless, lives, replica.enemy_multiplier())
+    };
+    let plain = encode_snapshot(&host, PlayerSlot(1)).len();
+    assert_eq!(show(&host, &mut replica), (false, true, 1));
+    let usual = *host.game_mode().rules().toggles();
+    host.game_mode_mut()
+        .rules_mut()
+        .set_toggles(GameRuleToggles {
+            infinite_ammo: true,
+            use_lives: false,
+            enemy_multiplier: 2,
+            // Two players: one more.
+            enemy_multiplier_per_player: 50,
+            ..usual
+        });
+    assert_eq!(host.enemy_multiplier(), 3);
+    assert_eq!(show(&host, &mut replica), (true, false, 3));
+    host.game_mode_mut().rules_mut().set_toggles(usual);
+    assert_eq!(show(&host, &mut replica), (false, true, 1));
+    assert_eq!(encode_snapshot(&host, PlayerSlot(1)).len(), plain);
+}
+
 /// T09-012: a press of the mark key marks what the player looks at, once, for everybody.
 #[test]
 fn a_mark_is_where_the_player_looks_and_is_told_once() {
