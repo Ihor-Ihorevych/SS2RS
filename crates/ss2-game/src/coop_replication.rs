@@ -764,7 +764,7 @@ impl Default for HostRules {
 
 impl HostRules {
     fn of(session: &PlaySession) -> Self {
-        let rules = session.game_mode.rules();
+        let rules = crate::rules::GameMode::rules(&session.game_mode);
         Self {
             infinite_ammo: rules.infinite_ammo(),
             no_lives: !rules.use_lives(),
