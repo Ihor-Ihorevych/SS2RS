@@ -26,7 +26,7 @@ fn the_others_held_guns_are_heard_where_they_are() {
         };
         let mut run = |audio: &mut NullAudio, held: Option<u16>, fires: bool, seconds: f32| {
             for tick in 0..(seconds * 60.0) as u32 {
-                gun.frame(audio, &vfs, (here, held), 0.3, DT);
+                gun.frame(audio, &vfs, (here, held), (0.3, WORD_LASTS), DT);
                 // The word of a held trigger comes five times a second.
                 if fires && tick % 12 == 0 {
                     gun.trigger(audio, &vfs, weapon);

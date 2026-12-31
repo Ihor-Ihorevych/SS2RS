@@ -24,6 +24,8 @@ use crate::weapon_loops::{BeamAudio, SawAudio};
 
 /// How long a guest takes a trigger for held after the last word of it, seconds (one comes every 0.2 s).
 const WORD_LASTS: f32 = 0.35;
+/// The same on a host, which looks at the keys in every frame.
+const KEY_LASTS: f32 = 0.05;
 /// How long the saw's engine starts before it runs, seconds. **Chosen:** near the time the saw takes to come up.
 const SAW_STARTS: f32 = 0.5;
 
@@ -57,13 +59,14 @@ impl OtherGun {
         self.tell(audio, vfs, &InventoryEvent::Weapon { weapon, event });
     }
 
-    /// He is at `place` with `held` in his hand, `dt` seconds later. The shots begin `spin_up` seconds after the trigger.
+    /// He is at `place` with `held` in his hand, `dt` seconds later. The shots begin `spin_up` seconds after the trigger,
+    /// and a trigger nobody spoke of for `lasts` seconds is up.
     fn frame(
         &mut self,
         audio: &mut dyn Audio,
         vfs: &dyn Vfs,
         (place, held): (Vec3, Option<u16>),
-        spin_up: f32,
+        (spin_up, lasts): (f32, f32),
         dt: f32,
     ) {
         self.minigun.carried_to(audio, place);
@@ -92,8 +95,10 @@ impl OtherGun {
         let (Some(weapon), Some((down, word, shoots))) = (held, self.trigger) else {
             return;
         };
+        // As it was before this frame, however long that is.
+        let up = word > lasts;
         let (down, word) = (down + dt, word + dt);
-        if word > WORD_LASTS {
+        if up {
             self.trigger = None;
             let up = WeaponEvent::StateChanged {
                 from: WeaponState::SpinFiring,
@@ -166,6 +171,11 @@ impl OtherGuns {
         dt: f32,
     ) {
         let local = session.local_player();
+        let lasts = if session.is_replica() {
+            WORD_LASTS
+        } else {
+            KEY_LASTS
+        };
         let mut others = session.seated();
         others.retain(|slot| *slot != local);
         for slot in &others {
@@ -176,12 +186,12 @@ impl OtherGuns {
             let held = (info.held_weapon).filter(|w| info.alive && is_held(*w));
             let wait = held.map_or(0.0, &mut *spin_up);
             let place = info.feet + Vec3::Y * 1.6;
-            gun.frame(audio, vfs, (place, held), wait, dt);
+            gun.frame(audio, vfs, (place, held), (wait, lasts), dt);
         }
         self.0.retain(|slot, gun| {
             let here = others.contains(slot);
             if !here {
-                gun.frame(audio, vfs, (Vec3::ZERO, None), 0.0, 0.0);
+                gun.frame(audio, vfs, (Vec3::ZERO, None), (0.0, 0.0), 0.0);
             }
             here
         });
