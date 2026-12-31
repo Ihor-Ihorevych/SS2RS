@@ -730,6 +730,7 @@ impl PlaySession {
         if self.seat_info[slot.index()].take().is_none() {
             return;
         }
+        self.away.remove(&slot);
         self.coop_resync(slot);
         self.coop_forget_seat(slot);
         let was_active = self.active == slot;
@@ -765,7 +766,7 @@ impl PlaySession {
     }
 
     /// T08-171: the player of `slot` wants to skip the camera sequence that plays. It is skipped at once when more than half of
-    /// the players do (the original lets any one of them); whether it was.
+    /// the players do (the original lets any one of them); whether it was. One who is away does not count (T08-180).
     pub fn vote_to_skip(&mut self, slot: PlayerSlot) -> bool {
         self.note_skip_vote(slot);
         self.count_skip_votes()
@@ -775,7 +776,14 @@ impl PlaySession {
     #[must_use]
     pub fn skip_votes(&self) -> Option<(usize, usize)> {
         let (_, who) = self.skip_votes.as_ref()?;
-        Some((who.len(), self.seat_count() / 2 + 1))
+        let have = who.difference(&self.away).count();
+        (have > 0).then(|| (have, self.skip_votes_needed()))
+    }
+
+    /// More than half of the players who are there.
+    fn skip_votes_needed(&self) -> usize {
+        let here = self.seated().into_iter().filter(|s| !self.away.contains(s));
+        here.count() / 2 + 1
     }
 
     fn note_skip_vote(&mut self, slot: PlayerSlot) {
@@ -793,6 +801,7 @@ impl PlaySession {
 
     fn count_skip_votes(&mut self) -> bool {
         let seated = self.seated();
+        let needed = self.skip_votes_needed();
         let playing = self.gameplay.current_camera().map(|c| c.entity);
         let Some((camera, who)) = &mut self.skip_votes else {
             return false;
@@ -803,7 +812,7 @@ impl PlaySession {
             self.skip_votes = None;
             return false;
         }
-        if who.len() < seated.len() / 2 + 1 {
+        if who.difference(&self.away).count() < needed {
             return false;
         }
         self.skip_votes = None;
@@ -1175,6 +1184,14 @@ impl coop::CoopHost for PlaySession {
                 s.dismount();
             }
         });
+    }
+
+    fn set_away(&mut self, slot: PlayerSlot, away: bool) {
+        if away {
+            self.away.insert(slot);
+        } else {
+            self.away.remove(&slot);
+        }
     }
 
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {

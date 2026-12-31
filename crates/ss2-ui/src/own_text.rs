@@ -304,6 +304,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "On this server the players decide together: more than half of the others have to agree.",
     ),
     ("SS2RSMsg.NotSaved", "The game was not saved: {why}"),
+    ("SS2RSMsg.PassedOver", "A newer save was not loaded: {why}"),
     (
         "SS2RSMsg.NextNotSaved",
         "The next level was not saved: {why}",

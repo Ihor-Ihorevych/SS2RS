@@ -2997,6 +2997,7 @@ fn continue_after_a_finished_level_starts_the_next_one_with_the_carry() {
     assert!(matches!(a.phase, Some(Phase::Loading(_))));
     assert_eq!(a.pending_carry.as_ref(), Some(&carry));
     assert!(a.pending_load.is_none(), "no state is laid over the level");
+    assert!(a.entry_movies, "T09-926: he has not seen its films yet");
     until_playing(&mut a);
     assert_eq!(session(&a).health(), 137.0);
     assert_eq!(session(&a).armor(), 42.0);
@@ -4723,7 +4724,12 @@ fn continue_passes_over_a_save_that_cannot_be_read() {
         matches!(a.phase, Some(Phase::Loading(_))),
         "the good one loads"
     );
-    assert!(a.slots.is_none(), "nothing is said");
+    assert!(a.slots.is_none());
+    // T09-926: of the whole save he is told, and one of his own stays where it is.
+    let told = crate::save_writer::take_problems(&dir);
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].starts_with("A newer save was not loaded: "));
+    assert!(missing.exists());
     // With only the unreadable ones left, the player is told.
     to_the_main_menu(&mut a);
     std::fs::remove_file(&good).unwrap();
@@ -4732,6 +4738,57 @@ fn continue_passes_over_a_save_that_cannot_be_read() {
     assert!(a.slots.is_some(), "the list opens with the reason");
     let _ = std::fs::remove_file(&junk);
     let _ = std::fs::remove_file(&missing);
+    drop_saves(&dir);
+}
+
+/// T09-926: the campaign is won as its end begins: closed during the last films, the game does not go back to the last fight.
+#[test]
+fn a_campaign_closed_during_its_last_films_is_finished() {
+    for custom in [false, true] {
+        let (mut a, dir) = playing_with_saves("closed-at-the-end");
+        crate::save_writer::flush();
+        a.custom_run = custom;
+        a.finish_level(LevelOver {
+            next: None,
+            missing: None,
+            end_movie: Some("END.ogv".to_string()),
+        });
+        assert!(a.campaign_ending && a.level_end.is_some());
+        run_script(&mut a, [LifecycleEvent::CloseRequested.into()]);
+        let auto = dir.join(saves::AUTO_SAVE);
+        assert!(auto.exists());
+        let offered = custom.then_some(auto);
+        assert_eq!(a.continue_saves().next(), offered, "custom: {custom}");
+        drop_saves(&dir);
+    }
+}
+
+/// T09-926: an automatic save "Continue" had to pass over (its mod is off) becomes one of the list, so that the next automatic
+/// save does not replace it; back in reach it is the newest again.
+#[test]
+fn an_automatic_save_that_was_passed_over_is_kept() {
+    let (mut a, dir) = playing_with_saves("passed-over");
+    a.quick_save();
+    crate::save_writer::flush();
+    let at = |s| std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(s);
+    written_at(&dir.join(saves::QUICK_SAVE), at(1_000));
+    let auto = dir.join(saves::AUTO_SAVE);
+    let mut other = SaveGame::read(&auto).unwrap();
+    other.info.level_id = "a_level_of_a_mod".to_string();
+    other.write(&auto).unwrap();
+    written_at(&auto, at(2_000));
+    to_the_main_menu(&mut a);
+    crate::save_writer::take_problems(&dir);
+    a.continue_game();
+    assert!(a.pending_load.is_some(), "the quick save loads");
+    assert_eq!(crate::save_writer::take_problems(&dir).len(), 1);
+    let kept = dir.join("save_0001.ss2save");
+    assert!(!auto.exists());
+    assert_eq!(
+        SaveGame::read(&kept).unwrap().info.level_id,
+        "a_level_of_a_mod"
+    );
+    assert_eq!(a.continue_saves().next(), Some(kept));
     drop_saves(&dir);
 }
 
