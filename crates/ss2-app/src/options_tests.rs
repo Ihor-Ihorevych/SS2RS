@@ -730,3 +730,56 @@ fn a_phone_starts_at_60_frames_a_second_and_keeps_what_its_player_chose() {
     let text = format!("{PHONE_LIMIT_KNOWN}\n{}", game.options_text());
     assert_eq!(GameSettings::default().with_options_text(&text), game);
 }
+
+/// T10-205: "Default settings" goes back to the preset the machine started with, on every row of it, and not to High.
+#[test]
+fn default_settings_are_those_the_machine_started_with() {
+    use ss2_game::settings::QUALITY_PRESET_ROW;
+    use ss2_render_api::quality::{QualitySettings, QualityTier};
+    let mut p = panel(
+        &GameSettings::default(),
+        &[(1920, 1080)],
+        &KeyMap::standard(),
+        &KeyMap::standard(),
+        None,
+        false,
+        &StringTable::new(),
+        &crate::options::NetShown {
+            languages: &[],
+            prefs: &crate::coop_lan::CoopPrefs::default(),
+            net_graph: false,
+            hosting: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(p.screen().default_of(QUALITY_PRESET_ROW), Some("high"));
+    p.default_to_preset(QUALITY_PRESET_ROW, "no such preset");
+    assert_eq!(p.screen().default_of(QUALITY_PRESET_ROW), Some("high"));
+    for tier in [QualityTier::Medium, QualityTier::Low] {
+        p.default_to_preset(QUALITY_PRESET_ROW, tier.name());
+        let mut screen = p.screen().clone();
+        assert_eq!(
+            screen.pending(QUALITY_PRESET_ROW),
+            Some("high"),
+            "nothing changes yet"
+        );
+        let want = QualitySettings::preset(tier);
+        let ids: Vec<String> = (0..screen.tab_names().len())
+            .flat_map(|t| screen.rows_in(t).iter().map(|r| r.id.clone()))
+            .collect();
+        for id in &ids {
+            screen.reset_row(id).unwrap();
+        }
+        assert_eq!(screen.pending(QUALITY_PRESET_ROW), Some(tier.name()));
+        for option in QualitySettings::options() {
+            if let Some(got) = screen.pending(option.name) {
+                assert_eq!(
+                    Some(got.to_owned()),
+                    want.get(option.name),
+                    "{}",
+                    option.name
+                );
+            }
+        }
+    }
+}

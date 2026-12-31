@@ -3107,7 +3107,17 @@ impl App {
                     shown.output_device.as_deref(),
                 ),
             );
+            // "Default settings" is what this machine started with, not the best preset (T10-205).
+            if let Some(renderer) = &self.renderer {
+                panel.default_to_preset(
+                    ss2_game::settings::QUALITY_PRESET_ROW,
+                    renderer.report().default_quality_tier().name(),
+                );
+            }
             self.profile_trip.open_page(&mut panel);
+            if self.touch_prefs.enabled && !self.pad_in_use {
+                panel.set_hint("sprint", files_flow::TOUCH_SPRINT_HINT);
+            }
             // A guest's own difficulty is for his next game (T09-237): the row says so.
             if self
                 .coop
@@ -3115,6 +3125,9 @@ impl App {
                 .is_some_and(crate::coop_app::CoopApp::is_client)
             {
                 panel.set_hint("difficulty", files_flow::GUEST_DIFFICULTY_HINT);
+                for rule in files_flow::GUEST_RULES {
+                    panel.set_hint(rule, files_flow::GUEST_RULE_HINT);
+                }
             }
             if in_place {
                 self.menu.replace_options_panel(panel);
