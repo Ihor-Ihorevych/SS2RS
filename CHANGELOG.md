@@ -33,6 +33,7 @@ mod author.
 - `2_5 Land of Giants`: a match no longer breaks in your hand 15 seconds after you took it, so it can be carried to the dynamite, and it burns now; so does the burning rabbit of `7_2 City Part II`.
 - Co-op: a guest with a fast screen no longer sends several times the packets of one with a slow screen (about a fifth of the traffic is left at 240 frames a second), the host sends less than half as many small packets, and what happens in the world gets through a line with short drop-outs, as Wi-Fi has them, sooner. Works with hosts and guests of 0.1.x.
 - Co-op: fights need far less of the line (2 to 4 times smaller updates in the levels measured), and on a line that loses packets the others move more smoothly: an enemy who appears or dies no longer makes the host send most of the level's state again. Needs this version on both sides; with 0.1.x it plays as before.
+- Co-op: a guest's vehicle (ball, hovercraft, helicopter, dinosaur, gun turret) answers their keys at once, as their own feet do. It used to wait for the host's answer, a whole trip there and back. Works with hosts of 0.1.x.
 - Co-op: a guest checks what they see against the host's list, many times a second: an enemy or item that is missing on their screen appears at once, and one that the host no longer has goes away. Before, a lost packet could leave an enemy invisible for a third of a second, and a fault for longer. Works with hosts of 0.1.x.
 
 ## [0.1.5] - 2026-12-30
