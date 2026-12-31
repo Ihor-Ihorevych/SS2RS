@@ -852,6 +852,14 @@ impl PlayerWeapons {
         }
     }
 
+    /// A co-op guest picked up `index`, which he may own already (T09-894): then it comes to his hand by his own rule as in a
+    /// game of his own. A new one is [`Self::apply_replicated`]'s, which may have done it by now.
+    pub fn receive_again(&mut self, index: u16) {
+        if self.owned.contains(index) && self.heading() != Some(index) {
+            self.receive_weapon(index);
+        }
+    }
+
     /// Ask to switch, resolving `req` against [`owned`](Self::owned) (and, for
     /// [`SwitchRequest::Best`], `cache`/`vfs`/[`ammo`](Self::ammo)) right away. Returns the
     /// resolved target on success — the switch itself is not necessarily instant: it only

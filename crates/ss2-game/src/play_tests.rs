@@ -163,8 +163,20 @@ fn a_player_climbs_what_is_in_his_way_by_himself_unless_he_chose_not() {
     let guest = crate::coop::PlayerSlot(1);
     assert!(s.seat_player(guest, "Guest"));
     s.set_auto_jump(false);
-    assert!(!s.walk_now().auto_jump);
-    assert_eq!(s.as_seat(guest, |s| s.walk_now().auto_jump), Some(true));
+    let mut input = PlayInput::default();
+    assert!(!s.walk_now(&input).auto_jump);
+    assert_eq!(
+        s.as_seat(guest, |s| s.walk_now(&input).auto_jump),
+        Some(true)
+    );
+    // T09-894: a guest's own choice comes with his input, and is none of the host's.
+    input.no_auto_jump = true;
+    assert_eq!(
+        s.as_seat(guest, |s| s.walk_now(&input).auto_jump),
+        Some(false)
+    );
+    s.set_auto_jump(true);
+    assert!(s.walk_now(&input).auto_jump);
 }
 
 #[test]

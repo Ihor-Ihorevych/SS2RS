@@ -453,6 +453,32 @@ fn auto_change_off_never_switches_and_on_always_does() {
     assert!(on.is_switching(), "`On` always switches");
 }
 
+/// T09-894: a co-op guest who picks up a weapon he owns has it come to his hand by his rule; one he is not said to own is
+/// left to the host's word, and one he heads for already changes nothing.
+#[test]
+fn a_weapon_picked_up_again_comes_to_a_guests_hand() {
+    let d = data(0.0, 0.0, None, 0, 0);
+    let vfs = MemoryVfs::new();
+    let mut cache = cache_with(&[(0, d), (6, d), (12, d)]);
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(0);
+    owned.insert(6);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::On, 0, &mut cache, &vfs);
+    pw.receive_again(12);
+    assert!(!pw.is_switching() && !pw.owned().contains(12));
+    pw.receive_again(0);
+    assert!(!pw.is_switching(), "in his hand already");
+    pw.receive_again(6);
+    assert!(pw.is_switching());
+    pw.set_auto_change(AutoChangeWeapon::Off);
+    for _ in 0..5 {
+        pw.step(0.01, false, &mut cache, &vfs);
+    }
+    pw.receive_again(0);
+    assert!(!pw.is_switching());
+    assert_eq!(pw.current(), Some(6));
+}
+
 /// T09-891: the player's option holds for the next weapon he takes, in a game that was made with another.
 #[test]
 fn the_rule_of_the_change_follows_the_player_s_option() {
