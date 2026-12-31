@@ -5052,8 +5052,9 @@ impl GameplayWorld {
     /// another player's now (T09-855). A Serious Bomb that the rules hide stays hidden.
     pub(crate) fn forget_takes(&mut self, slot: u32) {
         let bit = items::seat_bit(slot);
+        let no_bombs = self.pickup_rules.is_some_and(|r| r.disable_serious_bombs);
         for item in self.items.values_mut() {
-            if item.taken & bit != 0 && !item.effect.is_serious_bomb() {
+            if item.taken & bit != 0 && !(no_bombs && item.effect.is_serious_bomb()) {
                 item.taken &= !bit;
                 self.items_revision += 1;
             }
@@ -5914,7 +5915,7 @@ impl GameplayWorld {
         let (before, now) = (hides(self.pickup_rules), hides(rules));
         self.pickup_rules = rules;
         if before || now {
-            // A bomb is the first taker's alone: it has no mark of its own to keep.
+            // (Who had taken one before the rule hid them all is not kept: they are there for everybody again.)
             let bombs = self
                 .items
                 .values_mut()

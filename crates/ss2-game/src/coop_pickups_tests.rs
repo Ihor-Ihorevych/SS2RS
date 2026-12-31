@@ -183,20 +183,65 @@ fn take_for_all(host: &mut PlaySession) {
     assert_eq!(taken, Some(1));
 }
 
+/// A Serious Bomb that lies at `at`.
+fn bomb_at(at: Vec3) -> ss2_sim::Record {
+    use ss2_sim::{Record, RecordValue};
+    let class = "SSeriousBombItemEntity";
+    Record {
+        placement: item_record(10, [at.x, at.y, at.z]).placement,
+        ..Record::new(10, class)
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(class.into()))
+    .member("CEntity", "1", RecordValue::Int(10))
+}
+
+/// T09-925: a Serious Bomb (they lie in the secrets) is there for every player once, as the other weapons are.
+#[test]
+fn a_serious_bomb_is_there_for_every_player() {
+    use crate::weapon_data::{AmmoKind, WeaponDataCache};
+    use crate::weapon_switch::{AutoChangeWeapon, OwnedWeapons, PlayerWeapons};
+    let no_weapons = |_| {
+        let vfs = ss2_vfs::MemoryVfs::from_files([]).unwrap();
+        let mut cache = WeaponDataCache::new(false);
+        PlayerWeapons::new(
+            OwnedWeapons::EMPTY,
+            AutoChangeWeapon::Off,
+            999,
+            &mut cache,
+            &vfs,
+        )
+    };
+    let (mut host, mut client_a, mut client_b, at) = team();
+    for s in [&mut host, &mut client_a, &mut client_b] {
+        s.gameplay_mut().spawn_records(&[bomb_at(at)]);
+    }
+    let mut hands: [PlayerWeapons; 2] = std::array::from_fn(no_weapons);
+    let mut take = |host: &mut PlaySession, slot: PlayerSlot| {
+        let hands = &mut hands[usize::from(slot.0) - 1];
+        host.as_player(slot, |s| s.collect_pickups(Some(hands)));
+        hands.ammo().count(AmmoKind::SeriousBombs)
+    };
+    let lies = |s: &PlaySession| {
+        s.gameplay()
+            .alive_items()
+            .any(|i| i.effect().is_serious_bomb())
+    };
+    assert_eq!(take(&mut host, A), 1);
+    assert_eq!(take(&mut host, A), 1, "once each");
+    send(&host, &mut client_a, 10, A);
+    send(&host, &mut client_b, 10, B);
+    assert!(!lies(&client_a), "A has it");
+    assert!(lies(&client_b), "and B still finds it");
+    assert_eq!(take(&mut host, B), 1);
+    send(&host, &mut client_b, 11, B);
+    assert!(!lies(&client_b));
+}
+
 /// T10-151: disabled Serious Bombs are hidden on every machine, nobody can take one, and one that is owned is lost.
 #[test]
 fn disabled_serious_bombs_are_gone_for_everybody() {
     let (mut host, mut client_a, _, at) = team();
-    let bomb = {
-        use ss2_sim::{Record, RecordValue};
-        let class = "SSeriousBombItemEntity";
-        Record {
-            placement: item_record(10, [at.x, at.y, at.z]).placement,
-            ..Record::new(10, class)
-        }
-        .member("CEntityProperties", "4", RecordValue::Text(class.into()))
-        .member("CEntity", "1", RecordValue::Int(10))
-    };
+    let bomb = bomb_at(at);
     for s in [&mut host, &mut client_a] {
         s.gameplay_mut().spawn_records(std::slice::from_ref(&bomb));
     }
