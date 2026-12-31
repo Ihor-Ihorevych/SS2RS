@@ -683,3 +683,24 @@ fn a_guest_is_told_that_his_difficulty_is_for_his_own_next_game() {
         .hint;
     assert!(hint.contains("your own next game"), "{hint}");
 }
+
+/// T10-205: the rules a guest cannot change say so, and with the touch controls on the sprint row says what it is for.
+#[test]
+fn rows_that_do_nothing_here_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = app_in(dir.path());
+    let hint = |a: &App, id: &str| a.menu.options_screen().unwrap().row(id).unwrap().hint;
+    a.touch_prefs.enabled = false;
+    a.open_options();
+    for rule in files_flow::GUEST_RULES {
+        assert_ne!(hint(&a, rule), files_flow::GUEST_RULE_HINT, "{rule}");
+    }
+    assert_eq!(hint(&a, "sprint"), "");
+    a.coop = Some(super::options_census_tests::a_guest());
+    a.touch_prefs.enabled = true;
+    a.open_options();
+    for rule in files_flow::GUEST_RULES {
+        assert_eq!(hint(&a, rule), files_flow::GUEST_RULE_HINT, "{rule}");
+    }
+    assert_eq!(hint(&a, "sprint"), files_flow::TOUCH_SPRINT_HINT);
+}

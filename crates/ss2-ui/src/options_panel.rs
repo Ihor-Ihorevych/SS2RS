@@ -434,6 +434,11 @@ impl OptionsPanel {
         self.screen.set_hint(id, hint)
     }
 
+    /// [`SettingsScreen::default_to_preset`] on the panel's screen.
+    pub fn default_to_preset(&mut self, id: &str, word: &str) {
+        self.screen.default_to_preset(id, word);
+    }
+
     /// [`SettingsScreen::set_choices`] on the panel's screen.
     pub fn set_choices(&mut self, id: &str, words: Vec<String>) -> bool {
         self.screen.set_choices(id, words)

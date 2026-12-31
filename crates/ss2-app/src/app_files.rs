@@ -6,6 +6,20 @@ use crate::options;
 
 /// What the options screen says under the Difficulty row of a guest in a co-op game: the host's difficulty is the game's.
 pub(crate) const GUEST_DIFFICULTY_HINT: &str = "In a friend's co-op game the host's difficulty holds. This is the difficulty of your own next game.";
+/// The rules of a game that a guest sees and cannot change (T10-205).
+pub(crate) const GUEST_RULES: [&str; 6] = [
+    "rocket_jumping",
+    "infinite_ammo",
+    "use_lives",
+    "max_lives",
+    "enemy_multiplier",
+    "extra_enemy_strength",
+];
+pub(crate) const GUEST_RULE_HINT: &str =
+    "In a friend's co-op game the host's rule holds. This is for your own next game.";
+/// The option "Sprint" is for a key or a pad's button (T10-205).
+pub(crate) const TOUCH_SPRINT_HINT: &str =
+    "For a key or a gamepad's button. The RUN button on the screen always switches.";
 
 impl App {
     /// Whether the player is holding a slider of the options screen: what it sets is in force at every step, and the files wait for the let-go.

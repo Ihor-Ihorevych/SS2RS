@@ -1590,7 +1590,7 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
             RowKind::Toggle,
             on_off(defaults.auto_jump),
         )
-        .hint("Sam jumps onto low things by himself. In a friend's game he always does."),
+        .hint("Sam jumps onto low things by himself."),
         RowSpec::new(
             "flip_fire_buttons",
             "Flip fire buttons",
@@ -1603,7 +1603,8 @@ fn gameplay_rows(language: &str) -> Vec<RowSpec> {
             "Prefers third person view",
             RowKind::Toggle,
             on_off(defaults.prefers_third_person),
-        ),
+        )
+        .hint("The view a level or a new life starts with."),
         RowSpec::new(
             "vertical_weapons_list",
             "Vertical weapons list",

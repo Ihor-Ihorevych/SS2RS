@@ -22,6 +22,7 @@ mod author.
 
 ### Fixed
 
+- "Default settings" goes back to the graphics quality the game chose for your device at the first start. Before, it set High everywhere, too much for most phones and laptops. The rules a co-op guest cannot change now say so.
 - Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
 - A thing you carry no longer goes through the end of a wall when you turn quickly; one thrown at that moment was lost behind the wall.
 - In co-op, the minigun, saw or beam of the only other player no longer goes on sounding after they left while firing.
