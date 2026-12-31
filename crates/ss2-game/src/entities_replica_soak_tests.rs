@@ -398,3 +398,44 @@ fn who_stops_is_drawn_where_he_stopped_and_not_past_it() {
         assert!(jump < STEP * 1.6, "{lost}: a step of {jump} m");
     }
 }
+
+/// T08-174: an enemy's rise is told in the tick it appears, before the snapshot that has it: it waits for it, and is as
+/// far as if it had not. What never comes is forgotten.
+#[test]
+fn a_clip_told_before_its_character_waits_for_it() {
+    use crate::play::coop_replication::NetEvent;
+    let mut rig = Rig::new();
+    rig.seconds(0.5);
+    rig.spawn(1);
+    let enemy = |p: &&crate::entities::PuppetRuntime| p.entity.to_u64() != 0;
+    let known: Vec<_> = (rig.replica.gameplay().alive_puppets())
+        .map(|p| p.entity)
+        .collect();
+    let g = rig.host.gameplay();
+    let newest = g.alive_puppets().filter(enemy).map(|p| p.entity).max();
+    let mut told = g.net_clips(newest.expect("an enemy"));
+    told.clips = vec![crate::entities::NetClip {
+        clip: "Rise".into(),
+        mode: crate::entities::MacroAnimMode::Once,
+        start: 7,
+        age: 0.0,
+        offset: 0.0,
+        seconds: Some(2.0),
+        speed: 1.0,
+    }];
+    let mut never = told.clone();
+    never.entity = EntityId::new(77_777, 3).to_u64();
+    let event = NetEvent::ScriptClips(vec![told, never]).encode();
+    apply_event(&mut rig.replica, &event);
+    let before = rig.replica.gameplay().macro_clock_seconds();
+    rig.seconds(0.2);
+    let g = rig.replica.gameplay();
+    let copy = (g.alive_puppets().map(|p| p.entity)).find(|id| !known.contains(id));
+    let playing = g.macro_animations(copy.expect("the enemy is here"));
+    assert_eq!(playing.len(), 1);
+    let began = crate::entities::GameplayWorld::macro_tick_seconds(playing[0].started_tick);
+    assert!((began - before).abs() < 0.02, "{began} {before}");
+    assert_eq!(g.anims.replica_waiting.len(), 1);
+    rig.seconds(4.0);
+    assert_eq!(rig.replica.gameplay().anims.replica_waiting.len(), 0);
+}

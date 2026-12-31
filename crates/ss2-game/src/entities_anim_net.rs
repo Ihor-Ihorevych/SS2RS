@@ -116,8 +116,35 @@ impl GameplayWorld {
     /// The replica's side of [`Self::net_clips`]: the entity plays what the host's does. Clips it already has are left
     /// as they are, so being told again starts nothing over.
     pub(crate) fn replica_set_clips(&mut self, told: &NetClips) {
+        self.replica_set_clips_of(told, self.anims.clock);
+    }
+
+    /// T08-174: a clip told of before the character it is of: an enemy's rise is told in the tick it appears, ahead of the
+    /// snapshot that has it. The clips wait for it, a few seconds at most.
+    pub(crate) fn replica_waiting_clips(&mut self) {
+        const WAIT_TICKS: u64 = 3 * TRIGGER_TICK_HZ as u64;
+        if self.anims.replica_waiting.is_empty() {
+            return;
+        }
+        let now = self.anims.clock;
+        for (at, told) in std::mem::take(&mut self.anims.replica_waiting) {
+            if now.saturating_sub(at) <= WAIT_TICKS {
+                self.replica_set_clips_of(&told, at);
+            }
+        }
+    }
+
+    /// Sets the clips `told` when the clock was at `now`.
+    fn replica_set_clips_of(&mut self, told: &NetClips, now: u64) {
+        /// The most that wait at once.
+        const MOST_WAITING: usize = 64;
         let id = self.replica_local_id(told.entity);
         if !self.net_clip_target(id) {
+            let waiting = &mut self.anims.replica_waiting;
+            waiting.retain(|(_, w)| w.entity != told.entity);
+            if !told.clips.is_empty() && waiting.len() < MOST_WAITING {
+                waiting.push((now, told.clone()));
+            }
             return;
         }
         let key: Vec<(String, u32)> = told
@@ -128,7 +155,6 @@ impl GameplayWorld {
         if self.anims.replica_told.get(&id) == Some(&key) {
             return;
         }
-        let now = self.anims.clock;
         let list: Vec<MacroAnimation> = told
             .clips
             .iter()

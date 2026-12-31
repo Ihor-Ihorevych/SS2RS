@@ -435,6 +435,20 @@ impl Default for WalkConfig {
 }
 
 impl WalkConfig {
+    /// The pose that a fluid of `density` holds this body in with the fraction `ratio` of it under (T07-018); `None`
+    /// where it walks.
+    #[must_use]
+    pub fn held_pose(&self, ratio: f32, density: f32) -> Option<WaterPose> {
+        let swims = self.can_swim && density >= SWIM_DENSITY;
+        if swims && ratio > DIVE_RATIO {
+            Some(WaterPose::Dive)
+        } else if swims && ratio > SWIM_RATIO {
+            Some(WaterPose::Swim)
+        } else {
+            None
+        }
+    }
+
     /// The single-player player's stored constants (T01-410, `docs/re/player-movement-constants.md`; confidence as
     /// that page gives it) with guesses where it has none; **not** measurements of the running game (T01-024).
     pub const PROVISIONAL: Self = Self {
@@ -873,6 +887,13 @@ impl Walker {
         }
     }
 
+    /// Stand as another machine's walker does (T08-173): crouched or not, in the `pose` its water gives it. For a body
+    /// that is only shown here, never stepped.
+    pub fn show_as(&mut self, crouched: bool, pose: WaterPose) {
+        self.crouched = crouched;
+        self.pose = pose;
+    }
+
     /// Crouched (T09-007): the body is shorter and the eyes are lower; set by
     /// [`WalkInput::crouch`], but standing back up is refused while there is no room overhead.
     pub fn crouched(&self) -> bool {
@@ -1125,15 +1146,7 @@ impl Walker {
         });
         self.fluid_ratio = ratio;
         self.fluid_density = if ratio > 0.0 { density } else { 0.0 };
-        let swims = cfg.can_swim && density >= SWIM_DENSITY;
-        let held = if swims && ratio > DIVE_RATIO {
-            Some(WaterPose::Dive)
-        } else if swims && ratio > SWIM_RATIO {
-            Some(WaterPose::Swim)
-        } else {
-            None
-        };
-        let pose = match held {
+        let pose = match cfg.held_pose(ratio, density) {
             Some(pose) => {
                 self.water_hold = 0.0;
                 pose

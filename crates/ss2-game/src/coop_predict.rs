@@ -42,7 +42,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_net::snapshots::{Interpolate, Sample, SnapshotBuffer, SnapshotConfig, SnapshotFlags};
-use ss2_physics::controller::Walker;
+use ss2_physics::controller::{POSE_HOLD, Walker, WaterPose};
 use ss2_physics::geometry::Ray;
 use ss2_physics::query::{ColliderId, DynamicCollider, QueryFilter, QueryWorld, SpatialQuery as _};
 use ss2_physics::spatial::Layers;
@@ -1190,7 +1190,14 @@ impl PlaySession {
             );
         }
         self.gameplay_mut().replica_roll_balls();
+        let Some(r) = self.replica.as_mut() else {
+            return;
+        };
+        let now = at.unwrap_or_else(|| tick_time_us(r.last_tick));
+        let mut known = std::mem::take(&mut r.remote.bodies);
+        known.retain(|k, _| players.iter().any(|(slot, _)| slot == k));
         for (slot, pose) in players {
+            let body = known.entry(slot).or_default();
             let slot = PlayerSlot(slot);
             if slot == local {
                 continue;
@@ -1205,10 +1212,24 @@ impl PlaySession {
                 s.teleport(pose.feet);
                 s.walker.velocity = pose.velocity;
                 s.walker.grounded = pose.grounded;
-                let eye = s.camera.position();
+                // T08-173: crouched, swimming or in the air as on the host, for his model, his name and his steps.
+                let held = s
+                    .gameplay
+                    .fluid_at(pose.feet, crate::player_hull::PLAYER_HULL_HEIGHT)
+                    .and_then(|c| {
+                        let ratio = c.ratio(pose.feet.y, s.walk.radius, s.walk.fluid_height);
+                        s.walk.held_pose(ratio, c.density)
+                    });
+                s.third_person.air_time = body.go_on(now, pose.grounded, held);
+                s.walker.show_as(pose.crouched, body.pose);
+                let wanted = s.walker.eye(&s.walk).y - pose.feet.y;
+                let eye = pose.feet + Vec3::Y * body.eye_towards(now, wanted);
                 s.camera.set_view(pose.yaw, pose.pitch);
                 s.camera.set_position(eye);
             });
+        }
+        if let Some(r) = self.replica.as_mut() {
+            r.remote.bodies = known;
         }
     }
 }
@@ -1518,6 +1539,8 @@ pub struct RemoteWorld {
     pub(super) props: RemoteInterpolator<u64, BodyPose>,
     pub(super) items: RemoteInterpolator<u64, BodyPose>,
     pub(super) render_time_us: Option<u64>,
+    /// T08-173: what is told of the players' bodies by time.
+    bodies: BTreeMap<u8, RemoteBody>,
     /// T08-123: the visual ease of each puppet, and the render time of the frame before.
     pub(super) ease: BTreeMap<u64, Ease>,
     pub(super) ease_time_us: Option<u64>,
@@ -1576,6 +1599,8 @@ pub struct PlayerPose {
     pub velocity: Vec3,
     /// On the ground.
     pub grounded: bool,
+    /// Crouched.
+    pub crouched: bool,
 }
 
 impl PlayerPose {
@@ -1586,7 +1611,53 @@ impl PlayerPose {
             pitch: p.pitch,
             velocity: p.velocity,
             grounded: p.grounded,
+            crouched: p.crouched,
         }
+    }
+}
+
+/// How fast the eyes of a remote player go to the height of a new pose, metres per second (his own machine takes
+/// [`ss2_physics::controller::EYE_BLEND`] seconds for it).
+const REMOTE_EYE_SPEED: f32 = 6.0;
+
+/// What the snapshots do not say of a remote player's body and this machine tells by its time (T08-173): how long it is
+/// off the ground, and the water's hold on it, by the walker's own rules.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct RemoteBody {
+    /// When it was last placed, stood on the ground and was held by the water, host clock.
+    seen_us: u64,
+    ground_us: Option<u64>,
+    water_us: u64,
+    pose: WaterPose,
+    /// The height of the eyes above the feet.
+    eye: Option<f32>,
+}
+
+impl RemoteBody {
+    /// The time is `now_us`, the body is `grounded` or not and the water holds it in the pose `held`: how long it has
+    /// been in the air, seconds.
+    fn go_on(&mut self, now_us: u64, grounded: bool, held: Option<WaterPose>) -> f32 {
+        let since = |at: u64| now_us.saturating_sub(at) as f32 / 1.0e6;
+        let left = *self.ground_us.get_or_insert(now_us);
+        if grounded {
+            self.ground_us = Some(now_us);
+        }
+        if let Some(pose) = held {
+            self.water_us = now_us;
+            self.pose = pose;
+        } else if grounded || since(self.water_us) >= POSE_HOLD {
+            self.pose = WaterPose::Land;
+        }
+        if grounded { 0.0 } else { since(left) }
+    }
+
+    /// The eyes' height on their way to `wanted` at `now_us`.
+    fn eye_towards(&mut self, now_us: u64, wanted: f32) -> f32 {
+        let most = now_us.saturating_sub(self.seen_us) as f32 / 1.0e6 * REMOTE_EYE_SPEED;
+        let eye = self.eye.unwrap_or(wanted);
+        let eye = eye + (wanted - eye).clamp(-most, most);
+        (self.seen_us, self.eye) = (now_us, Some(eye));
+        eye
     }
 }
 
@@ -1610,6 +1681,7 @@ impl Interpolate for PlayerPose {
             pitch: lerp_f(self.pitch, to.pitch, t),
             velocity: self.velocity.lerp(to.velocity, t),
             grounded: if t < 0.5 { self.grounded } else { to.grounded },
+            crouched: if t < 0.5 { self.crouched } else { to.crouched },
         }
     }
 
