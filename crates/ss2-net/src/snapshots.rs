@@ -118,6 +118,11 @@ impl<S: Interpolate> SnapshotBuffer<S> {
         }
     }
 
+    /// The snapshot of `tick` is forgotten, if it is held.
+    pub fn forget(&mut self, tick: u64) {
+        self.entries.remove(&tick);
+    }
+
     /// The entity ceases to exist at server time `time_us`.
     pub fn despawn(&mut self, time_us: u64) {
         self.despawn_at_us = Some(time_us);
