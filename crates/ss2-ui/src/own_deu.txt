@@ -268,6 +268,7 @@ SS2RSMsg.VotedForLevel=Du hast für {name} gestimmt.
 SS2RSMsg.LevelVoteNote=Auf diesem Server wählen die Spieler das Level: Mehr als die Hälfte von ihnen muss zustimmen.
 SS2RSMsg.VoteNote=Auf diesem Server entscheiden die Spieler gemeinsam: Mehr als die Hälfte der anderen muss zustimmen.
 SS2RSMsg.NotSaved=Das Spiel wurde nicht gespeichert: {why}
+SS2RSMsg.PassedOver=Ein neuerer Spielstand wurde nicht geladen: {why}
 SS2RSMsg.NextNotSaved=Der nächste Level wurde nicht gespeichert: {why}
 SS2RSMsg.GameLoaded=Spiel geladen
 SS2RSMsg.BackupLoaded=Der Spielstand ist beschädigt. Der davor wurde geladen.

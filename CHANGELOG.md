@@ -23,6 +23,10 @@ mod author.
 ### Fixed
 
 - Co-op: a player who is still loading or has lost the connection no longer holds up the vote to skip a cutscene.
+- Closing the game during the campaign's ending (or a phone doing so) no longer puts CONTINUE back before the last fight.
+- When CONTINUE cannot load your newest save (its mod is off, for example), it now says so, and that save is kept in the load list instead of being replaced by the next automatic one.
+- A level reached by CONTINUE right after the one before it was finished plays its opening films.
+- On a phone, the game no longer keeps a processor core busy while it is in the background or under another app's page: less heat, and less battery used.
 - On a phone, the NETRICSA page no longer names keyboard keys: its bottom line says what to tap and drag, and a tap on "exit" closes the page. While an old demo plays, a tap pauses it.
 - "Default settings" goes back to the graphics quality the game chose for your device at the first start. Before, it set High everywhere, too much for most phones and laptops. The rules a co-op guest cannot change now say so.
 - Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
