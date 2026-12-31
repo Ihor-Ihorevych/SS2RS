@@ -41,13 +41,15 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   half of all. Whoever is alone decides alone. They begin the level as `map` on the console does.
 - **A player who does nothing for 20 minutes gives his seat up** (T08-163): no key, no look around, no word in the chat. He reads why and can join
   again. A game hosted from the menu sends nobody away.
+- A level that cannot be loaded (T08-183; a broken mod, for example) does not end the server: the game goes on in the campaign's level after it, or
+  stays where it was when somebody sent it there, and the chat says so; the log has the reason. It ends only when the first level fails too.
 - A port that is taken ends the program with the reason in the log (T08-162), so that a service manager sees it.
 - The rules of the game (T08-132): `--set difficulty=hard --set friendly_fire=on --set max_lives=5` and the like, those of COOPERATIVE SETTINGS
   and COOPERATIVE ITEM SETTINGS in the menu; the settings file below lists them all with their normal values. What is not set is taken from the options files of the account it runs under. Players sprint unless `options.toml` there says `sprinting = "off"` (T10-202).
 - It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
   Started with **`--level last`** it goes on there after a restart, a crash or an update (T08-140): the players begin at the chapter with the
   weapons it gives, not with what they had. With another `--level` a restart begins there again.
-- On standard input: `status`, `kick NUMBER`, `map LEVEL`, `quit`. `map` takes everybody to another level, or starts the same one again,
+- On standard input: `status`, `kick NUMBER`, `ban NUMBER`, `map LEVEL`, `quit`. `ban` (T08-183, newer than 0.1.6) is `kick`, and he is kept out for 10 minutes as after a vote. `map` takes everybody to another level, or starts the same one again,
   without the weapons they had (T08-138); alone it lists the levels. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
   the players wait for the time-out.
@@ -203,7 +205,8 @@ docker run --rm -p 25600:25600/udp -v "$HOME/ss2:/data:ro" -v "$PWD/server.toml:
 ```
 
 The image has the two programs and nothing else (a `debian:bookworm-slim` base, a non-root user); **no game data is ever copied into it**
-(`.dockerignore` excludes it too). In a settings file use `data_dir = "/data"`. **This `Dockerfile` has never been built:** Docker does not run on
+(`.dockerignore` excludes it too). What the server remembers (`--level last`, its options) is in `/home/ss2`, gone with a `--rm` container: add
+`-v ss2-home:/home/ss2` to keep it. In a settings file use `data_dir = "/data"`. **This `Dockerfile` has never been built:** Docker does not run on
 the author's machine.
 
 ## How `ss2-server` was tested (T08-131)

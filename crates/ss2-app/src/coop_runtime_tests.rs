@@ -136,6 +136,29 @@ fn a_full_game_kicks_the_newcomer() {
     assert_eq!(rt.link().kicked, [2]);
 }
 
+/// T08-183: names that are the same once they are cleaned get a number, and one the console keeps out does not come back at once.
+#[test]
+fn a_second_player_of_a_name_gets_a_number_and_a_ban_holds() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    for (slot, name) in [(1, "Sam"), (2, "sam "), (3, "Sam")] {
+        let name = name.into();
+        (rt.link_mut().incoming).push(HostLinkEvent::Joined { slot, name });
+    }
+    rt.frame(&mut game, &NetInput::default(), 0.0, 0);
+    let names = |rt: &HostRuntime<FakeHostLink>| -> Vec<String> {
+        rt.remotes.values().map(|r| r.name.clone()).collect()
+    };
+    assert_eq!(names(&rt), ["Sam", "sam (2)", "Sam (3)"]);
+    assert_eq!(rt.ban(2).as_deref(), Some("sam (2)"));
+    rt.link_mut().incoming.push(HostLinkEvent::Left { slot: 2 });
+    let name = "Sam (2)".into();
+    (rt.link_mut().incoming).push(HostLinkEvent::Joined { slot: 2, name });
+    rt.frame(&mut game, &NetInput::default(), 0.0, 1);
+    assert_eq!(names(&rt), ["Sam", "Sam (3)"]);
+    assert_eq!(rt.link().kicked, [2, 2]);
+}
+
 /// T08-178: whoever is voted out stays out by the address, whatever name he comes back with; one who played from the same
 /// address then does not go with him.
 #[test]

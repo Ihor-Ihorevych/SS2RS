@@ -138,6 +138,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.VotedOutWait",
         "the other players voted you out. Try again in {n} min",
     ),
+    (
+        "SS2RSMsg.ThrownOutWait",
+        "the host threw you out. Try again in {n} min",
+    ),
     ("SS2RSMsg.Lost", "Connection lost: {reason}"),
     ("SS2RSMsg.LeftCoop", "Left the co-op game"),
     // The banner of a joined or hosted game.
@@ -320,6 +324,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.VoteIsOut", "{name} was voted out"),
     ("SS2RSMsg.VoteIsLevel", "The game goes to {level}"),
     ("SS2RSMsg.VoteIsRestart", "The chapter starts again"),
+    ("SS2RSMsg.VoteNotLoaded", "{level} could not be loaded"),
     (
         "SS2RSMsg.VoteNoLevels",
         "This server does not let its players choose the level",
