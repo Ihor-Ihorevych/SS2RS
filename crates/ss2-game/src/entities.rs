@@ -169,6 +169,8 @@ pub use health_bar::MiniBossBar;
 mod breakables;
 #[path = "entities_replica.rs"]
 pub mod replica;
+#[path = "entities_replica_deeds.rs"]
+pub(crate) mod replica_deeds;
 #[path = "entities_replica_list.rs"]
 pub(crate) mod replica_list;
 #[path = "entities_replica_mechanisms.rs"]
@@ -847,6 +849,9 @@ pub struct PuppetRuntime {
     /// How long the clip of its attack or action has played ([`crate::bone_pose`]).
     #[serde(default)]
     pub(crate) action_clock: crate::bone_pose::ActionClock,
+    /// Co-op replica only: what the host says it does ([`replica_deeds`], T08-151).
+    #[serde(skip)]
+    pub(crate) told_deed: Option<replica_deeds::Deed>,
     /// Its speed and the push of the hits on it, for the body it leaves (T09-585, T09-586).
     #[serde(default)]
     death_motion: corpse_fall::DeathMotion,
@@ -3721,6 +3726,7 @@ impl GameplayWorld {
             moved_parts: Vec::new(),
             drawn_parts: Vec::new(),
             action_clock: crate::bone_pose::ActionClock::default(),
+            told_deed: None,
             opening_clip: None,
             opening_from: None,
             opening_for: 0.0,

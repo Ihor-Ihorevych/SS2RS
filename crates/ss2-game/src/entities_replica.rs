@@ -181,6 +181,8 @@ pub struct WorldNet {
     pub corpses: Vec<Corpse>,
     /// The level's progress.
     pub progress: ProgressNet,
+    /// T08-151: what the characters do over what they stand or move with, by id; `None` from a host who does not say.
+    pub deeds: Option<Vec<(EntityId, super::replica_deeds::Deed)>>,
     /// A partial snapshot (T08-051): `puppets`, `items` and `props` list only what the host chose
     /// to send, so what is not listed stays as it is; what is gone is in [`Self::destroyed`].
     pub partial: bool,
@@ -296,6 +298,7 @@ impl GameplayWorld {
             effects: self.effects_net(),
             switches: self.switches_net(),
             body_tools: self.body_tools_net(),
+            deeds: Some(self.deeds_now()),
             // What carries a body at rest is the host's business (T09-860), and a model of its own is known here
             // by the puppet it was (T09-886).
             corpses: self
@@ -468,6 +471,9 @@ impl GameplayWorld {
         self.effects_follow(&net.effects);
         self.switches_follow(&net.switches);
         self.body_tools_follow(&net.body_tools);
+        if let Some(deeds) = &net.deeds {
+            self.deeds_follow(deeds);
+        }
         self.corpses.clone_from(&net.corpses);
         for corpse in &mut self.corpses {
             if let Some(own) = self.replica_own_models.get(&corpse.entity) {
@@ -1003,6 +1009,7 @@ impl GameplayWorld {
         // walking player is stopped by them in his predicted step, and the two bodies at two places made every contact a
         // correction.
         self.follow_bones(dt);
+        self.deeds_go_on(dt);
         self.step_shakes(dt);
         self.replica_advance_anims(dt);
     }

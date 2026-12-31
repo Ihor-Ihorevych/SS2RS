@@ -17,6 +17,7 @@ mod author.
 ### Fixed
 
 - In co-op every player can take the Serious Bombs that lie in the secrets, once each, like the other weapons; the first one to find a bomb took it from everybody else.
+- Co-op guests see what an enemy does when it strikes, shoots or acts: the right animation, from its start, and the weapon it draws or throws. Before, many enemies attacked a guest without moving. Host and guest both need this version for it; with 0.1.5 it stays as it was.
 - Co-op: a guest's game sends less than half as many packets as before, which helps on a slow upload and a phone's mobile network. Host and guest both need this version for it.
 - Co-op guests no longer see enemies and players slide on past the spot where they stopped and jump back when they move again.
 - Co-op: movies and cut-scenes are skipped by a vote. Before, one player could skip a movie and play on while another still watched it, and a single press ended a cut-scene for everybody. Now more than half of the players have to press skip, the count is on the screen, and the level waits until the movie is over for all. Everybody needs the new version for this; a player with 0.1.x still skips movies alone.

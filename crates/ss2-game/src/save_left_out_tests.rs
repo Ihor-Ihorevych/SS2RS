@@ -54,6 +54,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "told_deed",
+        "co-op replica only: what the host says a character does, and a guest saves nothing",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "threat_sounds",
         "the shots of this tick that the puppets listen to, taken within the tick",
     ),

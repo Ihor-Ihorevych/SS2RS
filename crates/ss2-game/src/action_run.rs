@@ -530,10 +530,12 @@ impl ActionRunner {
 
     /// The events of the clip [`Self::animation`] names; empty without one.
     pub(crate) fn animation_events(&self) -> &[crate::model_clips::BlastEvent] {
-        match (self.animation(), self.clips.as_ref()) {
-            (Some(name), Some(table)) => table.events_of(name),
-            _ => &[],
-        }
+        self.animation().map_or(&[], |name| self.events_named(name))
+    }
+
+    /// The events of the clip `name` of the puppet's model; empty for one it has not.
+    pub(crate) fn events_named(&self, name: &str) -> &[crate::model_clips::BlastEvent] {
+        self.clips.as_ref().map_or(&[], |c| c.events_of(name))
     }
 
     /// The clips resolved for the puppet's model, when they are.
