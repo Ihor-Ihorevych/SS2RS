@@ -719,21 +719,27 @@ impl GameplayWorld {
                 .copied()
                 .collect()
         };
-        if !gone.is_empty() {
-            for id in &gone {
-                self.puppets.remove(id);
-                self.replica_burning.remove(id);
-                self.replica_looks.remove(id);
-                self.replica_told.remove(id);
-                // T08-112: the host drops this when the death is credited; nothing else would here.
-                self.spawned_by.remove(id);
-                let _ = self.model.destroy(*id);
-            }
-            self.roster_serial += 1;
-            self.replica_rides_gone(&gone);
-            self.replica_untie(&gone);
-        }
+        self.replica_drop_puppets(&gone);
         missed
+    }
+
+    /// The puppets `gone` (ids of this world) are no more.
+    pub(super) fn replica_drop_puppets(&mut self, gone: &[EntityId]) {
+        if gone.is_empty() {
+            return;
+        }
+        for id in gone {
+            self.puppets.remove(id);
+            self.replica_burning.remove(id);
+            self.replica_looks.remove(id);
+            self.replica_told.remove(id);
+            // T08-112: the host drops this when the death is credited; nothing else would here.
+            self.spawned_by.remove(id);
+            let _ = self.model.destroy(*id);
+        }
+        self.roster_serial += 1;
+        self.replica_rides_gone(gone);
+        self.replica_untie(gone);
     }
 
     /// T08-152: a record of the host's puppet that this world could not place is said in the log, once for each entity
@@ -882,20 +888,26 @@ impl GameplayWorld {
                 .copied()
                 .collect()
         };
-        for id in &gone {
+        if changed {
+            self.items_revision += 1;
+        }
+        self.replica_drop_items(&gone);
+        missed
+    }
+
+    /// The items `gone` (ids of this world) are no more.
+    pub(super) fn replica_drop_items(&mut self, gone: &[EntityId]) {
+        if gone.is_empty() {
+            return;
+        }
+        for id in gone {
             self.items.remove(id);
             self.spawned_by.remove(id);
             self.picked_items.insert(*id);
             let _ = self.model.destroy(*id);
-            changed = true;
         }
-        if !gone.is_empty() {
-            self.replica_untie(&gone);
-        }
-        if changed {
-            self.items_revision += 1;
-        }
-        missed
+        self.replica_untie(gone);
+        self.items_revision += 1;
     }
 
     fn replica_apply_props(&mut self, props: &[BodyNet]) -> usize {

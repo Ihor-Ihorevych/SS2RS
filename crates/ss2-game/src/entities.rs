@@ -169,6 +169,8 @@ pub use health_bar::MiniBossBar;
 mod breakables;
 #[path = "entities_replica.rs"]
 pub mod replica;
+#[path = "entities_replica_list.rs"]
+pub(crate) mod replica_list;
 #[path = "entities_replica_mechanisms.rs"]
 mod replica_mechanisms;
 #[path = "entities_replica_pose.rs"]
