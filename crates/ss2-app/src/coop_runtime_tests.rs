@@ -8,6 +8,7 @@ struct FakeHostLink {
     kicked: Vec<u8>,
     resets: u32,
     slot_resets: Vec<u8>,
+    origins: std::collections::BTreeMap<u8, std::net::IpAddr>,
 }
 
 impl HostLink for FakeHostLink {
@@ -22,6 +23,9 @@ impl HostLink for FakeHostLink {
     }
     fn kick(&mut self, slot: u8, _reason: &str) {
         self.kicked.push(slot);
+    }
+    fn origin(&self, slot: u8) -> Option<std::net::IpAddr> {
+        self.origins.get(&slot).copied()
     }
     fn flush(&mut self, _now_us: u64) {}
     fn reset_baselines(&mut self) {
@@ -126,6 +130,40 @@ fn a_full_game_kicks_the_newcomer() {
     });
     rt.frame(&mut game, &NetInput::default(), 0.0, 0);
     assert_eq!(rt.link().kicked, [2]);
+}
+
+/// T08-178: whoever is voted out stays out by the address, whatever name he comes back with; one who played from the same
+/// address then does not go with him.
+#[test]
+fn a_vote_keeps_out_the_one_it_was_about_and_not_who_shares_the_address() {
+    let mut rt = HostRuntime::new(FakeHostLink::default());
+    let mut game = FakeGame::default();
+    let home = std::net::IpAddr::from([203, 0, 113, 7]);
+    let away = std::net::IpAddr::from([203, 0, 113, 8]);
+    let mut join = |rt: &mut HostRuntime<FakeHostLink>, slot: u8, name: &str, from, now_us| {
+        rt.link_mut().origins.insert(slot, from);
+        rt.link_mut().incoming.push(HostLinkEvent::Joined {
+            slot,
+            name: name.into(),
+        });
+        rt.frame(&mut game, &NetInput::default(), 0.0, now_us);
+        let sits = rt.clients().any(|s| s == slot);
+        rt.link_mut().incoming.push(HostLinkEvent::Left { slot });
+        sits
+    };
+    for (slot, name, from) in [(1, "Ann", home), (2, "Bob", home), (3, "Cid", away)] {
+        assert!(join(&mut rt, slot, name, from, 0));
+        rt.link_mut().incoming.clear();
+    }
+    assert_eq!(rt.vote_out(1).as_deref(), Some("Ann"));
+    for slot in 1..4 {
+        rt.link_mut().incoming.push(HostLinkEvent::Left { slot });
+    }
+    assert!(!join(&mut rt, 1, "Ann", home, 1));
+    assert!(!join(&mut rt, 1, "Zed", home, 2), "another name");
+    assert!(join(&mut rt, 1, "bob", home, 3), "who played with him");
+    assert!(join(&mut rt, 1, "Cid", away, 4));
+    assert!(join(&mut rt, 1, "Ann", home, 11 * MINUTE_US), "in time");
 }
 
 #[test]

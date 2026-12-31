@@ -20,6 +20,8 @@ mod author.
 
 - Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
 - A thing you carry no longer goes through the end of a wall when you turn quickly; one thrown at that moment was lost behind the wall.
+- In co-op, the minigun, saw or beam of the only other player no longer goes on sounding after they left while firing.
+- When the players of a server vote somebody out, others who play from the same address (two phones on one Wi-Fi) can still come back after a lost connection.
 
 ## [0.1.6] - 2026-12-31
 

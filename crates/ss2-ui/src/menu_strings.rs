@@ -402,7 +402,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     (
         "Notice",
         "There are no levels to play.",
-        "SS2RSMenu.NoLevels",
+        "SS2RSMenu.NoneToPlay",
     ),
     (
         "Notice",

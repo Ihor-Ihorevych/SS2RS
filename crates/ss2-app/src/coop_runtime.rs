@@ -492,6 +492,16 @@ impl Newcomer {
     }
 }
 
+/// A player who was voted out (T08-177).
+#[derive(Clone, Debug)]
+struct KeptOut {
+    who: Newcomer,
+    /// Until when, on the app's clock.
+    until: u64,
+    /// Those who played from the same address then (two phones on one Wi-Fi): they come back under their names (T08-178).
+    spared: Vec<String>,
+}
+
 /// The host's side of the network, as the loop needs it.
 pub trait HostLink {
     /// Pumps the network and returns what happened since the last call.
@@ -847,7 +857,7 @@ pub struct HostRuntime<L: HostLink> {
     acc: f32,
     remotes: BTreeMap<u8, RemoteInputs>,
     /// T08-177: who was voted out, and until when (the app's clock) he is kept out.
-    kept_out: Vec<(Newcomer, u64)>,
+    kept_out: Vec<KeptOut>,
     /// The level being played (T08-049).
     level: Option<LevelAnnounce>,
     /// Joins and leaves seen while the app was loading, handled by the next frame.
@@ -1069,7 +1079,12 @@ impl<L: HostLink> HostRuntime<L> {
         tracing::info!(slot, %name, "co-op: the players voted a player out");
         let until = self.now_us + KEPT_OUT_MINUTES * MINUTE_US;
         let who = Newcomer::new(self.link.origin(slot), &name);
-        self.kept_out.push((who, until));
+        let others = self.remotes.iter().filter(|(s, _)| **s != slot);
+        let spared = others
+            .filter(|(s, seat)| Newcomer::new(self.link.origin(**s), &seat.name) == who)
+            .map(|(_, seat)| seat.name.to_lowercase())
+            .collect();
+        self.kept_out.push(KeptOut { who, until, spared });
         self.link.kick(slot, VOTED_OUT);
         Some(name)
     }
@@ -1077,10 +1092,11 @@ impl<L: HostLink> HostRuntime<L> {
     /// For how many minutes more the newcomer in `slot` is kept out; `None` for everybody who was not voted out.
     fn kept_out_for(&mut self, slot: u8, name: &str) -> Option<u64> {
         let now = self.now_us;
-        self.kept_out.retain(|(_, until)| *until > now);
+        self.kept_out.retain(|k| k.until > now);
         let who = Newcomer::new(self.link.origin(slot), name);
-        let (_, until) = self.kept_out.iter().find(|(w, _)| *w == who)?;
-        Some((until - now).div_ceil(MINUTE_US))
+        let name = name.to_lowercase();
+        let kept = (self.kept_out.iter()).find(|k| k.who == who && !k.spared.contains(&name))?;
+        Some((kept.until - now).div_ceil(MINUTE_US))
     }
 
     /// The seats of the connected clients.
