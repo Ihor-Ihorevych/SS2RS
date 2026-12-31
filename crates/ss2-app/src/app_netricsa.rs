@@ -215,6 +215,7 @@ impl App {
         }
         let pad = self.pad_in_use.then(|| pad_prompts(self.controls.keys()));
         self.hud.set_netricsa_pad(pad);
+        self.hud.set_netricsa_finger(self.touch_prefs.enabled);
     }
 
     /// An input while the page is open: the display key, Escape, Start and the right mouse button close it, the arrows,

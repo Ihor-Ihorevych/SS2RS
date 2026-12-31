@@ -2372,7 +2372,8 @@ fn shot_hud(
         if shot.netricsa_description {
             hud.toggle_netricsa_left();
         }
-        // A diagnostic (T10-054): the button bar as a pad in use has it.
+        // Diagnostics (T10-204, T10-054): the button bar as fingers and as a pad in use have it.
+        hud.set_netricsa_finger(std::env::var_os("SS2_SHOT_FINGER").is_some());
         if std::env::var_os("SS2_SHOT_PAD").is_some() {
             let keys = crate::controls::KeyMap::standard();
             hud.set_netricsa_pad(Some(crate::app::netricsa::pad_prompts(&keys)));
