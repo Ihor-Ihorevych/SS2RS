@@ -13,9 +13,11 @@ use std::time::{Duration, Instant};
 /// How long a lookup may take before it is given up as not found.
 pub(crate) const GIVE_UP: Duration = Duration::from_secs(20);
 
-/// Whether joining `addr` (`HOST:PORT`) starts with a lookup of a name: not a tunnel, and no number the socket address would parse.
+/// Whether joining `addr` (`HOST:PORT`) starts with a lookup of a name: not a tunnel, not a recording, and no number the socket address would parse.
 pub(crate) fn needs_lookup(addr: &str) -> bool {
-    ss2_ui::coop_addr::tunnel_target(addr).is_none() && addr.trim().parse::<SocketAddr>().is_err()
+    !addr.starts_with(crate::coop_tape::ADDRESS)
+        && ss2_ui::coop_addr::tunnel_target(addr).is_none()
+        && addr.trim().parse::<SocketAddr>().is_err()
 }
 
 type Found = std::io::Result<Vec<SocketAddr>>;

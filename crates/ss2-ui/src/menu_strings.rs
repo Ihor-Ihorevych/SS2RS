@@ -868,6 +868,11 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ),
     (
         "Panel",
+        "Keeps the next co-op games you join as files, with names and chat, to watch them again or to report a fault.",
+        "SS2RSPanel.Hint.record_games",
+    ),
+    (
+        "Panel",
         "Your name in a co-op game. A, then type; Start keeps it.",
         "SS2RSPanel.Hint.player_name_pad",
     ),

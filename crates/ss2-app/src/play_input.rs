@@ -145,6 +145,8 @@ pub(crate) struct PlayControls {
     tapped: Tapped,
     /// The two fire buttons change places ([`Self::set_flip_fire`]).
     flip_fire: bool,
+    /// The two fire keys of a recording that is played ([`Self::set_recorded_fire`]).
+    recorded_fire: Option<[bool; 2]>,
     look: Vec2,
     /// Average each frame's mouse movement with the frame before's (the options' "Mouse smoothing"); [`Self::set_mouse_smoothing`].
     smoothing: bool,
@@ -327,6 +329,12 @@ impl PlayControls {
         }
     }
 
+    /// T08-025b: the fire and the alternative fire key of a recording that is played, in place of the player's own; `None` in a
+    /// live game.
+    pub(crate) fn set_recorded_fire(&mut self, held: Option<[bool; 2]>) {
+        self.recorded_fire = held;
+    }
+
     /// The fire key, held (T09-036); with a weapon of the player's choice in each hand, the button of the right one.
     pub(crate) fn fire_held(&self) -> bool {
         self.fire_buttons()[usize::from(self.flip_fire)]
@@ -339,6 +347,14 @@ impl PlayControls {
 
     /// The first and the second fire button.
     fn fire_buttons(&self) -> [bool; 2] {
+        if let Some(held) = self.recorded_fire {
+            // As the buttons say it before the flip.
+            return if self.flip_fire {
+                [held[1], held[0]]
+            } else {
+                held
+            };
+        }
         [
             self.action_held(FIRE) || self.tapped.fire,
             self.action_held(ALT_FIRE) || self.tapped.alt_fire,

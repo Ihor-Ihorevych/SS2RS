@@ -162,6 +162,12 @@ impl CoopApp {
                     }
                     None => coop_net::app_client(addr, &args.name, &args.password, now)?,
                 };
+                let mut rt = rt;
+                if rt.link().played().is_none()
+                    && let Some(recorder) = crate::coop_tape::start(&args.name)
+                {
+                    rt.link_mut().record(recorder);
+                }
                 Live::Client {
                     addr: addr.clone(),
                     rt: rt.manual_adopt(),
@@ -169,6 +175,11 @@ impl CoopApp {
             }
         };
         tracing::info!(level, "co-op: {}", status_of(&live));
+        let name = match &live {
+            Live::Client { rt, .. } => rt.link().played().map(crate::coop_tape::Player::name),
+            Live::Host { .. } => None,
+        };
+        let name = coop_runtime::sanitize_player_name(name.unwrap_or(&args.name), 0);
         let host_note = match &live {
             Live::Host { port, .. } => {
                 let addrs = crate::coop_lan::lan_addresses();
@@ -216,7 +227,7 @@ impl CoopApp {
             host_note,
             mapper,
             router_line,
-            name: coop_runtime::sanitize_player_name(&args.name, 0),
+            name,
             dedicated: args.dedicated,
             left: false,
             look: String::new(),
@@ -451,7 +462,13 @@ impl CoopApp {
         }
         self.run_showing(dt);
         self.ask_for_look(session, dt);
-        let (yaw, pitch) = session.turn_view(input.look);
+        let (yaw, pitch) = match self.recorded_input() {
+            Some(recorded) => {
+                session.set_view(recorded.yaw, recorded.pitch);
+                (recorded.yaw, recorded.pitch)
+            }
+            None => session.turn_view(input.look),
+        };
         // T08-092: the view key is this machine's own; the host only learns how he aims.
         if input.toggle_view {
             session.toggle_third_person();
@@ -545,6 +562,17 @@ impl CoopApp {
                 }
             }
         }
+    }
+
+    /// T08-025b: what the player of a recording does now, with the view as far on the way to the next tick as this frame is;
+    /// `None` in a live game.
+    pub(crate) fn recorded_input(&self) -> Option<NetInput> {
+        let Live::Client { rt, .. } = &self.live else {
+            return None;
+        };
+        rt.link()
+            .played()?
+            .coming(rt.ahead() * ss2_game::coop::TICK_HZ as f32)
     }
 
     /// A screen is over the game (Netricsa, a menu, the console, the scoreboard): the connection and the world go on
@@ -866,6 +894,15 @@ impl CoopApp {
         match &self.live {
             Live::Host { rt, .. } => Some(rt.link().endpoint().stats().bytes_out_per_sec),
             Live::Client { .. } => None,
+        }
+    }
+
+    /// T08-025b: what this client hears and does is recorded in `dir`.
+    #[cfg(test)]
+    pub(crate) fn record_for_test(&mut self, dir: &std::path::Path) {
+        if let Live::Client { rt, .. } = &mut self.live {
+            let recorder = crate::coop_tape::Recorder::create(dir, &self.name).unwrap();
+            rt.link_mut().record(recorder);
         }
     }
 

@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::path::Path;
 use std::time::Instant;
 
 use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
@@ -26,6 +27,7 @@ use crate::coop_runtime::{
     ClientLink, ClientLinkEvent, ClientRuntime, HostLink, HostLinkEvent, HostRuntime,
     REPEAT_HELD_TICKS,
 };
+use crate::coop_tape::{Player, Recorder};
 
 /// How long a client keeps trying to win its seat back after it noticed that the host fell silent (T08-114): as long as
 /// the host holds the seat, for both notice it after the same ten seconds. T08-074 had it give up after 25 s, for the
@@ -438,6 +440,8 @@ impl<T: Transport> HostLink for NetHostLink<T> {
 /// A [`ClientEndpoint`] as a [`ClientLink`], with the tick conversion described in the module docs.
 pub struct NetClientLink<T: Transport> {
     ep: ClientEndpoint<T>,
+    /// T08-025b: the recording that is made of this game, or that is played in place of the network (then `ep` is left alone).
+    tape: Tape,
     now_us: u64,
     /// The latest snapshot: (host tick, local arrival time).
     last_snapshot: Option<(u32, u64)>,
@@ -469,6 +473,15 @@ pub struct NetClientLink<T: Transport> {
     offsets: VecDeque<(u64, i64)>,
     /// How many snapshots in a row showed the host's clock far behind the best of the window.
     low_offsets: u8,
+}
+
+/// What a link has to do with a recording.
+#[derive(Default)]
+enum Tape {
+    #[default]
+    None,
+    Made(Box<Recorder>),
+    Played(Box<Player>),
 }
 
 /// T08-147: the one-shot things of inputs that were not sent (folded into the label before), for the next one that is.
@@ -511,6 +524,7 @@ impl<T: Transport> NetClientLink<T> {
     pub fn new(ep: ClientEndpoint<T>) -> Self {
         Self {
             ep,
+            tape: Tape::None,
             now_us: 0,
             last_snapshot: None,
             last_wire: 0,
@@ -528,6 +542,48 @@ impl<T: Transport> NetClientLink<T> {
             offsets: VecDeque::new(),
             low_offsets: 0,
         }
+    }
+
+    /// Records this game from now on (T08-025b).
+    pub(crate) fn record(&mut self, recorder: Recorder) {
+        self.tape = Tape::Made(Box::new(recorder));
+    }
+
+    /// Plays `player` in place of the network from now on (T08-025b).
+    pub(crate) fn play(&mut self, player: Player) {
+        self.tape = Tape::Played(Box::new(player));
+    }
+
+    /// The recording this link plays.
+    pub(crate) fn played(&self) -> Option<&Player> {
+        match &self.tape {
+            Tape::Played(player) => Some(player),
+            _ => None,
+        }
+    }
+
+    /// What a recording says for this frame.
+    fn poll_recording(&mut self, now_us: u64) -> Option<Vec<ClientLinkEvent>> {
+        let Tape::Played(player) = &mut self.tape else {
+            return None;
+        };
+        let events = player.poll();
+        for event in &events {
+            match event {
+                ClientLinkEvent::Connected { .. } => {
+                    self.last_snapshot = None;
+                    self.render_clock.reset();
+                }
+                ClientLinkEvent::Snapshot { tick, .. } => {
+                    self.last_snapshot = Some((*tick, now_us));
+                }
+                _ => {}
+            }
+        }
+        self.render_time = self
+            .found_render_time_us()
+            .map(|found| self.render_clock.update(now_us, found));
+        Some(events)
     }
 
     /// The endpoint.
@@ -677,6 +733,9 @@ impl<T: Transport> NetClientLink<T> {
 impl<T: Transport> ClientLink for NetClientLink<T> {
     fn poll(&mut self, now_us: u64) -> Vec<ClientLinkEvent> {
         self.now_us = now_us;
+        if let Some(events) = self.poll_recording(now_us) {
+            return events;
+        }
         let gap_us = now_us.saturating_sub(self.polled_us);
         let events = self.ep.poll(now_us);
         let mut out = Vec::with_capacity(events.len());
@@ -722,10 +781,25 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
         self.update_lead();
         self.polled_us = now_us;
         self.expected_then = self.expected_host_tick();
+        if let Tape::Made(recorder) = &mut self.tape {
+            recorder.heard(&out, self.ep.host_word());
+        }
         out
     }
 
+    fn recorded_step(&mut self) -> Option<crate::coop_tape::Next> {
+        match &mut self.tape {
+            Tape::Played(player) => Some(player.step()),
+            _ => None,
+        }
+    }
+
     fn send_input(&mut self, tick: u32, bytes: &[u8]) {
+        match &mut self.tape {
+            Tape::Played(_) => return,
+            Tape::Made(recorder) => recorder.stepped(tick, bytes),
+            Tape::None => {}
+        }
         let Some(expected) = self.expected_host_tick() else {
             // No host tick known yet: nothing is sent, and the input counts as acknowledged at once.
             // No snapshot yet: nothing to aim at. Only the latest are remembered (the host may take long).
@@ -789,11 +863,15 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
     }
 
     fn disconnect(&mut self) {
-        self.ep.disconnect();
+        if self.played().is_none() {
+            self.ep.disconnect();
+        }
     }
 
     fn flush(&mut self, now_us: u64) {
-        self.ep.flush(now_us);
+        if self.played().is_none() {
+            self.ep.flush(now_us);
+        }
     }
 
     fn set_word(&mut self, word: u32) {
@@ -801,11 +879,14 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
     }
 
     fn host_word(&self) -> Option<u32> {
-        self.ep.host_word()
+        match self.played() {
+            Some(player) => player.word(),
+            None => self.ep.host_word(),
+        }
     }
 
     fn say(&mut self, text: &str) -> bool {
-        self.ep.say(text.as_bytes())
+        self.played().is_none() && self.ep.say(text.as_bytes())
     }
 
     fn set_ready(&mut self, stamp: Option<u32>) {
@@ -941,6 +1022,9 @@ pub fn app_client(
     password: &str,
     now_us: u64,
 ) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
+    if let Some(file) = addr.strip_prefix(crate::coop_tape::ADDRESS) {
+        return played(Path::new(file), now_us);
+    }
     if let Some(target) = ss2_ui::coop_addr::tunnel_target(addr) {
         let transport = AppTransport::new(Socket::Tunnel(TcpClient::connect(target)));
         return Ok(client_with(
@@ -975,6 +1059,22 @@ pub fn app_client_at(
         password,
         now_us,
     ))
+}
+
+/// The client's runtime that plays the recording `file` (T08-025b). No packet is sent to anybody: the socket the endpoint is made
+/// with talks to itself and is never read.
+fn played(file: &Path, now_us: u64) -> Result<ClientRuntime<NetClientLink<AppTransport>>, String> {
+    let player = Player::open(file)?;
+    let mut udp = UdpTransport::bind((Ipv4Addr::LOCALHOST, 0))
+        .map_err(|e| format!("--replay: cannot open a UDP socket: {e}"))?;
+    let itself = udp
+        .local_addr()
+        .map_err(|e| format!("--replay: the socket has no address: {e}"))?;
+    let server = udp.connect_to(itself);
+    let transport = AppTransport::new(Socket::Udp(udp));
+    let mut rt = client_with(transport, server, player.name(), "", now_us);
+    rt.link_mut().play(player);
+    Ok(rt)
 }
 
 /// A client runtime over any transport (the tests use the loopback).

@@ -12,6 +12,7 @@ impl App {
         self.dev.set_net_graph(prefs.net_graph_on());
         crate::coop_net::set_max_players(prefs.host_max_players());
         crate::coop_upnp::set_enabled(prefs.router_port_on());
+        crate::coop_tape::set_wanted(prefs.records_games());
     }
 
     /// The Network page's co-op rows changed: read them, keep the preferences in `coop.toml` and put them to work.
@@ -38,6 +39,7 @@ impl App {
         self.dev.set_net_graph(graph_row);
         crate::coop_net::set_max_players(self.coop_ux.prefs.host_max_players());
         crate::coop_upnp::set_enabled(self.coop_ux.prefs.router_port_on());
+        crate::coop_tape::set_wanted(self.coop_ux.prefs.records_games());
         if moved {
             self.save_coop_file();
         }

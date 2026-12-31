@@ -32,6 +32,7 @@ mod coop_runtime;
 mod coop_setup;
 mod coop_shot;
 mod coop_showing;
+mod coop_tape;
 mod coop_upnp;
 mod crosshair;
 mod cutscene_view;
@@ -249,6 +250,8 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             None
         }
     };
+    // T08-025b: recordings lie beside the log.
+    coop_tape::set_folder(paths.as_ref().map(|p| p.log_dir.join("co-op")));
     // Only the modes that run frames can be profiled; the guard lives until `main` returns.
     let _profiler = match &mode {
         cli::Mode::Window { .. } | cli::Mode::Smoke { .. } => profiling::start(),

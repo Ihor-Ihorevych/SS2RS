@@ -539,6 +539,7 @@ pub const APP_HELP: &str = concat!(
     "  --dedicated            host without playing: no window (needs the game files; type quit to stop);\n",
     "                         --level last goes on where the game of the server was\n",
     "  --max-players N        how many can play in the game --host or --dedicated hosts (4 unless the options say otherwise)\n",
+    "  --replay FILE          watch a recorded co-op game (Options, Network, Record joined games)\n",
     "  --hot-reload           developer mode: serve loose files of Content, read sounds, weapon timings and shaders again\n",
     "                         when they change\n",
     "  --log-level LEVEL      how much to log: off, error, warn, info (default), debug, trace (RUST_LOG wins)\n",

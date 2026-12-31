@@ -125,6 +125,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     ("SS2RSMsg.Banned", "You are banned from this host"),
     ("SS2RSMsg.HostStopped", "The host stopped the game"),
+    ("SS2RSMsg.RecordingOver", "The recording is over"),
     (
         "SS2RSMsg.HostSilent",
         "Lost the host: no answer for a minute. Check your network, then join again",
