@@ -16,6 +16,7 @@ mod author.
 
 ### Fixed
 
+- In co-op every player can take the Serious Bombs that lie in the secrets, once each, like the other weapons; the first one to find a bomb took it from everybody else.
 - Player profiles no longer vanish from the list when the file that lists them is damaged or empty (a power cut, a flat battery, a slip in an editor): the game used to start as the first player, and the next profile made or renamed then dropped the others for good. The list is now mended from its backup and from the profiles' own folders. Settings, key bindings, options, the chosen mods and the game's folder are also written so that a power cut cannot leave an empty file.
 - Co-op: a guest no longer throws a grenade or fires into a cut-scene, and with friendly fire on, a teammate's explosion now also hurts on Tourist and Easy (only a player's own blast is harmless there).
 - Leaving the game during a movie (the Home button, a locked phone, a call) now stops the movie's sound at once, and the movie goes on where it was when you are back; the ticking of the level statistics stops too. On a phone the sound used to play on over the home screen, and the movie jumped ahead or was over on return.
@@ -34,6 +35,7 @@ mod author.
 - Co-op: a guest with a fast screen no longer sends several times the packets of one with a slow screen (about a fifth of the traffic is left at 240 frames a second), the host sends less than half as many small packets, and what happens in the world gets through a line with short drop-outs, as Wi-Fi has them, sooner. Works with hosts and guests of 0.1.x.
 - Co-op: fights need far less of the line (2 to 4 times smaller updates in the levels measured), and on a line that loses packets the others move more smoothly: an enemy who appears or dies no longer makes the host send most of the level's state again. Needs this version on both sides; with 0.1.x it plays as before.
 - Co-op: a guest's vehicle (ball, hovercraft, helicopter, dinosaur, gun turret) answers their keys at once, as their own feet do. It used to wait for the host's answer, a whole trip there and back. Works with hosts of 0.1.x.
+- Co-op: a guest checks what they see against the host's list, many times a second: an enemy or item that is missing on their screen appears at once, and one that the host no longer has goes away. Before, a lost packet could leave an enemy invisible for a third of a second, and a fault for longer. Works with hosts of 0.1.x.
 - Co-op: every player has a vehicle of their own where a level puts one ball or one hovercraft for all (the ball of "Approaching the City", `1_4`, and the hovercraft of `1_4`, `1_7`, `5_1`, `5_2` and `7_7`), also who joins later. Hovercraft that hung in the air out of reach (`5_2`, the last fight of `7_7`) come down to the floor, in single player too.
 
 ## [0.1.5] - 2026-12-30

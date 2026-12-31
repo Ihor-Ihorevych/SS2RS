@@ -102,6 +102,8 @@ pub struct ReplicaState {
     epoch: u8,
     /// T08-083: another epoch that newer snapshots keep carrying, and how many in a row did.
     stray_epoch: (u8, u8),
+    /// T08-169: what differs from the host's list.
+    astray: crate::entities::replica_list::Astray,
     /// The names the host told that no body is seated for yet (T08-069).
     names: BTreeMap<u8, String>,
     /// The players of the game as the host last told them (T10-041); `None` until it did.
@@ -699,7 +701,9 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         // So far back only the transport's recovery from a broken tick goes: what was kept by tick is wrong.
         replica.remote = Default::default();
     }
-    let Some(decoded) = decode_snapshot(bytes) else {
+    // T08-169: of what is missing here the repeated record counts as a new one.
+    let lacks = |id| session.gameplay.replica_lacks(id, &replica.astray);
+    let Some(decoded) = decode_snapshot(bytes, &lacks) else {
         replica.refused += 1;
         tracing::warn!(
             len = bytes.len(),
@@ -762,6 +766,13 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
     replica.players.clone_from(&decoded.players);
     let (kills, play_time, score) = (decoded.kills, decoded.play_time, decoded.score);
     let missed = session.gameplay_mut().replica_apply(&decoded.world);
+    if let Some(replica) = session.replica.as_mut() {
+        if new_world {
+            replica.astray = Default::default();
+        }
+        let gone = (session.gameplay).replica_compare(&decoded.listed, &mut replica.astray);
+        session.gameplay.replica_take_away(&gone);
+    }
     session.gameplay.replica_keep_mechanisms(tick);
     if missed > 0 {
         tracing::debug!(
@@ -1206,10 +1217,13 @@ struct Decoded {
     play_time: f32,
     secrets: u32,
     world: WorldNet,
+    /// The puppets, items and props the host has, also those this snapshot says nothing new of (T08-169).
+    listed: Vec<EntityId>,
     projectiles: Vec<u8>,
 }
 
-fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
+/// Reads a snapshot. Of whom this world `lacks` the repeated record counts as a new one.
+fn decode_snapshot(bytes: &[u8], lacks: &dyn Fn(EntityId) -> bool) -> Option<Decoded> {
     let mut r = Reader::new(bytes);
     if r.u8()? != VERSION {
         return None;
@@ -1234,29 +1248,36 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
     let has_timer = r.u8()? != 0;
     let timer = (r.u32()? as f32 / 1000.0, r.u32()? as f32 / 1000.0);
     world.progress.timer = has_timer.then_some(timer);
+    let mut listed = Vec::new();
     let mut flags: [Vec<bool>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (section, flag) in flags.iter_mut().enumerate() {
         let n = usize::from(r.u16()?);
         let map = r.take(n.div_ceil(8))?;
-        let present: Vec<bool> = (0..n).map(|i| map[i / 8] >> (i % 8) & 1 != 0).collect();
-        for &on in &present {
-            // A repeated record is read to move on, and dropped.
+        let mut present: Vec<bool> = (0..n).map(|i| map[i / 8] >> (i % 8) & 1 != 0).collect();
+        for on in &mut present {
+            // A repeated record is read to move on, and dropped, unless its entity is missing here.
             match section {
                 0 => {
                     let p = r.puppet()?;
-                    if on {
+                    listed.push(p.id);
+                    *on = *on || lacks(p.id);
+                    if *on {
                         world.puppets.push(p);
                     }
                 }
                 1 => {
                     let b = r.body()?;
-                    if on {
+                    listed.push(b.id);
+                    *on = *on || lacks(b.id);
+                    if *on {
                         world.items.push(b);
                     }
                 }
                 _ => {
                     let b = r.body()?;
-                    if on {
+                    listed.push(b.id);
+                    *on = *on || lacks(b.id);
+                    if *on {
                         world.props.push(b);
                     }
                 }
@@ -1308,6 +1329,7 @@ fn decode_snapshot(bytes: &[u8]) -> Option<Decoded> {
         play_time,
         secrets,
         world,
+        listed,
         projectiles,
     })
 }

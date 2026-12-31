@@ -74,10 +74,10 @@ fn counts_larger_than_the_bytes_are_refused_without_a_big_allocation() {
         let mut b = good.clone();
         b[at] = 0xff;
         b[at + 1] = 0xff;
-        let _ = decode_snapshot(&b);
+        let _ = decode_snapshot(&b, &|id| id.to_u64() % 2 == 0);
         let mut b = good.clone();
         b[at..at + 4.min(good.len() - at)].fill(0xff);
-        let _ = decode_snapshot(&b);
+        let _ = decode_snapshot(&b, &|id| id.to_u64() % 2 == 0);
     }
 }
 

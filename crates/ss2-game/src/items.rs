@@ -699,8 +699,9 @@ impl ItemEffect {
 /// `docs/re/item-classes.md` section 5 rules 4 and 5): `rules` is the session's, `None` for a
 /// session of one seat (the item is then simply gone). Weapons, ammunition and health/armour
 /// follow their three options; the classes whose record says "only the first player picks"
-/// (treasure, the extra life, the story item, serious damage and jump, the serious bomb) always go
-/// for everybody; the other power-ups stay (the record's flag is 0 for every placed one).
+/// (treasure, the extra life, the story item, serious damage and jump) always go for everybody; the
+/// other power-ups stay (the record's flag is 0 for every placed one). T09-925, the owner's wish and
+/// not the original's rule: the serious bomb has that flag too and is a weapon here like any other.
 #[must_use]
 pub fn stays_for_others(effect: &ItemEffect, rules: Option<&crate::coop_rules::CoopRules>) -> bool {
     use crate::coop_rules::PickupKind;
@@ -714,10 +715,9 @@ pub fn stays_for_others(effect: &ItemEffect, rules: Option<&crate::coop_rules::C
         ItemEffect::Ammo { .. } | ItemEffect::AmmoPack { .. } => {
             rules.pickup_stays(PickupKind::Ammo)
         }
-        ItemEffect::Weapon { ammo_kind, .. } => {
-            *ammo_kind != Some(AmmoKind::SeriousBombs) && rules.pickup_stays(PickupKind::Weapon)
+        ItemEffect::Weapon { .. } | ItemEffect::ComboWeapons { .. } => {
+            rules.pickup_stays(PickupKind::Weapon)
         }
-        ItemEffect::ComboWeapons { .. } => rules.pickup_stays(PickupKind::Weapon),
         ItemEffect::PowerUp(index) => !matches!(index, PowerUpIndex::Damage | PowerUpIndex::Jump),
         ItemEffect::Treasure { .. }
         | ItemEffect::Life

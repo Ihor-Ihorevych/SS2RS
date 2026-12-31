@@ -101,16 +101,28 @@ impl Rig {
         self.tick += 1;
         self.replica.predict(self.tick, &NetInput::default(), DT);
         if self.tick.is_multiple_of(2) {
-            self.host.coop_set_client_ack(1, self.tick, &self.acked);
-            let bytes = encode_snapshot_budgeted(&self.host, PlayerSlot(1));
-            for e in self.host.take_events() {
-                apply_event(&mut self.replica, &e);
-            }
-            apply_snapshot(&mut self.replica, self.tick, 0, &bytes);
-            self.acked.push(self.tick);
-            if self.acked.len() > 60 {
-                self.acked.remove(0);
-            }
+            self.exchange();
+        }
+    }
+
+    fn exchange(&mut self) {
+        self.host.coop_set_client_ack(1, self.tick, &self.acked);
+        let bytes = encode_snapshot_budgeted(&self.host, PlayerSlot(1));
+        for e in self.host.take_events() {
+            apply_event(&mut self.replica, &e);
+        }
+        apply_snapshot(&mut self.replica, self.tick, 0, &bytes);
+        self.acked.push(self.tick);
+        if self.acked.len() > 60 {
+            self.acked.remove(0);
+        }
+    }
+
+    /// `n` snapshots of a host whose world stands.
+    fn stands(&mut self, n: u32) {
+        for _ in 0..n {
+            self.tick += 2;
+            self.exchange();
         }
     }
 
@@ -290,4 +302,51 @@ fn a_copy_that_is_gone_here_is_made_again_from_the_hosts_next_record() {
     let again = g.replica_local_id(host_id.to_u64());
     assert!(g.puppets.contains_key(&again), "the copy is made again");
     assert!(g.replica_said_missed.is_empty());
+}
+
+/// T08-169: the host names everybody he has in every snapshot. Who is not here although he is named is made again, also when
+/// he stands still and the host has nothing new to say of him; who is here and is not named goes.
+#[test]
+fn the_hosts_list_brings_back_who_is_missing_and_takes_who_is_left_over() {
+    let mut rig = Rig::new();
+    rig.seconds(0.5);
+    rig.spawn(1);
+    rig.seconds(1.0);
+    let host_id = rig.host.gameplay().alive_puppets().last().unwrap().entity;
+    // Until he stands.
+    let at = |s: &PlaySession, id: EntityId| s.gameplay().puppets[&id].position;
+    for _ in 0..60 {
+        let before = at(&rig.host, host_id);
+        rig.seconds(0.5);
+        if before == at(&rig.host, host_id) {
+            break;
+        }
+    }
+    let copy = rig.replica.gameplay().replica_local_id(host_id.to_u64());
+    let count = |s: &PlaySession| s.gameplay().puppets.len();
+    let all = count(&rig.replica);
+    assert_eq!(all, count(&rig.host));
+    // One is gone here whatever took it, and the host's world stands: he has nothing new to say.
+    assert!(rig.replica.gameplay_mut().puppets.remove(&copy).is_some());
+    rig.stands(1);
+    let g = rig.replica.gameplay();
+    let again = g.replica_local_id(host_id.to_u64());
+    assert!(g.puppets.contains_key(&again), "he is back");
+    let (here, there) = (at(&rig.replica, again), at(&rig.host, host_id));
+    assert!(here.distance(there) < 0.05, "{here} {there}");
+    assert_eq!(count(&rig.replica), all);
+    // One stands here whom the host does not have: he never said that he is gone.
+    (rig.replica.gameplay_mut()).spawn_records(&[puppet(900, [-9.0, 0.0, 9.0])]);
+    rig.stands(5);
+    assert_eq!(count(&rig.replica), all + 1);
+    rig.stands(1);
+    assert_eq!(count(&rig.replica), all, "he is gone");
+    assert!(rig.replica.gameplay().puppets.contains_key(&again));
+    // Somebody appears, and the snapshot that says so is lost.
+    rig.spawn(1);
+    rig.tick += 2;
+    rig.host.coop_set_client_ack(1, rig.tick, &rig.acked);
+    let _ = encode_snapshot_budgeted(&rig.host, PlayerSlot(1));
+    rig.stands(1);
+    assert_eq!(count(&rig.replica), all + 1, "he is here with the next");
 }
