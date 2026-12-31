@@ -55,7 +55,8 @@ impl AmmoIcon {
     ];
 }
 
-/// A button of the pad the original has a picture of (`Menu/A_button` and the others).
+/// A button of the pad the original has a picture of (`Menu/A_button` and the others), and the four that a PlayStation pad
+/// has in place of the first four (T10-207; ours).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[allow(missing_docs)] // the buttons of a pad
 pub enum PadPicture {
@@ -67,6 +68,10 @@ pub enum PadPicture {
     Down,
     Left,
     Right,
+    Cross,
+    Circle,
+    Square,
+    Triangle,
 }
 
 /// A picture the HUD draws, named by its role. The app maps each to a texture (`ss2-app`'s `hud_assets`).

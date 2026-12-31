@@ -934,6 +934,12 @@ fn a_quick_load_key_among_the_menus_keys_leaves_the_menus_theirs() {
 fn a_prompt_names_the_button_of_the_device_in_hand() {
     let keys = crate::controls::KeyMap::standard();
     assert_eq!(keys.prompt_name(controls::USE, InHand::Pad, "E"), "Pad X");
+    // T10-207: said by its own name, stored by the one it always had.
+    ss2_ui::pad_words::with_playstation(true, || {
+        assert_eq!(keys.prompt_name(controls::USE, InHand::Pad, "E"), "Square");
+        assert_eq!(keys.prompt_name(controls::USE, InHand::Keys, "E"), "E");
+        assert_eq!(keys.pad_names(controls::USE), ["Pad X"]);
+    });
     assert_eq!(keys.prompt_name(controls::USE, InHand::Keys, "E"), "E");
     // T03-112: a phone has no E; its button is meant. A pad attached to it comes before the screen.
     let hand = InHand::of(true, false);

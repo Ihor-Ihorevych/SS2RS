@@ -695,15 +695,17 @@ fn say_at<'a>(strings: &StringTable, text: &'a str, depth: usize) -> Cow<'a, str
 /// `text`, one of our messages, in the language of `strings`; as it is when no template of [`MESSAGES`] fits it or when `strings` has no line for it.
 #[must_use]
 pub fn say<'a>(strings: &StringTable, text: &'a str) -> Cow<'a, str> {
-    if strings.is_empty() || text.is_empty() {
-        return Cow::Borrowed(text);
-    }
-    say_at(strings, text, DEPTH)
+    let said = if strings.is_empty() || text.is_empty() {
+        Cow::Borrowed(text)
+    } else {
+        say_at(strings, text, DEPTH)
+    };
+    crate::pad_words::of_line(text, said)
 }
 
 /// Every text of `list` (a screen drawn in plain fallback form: the single player setup, the level picker) in the language of `strings`.
 pub fn say_list(strings: &StringTable, list: &mut crate::draw::DrawList) {
-    if strings.is_empty() {
+    if strings.is_empty() && !crate::pad_words::playstation() {
         return;
     }
     for run in list.texts.iter_mut().chain(list.titles.iter_mut()) {

@@ -4,6 +4,7 @@
 //! lines say "tap".
 
 use super::*;
+use crate::pad_words;
 use crate::side_actions::bar_back;
 
 /// What the player works the menus with.
@@ -167,7 +168,7 @@ impl MenuSkin {
         let said = self.say(page, text);
         let picture = match self.hand() {
             Hand::Finger => return self.plate(bar_back(left - 6.0), &said, out),
-            Hand::Pad => MenuImage::Pad(PadPicture::B),
+            Hand::Pad => MenuImage::Pad(pad_words::picture(PadPicture::B)),
             Hand::Keys => MenuImage::Esc,
         };
         let (y, key, small) = (414.0, 20.0, DESCRIPTION_SCALE * 0.8);
@@ -182,7 +183,7 @@ impl MenuSkin {
     pub(super) fn draw_choose(&self, page: &str, text: &str, right: f32, out: &mut HudFrame) {
         let picture = match self.hand() {
             Hand::Finger => return,
-            Hand::Pad => MenuImage::Pad(PadPicture::A),
+            Hand::Pad => MenuImage::Pad(pad_words::picture(PadPicture::A)),
             Hand::Keys => MenuImage::Enter,
         };
         let (y, key, small) = (414.0, 20.0, DESCRIPTION_SCALE * 0.8);
@@ -230,10 +231,10 @@ impl MenuSkin {
         }
         let width = verdana.width(what) as f32 * small * SY / SX;
         let left = middle - (key + 4.0 + width) / 2.0;
-        let button = MenuImage::Pad(match side {
+        let button = MenuImage::Pad(pad_words::picture(match side {
             Side::First => PadPicture::X,
             Side::Second => PadPicture::Y,
-        });
+        }));
         image(out, button, shaped(left, y, key, key), WHITE);
         let align = HAlign::Left;
         let x = left + key + 4.0;

@@ -96,6 +96,7 @@ mod on_disk;
 mod options;
 mod other_guns;
 mod outline_shadow;
+mod pad_art;
 mod pad_combo;
 mod particles_view;
 mod ping_marks;

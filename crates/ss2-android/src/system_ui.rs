@@ -16,6 +16,7 @@ use android_activity::{AndroidApp, InputStatus};
 use jni::errors::Result as JniResult;
 use jni::objects::{JFloatArray, JIntArray, JObject, JString};
 use jni::{Env, JValue, jni_sig, jni_str};
+use ss2_platform::gamepad::PadMake;
 use ss2_platform::gamepad::android_pads::{PadDevice, describe_axes, is_pad_source, layout_of};
 use ss2_platform::system_ui::{SafeInsets, SystemUi, edge_swipe_strips, refresh_for};
 
@@ -601,6 +602,9 @@ fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult
                 axes.push(axis);
             }
         }
+        let vendor = env
+            .call_method(&device, jni_str!("getVendorId"), jni_sig!("()I"), &[])?
+            .i()?;
         let (layout, analog_triggers) = layout_of(&axes);
         tracing::info!(
             "gamepad {id}: {name} (sources {sources:#x}, analog triggers: {analog_triggers}, layout: {}, axes: {})",
@@ -611,6 +615,7 @@ fn read_pads(env: &mut Env, known: &mut (Vec<i32>, Vec<PadDevice>)) -> JniResult
             id,
             analog_triggers,
             layout,
+            make: PadMake::of(u16::try_from(vendor).ok(), &name),
         });
     }
     // Said once for each change of the devices (this is only reached when they changed).

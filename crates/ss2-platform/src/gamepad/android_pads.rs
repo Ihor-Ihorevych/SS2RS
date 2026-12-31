@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use gilrs::{Axis, Button};
 use ss2_platform_api::{GamepadId, InputEvent, KeyCode};
 
-use super::{GamepadTranslator, PadEvent};
+use super::{GamepadTranslator, PadEvent, PadMake};
 
 /// The bit that tells a gamepad among the sources of an event or a device (`SOURCE_GAMEPAD` without its class).
 const GAMEPAD_BIT: u32 = 0x400;
@@ -104,6 +104,8 @@ pub struct PadDevice {
     pub analog_triggers: bool,
     /// Where its right stick and its triggers are.
     pub layout: PadLayout,
+    /// Whose names its buttons have.
+    pub make: PadMake,
 }
 
 /// A key event of the queue.
@@ -217,6 +219,13 @@ impl AndroidPads {
     /// Whether there is a pad to listen to.
     pub fn any(&self) -> bool {
         self.seen || !self.listed.is_empty()
+    }
+
+    /// The make of the pad that spoke last (T10-207).
+    pub fn make(&self) -> PadMake {
+        self.last_device
+            .and_then(|device| self.listed.get(&device))
+            .map_or(PadMake::default(), |pad| pad.make)
     }
 
     /// A pad's button was pressed though none is listed.
@@ -536,6 +545,7 @@ mod tests {
         id: 7,
         analog_triggers: true,
         layout: PadLayout::Standard,
+        make: PadMake::Xbox,
     };
 
     /// A pad under Android's generic layout: its right stick on `RX`/`RY`, its triggers on `Z`/`RZ`.
@@ -543,6 +553,7 @@ mod tests {
         id: 7,
         analog_triggers: true,
         layout: PadLayout::Generic,
+        make: PadMake::Xbox,
     };
 
     fn pads(listed: &[PadDevice]) -> AndroidPads {
@@ -692,9 +703,8 @@ mod tests {
         assert_eq!(analog.key(key(105, PAD, true)), Some(vec![]));
         // A pad that has no axis for them fires with the key, and moving a stick does not let go of it.
         let mut digital = pads(&[PadDevice {
-            id: 7,
             analog_triggers: false,
-            layout: PadLayout::Standard,
+            ..XBOX
         }]);
         let down = digital.key(key(105, PAD, true)).unwrap();
         assert_eq!(axes(&down), [(GamepadAxis::RightTrigger, 1.0)]);
@@ -750,7 +760,7 @@ mod tests {
         let other = PadDevice {
             id: 3,
             analog_triggers: false,
-            layout: PadLayout::Standard,
+            ..XBOX
         };
         let mut pads = pads(&[XBOX, other]);
         assert!(pads.any());
@@ -1026,5 +1036,21 @@ mod tests {
         for code in [0, 4, 24, 25, 96, 110, 164] {
             assert_eq!(keyboard_key(code), None, "{code}");
         }
+    }
+
+    /// T10-207: the names follow the pad that was used last, not one that is only listed.
+    #[test]
+    fn the_make_is_that_of_the_pad_used_last() {
+        let other = PadDevice {
+            id: 3,
+            make: PadMake::PlayStation,
+            ..XBOX
+        };
+        let mut pads = pads(&[XBOX, other]);
+        assert_eq!(pads.make(), PadMake::Xbox);
+        pads.axes(3, &RawAxes::default());
+        assert_eq!(pads.make(), PadMake::PlayStation);
+        pads.key(key(96, PAD, true));
+        assert_eq!(pads.make(), PadMake::Xbox);
     }
 }

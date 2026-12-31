@@ -15,7 +15,7 @@
 //!
 //! Android's pads do not come from `gilrs`: see `android_pads`.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// The original's stick dead zone at the profile slider's default position of 50: 15000 out of the 32767 a thumb stick reports.
@@ -62,6 +62,50 @@ impl StickDeadZone {
 pub fn shared_stick_dead_zone() -> &'static StickDeadZone {
     static SHARED: OnceLock<StickDeadZone> = OnceLock::new();
     SHARED.get_or_init(|| StickDeadZone::new(ORIGINAL_STICK_DEAD_ZONE))
+}
+
+/// Whose names a pad's buttons have (T10-207). The buttons themselves are the standard layout's on every pad.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PadMake {
+    /// A, B, X and Y: an Xbox pad, and any that is not known.
+    #[default]
+    Xbox,
+    /// Cross, circle, square and triangle.
+    PlayStation,
+}
+
+impl PadMake {
+    /// The make of the pad that the system calls `name` and whose USB vendor is `vendor`.
+    pub fn of(vendor: Option<u16>, name: &str) -> Self {
+        /// Sony's.
+        const SONY: u16 = 0x054c;
+        /// What the names of other makers' pads for a PlayStation have in them.
+        const NAMES: [&str; 6] = ["playstation", "dualshock", "dualsense", "ps3", "ps4", "ps5"];
+        let name = name.to_lowercase();
+        if vendor == Some(SONY) || NAMES.iter().any(|theirs| name.contains(theirs)) {
+            Self::PlayStation
+        } else {
+            Self::Xbox
+        }
+    }
+}
+
+/// Whether the pad that was used last is a PlayStation's.
+static PLAYSTATION: AtomicBool = AtomicBool::new(false);
+
+/// The make of the pad that the player used last, of those [`GamepadSource`] (or Android's reader) reads.
+pub fn last_pad_make() -> PadMake {
+    if PLAYSTATION.load(Ordering::Relaxed) {
+        PadMake::PlayStation
+    } else {
+        PadMake::Xbox
+    }
+}
+
+/// A pad of this make was used.
+#[cfg(feature = "gamepad")]
+fn used(make: PadMake) {
+    PLAYSTATION.store(make == PadMake::PlayStation, Ordering::Relaxed);
 }
 
 /// How the raw values are filtered.

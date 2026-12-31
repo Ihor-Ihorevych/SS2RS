@@ -1055,6 +1055,19 @@ fn the_button_bar_shows_the_device_in_hand() {
         skin.say("Panel", "Enter keeps them, Esc goes back to the old ones."),
         "A keeps them, B goes back to the old ones."
     );
+    // T10-207: a PlayStation pad's are its own.
+    crate::pad_words::with_playstation(true, || {
+        assert_eq!(bar(&skin, &menu), [false; 5]);
+        let mut frame = HudFrame::default();
+        assert!(skin.draw(&menu, 0.0, &mut frame));
+        for button in [PadPicture::Cross, PadPicture::Circle, PadPicture::Square] {
+            assert!(draws(&frame, MenuImage::Pad(button)), "{button:?}");
+        }
+        assert_eq!(
+            skin.say("Panel", "Enter keeps them, Esc goes back to the old ones."),
+            "Cross keeps them, Circle goes back to the old ones."
+        );
+    });
     skin.set_pad(false);
     assert_eq!(bar(&skin, &menu), [true, true, false, false, false]);
 }

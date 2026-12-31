@@ -63,6 +63,10 @@ impl App {
                 InputEvent::GamepadButton { pad, .. } | InputEvent::GamepadAxis { pad, .. },
             ) => {
                 self.pad_id = Some(*pad);
+                ss2_ui::pad_words::set_playstation(
+                    ss2_platform::gamepad::last_pad_make()
+                        == ss2_platform::gamepad::PadMake::PlayStation,
+                );
                 self.set_pad_in_use(true);
             }
             (Some(false), _) => self.set_pad_in_use(false),

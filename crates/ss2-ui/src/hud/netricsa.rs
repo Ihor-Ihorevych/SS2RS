@@ -909,7 +909,7 @@ impl NetricsaPage {
         let picture = |key: HudImage, button: fn(PadPrompts) -> Option<PadPicture>| match self.pad {
             None => (!self.finger).then_some(key),
             Some(pad) => button(pad).map(|b| {
-                let image = HudImage::NetricsaPad(b);
+                let image = HudImage::NetricsaPad(crate::pad_words::picture(b));
                 if size_of(image).is_some() { image } else { key }
             }),
         };

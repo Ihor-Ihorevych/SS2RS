@@ -146,3 +146,10 @@ the options and cannot be bound.
   system says. `PlatformWindow::set_display` plans with it.
 - **The app owns the policy:** `ss2-app` lists the resolutions of that monitor and remembers its name in one optional line of
   `options.toml` (`monitor`); a name no monitor has falls back to the primary one. Older files read as before.
+
+### Amendment 6: whose names a pad's buttons have (T10-207)
+
+- `ss2_platform::gamepad::PadMake::{Xbox, PlayStation}` and `last_pad_make()`: the make of the pad that was used last, an Xbox pad's until
+  one is. It is known by the USB vendor or the name (`PadMake::of`). A pad that is not known is an Xbox pad.
+- `android_pads::PadDevice::make`: Android's side of it, filled by `ss2-android`.
+- **Only what is shown depends on it:** `GamepadButton` stays the standard layout and events do not change.

@@ -7,7 +7,7 @@ use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Replay, Ticks
 use gilrs::{Axis, Button, EventType, Gilrs, GilrsBuilder};
 use ss2_platform_api::{GamepadAxis, GamepadButton, GamepadId, InputEvent};
 
-use super::{GamepadConfig, StickDeadZone, shared_stick_dead_zone};
+use super::{GamepadConfig, PadMake, StickDeadZone, shared_stick_dead_zone};
 
 /// What `gilrs` reported, reduced to values that can be built anywhere (a `gilrs` event cannot be
 /// made without a real pad).
@@ -355,6 +355,7 @@ pub struct GamepadSource {
     translator: GamepadTranslator,
     ids: BTreeMap<u32, gilrs::GamepadId>,
     effects: BTreeMap<u32, Effect>,
+    makes: BTreeMap<u32, PadMake>,
 }
 
 impl GamepadSource {
@@ -373,6 +374,7 @@ impl GamepadSource {
                 .with_stick_dead_zone(shared_stick_dead_zone().clone()),
             ids: BTreeMap::new(),
             effects: BTreeMap::new(),
+            makes: BTreeMap::new(),
         })
     }
 
@@ -387,7 +389,19 @@ impl GamepadSource {
             if pad_event == PadEvent::Disconnected {
                 self.effects.remove(&pad.0);
             }
-            out.extend(self.translator.translate(pad, pad_event));
+            let told = self.translator.translate(pad, pad_event);
+            if matches!(pad_event, PadEvent::Connected | PadEvent::Disconnected) {
+                // Another pad may get the number.
+                self.makes.remove(&pad.0);
+            } else if !told.is_empty() {
+                let gilrs = &self.gilrs;
+                super::used(*self.makes.entry(pad.0).or_insert_with(|| {
+                    gilrs
+                        .connected_gamepad(event.id)
+                        .map_or(PadMake::default(), |g| PadMake::of(g.vendor_id(), g.name()))
+                }));
+            }
+            out.extend(told);
         }
     }
 
@@ -1122,5 +1136,20 @@ mod tests {
             "rumble on a pad that is not there is refused, not a panic"
         );
         assert!(source.name(GamepadId(9999)).is_none());
+    }
+
+    /// T10-207: by the maker, or by the name when another maker made a pad for the same console.
+    #[test]
+    fn a_playstation_pad_is_known_by_its_maker_or_its_name() {
+        for (vendor, name) in [
+            (Some(0x054c), "Wireless Controller"),
+            (Some(0x0f0d), "Hori PS4 Controller"),
+            (None, "DualSense Wireless Controller"),
+        ] {
+            assert_eq!(PadMake::of(vendor, name), PadMake::PlayStation, "{name}");
+        }
+        for (vendor, name) in [(Some(0x045e), "Xbox Wireless Controller"), (None, "")] {
+            assert_eq!(PadMake::of(vendor, name), PadMake::Xbox, "{name}");
+        }
     }
 }

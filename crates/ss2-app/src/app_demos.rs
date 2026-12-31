@@ -412,7 +412,7 @@ fn loading_line(pad: bool) -> TextRun {
             y: 520.0,
         },
         text: if pad {
-            "Loading the demo...  (B: back)".into()
+            ss2_ui::pad_words::line("Loading the demo...  (B: back)")
         } else {
             "Loading the demo...  (Esc: back)".into()
         },

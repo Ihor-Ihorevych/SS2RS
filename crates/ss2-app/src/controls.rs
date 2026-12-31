@@ -703,7 +703,8 @@ impl KeyMap {
     pub(crate) fn prompt_name(&self, action: &str, hand: InHand, fallback: &str) -> String {
         let button = match hand {
             InHand::Keys => None,
-            InHand::Pad => self.pad_names(action).into_iter().next(),
+            InHand::Pad => (self.pad_names(action).first())
+                .map(|name| ss2_ui::pad_words::shown(name).to_owned()),
             InHand::Finger => match action {
                 FIRE => Some("FIRE"),
                 ALT_FIRE => Some("ALT FIRE"),

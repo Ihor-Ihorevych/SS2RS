@@ -115,12 +115,15 @@ points and re-ran them to see them fail.
 - **Standard buttons:** `docs/PLAYING.md` has the table. Start always opens and closes the pause menu and cannot be bound.
 - **The combo weapons' button** (D-pad left) does two things (T10-206): a tap switches the second weapon on or off; held for a fifth of a second, the
   shoulder buttons choose the left hand's weapon, as with the keyboard's left Alt.
+- **The names of the buttons** are an Xbox pad's, as in the original. A pad of Sony's, or one whose name says it is for a PlayStation, has its own in
+  prompts, options and menu hints: cross, circle, square, triangle, L1 to R3, share and options, and our own drawings of the first four in the bars
+  (T10-207). `bindings.toml` keeps the one set of names. A program that shows such a pad to Windows as an Xbox pad (Steam, DS4Windows) hides which it is.
 - **What needs a binding of the player's own** on a pad: the weapon slots, the last weapon, quick save and quick
   load (the pause menu saves and loads), flying. The keyboard-only parts are the developer console and the cheats page it opens.
 
 ## Not covered
 
-- **The names of a PlayStation pad's buttons**: every pad is told of A, B, X and Y by their places, so "X" is its square button (T10-207).
+- **The names of other makers' buttons** (a Nintendo pad's A and B are the other way round): they are told of as an Xbox pad's, by place.
 - **Stick curves and aim assist** (T03-025), **gyro**, **rumble in play** (the original has five patterns and plays none of them: no level places a
   `CStaticVibrationEntity`, the only thing that would) and **per-pad bindings**.
 - Several pads as several players (the events carry a `GamepadId`; the game has one local player).
