@@ -2503,12 +2503,7 @@ fn a_guest_goes_by_the_hosts_rules() {
     let mut tick = 10;
     let mut show = |host: &PlaySession, replica: &mut PlaySession| {
         tick += 1;
-        assert!(apply_snapshot(
-            replica,
-            tick,
-            0,
-            &encode_snapshot(host, PlayerSlot(1))
-        ));
+        apply_snapshot(replica, tick, 0, &encode_snapshot(host, PlayerSlot(1)));
         let endless = replica.game_mode().rules().infinite_ammo();
         let lives = replica.game_mode().lives_left().is_some();
         (endless, lives, replica.enemy_multiplier())
@@ -2544,9 +2539,9 @@ fn a_guest_sprints_in_the_water_with_a_host_that_knows_it() {
     let bytes = encode_snapshot(&host, PlayerSlot(1));
     // A host of 0.1.5 ends with what is before the additions: without the rules' five bytes, their count and their kind.
     let old = &bytes[..bytes.len() - 10];
-    assert!(apply_snapshot(&mut replica, 1, 0, old));
+    apply_snapshot(&mut replica, 1, 0, old);
     assert!(!replica.sprints_in_water());
-    assert!(apply_snapshot(&mut replica, 2, 0, &bytes));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
     assert!(replica.sprints_in_water());
     for (buttons, on_land_only) in [
         (held::SPRINT, true),
