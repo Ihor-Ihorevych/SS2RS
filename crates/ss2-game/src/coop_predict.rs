@@ -1222,7 +1222,7 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
 
     /// T08-170: the entities that the snapshot of host tick `tick` has nothing new of, with what the host last said of them. One
     /// whose news always come at once (`true`) stands there since: silence of it is no lost snapshot, and it is not carried on
-    /// past its place. One that the host may have put off stands when nothing came for [`PUT_OFF_TICKS`].
+    /// past its place. One that the host may have put off stands when nothing came for 12 ticks.
     pub fn push_still(&mut self, tick: u32, entities: &[(K, P, bool)]) {
         let time = tick_time_us(tick);
         for (key, pose, at_once) in entities {
