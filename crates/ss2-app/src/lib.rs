@@ -92,6 +92,7 @@ mod name_tags;
 mod net_options;
 mod on_disk;
 mod options;
+mod other_guns;
 mod outline_shadow;
 mod particles_view;
 mod ping_marks;

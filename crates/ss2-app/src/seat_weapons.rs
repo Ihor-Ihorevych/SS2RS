@@ -129,6 +129,7 @@ impl SeatWeapons {
     ) {
         let local = session.local_player();
         let seated = session.seated();
+        session.coop_shots_are_told();
         self.part(session);
         for slot in seated.into_iter().filter(|s| *s != local) {
             self.step_seat(session, slot, cache, vfs, dt);
@@ -308,6 +309,8 @@ impl SeatWeapons {
                 _ => continue,
             };
             self.fired.push((slot, weapon, count));
+            // T08-175: and the other guests hear and see it now.
+            session.coop_note_shot(slot, weapon);
             // T08-043: the shot meets the targets where the shooter saw them.
             // T08-067: its missiles carry the shooter's fire sequence, for the client's own predicted one to match.
             let shot = session.with_rewound_world(input.view_tick, |world| {

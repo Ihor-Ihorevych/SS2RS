@@ -184,6 +184,23 @@ fn level_sounds(
         dt,
         ears.as_ref(),
     );
+    // T08-175: the guns of the others that are one long sound while the trigger is held.
+    if let Some(vfs) = vfs
+        && playing.session.seat_count() > 1
+    {
+        // A guest hears of the triggers ([`NetEvent::WeaponFired`]); a host sees the keys.
+        if playing.session.has_remote_seats() {
+            let me = playing.session.local_player();
+            for slot in playing.session.seated().into_iter().filter(|s| *s != me) {
+                if let Some(weapon) = playing.session.trigger_of(slot) {
+                    sound.other_trigger(&mut playing.sounds, vfs, slot, weapon);
+                }
+            }
+        }
+        let cache = &mut playing.weapon_cache;
+        let mut spin_up = |w| cache.get(vfs, w).map_or(0.0, |d| d.timing.spin_up_time);
+        sound.other_guns(&mut playing.sounds, vfs, &playing.session, &mut spin_up, dt);
+    }
     // T09-073: lines a level script made the player say (`SayNetricsa`/`SayPlayer`):
     // queued on the HUD (T10-003), which shows each for its stay.
     let me = playing.session.local_slot();
@@ -339,6 +356,7 @@ fn client_events(
                 {
                     let at = info.feet + ss2_core::math::Vec3::Y * 1.6;
                     sound.weapon_fired_at(&mut playing.sounds, vfs, weapon, at);
+                    sound.other_trigger(&mut playing.sounds, vfs, slot, weapon);
                     // T08-048: and the flash at their muzzle.
                     if let Some(body) = playing.seat_bodies.get_mut(&slot) {
                         let now = playing.animation_time as f32;
@@ -4560,6 +4578,9 @@ impl App {
                             _ => None,
                         };
                         if let Some((hand, weapon, count, fire_power)) = shot {
+                            // T08-175: a host's guests hear and see the shot when it is fired.
+                            let me = playing.session.local_player();
+                            playing.session.coop_note_shot(me, weapon);
                             tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
                             // T09-480: the shot's clip is stretched to its recoil duration.
                             let recoil = playing

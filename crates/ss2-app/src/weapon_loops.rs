@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
+use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId, VoiceUpdate};
 use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_format_mat::{PhysicalMaterial, SchemeRef, SoundScheme};
@@ -59,6 +59,18 @@ const CONTACT_VOICES: usize = 32;
 
 /// How long a sound that is cut off by the next one on its source fades out.
 const CUT: Duration = Duration::from_millis(15);
+
+/// The voices of another player's weapon go where he is (T08-175).
+pub(crate) fn carry_voices(audio: &mut dyn Audio, voices: &[Option<VoiceId>], place: Vec3) {
+    let update = VoiceUpdate {
+        position: Some(place),
+        ..VoiceUpdate::default()
+    };
+    for voice in voices.iter().flatten() {
+        // One that has ended, or that the mixer dropped, is no error worth a line.
+        let _ = audio.update_voice(*voice, &update);
+    }
+}
 
 /// What one of the saw's two sources is asked to play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -135,6 +147,8 @@ type SawIds = [[Option<SoundId>; 3]; 2];
 pub(crate) struct SawAudio {
     state: SawSoundState,
     voices: [Option<VoiceId>; 2],
+    /// T08-175: where the player who holds it is; `None` for the own one, which is not placed.
+    place: Option<Vec3>,
     /// `None` until read; `Some(None)` when the saw's file cannot be read.
     sounds: Option<Option<SawIds>>,
 }
@@ -146,6 +160,12 @@ impl SawAudio {
             sounds: self.sounds,
             ..Self::default()
         }
+    }
+
+    /// It is another player's, who is at `place` now (T08-175).
+    pub(crate) fn carried_to(&mut self, audio: &mut dyn Audio, place: Vec3) {
+        self.place = Some(place);
+        carry_voices(audio, &self.voices, place);
     }
 
     /// Read the saw's sounds and ask the bank for them, so they are there by the first press.
@@ -234,6 +254,7 @@ impl SawAudio {
         };
         let mut params = PlayParams::sfx().with_priority(Priority::HIGH);
         params.looped = what == SawSound::Loop;
+        params.spatial = self.place.map(Spatial::at);
         match audio.play(sound, &params) {
             Ok(voice) => self.voices[source] = Some(voice),
             Err(why) => tracing::warn!("circular saw sound not played: {why}"),
@@ -259,6 +280,8 @@ pub(crate) struct BeamAudio {
     sounds: Option<BeamChoices>,
     once: Option<VoiceId>,
     looped: Option<VoiceId>,
+    /// T08-175: where the player who holds it is; `None` for the own one, which is not placed.
+    place: Option<Vec3>,
     rng: SoundRng,
 }
 
@@ -268,6 +291,7 @@ impl Default for BeamAudio {
             sounds: None,
             once: None,
             looped: None,
+            place: None,
             rng: SoundRng::new(0xBEA4_0015),
         }
     }
@@ -307,6 +331,12 @@ impl BeamAudio {
             sounds: self.sounds,
             ..Self::default()
         }
+    }
+
+    /// It is another player's, who is at `place` now (T08-175).
+    pub(crate) fn carried_to(&mut self, audio: &mut dyn Audio, place: Vec3) {
+        self.place = Some(place);
+        carry_voices(audio, &[self.once, self.looped], place);
     }
 
     /// Read the gun's sounds and ask the bank for them.
@@ -366,6 +396,7 @@ impl BeamAudio {
         };
         let mut params = chosen.params(u).with_priority(Priority::HIGH);
         params.looped = which == 1;
+        params.spatial = self.place.map(Spatial::at);
         let sound = *sound;
         let source = if which == 1 {
             &mut self.looped
