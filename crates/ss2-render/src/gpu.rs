@@ -427,7 +427,16 @@ impl LimitTier {
     /// The limits to request from an adapter that offers `adapter`.
     pub fn limits(self, adapter: &wgpu::Limits) -> wgpu::Limits {
         match self {
-            Self::Default => wgpu::Limits::default(),
+            // A window over several monitors is wider than the 8192 pixels of the default, and the surface takes no more (T04-185).
+            Self::Default => {
+                let least = wgpu::Limits::default();
+                wgpu::Limits {
+                    max_texture_dimension_2d: least
+                        .max_texture_dimension_2d
+                        .max(adapter.max_texture_dimension_2d),
+                    ..least
+                }
+            }
             Self::Downlevel => wgpu::Limits::downlevel_defaults().using_resolution(adapter.clone()),
             Self::Least => {
                 wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.clone())
@@ -1352,6 +1361,11 @@ mod tests {
         };
         assert_eq!(LimitTier::ORDER[0], LimitTier::Default, "best tier first");
         assert_eq!(LimitTier::Default.limits(&adapter), wgpu::Limits::default());
+        let large = wgpu::Limits {
+            max_texture_dimension_2d: 16384,
+            ..wgpu::Limits::default()
+        };
+        assert_eq!(LimitTier::Default.limits(&large), large, "a wide window");
         let down = LimitTier::Downlevel.limits(&adapter);
         assert_eq!(down.max_texture_dimension_2d, 4096);
         assert!(
