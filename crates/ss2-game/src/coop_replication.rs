@@ -88,7 +88,7 @@ pub struct ReplicaState {
     /// The remote entities' interpolators (T08-042).
     pub(super) remote: super::coop_predict::RemoteWorld,
     players: Vec<PlayerNet>,
-    last_tick: u32,
+    pub(super) last_tick: u32,
     acked_input_tick: u32,
     applied: u32,
     refused: u32,

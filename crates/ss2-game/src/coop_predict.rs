@@ -65,6 +65,8 @@ pub const POSITION_TOLERANCE: f32 = 0.02;
 pub const VELOCITY_TOLERANCE: f32 = 0.25;
 /// Further off than this the player is put at the host's place at once, metres.
 pub const SNAP_DISTANCE: f32 = 2.0;
+/// ... and a ride, which goes several times as fast as he walks, metres (T08-167).
+pub const RIDE_SNAP_DISTANCE: f32 = 6.0;
 /// The time constant of the visual correction, seconds.
 pub const SMOOTH_TAU: f32 = 0.07;
 /// The fastest a small visual correction slides, metres per second (T08-071: an exponential decay alone moved
@@ -129,6 +131,8 @@ struct Predicted {
     /// The bodies he is let through after the step (T08-071: it is state of the step, so the
     /// rewind must bring it back too).
     grip: crate::solid_bodies::Grip,
+    /// The own ride after the step (T08-167), when he drove one.
+    drive: Option<super::rides::RideDrive>,
 }
 
 /// T10-202: after this many judgements in a row that only fit a walk, while the player held the sprint button, the host is
@@ -387,6 +391,8 @@ fn step_local(s: &mut PlaySession, input: &NetInput, dt: f32) {
 /// `CoopReplica::predict`: step the local player and remember the step.
 pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     s.mechanisms_for(tick, false);
+    // T08-167: the step goes on from where the ride is, not from where a fading correction draws it.
+    s.put_own_ride(Vec3::ZERO);
     step_local_among(s, tick, input, dt);
     // T08-111: using is the host's, but the markers it brings up (the beacon, the objectives) are this screen's.
     if input.pressed & crate::coop::pressed::USE != 0 && s.vitals.is_alive() {
@@ -403,6 +409,7 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
         .step_predicted(dt, &s.physics, s.scene.gravity);
     let walker = s.walker.clone();
     let grip = s.grip.clone();
+    let drive = s.own_ride_state();
     let Some(replica) = s.replica.as_mut() else {
         return;
     };
@@ -413,15 +420,19 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
         dt,
         walker,
         grip,
+        drive,
     });
     p.tick(dt);
+    let offset = p.offset;
+    s.put_own_ride(offset);
 }
 
 /// The host's word about the local player, after its input `acked`; the active seat of `s` is the
 /// local player.
 pub(super) fn reconcile(s: &mut PlaySession, acked: u32, host: &PlayerNet) {
-    // T08-091: in a ride nothing is predicted.
-    if s.in_ride() {
+    // T08-091: in a ride that he does not drive ahead of the host's word nothing is predicted.
+    let rides = s.own_ride().is_some();
+    if s.in_ride() && !rides {
         s.forget_predictions();
         return;
     }
@@ -429,7 +440,11 @@ pub(super) fn reconcile(s: &mut PlaySession, acked: u32, host: &PlayerNet) {
         return;
     };
     let feel = Feel::of(s);
-    reconcile_with(s, &mut pred, acked, host);
+    if rides {
+        reconcile_ride(s, &mut pred, acked, host);
+    } else {
+        reconcile_with(s, &mut pred, acked, host);
+    }
     feel.restore(s);
     if let Some(r) = s.replica.as_mut() {
         r.predict = pred;
@@ -606,6 +621,60 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
     }
 }
 
+/// The host's word about the ride the local player drives (T08-167), as [`reconcile_with`] on foot. The snapshot has put
+/// the ride where the host had it then, so it is put back in any case. The first word that he sits in one finds steps on
+/// foot behind it: they are taken again in the ride, from where the host has it.
+fn reconcile_ride(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: &PlayerNet) {
+    let Some(ride) = s.own_ride() else {
+        return;
+    };
+    let step = (acked != 0)
+        .then(|| pred.history.iter().find(|e| e.tick == acked).cloned())
+        .flatten();
+    let up = step.as_ref().is_some_and(|e| e.input.movement[1] > 0);
+    let after = step.and_then(|e| e.drive).filter(|d| d.is_of(ride));
+    while pred.history.front().is_some_and(|e| e.tick <= acked) {
+        pred.history.pop_front();
+    }
+    // A full ring has lost steps the host has not seen: what is left does not begin here.
+    if pred.history.len() >= HISTORY {
+        pred.history.clear();
+    }
+    pred.base = None;
+    if let Some(after) = &after {
+        pred.checks += 1;
+        if s.ride_agrees(after, host) {
+            s.put_own_ride(pred.offset);
+            return;
+        }
+    }
+    let error = after
+        .as_ref()
+        .map(|after| super::rides::ride_error(after, host));
+    let drawn = s.own_ride_at().map(|at| at + pred.offset);
+    s.ride_from_the_host(after, host, up);
+    for entry in &mut pred.history {
+        replay_step(s, entry.tick, &entry.input, entry.dt);
+        entry.walker = s.walker.clone();
+        entry.grip = s.grip.clone();
+        entry.drive = s.own_ride_state();
+    }
+    pred.offset = drawn
+        .zip(s.own_ride_at())
+        .map(|(drawn, at)| drawn - at)
+        .filter(|offset| offset.length() <= RIDE_SNAP_DISTANCE)
+        .unwrap_or(Vec3::ZERO);
+    s.put_own_ride(pred.offset);
+    if let Some(error) = error {
+        if error <= POSITION_TOLERANCE {
+            pred.velocity_fixes += 1;
+        } else {
+            let touch = s.touching(host.feet, false);
+            pred.note_correction(error, error > RIDE_SNAP_DISTANCE, touch);
+        }
+    }
+}
+
 /// After a replay: the camera is at the corrected eye, and the offset keeps the eye drawn where it was.
 fn keep_drawn_eye(s: &mut PlaySession, pred: &mut Prediction, drawn: Vec3) {
     let eye = s.walker.eye(&s.walk);
@@ -621,7 +690,7 @@ fn keep_drawn_eye(s: &mut PlaySession, pred: &mut Prediction, drawn: Vec3) {
 /// How far the stored prediction is from the host's feet, metres, **after** the snapshot's own rounding is
 /// forgiven: the host's feet come in units of [`POSITION_UNIT`], so on each axis half a unit of difference is
 /// no error at all.
-fn position_error(predicted: Vec3, host: Vec3) -> f32 {
+pub(super) fn position_error(predicted: Vec3, host: Vec3) -> f32 {
     let slack = POSITION_UNIT * 0.5;
     let d = (predicted - host).abs();
     Vec3::new(
@@ -634,7 +703,7 @@ fn position_error(predicted: Vec3, host: Vec3) -> f32 {
 
 /// Where a corrected walker starts: the host's feet, except on the axes where the prediction is within the
 /// rounding of them already (the rounded value would only add a shift that the host's real path does not have).
-fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
+pub(super) fn rewind_position(predicted: Vec3, host: Vec3) -> Vec3 {
     let slack = POSITION_UNIT * 0.5;
     let pick = |p: f32, h: f32| if (p - h).abs() <= slack { p } else { h };
     Vec3::new(
@@ -695,8 +764,11 @@ impl PlaySession {
         let ahead = tick.saturating_add(r.remote.lead_ticks);
         let here = self.walker.position;
         let w = &r.remote.puppets;
+        // T08-167: the ride he drives is moved by his step itself.
+        let own = self.own_ride();
         let poses: Vec<(u64, Vec3, bool)> = w
             .keys()
+            .filter(|k| own.is_none_or(|own| self.gameplay.replica_local_id(*k) != own))
             .filter_map(|k| {
                 let (newest, pose) = w.newest_with_tick(k)?;
                 let (position, guess) = if ahead <= newest {
@@ -1105,7 +1177,12 @@ impl PlaySession {
         if let (Some(r), Some(at)) = (self.replica.as_mut(), at) {
             r.remote.ease_puppets(&mut bodies, at);
         }
+        // T08-167: the ride the local player drives is where his own steps put it, not where the host had it.
+        let own = self.own_ride();
         for (id, pose) in bodies {
+            if own.is_some_and(|own| self.gameplay.replica_local_id(id) == own) {
+                continue;
+            }
             self.gameplay_mut().replica_place_puppet(
                 EntityId::from_u64(id),
                 pose.position,
@@ -1452,6 +1529,23 @@ pub struct RemoteWorld {
     /// How many host ticks an input waits between the client's tick and the host's step
     /// (newest snapshot's tick minus the input tick it acknowledges, T08-071).
     pub(super) lead_ticks: u32,
+}
+
+impl RemoteWorld {
+    /// The newest snapshot's tick and transform of the host's puppet `key`.
+    pub(super) fn newest_puppet(&self, key: u64) -> Option<(u32, Mat4)> {
+        let (tick, pose) = self.puppets.newest_with_tick(key)?;
+        Some((tick, pose.transform()))
+    }
+
+    /// How fast the host's puppet `key` went over its last few snapshots, metres per second.
+    pub(super) fn puppet_speed(&self, key: u64) -> Option<Vec3> {
+        let (newest, pose) = self.puppets.newest_with_tick(key)?;
+        let span = newest.min(VELOCITY_SPAN_TICKS);
+        let before = self.puppets.placement(key, tick_time_us(newest - span))?;
+        let way = pose.position - before.position;
+        Some(way * (TICK_HZ as f32 / span.max(1) as f32))
+    }
 }
 
 fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
