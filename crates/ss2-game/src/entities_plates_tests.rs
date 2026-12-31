@@ -728,6 +728,65 @@ fn a_prop_that_can_be_used_is_not_taken() {
     assert!(!used(&world));
 }
 
+/// A wall across the way of a thing in the hands: it stands at x = 20 from z = -40 to `end`, over a floor.
+fn wall_to(end: f32) -> QueryWorld {
+    let corners = [
+        Vec3::new(-100.0, -0.15, -100.0),
+        Vec3::new(100.0, -0.15, -100.0),
+        Vec3::new(100.0, -0.15, 100.0),
+        Vec3::new(-100.0, -0.15, 100.0),
+        Vec3::new(20.0, -5.0, -40.0),
+        Vec3::new(20.0, 9.0, -40.0),
+        Vec3::new(20.0, 9.0, end),
+        Vec3::new(20.0, -5.0, end),
+    ];
+    // The wall has a face on each side, as one of a level has.
+    let faces = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 6, 5, 4, 7, 6, 4];
+    let mesh = TriMesh::new(&corners, &faces).unwrap();
+    let mut physics = QueryWorld::new();
+    physics
+        .set_static(mesh, vec![Default::default(); 6])
+        .unwrap();
+    physics
+}
+
+/// T09-814: a thing in the hands goes round the end of a wall and not through it, however fast the player turns: one thrown on
+/// the way would be behind the wall for good. One the player has walked away from comes to him all the same.
+#[test]
+fn a_carried_thing_is_not_drawn_through_a_wall() {
+    let (mut world, ids) = world();
+    let stone = ids[2];
+    let physics = wall_to(-1.0);
+    let middle = |w: &GameplayWorld| bounds_of(w.prop(stone).unwrap().hulls()).unwrap().center();
+    // He stands past the end of the wall, with the thing on the left of it, and turns to the right of it.
+    let eye = Vec3::new(20.0, 1.5, -0.5);
+    let left = Vec3::new(-1.0, 0.0, -1.6).normalize();
+    let right = Vec3::new(1.0, 0.0, -1.6).normalize();
+    assert!(world.take_prop(stone));
+    for _ in 0..120 {
+        world.carry_prop(&physics, eye, left, 2.0, 1.0 / 60.0);
+    }
+    assert!((middle(&world) - (eye + left * 2.0)).length() < 0.1);
+    let mut before = middle(&world);
+    for tick in 0..240 {
+        world.carry_prop(&physics, eye, right, 2.0, 1.0 / 60.0);
+        let now = middle(&world);
+        let through = Ray::new(before, now - before)
+            .and_then(|ray| physics.raycast(&ray, now.distance(before), &solid_filter()));
+        assert!(through.is_none(), "tick {tick}: {before} to {now}");
+        before = now;
+    }
+    let there = eye + right * 2.0;
+    assert!(before.distance(there) < 0.1, "{before} is not at {there}");
+    // Far behind the wall now, where no way round leads along it.
+    let far = Vec3::new(10.0, 1.5, -20.0);
+    for _ in 0..240 {
+        world.carry_prop(&physics, far, Vec3::NEG_X, 2.0, 1.0 / 60.0);
+    }
+    let left_behind = middle(&world).distance(far + Vec3::NEG_X * 2.0);
+    assert!(left_behind < 0.1, "{left_behind} m away");
+}
+
 /// T09-828: the hands' own motion stays with a thing let go; a throw adds to it.
 #[test]
 fn a_prop_put_down_keeps_the_speed_the_hands_gave_it() {
