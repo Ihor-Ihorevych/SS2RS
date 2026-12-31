@@ -3358,8 +3358,10 @@ dependencies = [
 name = "ss2-import"
 version = "0.1.6"
 dependencies = [
+ "flate2",
  "ss2-vfs",
  "tempfile",
+ "zip",
 ]
 
 [[package]]
