@@ -13,7 +13,7 @@
 
 use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_physics::geometry::{Aabb, Ray};
-use ss2_physics::query::{ColliderId, SpatialQuery};
+use ss2_physics::query::{ColliderId, QueryFilter, SpatialQuery};
 use ss2_sim::EntityId;
 
 use super::{GameplayWorld, Riding, player_entity_id, player_slot_of};
@@ -40,6 +40,29 @@ const MAX_STEPS: u32 = 30;
 /// be lifted.
 fn lift_force(set: ObjectManipulation) -> f32 {
     set.max_carrying_mass * 60.0
+}
+
+/// The way that a thing in the hands with its middle at `middle` goes to come by `to` (T09-814): straight there, or towards the
+/// `eye` while a wall is in between, until it is past the wall's end. The original's joint pulls a solid body, which no pull
+/// brings through a wall. **Stand-in:** only its middle is held back, by the level itself and not by what moves in it; and a
+/// thing the eye does not see (left behind a corner, or taken out of what holds it) comes straight.
+fn round_the_wall<S: SpatialQuery + ?Sized>(
+    physics: &S,
+    middle: Vec3,
+    to: Vec3,
+    eye: Vec3,
+) -> Vec3 {
+    let level = QueryFilter {
+        dynamics: false,
+        ..QueryFilter::default()
+    };
+    let clear = |way: Vec3| {
+        Ray::new(middle, way)
+            .and_then(|ray| physics.raycast(&ray, way.length(), &level))
+            .is_none()
+    };
+    let home = eye - middle;
+    if !clear(to) && clear(home) { home } else { to }
 }
 
 /// The vertical move that keeps a dragged prop, whose hulls are `bounds` and which is moved `by`,
@@ -735,6 +758,8 @@ impl GameplayWorld {
             // it (a stand-in for the joint's force limit against the weight and the friction).
             speed *= (lift_force(limits) / (prop.mass * gravity)).clamp(0.25, 1.0);
             to.y = 0.0;
+        } else {
+            to = round_the_wall(physics, bounds.center(), to, eye);
         }
         let mut by = to.clamp_length_max(speed * dt.max(0.0));
         if dragged {
