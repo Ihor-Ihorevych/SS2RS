@@ -1786,6 +1786,47 @@ fn who_joins_during_a_camera_is_shown_it_soon() {
     assert_eq!(shown.entity, cam);
 }
 
+/// The host's player agrees to whatever scene plays (T08-171).
+fn host_agrees(host: &mut PlaySession) {
+    assert!(!host.vote_to_skip(PlayerSlot::HOST), "one of two");
+    assert_eq!(host.skip_votes(), Some((1, 2)));
+}
+
+/// T08-171: one player's press ends no scene for the others: more than half of the team must want it, and who has left does
+/// not count.
+#[test]
+fn a_scene_is_skipped_when_most_of_the_players_want_it() {
+    let (mut host, mut replica, cam) = camera_pair(true);
+    joined(&mut host, &mut replica);
+    let play = |host: &mut PlaySession| {
+        host.gameplay_mut().play_camera(cam, "Default");
+        for _ in 0..3 {
+            host.step_seats(&[], DT);
+        }
+    };
+    let shown = |host: &PlaySession| host.gameplay().current_camera().is_some();
+    play(&mut host);
+    for _ in 0..3 {
+        // His key goes down again and again: it is one vote.
+        host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+        host.step_seats(&[(PlayerSlot(1), NetInput::default())], DT);
+    }
+    assert!(shown(&host));
+    assert_eq!(host.skip_votes(), Some((1, 2)));
+    assert!(host.vote_to_skip(PlayerSlot::HOST));
+    assert!(!shown(&host));
+    assert_eq!(host.skip_votes(), None);
+    // The next scene is another vote.
+    play(&mut host);
+    assert_eq!(host.skip_votes(), None);
+    assert!(!host.vote_to_skip(PlayerSlot::HOST));
+    assert!(shown(&host));
+    // The other one leaves: the host's own is enough.
+    host.unseat_player(PlayerSlot(1));
+    host.step_seats(&[], DT);
+    assert!(!shown(&host));
+}
+
 /// A client's skip reaches the host and breaks the camera for the script, once per press.
 #[test]
 fn a_clients_skip_breaks_the_hosts_camera() {
@@ -1797,6 +1838,7 @@ fn a_clients_skip_breaks_the_hosts_camera() {
     }
     deliver(&mut host, &mut replica);
     assert!(host.gameplay().current_camera().is_some());
+    host_agrees(&mut host);
     host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
     assert!(host.gameplay().current_camera().is_none(), "broken");
     assert!(host.gameplay().camera_was_interrupted(cam));
@@ -1805,6 +1847,8 @@ fn a_clients_skip_breaks_the_hosts_camera() {
 
     // The press held on into the next camera does not break it: only a new press does.
     host.gameplay_mut().play_camera(cam, "Default");
+    host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
+    host_agrees(&mut host);
     for _ in 0..3 {
         host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
     }

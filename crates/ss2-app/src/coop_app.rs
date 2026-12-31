@@ -11,8 +11,10 @@ use ss2_game::play::{PlayInput, PlaySession};
 use crate::coop_impair::AppTransport;
 use crate::coop_net::{self, AppClock, NetClientLink, NetHostLink};
 use crate::coop_runtime::{
-    self, ClientRuntime, ConnState, CoopArgs, CoopRole, HostRuntime, net_from_play,
+    self, ClientLink, ClientRuntime, ConnState, CoopArgs, CoopRole, HostLink, HostRuntime,
+    net_from_play,
 };
+use crate::coop_showing::{Notice, Part, Showing, What};
 
 /// Seconds a refused or lost connection stays on the screen before the app leaves to the menu.
 const ENDED_AFTER: f32 = 3.0;
@@ -89,6 +91,12 @@ pub(crate) struct CoopApp {
     look: String,
     /// Seconds until a client asks again for its look.
     look_in: f32,
+    /// T08-171: a host's movie for the whole team, how his own player stands with it, and how many want to skip a scene.
+    showing: Showing,
+    host_part: Option<Part>,
+    scene_votes: Option<(u8, u8)>,
+    /// The number of the showing that was the newest as the level began.
+    level_showing: u8,
 }
 
 /// How long a client waits for the host to tell its look before it asks again.
@@ -213,6 +221,10 @@ impl CoopApp {
             left: false,
             look: String::new(),
             look_in: 0.0,
+            showing: Showing::default(),
+            host_part: None,
+            scene_votes: None,
+            level_showing: 0,
         })
     }
 
@@ -222,6 +234,7 @@ impl CoopApp {
     pub(crate) fn level_started(&mut self, session: &mut PlaySession, level: &str) {
         level.clone_into(&mut self.level);
         self.host_on_stats = false;
+        self.level_showing = self.notice().map_or(0, |n| n.number);
         match &mut self.live {
             Live::Host { rt, .. } => {
                 if self.dedicated {
@@ -296,10 +309,84 @@ impl CoopApp {
         }
         self.announce(now);
         self.poll_router();
+        self.run_showing(dt.min(0.5));
         match &mut self.live {
             Live::Host { rt, .. } => rt.idle(now),
             Live::Client { rt, .. } => rt.idle(now),
         }
+    }
+
+    /// T08-171: the movies of `what` begin for the whole team. Not for a host none of whose guests can say how he stands with
+    /// them: then they are everybody's own, as before.
+    pub(crate) fn open_showing(&mut self, what: What) {
+        if let Live::Host { rt, .. } = &self.live
+            && rt.link().words().iter().any(|(_, word)| word.is_some())
+        {
+            self.showing.open(what);
+        }
+    }
+
+    /// Whether a host's team still watches a movie: the world stands.
+    pub(crate) fn is_showing(&self) -> bool {
+        self.showing.is_open()
+    }
+
+    /// What the host says is shown (a client: `None` while he says nothing, and once he is gone).
+    pub(crate) fn notice(&self) -> Option<Notice> {
+        match &self.live {
+            Live::Host { .. } => Some(self.showing.notice(self.scene_votes)),
+            Live::Client { .. } if self.is_over() => None,
+            Live::Client { rt, .. } => rt.link().host_word().map(Notice::of),
+        }
+    }
+
+    /// How the player of this machine stands with what is shown.
+    pub(crate) fn set_part(&mut self, part: Part) {
+        match &mut self.live {
+            Live::Host { .. } => self.host_part = Some(part),
+            Live::Client { rt, .. } => rt.link_mut().set_word(part.word()),
+        }
+    }
+
+    /// The part of a player with no movie on his screen, whose level is up (`playing`) or whose statistics are (`reading`): he
+    /// is through with the movies before the level he is in, and with the one after the level whose statistics he reads.
+    pub(crate) fn part_without_a_movie(&self, playing: bool, reading: bool) -> Part {
+        let notice = self.notice().unwrap_or_default();
+        let through = match notice.what {
+            What::Entry => playing && !reading && self.level_showing == notice.number,
+            What::Outro => reading,
+            What::Nothing | What::Scene => false,
+        };
+        Part {
+            number: notice.number,
+            through,
+            skip: false,
+        }
+    }
+
+    /// The number of the showing before the level this machine has up, while it is not over: the level does not begin yet.
+    pub(crate) fn shown_before_this_level(&self) -> Option<u8> {
+        self.notice()
+            .filter(|n| n.what == What::Entry && !n.over && n.number == self.level_showing)
+            .map(|n| n.number)
+    }
+
+    fn run_showing(&mut self, dt: f32) {
+        let Live::Host { rt, .. } = &mut self.live else {
+            return;
+        };
+        if self.showing.is_open() {
+            let mut parts: Vec<Part> = rt
+                .link()
+                .words()
+                .iter()
+                .filter_map(|(_, word)| word.map(Part::of))
+                .collect();
+            parts.extend(self.host_part);
+            self.showing.step(dt, &parts);
+        }
+        let word = self.showing.notice(self.scene_votes).word();
+        rt.link_mut().set_word(word);
     }
 
     /// T08-019b: answers LAN searches with what the hosted game is now.
@@ -349,6 +436,13 @@ impl CoopApp {
         }
         self.announce(self.clock.now_us());
         self.poll_router();
+        if self.is_host() {
+            let small = |n: usize| u8::try_from(n).unwrap_or(u8::MAX);
+            self.scene_votes = session
+                .skip_votes()
+                .map(|(have, need)| (small(have), small(need)));
+        }
+        self.run_showing(dt);
         self.ask_for_look(session, dt);
         let (yaw, pitch) = session.turn_view(input.look);
         // T08-092: the view key is this machine's own; the host only learns how he aims.
@@ -801,6 +895,10 @@ impl CoopApp {
             left: false,
             look: String::new(),
             look_in: 0.0,
+            showing: Showing::default(),
+            host_part: None,
+            scene_votes: None,
+            level_showing: 0,
         }
     }
 }

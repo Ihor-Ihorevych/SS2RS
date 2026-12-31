@@ -14,6 +14,7 @@
 use ss2_platform_api::{InputEvent, KeyCode, PlatformEvent};
 
 use super::{App, Phase};
+use crate::coop_showing::{Next, What};
 use crate::movie_screen::{self, MovieEnv, MovieScreen};
 
 #[path = "app_extras.rs"]
@@ -76,6 +77,40 @@ impl App {
         self.capture_cursor(false);
         self.movie = Some(MovieScreen::new(movies));
         self.movie_after = after;
+        self.movie_seat.begin();
+    }
+
+    /// T08-171: a host's guests watch these movies together, and he with them (one without a screen counts nobody).
+    pub(crate) fn show_to_the_team(&mut self, what: What, movies: &[&Option<String>]) {
+        let some = |m: &&Option<String>| m.as_ref().is_some_and(|m| !m.trim().is_empty());
+        if let Some(coop) = &mut self.coop
+            && movies.iter().any(some)
+        {
+            coop.open_showing(what);
+        }
+    }
+
+    /// T08-171: tells the host, or a host himself, how this player stands with the movie that is shown.
+    pub(crate) fn tell_part(&mut self) {
+        // Who has no movie of his own (none on his disk, or he came in the middle) waits in front of an empty screen.
+        if self.dedicated.is_none()
+            && self.is_playing()
+            && let Some(number) = (self.coop.as_ref()).and_then(|c| c.shown_before_this_level())
+            && !self.movie_seat.is_done_with(number)
+        {
+            self.begin_movies(Vec::new(), MovieAfter::Resume);
+        }
+        let playing = matches!(self.phase, Some(Phase::Playing(_)));
+        let reading = self.level_end.is_some();
+        let Some(coop) = self.coop.as_mut().filter(|_| self.dedicated.is_none()) else {
+            return;
+        };
+        let part = if self.movie.is_some() {
+            self.movie_seat.part()
+        } else {
+            coop.part_without_a_movie(playing, reading)
+        };
+        coop.set_part(part);
     }
 
     /// The program's opening movies, once, at the first frame of a run that opens on the menu: `Boot_3rdParty.ogv` where the
@@ -118,6 +153,7 @@ impl App {
             Some(Phase::Playing(playing)) => self.movies_of_level(&playing.level_id).outro,
             _ => None,
         };
+        self.show_to_the_team(What::Outro, &[&outro]);
         self.play_movies(outro.into_iter().collect(), MovieAfter::Statistics { next });
     }
 
@@ -202,7 +238,34 @@ impl App {
         let Some(mut screen) = self.movie.take() else {
             return;
         };
-        let finished = screen.update(f64::from(dt), &mut self.movie_env());
+        let ended = screen.update(f64::from(dt), &mut self.movie_env());
+        self.movie_seat.through |= ended;
+        let what = match self.movie_after {
+            MovieAfter::Statistics { .. } => What::Outro,
+            MovieAfter::Resume => What::Entry,
+            MovieAfter::Nothing | MovieAfter::MainMenu => What::Nothing,
+        };
+        let notice = self.coop.as_ref().and_then(|coop| coop.notice());
+        let finished = match self.movie_seat.step(what, notice) {
+            Next::On { have, need } => {
+                let seat = &self.movie_seat;
+                let note =
+                    crate::hud_view::team_note(self.hud.strings(), have, need, seat.skip, ended);
+                screen.write(note, &self.movie_env());
+                false
+            }
+            Next::Over => {
+                screen.end(&mut self.movie_env());
+                ended
+            }
+            Next::Alone => {
+                // He pressed before the host told of it, or the host is gone.
+                if std::mem::take(&mut self.movie_seat.skip) {
+                    screen.end(&mut self.movie_env());
+                }
+                ended
+            }
+        };
         if finished {
             let after = std::mem::replace(&mut self.movie_after, MovieAfter::Nothing);
             self.movies_done(after);
@@ -248,9 +311,13 @@ impl App {
         }
         if movie_screen::is_skip_input(input)
             && let Some(screen) = &mut self.movie
-            && screen.request_skip()
         {
-            tracing::info!("the movie is skipped");
+            // T08-171: with others it is a vote.
+            if self.movie_seat.is_with_others() {
+                self.movie_seat.skip |= self.movie_seat.through || screen.may_be_skipped();
+            } else if screen.request_skip() {
+                tracing::info!("the movie is skipped");
+            }
         }
         true
     }

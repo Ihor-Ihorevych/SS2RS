@@ -37,6 +37,7 @@ const TAG_SAY: u8 = 0x1A;
 const TAG_SAY_ACK: u8 = 0x1B;
 const TAG_CAN: u8 = 0x1C;
 const TAG_SNAPSHOT_MOVED: u8 = 0x1D;
+const TAG_WORD: u8 = 0x1E;
 
 /// [`Wire::Can`]: understands snapshots coded by [`crate::delta::encode_moved`] (T08-168).
 pub const CAN_MOVED: u32 = 1;
@@ -124,6 +125,12 @@ pub enum Wire {
     Can {
         /// The bits; unknown ones mean nothing.
         bits: u32,
+    },
+    /// Both ways (T08-171): the app's word of how things stand with it now; the newest one counts. Told again and again, so
+    /// that it needs no answer. A host tells his to those only who told him theirs: the others do not know the tag.
+    Word {
+        /// The app's bits.
+        word: u32,
     },
     /// Host to client: "I do not know you (any more); join again with your token". One byte, sent
     /// in reply to a datagram from an address that has no connection (for example after a long stall).
@@ -271,6 +278,10 @@ pub fn encode(msg: &Wire) -> Vec<u8> {
             o.push(TAG_CAN);
             o.extend_from_slice(&bits.to_le_bytes());
         }
+        Wire::Word { word } => {
+            o.push(TAG_WORD);
+            o.extend_from_slice(&word.to_le_bytes());
+        }
         Wire::Unknown => o.push(TAG_UNKNOWN),
         Wire::Ready { stamp } => {
             o.push(TAG_READY);
@@ -349,6 +360,7 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
             }
         }
         TAG_CAN => Wire::Can { bits: r.u32()? },
+        TAG_WORD => Wire::Word { word: r.u32()? },
         TAG_PING => Wire::Ping {
             client_us: r.u64()?,
         },
@@ -414,6 +426,7 @@ mod tests {
                 data: vec![9; 10],
             },
             Wire::Can { bits: CAN_MOVED },
+            Wire::Word { word: 0x0102_0304 },
             Wire::Ping { client_us: 5 },
             Wire::Pong {
                 client_us: 5,

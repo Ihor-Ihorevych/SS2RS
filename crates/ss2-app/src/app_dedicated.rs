@@ -371,7 +371,10 @@ impl App {
         };
         if let Some(end) = &mut self.level_end {
             server.forget_votes();
-            server.waited += dt;
+            // T08-171: the statistics' time begins when nobody watches the level's last movie any more.
+            if !self.coop.as_ref().is_some_and(|c| c.is_showing()) {
+                server.waited += dt;
+            }
             if server.waited >= STATISTICS_SECONDS {
                 server.waited = 0.0;
                 if end.next.is_none() {

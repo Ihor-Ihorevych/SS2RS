@@ -759,6 +759,52 @@ impl PlaySession {
         }
     }
 
+    /// T08-171: the player of `slot` wants to skip the camera sequence that plays. It is skipped at once when more than half of
+    /// the players do (the original lets any one of them); whether it was.
+    pub fn vote_to_skip(&mut self, slot: PlayerSlot) -> bool {
+        self.note_skip_vote(slot);
+        self.count_skip_votes()
+    }
+
+    /// How many players want to skip the camera sequence that plays, and how many it takes; `None` while nobody does.
+    #[must_use]
+    pub fn skip_votes(&self) -> Option<(usize, usize)> {
+        let (_, who) = self.skip_votes.as_ref()?;
+        Some((who.len(), self.seat_count() / 2 + 1))
+    }
+
+    fn note_skip_vote(&mut self, slot: PlayerSlot) {
+        let Some(camera) = self.gameplay.current_camera().map(|c| c.entity) else {
+            return;
+        };
+        let votes = self
+            .skip_votes
+            .get_or_insert_with(|| (camera, Default::default()));
+        if votes.0 != camera {
+            *votes = (camera, Default::default());
+        }
+        votes.1.insert(slot);
+    }
+
+    fn count_skip_votes(&mut self) -> bool {
+        let seated = self.seated();
+        let playing = self.gameplay.current_camera().map(|c| c.entity);
+        let Some((camera, who)) = &mut self.skip_votes else {
+            return false;
+        };
+        who.retain(|slot| seated.contains(slot));
+        let camera = *camera;
+        if playing != Some(camera) || who.is_empty() {
+            self.skip_votes = None;
+            return false;
+        }
+        if who.len() < seated.len() / 2 + 1 {
+            return false;
+        }
+        self.skip_votes = None;
+        self.gameplay.camera_user_break(camera)
+    }
+
     /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).
     /// The lowest seat steps the world.
     pub fn step_seats(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
@@ -771,16 +817,18 @@ impl PlaySession {
                 return;
             }
         }
-        let mut skip = false;
+        let mut skips = Vec::new();
         let mut pinged = Vec::new();
         let mut acted = Vec::new();
         for (slot, input) in inputs {
             if let Some(Some(seat)) = self.seat_info.get_mut(slot.index())
                 && input.is_sane()
             {
-                // T08-075: any player's fire press breaks the camera (the original's client sends `UserBreak` to the host).
-                skip |= input.pressed & pressed::SKIP_CAMERA != 0
-                    && seat.last_input.pressed & pressed::SKIP_CAMERA == 0;
+                // T08-075: a fire press of any player asks to break the camera (the original's client sends `UserBreak` to the
+                // host).
+                if input.pressed & !seat.last_input.pressed & pressed::SKIP_CAMERA != 0 {
+                    skips.push(*slot);
+                }
                 // T09-012: a new press of the mark key.
                 if input.pressed & !seat.last_input.pressed & pressed::PING != 0 {
                     pinged.push(*slot);
@@ -796,9 +844,10 @@ impl PlaySession {
                 }
             });
         }
-        if skip && let Some(current) = self.gameplay.current_camera() {
-            self.gameplay.camera_user_break(current.entity);
+        for slot in skips {
+            self.note_skip_vote(slot);
         }
+        self.count_skip_votes();
         // T08-037: copy what the clients need while more than one seat is taken.
         self.coop_tap_refresh();
         // Everybody's record is fresh before the world looks at them (triggers, AI, scripts).

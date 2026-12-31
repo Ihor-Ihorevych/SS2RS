@@ -5,6 +5,7 @@ use super::*;
 use crate::coop_runtime::{CoopArgs, CoopRole};
 use crate::play::TEST_ROOM_ID;
 use ss2_game::coop::PlayerSlot;
+use ss2_platform_api::PlatformEvent;
 
 fn frames(a: &mut App, seconds: f32) {
     for index in 0..(seconds / FRAME.as_secs_f32()).ceil() as u64 {
@@ -286,6 +287,22 @@ fn a_place_that_could_not_be_written_is_no_end_of_it() {
     assert_eq!(place.chapter.as_deref(), Some("Two"));
 }
 
+/// A game that joins the server at `port` from its menu.
+fn guest_of(port: u16, name: &str) -> App {
+    let mut guest = app();
+    guest.coop_from_menu = true;
+    guest.begin_coop_wait(&CoopArgs {
+        role: CoopRole::Client {
+            addr: format!("127.0.0.1:{port}"),
+        },
+        name: name.into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    });
+    guest
+}
+
 /// T08-162: "Restart Chapter" of the menu is that word for a guest of a server.
 #[test]
 fn a_guests_menu_votes_on_a_server() {
@@ -293,17 +310,7 @@ fn a_guests_menu_votes_on_a_server() {
     let port = free.local_addr().unwrap().port();
     drop(free);
     let mut a = server_on(port);
-    let mut guest = app();
-    guest.coop_from_menu = true;
-    guest.begin_coop_wait(&CoopArgs {
-        role: CoopRole::Client {
-            addr: format!("127.0.0.1:{port}"),
-        },
-        name: "Ann".into(),
-        dedicated: false,
-        max_players: None,
-        password: String::new(),
-    });
+    let mut guest = guest_of(port, "Ann");
     let until = Instant::now() + Duration::from_secs(60);
     let mut asked = false;
     let mut before = 0.0;
@@ -328,5 +335,173 @@ fn a_guests_menu_votes_on_a_server() {
             guest.restart_chapter();
             asked = true;
         }
+    }
+}
+
+/// T08-171, the owner's report: while one player still saw a movie the other had skipped it and played. A server without a
+/// screen waits for its players too: the level begins, and the statistics' time, when the movie is over for all of them.
+#[test]
+fn a_server_waits_until_its_players_have_left_the_movie_together() {
+    use crate::coop_impair::AppTransport;
+    use crate::coop_net::NetClientLink;
+    use crate::coop_runtime::{ClientLink, ClientRuntime};
+    use crate::coop_showing::{Notice, Part, What};
+    type Guest = ClientRuntime<NetClientLink<AppTransport>>;
+    let free = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    let started = Instant::now();
+    let mut guests: Vec<Guest> = ["Ann", "Ben"]
+        .map(|name| crate::coop_net::app_client(&format!("127.0.0.1:{port}"), name, "", 0).unwrap())
+        .into();
+    // Both sides for `seconds` of the server's time.
+    let run = |a: &mut App, guests: &mut Vec<Guest>, seconds: f32| {
+        for _ in 0..(seconds / FRAME.as_secs_f32()).ceil() as u32 {
+            for guest in guests.iter_mut() {
+                guest.idle(started.elapsed().as_micros() as u64);
+            }
+            a.frame(&FrameInfo {
+                index: 0,
+                delta: FRAME,
+            });
+            std::thread::sleep(Duration::from_millis(3));
+        }
+    };
+    while session(&mut a).seat_count() < 2 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "they are let in"
+        );
+        run(&mut a, &mut guests, 0.1);
+    }
+    run(&mut a, &mut guests, 0.5);
+    let movie = Some("Intro.ogv".to_owned());
+    for (what, reads) in [(What::Entry, false), (What::Outro, true)] {
+        if reads {
+            // (The test room names no movie, so the server is told of one.)
+            a.level_over(None, None);
+        }
+        a.show_to_the_team(what, &[&movie]);
+        run(&mut a, &mut guests, 0.5);
+        let told = |guest: &Guest| Notice::of(guest.link().host_word().expect("he knows words"));
+        let number = told(&guests[0]).number;
+        assert_eq!(
+            (told(&guests[1]).what, told(&guests[1]).over),
+            (what, false)
+        );
+        let part = |skip| Part {
+            number,
+            through: false,
+            skip,
+        };
+        guests[0].link_mut().set_word(part(true).word());
+        guests[1].link_mut().set_word(part(false).word());
+        let before = session(&mut a).stats().time;
+        run(
+            &mut a,
+            &mut guests,
+            if reads { STATISTICS_SECONDS + 1.0 } else { 1.0 },
+        );
+        assert_eq!(session(&mut a).stats().time, before, "the world stands");
+        assert_eq!(a.level_end.is_some(), reads, "and so do the statistics");
+        for guest in &guests {
+            let told = told(guest);
+            assert_eq!((told.over, told.have, told.need), (false, 1, 2));
+        }
+        guests[1].link_mut().set_word(part(true).word());
+        run(&mut a, &mut guests, 0.5);
+        assert!(guests.iter().all(|g| told(g).over));
+        if !reads {
+            run(&mut a, &mut guests, 0.5);
+            assert!(session(&mut a).stats().time > before + 0.3, "it goes on");
+        }
+    }
+}
+
+/// T08-171: the same with the players' own games: who is through with his movie waits with it on the screen, his key is a
+/// vote, and all leave it together.
+#[test]
+fn two_players_leave_a_movie_together() {
+    use crate::app::movies::MovieAfter;
+    use crate::coop_showing::What;
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut all = [
+        server_on(port),
+        guest_of(port, "Ann"),
+        guest_of(port, "Ben"),
+    ];
+    let run = |all: &mut [App; 3], seconds: f32| {
+        for _ in 0..(seconds / FRAME.as_secs_f32()).ceil() as u32 {
+            for a in all.iter_mut() {
+                frames(a, FRAME.as_secs_f32());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let until = Instant::now() + Duration::from_secs(60);
+    while !(all.iter().all(|a| a.is_playing()) && session(&mut all[0]).seat_count() == 2) {
+        assert!(Instant::now() < until, "they never came");
+        run(&mut all, 0.05);
+    }
+    run(&mut all, 1.0);
+    let movie = Some("Intro.ogv".to_owned());
+    all[0].show_to_the_team(What::Entry, &[&movie]);
+    run(&mut all, 0.3);
+    for guest in &mut all[1..] {
+        guest.begin_movies(vec!["Intro.ogv".into()], MovieAfter::Resume);
+    }
+    // Ann has no such file: she is through with it at once. Ben sees a little more than a second and turns to another
+    // window, for which his movie waits.
+    all[2].movie = Some(crate::movie_screen::tests::silent_movie());
+    run(&mut all, 1.05);
+    all[2].window_focused = false;
+    run(&mut all, 1.0);
+    assert!(all[1].movie.is_some(), "Ann waits");
+    let click = PlatformEvent::Input(ss2_platform_api::InputEvent::Key {
+        key: ss2_platform_api::KeyCode::Space,
+        pressed: true,
+        repeat: false,
+    });
+    let before = session(&mut all[0]).stats().time;
+    all[1].movie_event(&click);
+    run(&mut all, 1.0);
+    assert!(
+        all[1].movie.is_some() && all[2].movie.is_some(),
+        "one of two"
+    );
+    assert_eq!(session(&mut all[0]).stats().time, before);
+    all[2].movie_event(&click);
+    run(&mut all, 1.0);
+    assert!(all.iter().all(|a| a.movie.is_none() && a.is_playing()));
+    assert!(session(&mut all[0]).stats().time > before);
+
+    // The next level: Ann, whose game has no movie for it, is there while Ben's still loads. She waits, and so does the level.
+    all[0].show_to_the_team(What::Entry, &[&movie]);
+    all[0].start_loading(TEST_ROOM_ID);
+    let until = Instant::now() + Duration::from_secs(20);
+    while all[1].movie.is_none() {
+        assert!(Instant::now() < until, "Ann never waits");
+        for a in &mut all[..2] {
+            frames(a, FRAME.as_secs_f32());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    for _ in 0..60 {
+        for a in &mut all[..2] {
+            frames(a, FRAME.as_secs_f32());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(all[1].movie.is_some());
+    assert_eq!(session(&mut all[0]).stats().time, 0.0, "it has not begun");
+    let until = Instant::now() + Duration::from_secs(20);
+    while !(all.iter().all(|a| a.movie.is_none() && a.is_playing())
+        && session(&mut all[0]).stats().time > 0.5)
+    {
+        assert!(Instant::now() < until, "it never begins");
+        run(&mut all, 0.05);
     }
 }

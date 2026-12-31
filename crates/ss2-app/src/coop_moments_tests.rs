@@ -251,15 +251,16 @@ fn with_a_camera(r: &mut Rig) -> EntityId {
 }
 
 /// T09-869: the scene the host's script plays is the view of every guest, with his own body in it, and when it is over or
-/// one of them has skipped it everybody looks out of his own eyes again, where the host has him. (That he stands still
+/// two of the three have voted to skip it (T08-171: one alone skips nothing) everybody looks out of his own eyes again, where the host has him. (That he stands still
 /// meanwhile is the work of each machine's `CutsceneLock`.)
 #[test]
 fn a_scene_is_everybodys_and_gives_everybody_his_own_view_back() {
-    for skipped in [false, true] {
+    for voters in 0..=2 {
+        let skipped = voters == 2;
         let mut r = two_guests();
         let camera = with_a_camera(&mut r);
-        if skipped {
-            r.peers[1].script = Box::new(|f| NetInput {
+        for voter in &mut r.peers[..voters] {
+            voter.script = Box::new(|f| NetInput {
                 pressed: if f % 60 == 0 {
                     ss2_game::coop::pressed::SKIP_CAMERA
                 } else {
@@ -283,7 +284,7 @@ fn a_scene_is_everybodys_and_gives_everybody_his_own_view_back() {
             frames += 1;
             assert!(frames < 200, "it ends");
         }
-        assert_eq!(frames < 90, skipped, "{frames} frames");
+        assert_eq!(frames < 90, skipped, "{voters} votes, {frames} frames");
         r.seconds(0.5);
         for p in &r.peers {
             assert!(p.s.gameplay().current_camera().is_none(), "{}", p.name);

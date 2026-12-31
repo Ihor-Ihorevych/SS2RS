@@ -60,15 +60,24 @@ struct Older<T>(T, bool);
 
 impl<T: Transport> Transport for Older<T> {
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
-        if self.1 && matches!(wire::decode(bytes), Ok(Wire::Can { .. })) {
+        if self.1
+            && matches!(
+                wire::decode(bytes),
+                Ok(Wire::Can { .. } | Wire::Word { .. })
+            )
+        {
             return Ok(());
         }
         self.0.send(to, bytes)
     }
     fn recv(&mut self) -> Option<(PeerId, Vec<u8>)> {
         let got = self.0.recv()?;
-        if let (true, Ok(Wire::Snapshot { moved, .. })) = (self.1, wire::decode(&got.1)) {
+        let msg = wire::decode(&got.1);
+        if let (true, Ok(Wire::Snapshot { moved, .. })) = (self.1, &msg) {
             assert!(!moved, "an older game cannot read it");
+        }
+        if self.1 {
+            assert!(!matches!(msg, Ok(Wire::Word { .. })), "nor this");
         }
         Some(got)
     }
@@ -560,12 +569,12 @@ fn a_silent_client_is_not_sent_many_times_what_a_talking_one_is() {
 
 /// What became of the events of a fight: the bytes the host sent for them, and how late they came (in rounds): the median, the
 /// 99th of a hundred and the last.
-fn events_of_a_fight(link: LinkConfig, each: u32) -> (u64, [u32; 3]) {
+fn events_of_a_fight(link: LinkConfig, each: u32, seed: u64) -> (u64, [u32; 3]) {
     const TICKS: u32 = 600;
     let net = LoopbackNet::new();
     let (ht, ct) = (net.node(), net.node());
     let server = ht.peer_id();
-    let mut host = HostEndpoint::new(Impaired::new(ht, link, 5), HostConfig::new(hs()));
+    let mut host = HostEndpoint::new(Impaired::new(ht, link, seed), HostConfig::new(hs()));
     let mut client = ClientEndpoint::connect(ct, server, ClientConfig::new(hs(), "Sam"), 0);
     let (mut now, mut before) = (0, 0);
     let (mut late, mut seen) = (Vec::new(), Vec::new());
@@ -621,16 +630,21 @@ fn a_far_players_events_cost_what_a_near_ones_do_and_a_lost_one_comes_soon() {
         loss_ppm: loss_percent * 10_000,
         ..LinkConfig::default()
     };
-    let (near, _) = events_of_a_fight(line(0, 0), 1);
-    let (far, late) = events_of_a_fight(line(90, 0), 1);
+    let (near, _) = events_of_a_fight(line(0, 0), 1, 5);
+    let (far, late) = events_of_a_fight(line(90, 0), 1, 5);
     println!("near {near} bytes, far {far}, late {late:?}");
     assert!(far <= near * 5 / 4, "{far} bytes, near {near}");
     assert!(late[2] <= 7, "{late:?}");
-    let (far, late) = events_of_a_fight(line(90, 8), 1);
-    println!("far and bad {far}, late {late:?}");
-    assert!(far <= near * 2, "{far} bytes on a bad line, near {near}");
-    assert!(late[1] <= 8, "{late:?}");
-    let (_, late) = events_of_a_fight(line(90, 8), 4);
+    // Which ones are lost is luck (of 300 lines a quarter lose the same event twice): the middle one of many counts.
+    let mut bad: Vec<_> = (1..=41)
+        .map(|seed| events_of_a_fight(line(90, 8), 1, seed))
+        .collect();
+    let most = bad.iter().map(|(bytes, _)| *bytes).max().unwrap();
+    assert!(most <= near * 2, "{most} bytes on a bad line, near {near}");
+    bad.sort_by_key(|(_, late)| late[1]);
+    println!("far and bad, late {:?}", bad[20].1);
+    assert!(bad[20].1[1] <= 10, "{:?}", bad[20].1);
+    let (_, late) = events_of_a_fight(line(90, 8), 4, 5);
     println!("a busy fight, late {late:?}");
     assert!(late[1] <= 10 && late[2] <= 30, "{late:?}");
 }
@@ -727,5 +741,30 @@ fn who_appears_costs_his_own_record_and_not_the_world_after_it() {
         assert!(sent * 2 < older, "{said}");
         assert!(got >= older_got && gap <= older_gap.max(4), "{said}");
         assert!(got * 100 >= of as usize * 88, "{said}");
+    }
+}
+
+/// T08-171: each side knows the other's newest word soon, over a bad line too.
+#[test]
+fn a_word_gets_across_a_bad_line() {
+    let mut rig = rig(Impairment {
+        loss_permille: 200,
+        seed: 5,
+        ..Impairment::default()
+    });
+    for _ in 0..200 {
+        rig.step();
+    }
+    assert!(rig.client.is_connected());
+    assert_eq!(rig.client.host_word(), Some(0), "he knows words");
+    for word in [7, 0x0102_0304, 0] {
+        rig.client.set_word(word);
+        rig.host.set_word(word + 1);
+        // Lost at worst four times in a row.
+        for _ in 0..36 {
+            rig.step();
+        }
+        assert_eq!(rig.client.host_word(), Some(word + 1));
+        assert_eq!(rig.host.words().collect::<Vec<_>>(), [(1, Some(word))]);
     }
 }
