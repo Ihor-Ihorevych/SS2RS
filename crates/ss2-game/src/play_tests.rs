@@ -2510,6 +2510,41 @@ fn a_blow_hurts_as_a_punch_dealt_by_the_puppet_and_kicks_along_its_launch_direct
     assert!((s.walker.velocity - before).y > 2.0);
 }
 
+/// T09-928: what cannot hurt an invulnerable player does not throw him either, a blow or a boss's kick.
+#[test]
+fn nothing_throws_an_invulnerable_player() {
+    use crate::enemy_attacks::Blow;
+    let thrown = |prepare: fn(&mut PlaySession)| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 105);
+        prepare(&mut s);
+        let before = s.walker.velocity;
+        s.land_enemy_blow(
+            who,
+            1.0,
+            AttackGeometry::Blow(Blow {
+                radius: 3.0,
+                kick_impulse: 2000.0,
+                ..Blow::STAND_IN
+            }),
+        );
+        let by_blow = (s.walker.velocity - before).length();
+        let before = s.walker.velocity;
+        s.gameplay.boss_kicks_player(0, 1.0, Vec3::X * 20.0);
+        s.step_hazards(0.0);
+        (by_blow, (s.walker.velocity - before).length())
+    };
+    let (blow, kick) = thrown(|_| {});
+    assert!(blow > 10.0 && kick > 10.0, "{blow} {kick}");
+    let shielded = thrown(|s| {
+        let now = s.stats().time;
+        s.power_ups
+            .receive(PowerUpIndex::Invulnerability, now, false);
+    });
+    assert_eq!(shielded, (0.0, 0.0));
+    assert_eq!(thrown(|s| s.cheat_god = true), (0.0, 0.0));
+}
+
 /// T09-880: a guided shot is not told whom it was fired at. It looks for him itself, a search period after
 /// its launch, and finds him only once he is within its seeking distance.
 #[test]

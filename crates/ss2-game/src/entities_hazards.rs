@@ -485,7 +485,10 @@ impl GameplayWorld {
                     direction: Vec3::ZERO,
                     point: puppet.position,
                 };
+                // T09-928: a registered boss ignores an instant kill, but the scripts wait for its death.
+                let boss = std::mem::take(&mut puppet.script.boss);
                 killed += usize::from(puppet.receive_damage(hit));
+                puppet.script.boss = boss;
             }
         }
         killed

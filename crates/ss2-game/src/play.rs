@@ -2395,16 +2395,22 @@ impl PlaySession {
         }
     }
 
-    /// T09-116: a bullet's impulse on the player's body. None while invulnerable or during a
-    /// cutscene (the brain's `DisablesForceImpulses`), and a seated player's body is the ride's.
-    fn push_player_by_bullet(&mut self, direction: Vec3) {
-        if self.mode == Mode::Walk
+    /// Whether an enemy's bullet, kick or blow moves the player's body (T09-116, T09-928). None does
+    /// while invulnerable or during a cutscene (the brain's `DisablesForceImpulses`), and a seated
+    /// player's body is the ride's.
+    fn takes_impulses(&self) -> bool {
+        self.mode == Mode::Walk
             && self.vitals.is_alive()
             && !self.is_power_up_active(PowerUpIndex::Invulnerability)
             && !self.cheat_god
+            && !self.gameplay.player_script_invulnerable(self.active_slot())
             && self.gameplay.current_camera().is_none()
             && self.gameplay.ride_of(self.me()).is_none()
-        {
+    }
+
+    /// T09-116: a bullet's impulse on the player's body.
+    fn push_player_by_bullet(&mut self, direction: Vec3) {
+        if self.takes_impulses() {
             self.walker.velocity += enemy_bullets::player_push(direction);
         }
     }
@@ -2603,7 +2609,10 @@ impl PlaySession {
             }
         }
         // T08-055: each seat takes the kicks aimed at it.
-        let push = self.gameplay.take_player_push_for(self.active_slot());
+        let mut push = self.gameplay.take_player_push_for(self.active_slot());
+        if !self.takes_impulses() {
+            push = Vec3::ZERO;
+        }
         self.walker.velocity += push;
         // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
         if push.y > 0.0 {
