@@ -62,6 +62,8 @@ const MAX_DATAGRAMS_PER_POLL: usize = 4096;
 /// The most bytes of rebuilt snapshots a client keeps as baselines (a hostile host could otherwise
 /// make 64 of them 1 MB each).
 const MAX_BASELINE_BYTES: usize = 16 * 1024 * 1024;
+/// The least time between two answers that name the host's mods (T13-006b), microseconds.
+const MODS_GAP_US: u64 = 100_000;
 /// Addresses of refused hellos whose ids the transport keeps (so a password lockout still holds for them).
 /// The oldest is forgotten beyond this, so strangers cannot fill the transport's address table.
 const MAX_REFUSED_TRACKED: usize = 256;
@@ -143,6 +145,9 @@ pub struct HostConfig {
     pub tick_hz: u32,
     /// The hash of the mods; a client must match it.
     pub mod_hash: u64,
+    /// Which mods these are, in the app's own bytes: told to a guest who is refused because his differ (T13-006b). Empty, or
+    /// more than [`wire::MAX_MODS_BYTES`]: nothing is told.
+    pub mods: Vec<u8>,
     /// A client silent for longer than this (microseconds) is dropped.
     pub idle_timeout_us: u64,
     /// How long the seat of a client that went silent is held for it to come back with its token
@@ -162,6 +167,7 @@ impl HostConfig {
             password: None,
             tick_hz: 60,
             mod_hash: 0,
+            mods: Vec::new(),
             idle_timeout_us: 10_000_000,
             seat_hold_us: 60_000_000,
             first_event: 1 + (RandomState::new().build_hasher().finish() >> 33),
@@ -500,6 +506,9 @@ pub struct HostEndpoint<T: Transport> {
     refused: VecDeque<PeerId>,
     /// Addresses refused because their mods differ from ours, not yet taken by [`HostEndpoint::take_mod_refusals`] (T13-041).
     mod_refusals: u32,
+    /// Which mods the host plays with ([`HostConfig::mods`]), and when a refused guest was last told.
+    mods: Vec<u8>,
+    mods_told_us: Option<u64>,
     log: EventLog<Vec<u8>>,
     tick: u32,
     pending: Vec<HostEvent>,
@@ -538,6 +547,8 @@ impl<T: Transport> HostEndpoint<T> {
             kicked: BTreeMap::new(),
             refused: VecDeque::new(),
             mod_refusals: 0,
+            mods: cfg.mods,
+            mods_told_us: None,
             log: EventLog::starting_at(EventConfig::default(), cfg.first_event),
             tick: 0,
             pending: Vec::new(),
@@ -820,6 +831,16 @@ impl<T: Transport> HostEndpoint<T> {
         });
         if other_mods && !self.refused.contains(&peer) {
             self.mod_refusals = self.mod_refusals.saturating_add(1);
+        }
+        // T13-006b: which ones he would need, ahead of the refusal, which ends his asking. The answer is longer than the
+        // question, and the address it goes to may be made up: ten a second for all together, no more.
+        if other_mods
+            && (1..=wire::MAX_MODS_BYTES).contains(&self.mods.len())
+            && (self.mods_told_us).is_none_or(|at| now_us.saturating_sub(at) >= MODS_GAP_US)
+        {
+            self.mods_told_us = Some(now_us);
+            let bytes = self.mods.clone();
+            send_wire(&mut self.transport, peer, &Wire::Mods { bytes });
         }
         self.send_outgoing(out);
         self.drain_server_events();
@@ -1741,6 +1762,8 @@ pub struct ClientEndpoint<T: Transport> {
     word: u32,
     told: Told,
     host_word: Option<u32>,
+    /// Which mods the host said it plays with when it refused us for ours (T13-006b).
+    host_mods: Option<Vec<u8>>,
 }
 
 /// How many things said wait for the host at most; more are dropped.
@@ -1820,6 +1843,7 @@ impl<T: Transport> ClientEndpoint<T> {
             word: 0,
             told: Told::default(),
             host_word: None,
+            host_mods: None,
         }
     }
 
@@ -1831,6 +1855,12 @@ impl<T: Transport> ClientEndpoint<T> {
     /// The host's last word; `None` while he told none (his version may know none).
     pub fn host_word(&self) -> Option<u32> {
         self.host_word
+    }
+
+    /// Which mods the host plays with, in its app's own bytes ([`HostConfig::mods`]), when it refused us because ours differ
+    /// and said so; a host of 0.1.5 or older does not.
+    pub fn host_mods(&self) -> Option<&[u8]> {
+        self.host_mods.as_deref()
     }
 
     /// Tells the host, with every flush from now on, that this client's game is built for the level start `stamp`
@@ -2233,10 +2263,12 @@ impl<T: Transport> ClientEndpoint<T> {
                         send_session(&mut self.transport, self.server, &m);
                     }
                 }
-            } else if self.connected
-                && let Ok(msg) = wire::decode(&bytes)
-            {
-                self.on_wire(msg, now_us);
+            } else if let Ok(msg) = wire::decode(&bytes) {
+                match msg {
+                    Wire::Mods { bytes } => self.host_mods = Some(bytes),
+                    msg if self.connected => self.on_wire(msg, now_us),
+                    _ => {}
+                }
             }
             self.drain_session_events();
         }

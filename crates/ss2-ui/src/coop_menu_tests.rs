@@ -169,28 +169,20 @@ fn a_specified_server_is_checked_and_joined() {
     ));
 }
 
-/// T13-006: a game of the same build that plays with other mods says so in its row, before the guest tries.
+/// T13-006: a game of the same build that plays with other mods says so in its row, before the guest tries. T13-006b: and is
+/// asked all the same, without its password, for its refusal names the mods.
 #[test]
 fn a_found_game_with_other_mods_says_so_before_the_join() {
     let mut m = menu();
     enter_at(&mut m, 0);
-    m.set_found_games(vec![game("10.0.0.2:25600", Build::OtherMods)]);
+    let mut other = game("10.0.0.2:25600", Build::OtherMods);
+    other.locked = true;
+    m.set_found_games(vec![other]);
     assert_eq!(m.view().list[0].right, "Jungle   1/4   OTHER MODS");
-    assert_eq!(
+    assert!(matches!(
         nav(&mut m, NavInput::Activate),
-        None,
-        "the host would refuse"
-    );
-    let notice = m
-        .view()
-        .notice
-        .expect("the guest is told why")
-        .lines
-        .join(" ");
-    assert!(
-        notice.contains("Different mods") && notice.contains("MODS page"),
-        "{notice}"
-    );
+        Some(CoopMenuCommand::Start(r)) if !r.host && r.address == "10.0.0.2:25600"
+    ));
 }
 
 #[test]
