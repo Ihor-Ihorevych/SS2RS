@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-31
+
 ### Changed
 
 - Sprinting (Shift, or RUN on a phone) and combo weapons (a different weapon in each hand: Z, or the button between the weapon arrows) are now on from the start, also for you who played before. To play without them, switch them off once more in Options, Game. In co-op the host still decides whether anybody sprints; a guest of a host that does not allow it is no longer pulled back at every step.
