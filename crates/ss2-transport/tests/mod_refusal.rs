@@ -92,7 +92,7 @@ fn a_refused_guest_is_told_which_mods_the_host_plays_with() {
         }
         let mut host = HostEndpoint::new(node, cfg);
         let cfg = ClientConfig::new(hs(), "Ann");
-        let mut guest = ClientEndpoint::new(net.node(), server, cfg, 0);
+        let mut guest = ClientEndpoint::connect(net.node(), server, cfg, 0);
         let mut now = 0;
         let mut refused = false;
         for _ in 0..30 {
