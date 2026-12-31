@@ -640,6 +640,7 @@ SS2RSImport.RememberedUnusable=Ранее выбранная папка боль
 SS2RSImport.GivenData=Папка, указанная в --data, не работает ({dir}): выберите папку снова
 SS2RSImport.GivenEnv=Папка в SS2_DATA_DIR не работает ({dir}): выберите папку снова
 SS2RSImport.GivenFolder=Папка не работает ({dir}): выберите папку снова
+SS2RSImport.PhoneUnusable=Файлы игры в {dir} не подходят ({reason}): скопируйте их заново
 SS2RSImport.ErrUnreadable=Не удалось прочитать папку ({what}: {reason}).
 SS2RSImport.ErrNoArchives=В этой папке не найдено архивов Serious Sam 2 (файлов .gro).
 SS2RSImport.ErrPacked=В этой папке лежит упакованная копия ({name}). Сначала распакуйте ее файловым менеджером, затем выберите распакованную папку.

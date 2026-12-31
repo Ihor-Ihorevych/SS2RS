@@ -1266,6 +1266,18 @@ fn the_reasons_say_what_happened_in_one_sentence() {
     assert!(m.contains("--data"), "{m}");
     let m = WizardReason::GivenUnusable(StartupSource::Environment, s.clone()).message();
     assert!(m.contains("SS2_DATA_DIR"), "{m}");
+    let m = WizardReason::PhoneUnusable(ValidationSummary {
+        lines: vec![
+            "Patch level: none found".into(),
+            "ERROR: All_PC_02.gro is missing".into(),
+        ],
+        ..s.clone()
+    })
+    .message();
+    assert_eq!(
+        m,
+        "The game's files in /some/folder cannot be used (All_PC_02.gro is missing): copy them again"
+    );
     let long = ValidationSummary {
         dir: PathBuf::from(format!("/{}", "d".repeat(200))),
         ..s

@@ -22,44 +22,71 @@ pub fn store_path(config_dir: &Path) -> PathBuf {
 /// Decide at start-up whether the game data folder is known and still good (see [`ss2_vfs::resolve_startup`]). `explicit` is `--data`.
 ///
 /// On a phone (T03-080) a start-up that would show the wizard first looks for the install in the phone's storage, on its memory card
-/// and in the app's own folder ([`phone_candidate`]); when it passes the check it is used and remembered, so the player who copied
-/// the folder to the phone is not asked anything.
+/// and in the app's own folder; one that passes the check is used and remembered, so the player who copied the folder to the phone is
+/// not asked anything. The folder given there is the app's own copy, which the app names and not the player: when it is damaged, the
+/// remembered folder and those found stand in for it (T03-160).
 pub fn startup(env: &dyn Environment, explicit: Option<&Path>, store: &Path) -> Startup {
     let first = resolve_startup(env, explicit, store);
-    let Startup::NeedsWizard(reason) = &first else {
-        return first;
-    };
-    // A folder the player named (`--data`, `SS2_DATA_DIR`) that is not usable stays the answer: it was meant.
-    if env.os() != Os::Android || matches!(reason, WizardReason::GivenUnusable(..)) {
+    // On a PC a folder the player named (`--data`, `SS2_DATA_DIR`) that is not usable stays the answer: it was meant.
+    if env.os() != Os::Android || matches!(first, Startup::Ready { .. }) {
         return first;
     }
-    let remembered = match load_choice(store) {
-        LoadedChoice::Found(choice) => Some(choice.dir),
-        LoadedChoice::Missing | LoadedChoice::Damaged(_) => None,
-    };
-    let found = discover(env, remembered.as_deref());
-    let Some(dir) = phone_candidate(&found) else {
-        return first;
-    };
-    match resolve_startup(env, Some(&dir), store) {
-        ready @ Startup::Ready { .. } => {
-            let choice = RememberedChoice {
-                dir,
-                validated_at: unix_now(),
-            };
-            if let Err(e) = save_choice(store, &choice) {
-                tracing::warn!("the phone's game folder could not be remembered: {e}");
+    phone_startup(env, first, store, || {
+        let remembered = match load_choice(store) {
+            LoadedChoice::Found(choice) => Some(choice.dir),
+            LoadedChoice::Missing | LoadedChoice::Damaged(_) => None,
+        };
+        phone_candidates(&discover(env, remembered.as_deref()))
+    })
+}
+
+/// [`startup`] on a phone after `first` found nothing to play from: the remembered folder, then the first of those `find` gives that
+/// passes the check. When none does, the reason names what is wrong with the first that failed.
+pub(crate) fn phone_startup(
+    env: &dyn Environment,
+    first: Startup,
+    store: &Path,
+    find: impl FnOnce() -> Vec<PathBuf>,
+) -> Startup {
+    let mut broken = match &first {
+        Startup::NeedsWizard(WizardReason::GivenUnusable(_, summary)) => {
+            // Not this one alone: a folder chosen since is remembered.
+            let remembered = resolve_startup(env, None, store);
+            if matches!(remembered, Startup::Ready { .. }) {
+                return remembered;
             }
-            ready
+            Some(summary.clone())
         }
-        Startup::NeedsWizard(_) => first,
+        _ => None,
+    };
+    for dir in find() {
+        match resolve_startup(env, Some(&dir), store) {
+            ready @ Startup::Ready { .. } => {
+                let choice = RememberedChoice {
+                    dir,
+                    validated_at: unix_now(),
+                };
+                if let Err(e) = save_choice(store, &choice) {
+                    tracing::warn!("the phone's game folder could not be remembered: {e}");
+                }
+                return ready;
+            }
+            Startup::NeedsWizard(WizardReason::GivenUnusable(_, summary)) => {
+                broken.get_or_insert(summary);
+            }
+            Startup::NeedsWizard(_) => {}
+        }
+    }
+    match broken {
+        Some(summary) => Startup::NeedsWizard(WizardReason::PhoneUnusable(summary)),
+        None => first,
     }
 }
 
-/// The folder on a phone (in its storage, on its card, the app's own) to play from, if discovery found one: the one with the most
-/// archives, so that half a copy does not stand in the way of a whole one (T03-121), and the first of equals.
-pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
-    found
+/// The folders on a phone (in its storage, on its card, the app's own) that discovery found, the one with the most archives first, so
+/// that half a copy does not stand in the way of a whole one (T03-121); equals stay in discovery's order.
+fn phone_candidates(found: &Discovery) -> Vec<PathBuf> {
+    let mut phone: Vec<_> = found
         .candidates
         .iter()
         .filter(|c| {
@@ -70,8 +97,14 @@ pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
                 )
             })
         })
-        .min_by_key(|c| std::cmp::Reverse(c.archives))
-        .map(|c| c.dir.clone())
+        .collect();
+    phone.sort_by_key(|c| std::cmp::Reverse(c.archives));
+    phone.into_iter().map(|c| c.dir.clone()).collect()
+}
+
+/// The folder on a phone to play from, if discovery found one.
+pub fn phone_candidate(found: &Discovery) -> Option<PathBuf> {
+    phone_candidates(found).into_iter().next()
 }
 
 /// Forget the remembered choice (`--forget-data`), so that the wizard is shown unless `--data` or `SS2_DATA_DIR` names a folder.
@@ -119,10 +152,24 @@ pub fn wizard_report(summary: &ValidationSummary) -> WizardReport {
     }
 }
 
+/// A typed path in full (T03-160): `~` is the home folder, as in a terminal, and any other path that is not absolute starts at the
+/// current folder; only an absolute one can be remembered.
+fn full_path(env: &dyn Environment, pick: &Path) -> PathBuf {
+    if pick.is_absolute() {
+        return pick.to_path_buf();
+    }
+    if let Ok(rest) = pick.strip_prefix("~")
+        && let Some(home) = env.home_dir()
+    {
+        return home.join(rest);
+    }
+    std::path::absolute(pick).unwrap_or_else(|_| pick.to_path_buf())
+}
+
 /// Check what the player picked (typed, pasted or dropped): the folder it stands for ([`correct_pick`]: the file's folder, the game's
 /// folder one level down or up), checked like any other, with a first line saying what was changed.
-pub fn validate_pick(pick: &Path) -> WizardReport {
-    let picked = correct_pick(pick);
+pub fn validate_pick(env: &dyn Environment, pick: &Path) -> WizardReport {
+    let picked = correct_pick(&full_path(env, pick));
     let mut report = wizard_report(&summarize(&check_install(&picked.dir)));
     if let Some(note) = picked.note {
         report.lines.insert(0, format!("NOTE: {note}"));
@@ -178,7 +225,7 @@ impl<'a> Host<'a> {
                 let found = discover(self.env, self.remembered().as_deref());
                 Answer::Candidates(wizard_candidates(&found))
             }
-            WizardCommand::Validate(dir) => Answer::Report(validate_pick(&dir)),
+            WizardCommand::Validate(dir) => Answer::Report(validate_pick(self.env, &dir)),
             WizardCommand::Accept(dir) => {
                 let choice = RememberedChoice {
                     dir: dir.clone(),

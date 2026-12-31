@@ -374,6 +374,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "The folder does not work ({dir}): choose the folder again",
     ),
     (
+        "SS2RSImport.PhoneUnusable",
+        "The game's files in {dir} cannot be used ({reason}): copy them again",
+    ),
+    (
         "SS2RSImport.ErrUnreadable",
         "The folder could not be read ({what}: {reason}).",
     ),

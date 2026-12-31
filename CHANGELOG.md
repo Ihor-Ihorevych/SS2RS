@@ -24,6 +24,7 @@ mod author.
 
 ### Fixed
 
+- On a phone, when a game file is missing or damaged, the first page now says which one, and a whole copy elsewhere on the phone is used instead; before, it spoke of an option nobody had typed, and another folder that was chosen was forgotten at the next start. On a PC, a typed folder may start with `~`, and one that is not a full path is remembered too.
 - A window stretched over several monitors (more than 8192 pixels wide) no longer ends the game with a message about the graphics card, and the picture no longer gets blurrier for a while after the window was dragged or the PC slept.
 - A file of settings, controls or level records that cannot be read is no longer replaced by an empty one: it is kept beside it and you are told. A save is no longer lost when a virus scanner looks at the old one at that moment, and "New Game" also asks before it takes the place of a newer version's automatic save.
 - Dedicated server: a player who does nothing for 20 minutes is also sent away when their connection was lost at that very moment.
