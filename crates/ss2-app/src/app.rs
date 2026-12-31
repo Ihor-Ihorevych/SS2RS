@@ -2596,6 +2596,16 @@ impl App {
             coop.not_followed_yet();
         }
         self.leave_level(next.as_deref());
+        // T09-926: the campaign is won now, not when its last film is over: who closes the game in between, or whose phone
+        // does, is not put back before the last fight.
+        if end_movie.is_some()
+            && !self.custom_run
+            && !self.is_coop_client()
+            && let Some(Phase::Playing(playing)) = &self.phase
+        {
+            crate::save_writer::flush();
+            self.mark_campaign_end(&playing.level_id);
+        }
         self.next_missing = missing;
         // The level's outro movie, then its statistics (and then the ending movie at the campaign's end).
         self.level_over(next, end_movie);

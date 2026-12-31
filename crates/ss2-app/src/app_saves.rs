@@ -516,6 +516,8 @@ impl App {
                 self.game.gameplay.difficulty = difficulty;
             }
             self.start_loading(&id);
+            // T09-926: a level he has not seen yet: its films play, as they would have after the statistics.
+            self.entry_movies = !self.custom_run && self.coop.is_none();
             tell_of_mods();
             if from_backup {
                 tell_of_backup(&path);
@@ -552,15 +554,25 @@ impl App {
     }
 
     /// "Continue" on the main menu: the newest save that loads. One that cannot be read is passed over for the one before it
-    /// (T09-912); the player is told only when none can be.
+    /// (T09-912). The player is told when none can be, and when a whole save was passed over (of a level a mod had, of a newer
+    /// version): it is kept from the next automatic save (T09-926).
     pub(super) fn continue_game(&mut self) {
         let mut first_error = None;
+        let mut passed_over: Vec<(PathBuf, String)> = Vec::new();
         // Also those that cannot be read: the reason the newest gives is what the player is told if none loads.
         for path in offered_saves(self.save_dir.clone().unwrap_or_default(), false) {
             match self.load_save(Some(path.clone())) {
-                Ok(()) => return,
+                Ok(()) => {
+                    for (skipped, e) in passed_over {
+                        self.keep_passed_over(&skipped, &e);
+                    }
+                    return;
+                }
                 Err(e) => {
                     tracing::warn!(path = %path.display(), "cannot continue from it: {e}");
+                    if SaveInfo::read(&path).is_ok() {
+                        passed_over.push((path, e.clone()));
+                    }
                     first_error.get_or_insert(e);
                 }
             }
@@ -573,6 +585,31 @@ impl App {
         self.open_slots(SlotMode::Load);
         if let Some(screen) = &mut self.slots {
             screen.set_message(&format!("Cannot continue: {e}"));
+        }
+    }
+
+    /// "Continue" loaded an older save than the one at `path`, which `why` could not be loaded: say so once the game plays, and
+    /// where it is an automatic one, which the next would replace, make it a save of the list (T09-926).
+    fn keep_passed_over(&self, path: &Path, why: &str) {
+        crate::save_writer::report(path, format!("A newer save was not loaded: {why}"));
+        let automatic = [AUTO_SAVE, LEFT_OFF_SAVE, CUSTOM_LEFT_OFF_SAVE];
+        let Some(dir) = path.parent().filter(|_| {
+            path.file_name()
+                .is_some_and(|name| automatic.iter().any(|a| name == *a))
+        }) else {
+            return;
+        };
+        let names: Vec<String> = std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok()?.file_name().into_string().ok())
+            .collect();
+        let slot = dir.join(super::slots_screen::next_slot_file(
+            names.iter().map(String::as_str),
+        ));
+        // Its time stays, so that it is the newest again when it can be loaded.
+        if let Err(e) = std::fs::rename(path, &slot) {
+            tracing::warn!(path = %path.display(), "cannot keep the save: {e}");
         }
     }
 }

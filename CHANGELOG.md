@@ -22,6 +22,9 @@ mod author.
 
 ### Fixed
 
+- Closing the game during the campaign's ending (or a phone doing so) no longer puts CONTINUE back before the last fight.
+- When CONTINUE cannot load your newest save (its mod is off, for example), it now says so, and that save is kept in the load list instead of being replaced by the next automatic one.
+- A level reached by CONTINUE right after the one before it was finished plays its opening films.
 - On a phone, the NETRICSA page no longer names keyboard keys: its bottom line says what to tap and drag, and a tap on "exit" closes the page. While an old demo plays, a tap pauses it.
 - Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
 - A thing you carry no longer goes through the end of a wall when you turn quickly; one thrown at that moment was lost behind the wall.
