@@ -360,6 +360,8 @@ impl CoopApp {
         Part {
             number: notice.number,
             through,
+            unseen: through,
+            held: false,
             skip: false,
         }
     }
@@ -369,6 +371,11 @@ impl CoopApp {
         self.notice()
             .filter(|n| n.what == What::Entry && !n.over && n.number == self.level_showing)
             .map(|n| n.number)
+    }
+
+    /// Whether `notice` is still that of the movie after an earlier level (T08-172): it says nothing of the one after this.
+    pub(crate) fn is_before_this_level(&self, notice: &Notice) -> bool {
+        notice.what == What::Outro && notice.number == self.level_showing
     }
 
     fn run_showing(&mut self, dt: f32) {

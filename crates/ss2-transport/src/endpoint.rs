@@ -313,7 +313,10 @@ struct Answer {
     /// When the first event was sent last, and how long to wait before it goes out again.
     sent_us: Option<u64>,
     pause_us: u64,
-    /// How long the confirmation of an event took that was sent once: the round trip before any snapshot tells it.
+    /// How long after the event was sent last its confirmation came: at least a part of the round trip, before any snapshot tells
+    /// it. Too short for somebody far away, who may get the first snapshot several times for it. Counted from the first time it
+    /// was sent, the time would be too long on a line that loses packets, and the first snapshot there would come seconds late
+    /// (`an_honest_newcomer_is_let_in_over_a_bad_line`).
     took_us: Option<u64>,
 }
 
@@ -334,7 +337,7 @@ impl Answer {
     }
 
     fn give(&mut self, now_us: u64) {
-        if !self.given && self.pause_us == FIRST_PAUSE_US {
+        if !self.given {
             self.took_us = self.sent_us.map(|at| now_us.saturating_sub(at));
         }
         self.given = true;

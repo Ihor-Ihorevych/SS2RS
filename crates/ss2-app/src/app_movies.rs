@@ -92,6 +92,8 @@ impl App {
 
     /// T08-171: tells the host, or a host himself, how this player stands with the movie that is shown.
     pub(crate) fn tell_part(&mut self) {
+        let notice = self.coop.as_ref().and_then(|coop| coop.notice());
+        self.movie_seat.hear(notice);
         // Who has no movie of his own (none on his disk, or he came in the middle) waits in front of an empty screen.
         if self.dedicated.is_none()
             && self.is_playing()
@@ -240,12 +242,17 @@ impl App {
         };
         let ended = screen.update(f64::from(dt), &mut self.movie_env());
         self.movie_seat.through |= ended;
+        self.movie_seat.held = screen.is_held();
+        if screen.is_seen() {
+            self.movie_seat.seen += dt;
+        }
         let what = match self.movie_after {
             MovieAfter::Statistics { .. } => What::Outro,
             MovieAfter::Resume => What::Entry,
             MovieAfter::Nothing | MovieAfter::MainMenu => What::Nothing,
         };
-        let notice = self.coop.as_ref().and_then(|coop| coop.notice());
+        let notice = (self.coop.as_ref())
+            .and_then(|coop| coop.notice().filter(|n| !coop.is_before_this_level(n)));
         let finished = match self.movie_seat.step(what, notice) {
             Next::On { have, need } => {
                 let seat = &self.movie_seat;

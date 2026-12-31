@@ -428,8 +428,12 @@ impl MovieScreen {
         }
     }
 
+    /// Whether a movie is on the screen and runs.
+    pub(crate) fn is_seen(&self) -> bool {
+        matches!(&self.current, Some(Current::Showing(show)) if !show.held)
+    }
+
     /// Whether the movie that plays stands still for want of the focus.
-    #[cfg(test)]
     pub(crate) fn is_held(&self) -> bool {
         matches!(&self.current, Some(Current::Showing(show)) if show.held)
     }
@@ -660,6 +664,11 @@ impl Show {
                 ..VoiceUpdate::default()
             };
             let _ = audio.engine().update_voice(sound.voice, &update);
+            if self.skip.is_some() {
+                for voice in &self.spoken {
+                    let _ = audio.engine().update_voice(*voice, &update);
+                }
+            }
         }
         self.start_voices(env, lead);
         if self.play.update(self.clock) {
@@ -840,6 +849,14 @@ impl Show {
             audio.engine().stop(sound.voice, 30.0);
         }
         self.sound = None;
+        // T08-172: a movie that was skipped or left takes the line being spoken with it; one seen to its end lets it finish.
+        if (self.skip.is_some() || !self.play.is_finished(self.clock))
+            && let Some(audio) = env.audio.as_deref()
+        {
+            for voice in self.spoken.drain(..) {
+                audio.engine().stop(voice, 30.0);
+            }
+        }
         if let (Some(image), Some(renderer)) = (self.image.take(), env.renderer.as_deref_mut()) {
             renderer.destroy_image(image);
         }

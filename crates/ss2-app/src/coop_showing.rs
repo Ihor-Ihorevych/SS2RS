@@ -7,7 +7,10 @@
 //!
 //! * more than half of the players want to skip, or
 //! * everybody is through with it or wants to skip, or
-//! * the first one was through [`PATIENCE`] seconds ago (somebody's window has no focus, or his game still loads).
+//! * the first one had seen all of it [`PATIENCE`] seconds ago (somebody's window has no focus, or his game still loads).
+//!
+//! Who has nothing to watch (he has no such file, or came in the middle) waits for those who watch, however long their movie
+//! is; the same patience runs for him only while nobody does (T08-172).
 //!
 //! Until then the world stands, and who is through waits. Who comes only when it is over does not see it any more.
 //!
@@ -21,6 +24,9 @@
 const PATIENCE: f32 = 30.0;
 /// No showing is longer than this, seconds: whatever went wrong with somebody, the game goes on.
 const LONGEST: f32 = 300.0;
+
+/// Who saw less of a movie than this, seconds, had none.
+const SEEN: f32 = 1.0;
 
 /// What is shown.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +93,10 @@ pub(crate) struct Part {
     pub number: u8,
     /// His movie is over, or he has none.
     pub through: bool,
+    /// T08-172: he saw nothing of it: he has none, or came in the middle.
+    pub unseen: bool,
+    /// T08-172: it stands still for him (his window has no focus).
+    pub held: bool,
     /// He wants to skip it.
     pub skip: bool,
 }
@@ -95,7 +105,10 @@ impl Part {
     pub(crate) fn word(self) -> u32 {
         u32::from_le_bytes([
             self.number,
-            u8::from(self.through) | u8::from(self.skip) << 1,
+            u8::from(self.through)
+                | u8::from(self.skip) << 1
+                | u8::from(self.unseen) << 2
+                | u8::from(self.held) << 3,
             0,
             0,
         ])
@@ -107,6 +120,8 @@ impl Part {
             number,
             through: bits & 1 != 0,
             skip: bits & 2 != 0,
+            unseen: bits & 4 != 0,
+            held: bits & 8 != 0,
         }
     }
 }
@@ -116,9 +131,9 @@ impl Part {
 pub(crate) struct Showing {
     notice: Notice,
     open: bool,
-    /// Seconds since it was opened, and since the first one was through.
+    /// Seconds since it was opened, and how long somebody has waited for others who do not get on.
     since: f32,
-    waited: Option<f32>,
+    waited: f32,
 }
 
 impl Showing {
@@ -150,14 +165,16 @@ impl Showing {
         let here = |p: &&Part| p.number == self.notice.number;
         let count = |f: fn(&Part) -> bool| parts.iter().filter(here).filter(|p| f(p)).count();
         let (have, need) = (count(|p| p.skip), parts.len() / 2 + 1);
-        if count(|p| p.through) > 0 {
-            *self.waited.get_or_insert(0.0) += dt;
+        let watched = count(|p| p.through && !p.unseen) > 0;
+        let watching = count(|p| !p.through && !p.held) > 0;
+        if watched || (!watching && count(|p| p.through) > 0) {
+            self.waited += dt;
         }
         self.notice.have = u8::try_from(have).unwrap_or(u8::MAX);
         self.notice.need = u8::try_from(need).unwrap_or(u8::MAX);
         if have >= need
             || count(|p| p.skip || p.through) == parts.len()
-            || self.waited.is_some_and(|s| s >= PATIENCE)
+            || self.waited >= PATIENCE
             || self.since >= LONGEST
         {
             tracing::info!(
@@ -195,6 +212,9 @@ pub(crate) struct Seat {
     /// He pressed a key that skips; his own movie has ended.
     pub skip: bool,
     pub through: bool,
+    /// So many seconds of it he saw, and whether it stands still for him.
+    pub seen: f32,
+    pub held: bool,
 }
 
 /// What becomes of the movie on the screen.
@@ -215,6 +235,14 @@ impl Seat {
             last: self.last,
             ..Self::default()
         };
+    }
+
+    /// What the host says, whether a movie is on the screen or not.
+    pub(crate) fn hear(&mut self, notice: Option<Notice>) {
+        // A host who has shown nothing yet began after the one whose last showing that was.
+        if notice.is_some_and(|n| n.number == 0) {
+            self.last = None;
+        }
     }
 
     /// The movies on the screen are those of `what`, and the host says `notice`.
@@ -259,6 +287,8 @@ impl Seat {
         Part {
             number: self.of.unwrap_or(0),
             through: self.through,
+            unseen: self.through && self.seen < SEEN,
+            held: self.held,
             skip: self.skip,
         }
     }

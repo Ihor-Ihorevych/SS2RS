@@ -392,8 +392,8 @@ fn a_server_waits_until_its_players_have_left_the_movie_together() {
         );
         let part = |skip| Part {
             number,
-            through: false,
             skip,
+            ..Part::default()
         };
         guests[0].link_mut().set_word(part(true).word());
         guests[1].link_mut().set_word(part(false).word());
