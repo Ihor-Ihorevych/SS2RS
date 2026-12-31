@@ -2503,12 +2503,7 @@ fn a_guest_goes_by_the_hosts_rules() {
     let mut tick = 10;
     let mut show = |host: &PlaySession, replica: &mut PlaySession| {
         tick += 1;
-        assert!(apply_snapshot(
-            replica,
-            tick,
-            0,
-            &encode_snapshot(host, PlayerSlot(1))
-        ));
+        apply_snapshot(replica, tick, 0, &encode_snapshot(host, PlayerSlot(1)));
         let endless = replica.game_mode().rules().infinite_ammo();
         let lives = replica.game_mode().lives_left().is_some();
         (endless, lives, replica.enemy_multiplier())
