@@ -647,7 +647,8 @@ impl PlayerWeapons {
         let said = self.host_ammo.replace(net.ammo);
         for kind in AmmoKind::ALL {
             let host = net.ammo[kind.index()];
-            if with_ammo {
+            // T09-929: a client counts no hand grenade of its own, so the host's number always holds.
+            if with_ammo || kind == AmmoKind::HandGrenades {
                 self.ammo.set_count(kind, u32::from(host));
             } else if let Some(said) = said {
                 let gained = u32::from(host.saturating_sub(said[kind.index()]));
@@ -762,9 +763,31 @@ impl PlayerWeapons {
         self.riding
     }
 
+    /// The player lies dead (T09-929): what either hand was charging does not go off.
+    pub fn drop_charges(&mut self) -> Vec<InventoryEvent> {
+        let mut out = Vec::new();
+        if let (Some(weapon), Some(machine)) = (self.current, self.machine.as_mut()) {
+            let events = machine.drop_charge().into_iter();
+            out.extend(events.map(|event| InventoryEvent::Weapon { weapon, event }));
+        }
+        if let Some(left) = self.left.as_mut() {
+            let weapon = left.weapon;
+            let events = left.machine.drop_charge().into_iter();
+            out.extend(events.map(|event| InventoryEvent::Left { weapon, event }));
+        }
+        out
+    }
+
+    /// Whether a thrown Serious Bomb has not gone off yet.
+    fn fuse_burns(&self) -> bool {
+        let state = self.machine.as_ref().map(WeaponMachine::state);
+        state == Some(WeaponState::WaitFuseToBurn)
+    }
+
     /// Say every frame whether the player sits in a ride. Getting in puts both weapons down and getting out takes
     /// the same ones up again (`PutDownWeapons`): each time they are new weapons that come up, so no charge, spin
-    /// or beam survives a ride.
+    /// or beam survives a ride. A burning fuse does (T09-929): the bomb is thrown and paid for, so it goes off in the
+    /// ride. **Stand-in**: what the original does with it was not found.
     pub fn set_riding(
         &mut self,
         riding: bool,
@@ -781,8 +804,9 @@ impl PlayerWeapons {
         };
         let to = self.desired.or(self.pending_to).unwrap_or(held);
         if riding {
-            // Down they go, and stay down: [`Self::step`] does nothing until the ride is left.
-            if let Some(data) = cache.get(vfs, held)
+            // Down they go, and stay down: [`Self::step`] does nothing more than burn a fuse until the ride is left.
+            if !self.fuse_burns()
+                && let Some(data) = cache.get(vfs, held)
                 && let Some(machine) = self.machine.as_mut()
             {
                 for event in machine.begin_put_down(&data.timing, true) {
@@ -805,12 +829,40 @@ impl PlayerWeapons {
             }
             (self.desired, self.pending_to) = (Some(to), None);
         } else {
-            if self.equip(to, cache, vfs, &mut out) {
+            // With the fuse still burning, [`Self::step`] changes to the wanted weapon after it.
+            if !self.fuse_burns() && self.equip(to, cache, vfs, &mut out) {
                 self.desired = None;
             }
             self.arrange_left(false, cache, vfs, &mut out);
         }
         out
+    }
+
+    /// The fuse of a bomb thrown before the ride burns on; the empty hand goes down after it.
+    fn burn_fuse(
+        &mut self,
+        dt: f32,
+        cache: &mut WeaponDataCache,
+        vfs: &dyn Vfs,
+        out: &mut Vec<InventoryEvent>,
+    ) {
+        if self.fuse_burns()
+            && let Some(weapon) = self.current
+            && let Some(data) = cache.get(vfs, weapon)
+            && let Some(machine) = self.machine.as_mut()
+        {
+            let timing = data.timing;
+            let mut ammo = data.ammo_source(&mut self.ammo);
+            let mut events = machine.step_gated(dt, false, false, &timing, &mut ammo);
+            if machine.state() != WeaponState::WaitFuseToBurn {
+                events.extend(machine.begin_put_down(&timing, true));
+            }
+            out.extend(
+                events
+                    .into_iter()
+                    .map(|event| InventoryEvent::Weapon { weapon, event }),
+            );
+        }
     }
 
     /// The ammunition this inventory's weapons draw from and a pickup would refill.
@@ -831,7 +883,7 @@ impl PlayerWeapons {
 
     /// `CPlayerInventory::ReceiveWeapon` plus `AutoChangeWeapon` (`docs/re/weapon-pickups.md`
     /// section 3): marks `index` owned, then requests a switch to it when `auto_change` says so
-    /// (`On` always; `OnlyIfStronger` when [`current`](Self::current) is `None` or outranked by
+    /// (`On` always; `OnlyIfStronger` when the right hand has no weapon, or one outranked by
     /// `index` in [`STRENGTH_ORDER`]; `Off` never) — "only the right hand is compared", which this
     /// module models as the single `current` weapon, dual wielding being T09-037. Granting the
     /// pickup's own ammunition is the caller's job, through [`ammo_mut`](Self::ammo_mut)
@@ -841,10 +893,14 @@ impl PlayerWeapons {
         let switch = match self.auto_change {
             AutoChangeWeapon::Off => false,
             AutoChangeWeapon::On => true,
-            AutoChangeWeapon::OnlyIfStronger => match self.current.and_then(strength_rank) {
-                None => true,
-                Some(current_rank) => strength_rank(index).is_some_and(|r| r > current_rank),
-            },
+            // T09-929: against the one that is on its way up, or a weaker one taken right after it would win.
+            AutoChangeWeapon::OnlyIfStronger => {
+                let right = self.desired.or(self.pending_to).or(self.current);
+                match right.and_then(strength_rank) {
+                    None => true,
+                    Some(rank) => strength_rank(index).is_some_and(|r| r > rank),
+                }
+            }
         };
         if switch {
             self.last_chosen = self.heading();
@@ -1097,6 +1153,7 @@ impl PlayerWeapons {
         self.clock += f64::from(dt);
         let reload = std::mem::take(&mut self.reload_asked);
         if self.riding {
+            self.burn_fuse(dt, cache, vfs, &mut out);
             return out;
         }
 

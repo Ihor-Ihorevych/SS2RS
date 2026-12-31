@@ -1030,6 +1030,92 @@ fn a_ride_takes_the_charge_away_and_the_weapon_comes_up_again_after_it() {
     assert_eq!(state(&pw), WeaponState::BringingUp);
 }
 
+/// T09-929: letting the trigger go fires a charge, dying does not.
+#[test]
+fn a_dead_player_s_charge_does_not_go_off() {
+    let mut d = data(0.0, 0.2, None, 0, 0);
+    d.timing.charging_flag = true;
+    d.timing.charging_time = 1.0;
+    let mut cache = cache_with(&[(10, d)]);
+    let vfs = MemoryVfs::new();
+    let none = OwnedWeapons::EMPTY;
+    let mut fired = |dies: bool| {
+        let mut pw = PlayerWeapons::new(none, AutoChangeWeapon::Off, 10, &mut cache, &vfs);
+        pw.step(0.3, true, &mut cache, &vfs);
+        pw.step(0.3, true, &mut cache, &vfs);
+        assert_eq!(pw.machine().unwrap().state(), WeaponState::Charging);
+        let mut events = if dies { pw.drop_charges() } else { Vec::new() };
+        for _ in 0..20 {
+            events.extend(pw.step(0.1, false, &mut cache, &vfs));
+        }
+        let shot = |e: &&InventoryEvent| {
+            let InventoryEvent::Weapon { event, .. } = e else {
+                return false;
+            };
+            matches!(event, WeaponEvent::Fired { .. })
+        };
+        events.iter().filter(shot).count()
+    };
+    assert_eq!(fired(false), 1);
+    assert_eq!(fired(true), 0);
+}
+
+/// T09-929: a Serious Bomb thrown just before a ride is boarded goes off all the same, also after a short ride.
+#[test]
+fn a_burning_fuse_outlasts_getting_into_a_ride() {
+    let mut bomb = data(0.0, 0.3, None, 0, 0);
+    bomb.fuse_duration = Some(2.0);
+    let mut cache = cache_with(&[(11, bomb), (12, data(0.0, 0.3, None, 0, 0))]);
+    let vfs = MemoryVfs::new();
+    let none = OwnedWeapons::EMPTY;
+    for ride in [5.0_f32, 0.5] {
+        let mut pw = PlayerWeapons::new(none, AutoChangeWeapon::Off, 11, &mut cache, &vfs);
+        pw.give_weapon(12);
+        pw.step(0.1, false, &mut cache, &vfs);
+        pw.step(0.1, true, &mut cache, &vfs);
+        let state = |pw: &PlayerWeapons| pw.machine().unwrap().state();
+        assert_eq!(state(&pw), WeaponState::WaitFuseToBurn);
+        pw.request_switch(SwitchRequest::Index(12), &mut cache, &vfs)
+            .unwrap();
+        let mut burnt = Vec::new();
+        for tick in 0..60 {
+            let now = tick as f32 * 0.1;
+            let mut events = pw.set_riding(now < ride, &mut cache, &vfs);
+            events.extend(pw.step(0.1, true, &mut cache, &vfs));
+            let out = InventoryEvent::Weapon {
+                weapon: 11,
+                event: WeaponEvent::FuseBurned,
+            };
+            burnt.extend(events.contains(&out).then_some(now));
+        }
+        assert_eq!(burnt.len(), 1, "{burnt:?}");
+        assert!((1.7..2.2).contains(&burnt[0]), "{burnt:?}");
+        assert_eq!(pw.current(), Some(12), "then the weapon he asked for");
+    }
+}
+
+/// T09-929: of two weapons taken one right after the other, the stronger one stays.
+#[test]
+fn only_if_stronger_looks_at_the_weapon_on_its_way_up() {
+    let ranked = |i: usize| STRENGTH_ORDER[i];
+    let (weak, mid, strong) = (ranked(0), ranked(1), ranked(2));
+    let d = || data(0.5, 1.0, None, 0, 0);
+    let mut cache = cache_with(&[(weak, d()), (mid, d()), (strong, d())]);
+    let vfs = MemoryVfs::new();
+    let mut owned = OwnedWeapons::EMPTY;
+    owned.insert(weak);
+    let rule = AutoChangeWeapon::OnlyIfStronger;
+    let mut pw = PlayerWeapons::new(owned, rule, weak, &mut cache, &vfs);
+    pw.receive_weapon(strong);
+    pw.receive_weapon(mid);
+    pw.step(0.1, false, &mut cache, &vfs);
+    pw.receive_weapon(mid);
+    for _ in 0..20 {
+        pw.step(0.1, false, &mut cache, &vfs);
+    }
+    assert_eq!(pw.current(), Some(strong));
+}
+
 /// T09-892: who throws a hand grenade is not bored: the clip waits its five seconds from then on.
 #[test]
 fn a_thrown_grenade_keeps_the_bored_clip_away() {

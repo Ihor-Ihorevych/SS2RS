@@ -698,6 +698,18 @@ impl WeaponMachine {
         events
     }
 
+    /// The holder died (T09-929): a charge being built up is lost, where letting the trigger go would fire it.
+    pub fn drop_charge(&mut self) -> Vec<WeaponEvent> {
+        let mut events = Vec::new();
+        if !self.deleted && self.state == WeaponState::Charging {
+            self.scheduled_end = None;
+            self.charge_start = None;
+            self.trigger_was_held = false;
+            self.transition(WeaponState::Idle, &mut events);
+        }
+        events
+    }
+
     /// Enters [`WeaponState::WaitFuseToBurn`] for `fuse_duration` seconds, ending back at `Idle`
     /// ([`WeaponEvent::FuseBurned`] — the explosion itself is T09-035). Nothing in this slice
     /// calls this on its own; a Serious-Bomb-specific caller would, in place of the ordinary
