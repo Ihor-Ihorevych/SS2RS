@@ -71,6 +71,30 @@ fn a_puppet_that_fell_out_of_the_level_dies_of_the_abyss() {
     assert!(world.puppet(id(1)).is_some(), "the one on the floor lives");
 }
 
+/// T09-928: the scripts wait for the boss's death, so one that fell out of the level has to die too.
+#[test]
+fn a_boss_that_fell_out_of_the_level_dies_and_one_that_did_not_ignores_an_instant_kill() {
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&[puppet(1, [0.0, 0.0, 0.0], 100_000)]);
+    let id = report.entities[0].1.expect("spawned");
+    let boss = world.puppet_mut(id).unwrap();
+    boss.script.boss = true;
+    boss.invulnerable = true;
+    let kill = DamageHit {
+        impulse: None,
+        amount: KILL_SENTINEL,
+        damage_type: DamageType::Killer,
+        dealer: boss.target_id(),
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    };
+    assert!(!boss.receive_damage(kill), "an instant kill in the arena");
+    assert_eq!(world.kill_fallen_puppets(-100.0), 0);
+    world.puppet_mut(id).unwrap().position.y = -500.0;
+    assert_eq!(world.kill_fallen_puppets(-100.0), 1);
+    assert!(!world.puppet(id).is_some_and(|p| p.alive));
+}
+
 /// T09-876: the lowest thing of a level can lie so far down that nobody who falls out of it gets below it.
 #[test]
 fn a_puppet_that_falls_deeper_than_any_level_dies_wherever_the_level_ends() {

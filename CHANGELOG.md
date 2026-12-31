@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- A boss or another enemy no longer throws you about during a cutscene or while you are invulnerable, and a boss that falls out of the level dies, so that the fight can end.
+
 ## [0.1.7] - 2026-12-31
 
 ### Added

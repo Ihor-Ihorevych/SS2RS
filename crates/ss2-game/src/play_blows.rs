@@ -32,8 +32,12 @@ impl PlaySession {
         direction: Vec3,
     ) {
         // T09-801: the kick pushes the player's body as it pushes a puppet's, impulse over mass, also
-        // when the damage that comes with it is refused.
-        let push = direction * blow.kick_impulse / PLAYER_MASS;
+        // when the damage that comes with it is refused, but not what no impulse moves (T09-928).
+        let push = if self.takes_impulses() {
+            direction * blow.kick_impulse / PLAYER_MASS
+        } else {
+            Vec3::ZERO
+        };
         self.walker.velocity += push;
         // A kick's throw lifts him off the ground, or its friction would eat it (T09-287).
         if push.y > 0.0 {
