@@ -37,8 +37,9 @@ A copy inside a CrossOver bottle is found too.
 3. Start the game, tap **Allow access to all files** and switch it on. The game finds the folder by itself.
 
 Instead of steps 2 and 3 you can pack your Serious Sam 2 folder into one ZIP file (without a password) and copy that to the
-phone, into a folder of its own. Then tap **Choose game folder** and pick the folder with the ZIP: the game is unpacked into the
-app. While that runs, both need room, about 6 GB; afterwards you can delete the ZIP. This needs a version newer than 0.1.6.
+phone, for example into `Download`. After step 3's **Allow access to all files** the game finds the ZIP and unpacks it into the app.
+Without that access, put the ZIP into a folder of its own, tap **Choose game folder** and pick that folder. While it unpacks, both
+need room, about 6 GB; afterwards you can delete the ZIP. This needs a version newer than 0.1.6.
 
 If something goes wrong: [Troubleshooting](troubleshooting.md).
 

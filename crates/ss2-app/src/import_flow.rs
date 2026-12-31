@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use ss2_import::copy::CopyReport;
-use ss2_import::fs::FsDest;
+use ss2_import::fs::{FsDest, FsSource};
 use ss2_import::job::{ImportJob, JobState};
 use ss2_import::leftovers::{self, Cleanup};
 use ss2_import::patch::{self, PresentCopy};
@@ -37,6 +37,24 @@ pub(crate) fn system_finder() -> Finder {
         crate::data_location::phone_candidate(&ss2_vfs::discover(&ss2_vfs::SystemEnvironment, None))
     })
 }
+
+/// Looks through a phone's storages for a ZIP file with the game in it (T03-157); slow, so it runs on a worker thread.
+pub(crate) type ZipFinder = Arc<dyn Fn() -> Option<Arc<dyn SourceTree>> + Send + Sync>;
+
+/// The ZIP finder of the real machine.
+pub(crate) fn system_zip_finder() -> ZipFinder {
+    Arc::new(|| {
+        ss2_vfs::phone_storages(&ss2_vfs::SystemEnvironment)
+            .into_iter()
+            .find_map(|root| {
+                let storage: Arc<dyn SourceTree> = Arc::new(FsSource::new(root));
+                ss2_import::zip_source::find_game_zip(&storage)
+            })
+            .map(|zip| Arc::new(zip) as Arc<dyn SourceTree>)
+    })
+}
+
+const NOT_FOUND_MESSAGE: &str = "The game was not found on this phone. Copy your Serious Sam 2 folder, the one that holds All_PC_01.gro, or a zip file of it to the phone, then tap Look for the folder again.";
 
 /// How often the flow asks the system whether the player came back from the settings page with the permission, in seconds.
 const ACCESS_POLL_SECS: f32 = 0.5;
@@ -108,6 +126,8 @@ pub(crate) enum FlowEvent {
 enum Stage {
     Welcome,
     Picking,
+    /// No unpacked install was found: a worker looks for a ZIP file (T03-157), and the sentence is said when there is none.
+    LookingForZip(Receiver<Option<Arc<dyn SourceTree>>>, &'static str),
     Copying {
         job: ImportJob,
         note: Option<String>,
@@ -133,6 +153,7 @@ pub(crate) struct ImportFlow {
     source: Option<Arc<dyn SourceTree>>,
     /// Where an install is looked for in the main storage (T03-080); `None` when there is no such place.
     finder: Option<Finder>,
+    zip_finder: Option<ZipFinder>,
     /// The folder under check that the flow accepts when the check passes (the copy, or a folder found in place).
     check_dir: PathBuf,
     /// Whether the folder under check is one the player's own files are read from, where they are (a permission may be what is
@@ -286,6 +307,7 @@ impl ImportFlow {
             stage: Stage::Welcome,
             source: None,
             finder: None,
+            zip_finder: None,
             check_dir: setup.dest.clone(),
             in_place: false,
             since_access_poll: 0.0,
@@ -303,6 +325,39 @@ impl ImportFlow {
     pub(crate) fn set_finder(&mut self, finder: Finder) {
         self.finder = Some(finder);
         self.show_welcome();
+    }
+
+    /// Let that look go on with ZIP files when there is no unpacked install (T03-157).
+    pub(crate) fn set_zip_finder(&mut self, finder: ZipFinder) {
+        self.zip_finder = Some(finder);
+    }
+
+    /// Look for a ZIP file with the game on a worker; `otherwise` is said on the welcome page when there is none.
+    fn look_for_zip(&mut self, otherwise: &'static str) {
+        let worker = self.zip_finder.clone().and_then(|find| {
+            let (tx, rx) = channel();
+            std::thread::Builder::new()
+                .name("zip-finder".into())
+                // Nobody listens any more when the player tapped Cancel.
+                .spawn(move || drop(tx.send(find())))
+                .ok()?;
+            Some(rx)
+        });
+        match worker {
+            Some(rx) => {
+                self.screen.set_message(None);
+                self.stage = Stage::LookingForZip(rx, otherwise);
+                self.screen.show(ImportView::Reading {
+                    folder: "*.zip".into(),
+                });
+            }
+            None => self.welcome_with(otherwise),
+        }
+    }
+
+    fn welcome_with(&mut self, message: &str) {
+        self.show_welcome();
+        self.screen.set_message(Some(message.into()));
     }
 
     /// Where the permission stands, as the screen shows it.
@@ -364,8 +419,8 @@ impl ImportFlow {
                 if same_folder(&dir, &self.dest_dir)
                     && FsDest::new(&self.dest_dir).has_unfinished() =>
             {
-                self.show_welcome();
-                self.screen.set_message(Some(UNFINISHED_MESSAGE.into()));
+                // The copy may have been one out of a ZIP file: then it goes on.
+                self.look_for_zip(UNFINISHED_MESSAGE);
             }
             Some(dir) => {
                 tracing::info!("an install was found in place at {}", dir.display());
@@ -373,12 +428,7 @@ impl ImportFlow {
                 let in_place = !same_folder(&dir, &self.dest_dir);
                 self.verify_in(dir, in_place);
             }
-            None => {
-                self.show_welcome();
-                self.screen.set_message(Some(
-                    "The game was not found on this phone. Copy your Serious Sam 2 folder, the one that holds All_PC_01.gro, to it, then tap Look for the folder again.".into(),
-                ));
-            }
+            None => self.look_for_zip(NOT_FOUND_MESSAGE),
         }
     }
 
@@ -503,6 +553,7 @@ impl ImportFlow {
         enum Next {
             Nothing,
             Welcome,
+            WelcomeWith(&'static str),
             Cancelled,
             Start(Arc<dyn SourceTree>),
             Fail(String, String, bool),
@@ -547,6 +598,11 @@ impl ImportFlow {
                     false,
                 ),
                 PickState::Idle | PickState::Waiting => Next::Nothing,
+            },
+            Stage::LookingForZip(rx, otherwise) => match rx.try_recv() {
+                Ok(Some(zip)) => Next::Start(zip),
+                Ok(None) | Err(TryRecvError::Disconnected) => Next::WelcomeWith(otherwise),
+                Err(TryRecvError::Empty) => Next::Nothing,
             },
             Stage::Copying {
                 job,
@@ -624,6 +680,7 @@ impl ImportFlow {
         match next {
             Next::Nothing => {}
             Next::Welcome => self.show_welcome(),
+            Next::WelcomeWith(message) => self.welcome_with(message),
             Next::Cancelled => {
                 self.show_welcome();
                 self.screen.set_message(Some(

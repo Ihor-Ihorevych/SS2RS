@@ -1649,3 +1649,84 @@ fn the_changed_import_pages_render_offscreen_in_german_and_russian() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// A ZIP file found in the phone's storage (T03-157)
+
+fn welcome_text(flow: &ImportFlow) -> String {
+    let texts = flow.screen().draw().texts;
+    texts.iter().map(|t| format!("{} ", t.text)).collect()
+}
+
+/// Polls until the welcome page is back.
+fn until_welcome(flow: &mut ImportFlow) {
+    let until = Instant::now() + Duration::from_secs(10);
+    while !matches!(flow.screen().view(), ImportView::Welcome { .. }) {
+        assert_eq!(flow.poll(), FlowEvent::None);
+        assert!(Instant::now() < until, "{:?}", flow.screen().view());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// No unpacked install, or only a copy that was cut off: the ZIP that is found is copied into the app and played.
+#[test]
+fn a_zip_found_on_the_phone_is_copied_into_the_app() {
+    for cut_off in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let copy = dir.path().join("game-data");
+        if cut_off {
+            std::fs::create_dir_all(&copy).unwrap();
+            std::fs::write(copy.join("All_PC_01.gro"), b"x").unwrap();
+            std::fs::write(copy.join(UNFINISHED_MARKER), b"m").unwrap();
+        }
+        let setup = Setup {
+            backend: phone(true, false),
+            dest: copy.clone(),
+        };
+        let mut flow = ImportFlow::new(&setup, None, false, accepting());
+        let found = cut_off.then(|| copy.clone());
+        flow.set_finder(Arc::new(move || found.clone()));
+        flow.set_zip_finder(Arc::new(|| Some(Arc::new(install()))));
+        tap(&mut flow, "Look for the folder again");
+        assert_eq!(settle(&mut flow), FlowEvent::Accepted(copy.clone()));
+        assert!(copy.join("All_PC_01.gro").metadata().unwrap().len() > 1);
+        assert!(!copy.join(UNFINISHED_MARKER).exists());
+    }
+}
+
+/// An unpacked install is played where it is: nobody looks for a ZIP.
+#[test]
+fn an_unpacked_install_comes_before_a_zip() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("All_PC_01.gro"), b"x").unwrap();
+    let mut flow = phone_flow(phone(true, false), Some(dir.path().to_path_buf()));
+    flow.set_zip_finder(Arc::new(|| panic!("not asked")));
+    tap(&mut flow, "Look for the folder again");
+    let accepted = FlowEvent::Accepted(dir.path().to_path_buf());
+    assert_eq!(settle(&mut flow), accepted);
+}
+
+/// The search shows a page that can be left, and says when it found nothing, also when it broke.
+#[test]
+fn a_search_without_a_zip_ends_on_the_welcome_page() {
+    let mut flow = phone_flow(phone(true, false), None);
+    flow.set_zip_finder(Arc::new(|| None));
+    tap(&mut flow, "Look for the folder again");
+    assert!(matches!(flow.screen().view(), ImportView::Reading { .. }));
+    until_welcome(&mut flow);
+    let text = welcome_text(&flow);
+    assert!(text.contains("was not found on this phone"), "{text}");
+
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = Mutex::new(wait);
+    flow.set_zip_finder(Arc::new(move || {
+        let _ = wait.lock().unwrap().recv();
+        Some(Arc::new(install()))
+    }));
+    tap(&mut flow, "Look for the folder again");
+    tap(&mut flow, "Cancel");
+    drop(go);
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(flow.poll(), FlowEvent::None);
+    assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
+}

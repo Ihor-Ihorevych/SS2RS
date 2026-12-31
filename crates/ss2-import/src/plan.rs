@@ -202,6 +202,11 @@ pub(crate) fn is_gro(name: &str) -> bool {
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("gro"))
 }
 
+pub(crate) fn is_zip(name: &str) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+}
+
 /// The ZIP files of the chosen folder and of the folders an install is looked for in, the shallowest first (T03-156).
 pub fn zip_files(source: &dyn SourceTree) -> Vec<SourceEntry> {
     let mut found = Vec::new();
@@ -212,11 +217,7 @@ pub fn zip_files(source: &dyn SourceTree) -> Vec<SourceEntry> {
             for entry in sorted(source.list(&id).unwrap_or_default()) {
                 if entry.is_dir {
                     next.push(entry.id);
-                } else if entry
-                    .name
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
-                {
+                } else if is_zip(&entry.name) {
                     found.push(entry);
                 }
             }

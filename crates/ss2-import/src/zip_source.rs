@@ -7,7 +7,7 @@
 //! A ZIP that this cannot read to the end (a password, a rare way of packing, a file cut short, a storage that does not know its size) is
 //! no tree at all, and the player is told to unpack it, as before.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -16,7 +16,7 @@ use flate2::read::DeflateDecoder;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::error::ImportError;
-use crate::plan::is_gro;
+use crate::plan::{is_gro, is_zip, plan};
 use crate::tree::{SourceEntry, SourceTree, skip_by_reading};
 
 /// How much is read at a time where the list of files is.
@@ -78,6 +78,36 @@ impl Seek for Anywhere {
 struct Packed {
     index: usize,
     size: u64,
+}
+
+/// How far below the top of a storage a ZIP is looked for, as discovery does for an unpacked install.
+const FIND_DEPTH: usize = 3;
+/// How many folders of a storage are looked into at most.
+const FIND_FOLDERS: usize = 4000;
+
+/// The first ZIP file with the game in it, anywhere near the top of a phone's `storage`, the shallowest first (T03-157). It reads many
+/// folders: not for the thread that draws.
+pub fn find_game_zip(storage: &Arc<dyn SourceTree>) -> Option<ZipTree> {
+    let mut next = VecDeque::from([(storage.root(), 0)]);
+    for _ in 0..FIND_FOLDERS {
+        let (folder, depth) = next.pop_front()?;
+        // A folder that cannot be read hides nothing else.
+        let mut entries = storage.list(&folder).unwrap_or_default();
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        for entry in entries {
+            if entry.is_dir {
+                if depth < FIND_DEPTH && ss2_vfs::is_searched(&entry.name, depth) {
+                    next.push_back((entry.id, depth + 1));
+                }
+            } else if is_zip(&entry.name)
+                && let Some(tree) = ZipTree::open(storage.clone(), &entry)
+                && plan(&tree).is_ok()
+            {
+                return Some(tree);
+            }
+        }
+    }
+    None
 }
 
 /// A ZIP file as a tree. Ids are the `/` paths in it, the root is the empty one.
