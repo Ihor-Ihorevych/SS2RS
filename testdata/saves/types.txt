@@ -1,4 +1,4 @@
-0.1.5
+0.1.6
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -1115,6 +1115,7 @@ GameplayWorld.names: BTreeMap<EntityId, String>
 GameplayWorld.nav: Option<NavGraph>
 GameplayWorld.next_carrier: u64
 GameplayWorld.no_auto_aim: BTreeSet<String>
+GameplayWorld.other_hands: BTreeMap<u32, EntityId>
 GameplayWorld.path_budget: PathBudget
 GameplayWorld.path_tick: u64
 GameplayWorld.pending_explosions: Vec<PuppetExplosion>
@@ -1349,6 +1350,7 @@ Instance.entity: EntityId
 Instance.function: String
 Instance.last_local: BTreeMap<String, MacroValue>
 Instance.program: Arc<MacroProgram>
+Instance.started: BTreeSet<String>
 Instance.vars: BTreeMap<String, MacroValue>
 Inventory
 Inventory.caps: [u32; AMMO_KIND_COUNT]
@@ -1681,6 +1683,7 @@ MacroRuntime.inline_sends: Vec<(String, EntityId)>
 MacroRuntime.instances: Vec<Instance>
 MacroRuntime.latents: BTreeMap<EntityId, Waiter>
 MacroRuntime.next_thread: u32
+MacroRuntime.players_looked_at: bool
 MacroRuntime.players_seen: u32
 MacroRuntime.queue: ThinkQueue
 MacroRuntime.remainder: TickRemainder
@@ -2489,6 +2492,7 @@ PropRuntime.hanging: Option<Hanging>
 PropRuntime.hulls: Vec<PlacedHull>
 PropRuntime.hung: Option<(Swing, Vec3, Quat)>
 PropRuntime.in_world: Option<u32>
+PropRuntime.life: String
 PropRuntime.loose: Option<FreeBody>
 PropRuntime.mass: f32
 PropRuntime.mechanism: String
@@ -2840,6 +2844,7 @@ RideState.ball_pushes: BTreeMap<String, (i32, f32)>
 RideState.ball_speeds: BTreeMap<String, f32>
 RideState.ball_surfaces: BTreeMap<String, Surface>
 RideState.climbing: BTreeSet<EntityId>
+RideState.falling: BTreeMap<EntityId, f32>
 RideState.fix_targets: BTreeMap<EntityId, [f32; 4]>
 RideState.fixing: BTreeMap<EntityId, f32>
 RideState.fresh: BTreeMap<EntityId, f32>
@@ -2854,6 +2859,7 @@ RideState.rider_sides: BTreeMap<String, u32>
 RideState.riders: BTreeMap<EntityId, Seated>
 RideState.rolls: BTreeMap<EntityId, Roll>
 RideState.shielded: BTreeSet<EntityId>
+RideState.team: TeamCrafts
 RideState.told_off: BTreeSet<EntityId>
 RideState.usage_closed: BTreeSet<EntityId>
 RideState.waiting: Vec<(EntityId, u32, Box<Record>)>
@@ -3560,6 +3566,10 @@ TacticRun.started: f32
 TacticRun.state: RunState
 TacticRun.stop_when_has_foe: bool
 TargetId(u64)
+TeamCraft
+TeamCraft.copies: Vec<EntityId>
+TeamCraft.home: Option<([f32; 3], [f32; 4])>
+TeamCraft.wait: f32
 TemplateHull
 TemplateHull.body: bool
 TemplateHull.hinged: bool
