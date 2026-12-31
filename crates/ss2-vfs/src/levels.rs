@@ -60,7 +60,7 @@ impl LevelInfo {
 /// without [`LEVELS_DIR`] has no levels.
 ///
 /// # Errors
-/// A directory that cannot be listed or an `.nfo` that cannot be read or parsed.
+/// A directory that cannot be listed. An `.nfo` that cannot be read or parsed is left out, with a line in the log.
 pub fn discover_levels(vfs: &dyn Vfs) -> Result<Vec<LevelInfo>> {
     let root = VfsPath::new(LEVELS_DIR)?;
     let mut levels = Vec::new();
@@ -89,7 +89,14 @@ fn walk(vfs: &dyn Vfs, root: &VfsPath, dir: &VfsPath, out: &mut Vec<LevelInfo>) 
         if !e.name.ends_with(".nfo") {
             continue;
         }
-        let nfo = Nfo::parse(&vfs.read(&path)?)?;
+        // T13-043: one bad file (a mod's) costs its level, not every level of the game.
+        let nfo = match vfs.read(&path).and_then(|bytes| Nfo::parse(&bytes)) {
+            Ok(nfo) => nfo,
+            Err(error) => {
+                ss2_core::logging::note(&format!("levels: {path} is left out ({error})"));
+                continue;
+            }
+        };
         if nfo.kind.as_deref() != Some("LEVEL") {
             continue; // an episode or another description
         }
@@ -192,6 +199,26 @@ mod tests {
             got[1].wld.as_str(),
             format!("{L}/01_mdigbo/1_2_b/1_2_b.wld")
         );
+    }
+
+    #[test]
+    fn a_damaged_description_costs_its_own_level_and_no_other() {
+        let v = vfs(&[
+            (
+                &format!("{L}/g/bad/bad.nfo"),
+                b"NAME \"no equals sign".to_vec(),
+            ),
+            (&format!("{L}/g/bad/bad.wld"), vec![1]),
+            (&format!("{L}/g/good/good.nfo"), level_nfo("Good", "SINGLE")),
+            (&format!("{L}/g/good/good.wld"), vec![1]),
+        ]);
+        assert!(Nfo::parse(b"NAME \"no equals sign").is_err());
+        let ids: Vec<String> = discover_levels(&v)
+            .unwrap()
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ids, ["good"]);
     }
 
     #[test]

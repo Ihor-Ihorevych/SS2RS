@@ -396,3 +396,90 @@ fn a_folder_opened_by_the_wizard_gets_the_saved_mods() {
     app.mods_of_new_folder();
     assert_eq!(app.levels.mods().unwrap().ids(), ["alpha"]);
 }
+
+/// T13-043: a mod that needs a mod that needs one that is not there cannot be turned on either.
+#[test]
+fn what_a_needed_mod_needs_counts_too() {
+    let dir = install();
+    let content = dir.path().join("Content");
+    let write = |name: &str, text: &str| std::fs::write(content.join(name), text).unwrap();
+    for (id, needs) in [("Delta", "Gamma"), ("Ring1", "Ring2"), ("Ring2", "Ring1")] {
+        write(&format!("{id}.mod"), "MODULES = Sam2Game ;");
+        write(
+            &format!("{id}.nfo"),
+            &format!("NAME = \"{id}\" ;\nREQUIRES_MOD = \"{needs}\" ;"),
+        );
+        gro(
+            &content.join(id),
+            &format!("{id}.gro"),
+            &[("Content/y.txt", "y")],
+        );
+    }
+    let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
+    let why = |id: &str| cannot_run(&installed, installed.get(id).unwrap());
+    assert_eq!(
+        why("delta").as_deref(),
+        Some("it needs the mod missing, which is not installed")
+    );
+    assert!(why("ring1").unwrap().contains("circle"));
+    assert_eq!(why("alpha"), None);
+}
+
+/// T13-043: what somebody put there and cannot be loaded has a row with the reason, in the player's language too.
+#[test]
+fn a_mod_that_is_put_in_wrong_is_listed_with_the_reason() {
+    let dir = install();
+    let content = dir.path().join("Content");
+    let some = [("Content/y.txt", "y")];
+    // No .mod file; one that is no mod file; one folder too deep.
+    gro(&content.join("Orphan"), "a.gro", &some);
+    std::fs::write(content.join("Broken.mod"), "MODULES = {").unwrap();
+    gro(&content.join("Broken"), "a.gro", &some);
+    std::fs::write(content.join("Deep.mod"), "MODULES = Sam2Game ;").unwrap();
+    gro(&content.join("Deep").join("Deep"), "a.gro", &some);
+    let installed = ss2_vfs::scan_installed_mods(dir.path()).unwrap();
+    for (strings, reasons) in [
+        (
+            StringTable::new(),
+            [
+                "no file orphan.mod",
+                "cannot be read",
+                "directly in its folder",
+            ],
+        ),
+        (
+            ss2_ui::l10n::own_table("rus"),
+            ["нет файла orphan.mod", "не читается", "прямо в его папке"],
+        ),
+    ] {
+        let rows = entries(&installed, &[], &[], &strings);
+        assert_eq!(rows.len(), 6);
+        for (id, reason) in ["orphan", "broken", "deep"].into_iter().zip(reasons) {
+            let row = rows.iter().find(|r| r.file == id).unwrap();
+            assert_eq!(row.age, "NOT RUN");
+            let told = row.details.join(" ");
+            assert!(told.contains(reason), "{told}");
+        }
+    }
+}
+
+/// T13-043: a level description that a mod broke does not take the game away.
+#[test]
+fn a_mod_with_a_damaged_level_description_starts() {
+    let dir = install();
+    let levels = "Content/SeriousSam2/Levels/g";
+    gro(
+        &dir.path().join("Content/Alpha"),
+        "Alpha.gro",
+        &[
+            (&format!("{levels}/bad/bad.nfo"), "NAME \"no equals sign"),
+            (&format!("{levels}/bad/bad.wld"), "w"),
+        ],
+    );
+    let config = tempfile::tempdir().unwrap();
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["alpha"])).unwrap();
+    let game =
+        GameData::open_with_mods(dir.path(), &ModChoiceInput::new(None, Some(&store))).unwrap();
+    assert_eq!(game.mods().ids(), ["alpha"]);
+}

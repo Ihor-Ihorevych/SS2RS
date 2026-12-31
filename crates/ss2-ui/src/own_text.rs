@@ -431,6 +431,22 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "it needs the mod {id}, which is not installed",
     ),
     ("SS2RSMsg.ModNeedsBad", "it needs the mod {id}, and {why}"),
+    (
+        "SS2RSMsg.ModCircle",
+        "it and the mods it needs need each other in a circle",
+    ),
+    (
+        "SS2RSMsg.ModNoFile",
+        "the folder Content has no file {id}.mod",
+    ),
+    (
+        "SS2RSMsg.ModBadFile",
+        "its .mod file cannot be read ({reason})",
+    ),
+    (
+        "SS2RSMsg.ModNoArchive",
+        "there is no .gro archive with files directly in its folder Content/{id}",
+    ),
     ("SS2RSMsg.ModCannotOn", "{name} cannot be turned on: {why}."),
     ("SS2RSMsg.ModStays", "{name} stays: another mod needs it."),
     (
