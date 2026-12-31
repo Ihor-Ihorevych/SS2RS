@@ -118,6 +118,75 @@ fn a_replica_knows_how_a_gun_is_tilted() {
     assert!((pitch(ids[1]) + 0.35).abs() < 1.0e-3);
 }
 
+/// The clip the puppet `id` is at, how it is played and for how long already.
+fn told(s: &PlaySession, id: EntityId) -> Option<(String, ClipPlay, f32)> {
+    let p = s.gameplay().puppet(id)?;
+    let (clip, play) = p.deed()?;
+    Some((
+        clip.to_string(),
+        play,
+        p.action_clock.seconds_of(clip, play.serial),
+    ))
+}
+
+/// T08-151: a guest knows which blow or action a character is at, how it is played and since when; the clip goes on
+/// between two snapshots, and it is over when the host no longer names it.
+#[test]
+fn a_replica_knows_what_a_puppet_does() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let play = ClipPlay {
+        serial: 0x1_02,
+        speed: -1.5,
+        looping: true,
+        snap: true,
+    };
+    let at_work = |s: &mut PlaySession, seconds: Option<f32>| {
+        let p = s.gameplay_mut().puppet_mut(ids[1]).unwrap();
+        p.told_deed = seconds.map(|seconds| {
+            p.action_clock.put("Attack_Bite", play.serial, seconds);
+            Deed {
+                at: p.position,
+                clip: "Attack_Bite".into(),
+                play,
+                seconds,
+            }
+        });
+    };
+    at_work(&mut host, Some(0.5));
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    assert_eq!(told(&replica, ids[0]), None);
+    let (clip, how, seconds) = told(&replica, ids[1]).expect("the clip is told");
+    assert_eq!(clip, "Attack_Bite");
+    assert_eq!(how, ClipPlay { serial: 2, ..play });
+    assert!((seconds - 0.5).abs() < 1.0e-3, "{seconds}");
+    replica.gameplay_mut().replica_advance(DT);
+    let (_, _, seconds) = told(&replica, ids[1]).unwrap();
+    assert!((seconds - 0.5 - DT).abs() < 1.0e-3, "{seconds}");
+
+    // An older host does not say: nothing changes. This one says that it is over.
+    let tail = bytes.len() - 1 - 4 - 4 - (8 + 4 + 1 + 1 + 4 + 1 + "Attack_Bite".len());
+    apply_snapshot(&mut replica, 3, 0, &bytes[..tail]);
+    assert_eq!(
+        replica.replica_progress().2,
+        0,
+        "a snapshot of an older host"
+    );
+    at_work(&mut host, None);
+    let mut bytes = encode_snapshot(&host, PlayerSlot(1));
+    // What a later version adds is passed over.
+    bytes.extend_from_slice(&[77, 3, 0, 0, 0, 1, 2, 3]);
+    apply_snapshot(&mut replica, 4, 0, &bytes);
+    assert_eq!(replica.replica_progress().2, 0, "an addition of tomorrow");
+    assert_eq!(told(&replica, ids[1]), None);
+    // A broken one refuses the snapshot.
+    bytes.pop();
+    apply_snapshot(&mut replica, 5, 0, &bytes);
+    assert_eq!(replica.replica_progress().2, 1);
+}
+
 /// T09-103: a client's puppets have no brain, so the host says whom each looks at, by the player's slot and not by
 /// its number in the brain's list.
 #[test]

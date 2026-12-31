@@ -667,6 +667,65 @@ fn a_replicas_bone_driven_puppet_takes_its_pose_from_its_clip_too() {
     );
 }
 
+/// T08-151: and from the clip of the blow it is at, which the host tells: the host's hulls are posed by it, so a player who
+/// was hit stood against a body that was not there on his own machine.
+#[test]
+fn a_replicas_bone_driven_puppet_takes_its_pose_from_a_blow_the_host_told_of() {
+    use crate::bone_pose::tests::rig;
+    let sphere = Primitive {
+        kind: 0,
+        centre: Vec3::new(0.0, 2.0, 0.0),
+        axes: [Vec3::X, Vec3::Y, Vec3::Z],
+        size: [0.5, 0.0, 0.0],
+        part: crate::hull::part_id("Arm"),
+    };
+    let make = || {
+        let (mut world, id) = world(
+            PLACED_STRETCH,
+            PuppetBody {
+                health_bar: Default::default(),
+                bones_move_hulls: true,
+                ..body()
+            },
+        );
+        let puppet = world.puppet_mut(id).unwrap();
+        puppet.solids = vec![sphere].into();
+        puppet.params_path = Some("Lizard.ep".to_string());
+        let clips = crate::model_clips::ModelClips::default().with_bone_rig(rig());
+        (world.anims.puppet_clips).insert("Lizard.ep".to_string(), (Arc::new(clips), 0.2));
+        (world, id)
+    };
+    let centre = |w: &GameplayWorld, id| w.puppet(id).unwrap().hit_volumes()[0].0;
+    let (mut host, id) = make();
+    let (mut guest, _) = make();
+    guest.set_replica_mode(true);
+    let blow = replica_deeds::Deed {
+        at: AT,
+        clip: "Raise".into(),
+        play: crate::action_run::ClipPlay::default(),
+        seconds: 0.0,
+    };
+    host.deeds_follow(&[(id, blow)]);
+    for _ in 0..41 {
+        host.follow_bones(1.0 / 40.0);
+    }
+    let rest = centre(&guest, id);
+    assert!((centre(&host, id) - rest).length() > 0.5, "the arm is up");
+    guest.replica_apply(&host.replica_capture());
+    guest.replica_advance(0.0);
+    assert!(
+        close(centre(&guest, id), centre(&host, id)),
+        "{} against {}",
+        centre(&guest, id),
+        centre(&host, id)
+    );
+    // The blow is over on the host.
+    host.deeds_follow(&[]);
+    guest.replica_apply(&host.replica_capture());
+    guest.replica_advance(0.0);
+    assert!(close(centre(&guest, id), rest));
+}
+
 /// T09-871: what a shot meets of a bone-driven puppet is where its upper body is turned, as the picture and the
 /// barrels have it: the part of the arm that hangs on the bent bone.
 #[test]

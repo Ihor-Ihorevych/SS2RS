@@ -1666,10 +1666,14 @@ impl GameplayWorld {
     pub(super) fn follow_bones(&mut self, dt: f32) {
         let macro_now = self.macro_clock_seconds();
         let (puppets, anims) = (&mut self.puppets, &self.anims);
-        for puppet in puppets
-            .values_mut()
-            .filter(|p| p.present() && p.alive && p.body.is_some_and(|b| b.bones_move_hulls))
-        {
+        for puppet in puppets.values_mut().filter(|p| p.present() && p.alive) {
+            // Every one's: a guest is told how long it has been at it (T08-151).
+            let mut clock = std::mem::take(&mut puppet.action_clock);
+            clock.advance(puppet.deed().map(|(clip, play)| (clip, play.serial)), dt);
+            puppet.action_clock = clock;
+            if !puppet.body.is_some_and(|b| b.bones_move_hulls) {
+                continue;
+            }
             let Some(rig) = puppet
                 .model_params()
                 .and_then(|p| anims.puppet_clips.get(p))
@@ -1684,7 +1688,7 @@ impl GameplayWorld {
             let spine = puppet
                 .model_params()
                 .and_then(|p| anims.puppet_spines.get(p));
-            puppet.follow_bones(rig, spine.map(|s| &**s), dt, scripts, macro_now);
+            puppet.follow_bones(rig, spine.map(|s| &**s), scripts, macro_now);
         }
     }
 }

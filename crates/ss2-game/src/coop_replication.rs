@@ -22,8 +22,12 @@
 //! PROGRESS (fixed) | u16 n | bitmap | n * PUPPET (64) | u16 n | bitmap | n * BODY (55) items |
 //! u16 n | bitmap | n * BODY props
 //! u16 n | n * (u64 id, u16 phase) | blobs: puppet animation (per puppet slot), doors, movers, portals, diamond hands, effects, switches, tools of the dead,
-//! projectiles, corpses, level exit | (partial) destroyed ids
+//! projectiles, corpses, level exit | (partial) destroyed ids | additions: n * (u8 kind, blob)
 //! ```
+//!
+//! **Additions** (T08-151). What a later version says more stands at the end, each a kind and a blob. A reader passes over
+//! a kind it does not know, and the versions up to 0.1.5 do not read past the destroyed ids at all, so an addition needs
+//! no new [`VERSION`]. Kind 1: what the characters do (`entities_replica_deeds`).
 //!
 //! **Players.** Every seated player is sent (slot, vitals, position, view, weapon in hand). A
 //! replica seats whoever the host seats, keeps what it was sent ([`PlaySession::
@@ -50,8 +54,10 @@ use ss2_core::math::{Mat4, Quat, Vec3};
 use ss2_sim::EntityId;
 
 use super::PlaySession;
-use crate::coop::{CoopReplica, NetInput, PlayerSlot, held};
+use crate::action_run::ClipPlay;
+use crate::coop::{CoopReplica, NetInput, PlayerSlot, TICK_HZ, held};
 use crate::entities::replica::{BodyNet, PuppetNet, WorldNet};
+use crate::entities::replica_deeds::Deed;
 use crate::entities::{GameplayWorld, StaticSoundCommand};
 use crate::flames::Flames;
 use crate::mechanisms::{DoorRuntime, MoverRuntime};
@@ -680,8 +686,77 @@ fn write_shared(
     for id in gone.iter().take(MAX_SECTION) {
         w.u64(id.to_u64());
     }
+    // T08-151: the additions; those far away do nothing that a player sees, as with the corpses.
+    let reach = sel.and_then(|s| s.reach_m);
+    let deeds: Vec<_> = (net.deeds.iter().flatten())
+        .filter(|(_, d)| reach.is_none_or(|r| relevancy::near_any(players, d.at, r)))
+        .collect();
+    w.u8(ADDED_DEEDS);
+    w.blob(&deeds_blob(&deeds, session.net_tick()));
     parts.close(Part::Tail, w.0.len());
     w.0
+}
+
+/// The kind of the addition that says what the characters do (T08-151).
+const ADDED_DEEDS: u8 = 1;
+
+/// The host's tick `now`, then for each character its id, the tick its clip began, the last eight bits of which start of
+/// it this is, bit 0 "looping" and bit 1 "snap", its speed, and its name. Nothing at all when nobody does anything.
+fn deeds_blob(deeds: &[&(EntityId, Deed)], now: u32) -> Vec<u8> {
+    let mut w = Writer::default();
+    if deeds.is_empty() {
+        return w.0;
+    }
+    w.u32(now);
+    for (id, deed) in deeds.iter().take(MAX_SECTION) {
+        let Ok(length) = u8::try_from(deed.clip.len()) else {
+            continue;
+        };
+        let ticks = (deed.seconds.max(0.0) * TICK_HZ as f32).round() as u32;
+        w.u64(id.to_u64());
+        w.u32(now.wrapping_sub(ticks));
+        w.u8(deed.play.serial as u8);
+        w.u8(u8::from(deed.play.looping) | u8::from(deed.play.snap) << 1);
+        w.f32(deed.play.speed);
+        w.u8(length);
+        w.0.extend_from_slice(deed.clip.as_bytes());
+    }
+    w.0
+}
+
+/// Reads what [`deeds_blob`] wrote.
+fn read_deeds(blob: &[u8]) -> Option<Vec<(EntityId, Deed)>> {
+    let mut deeds = Vec::new();
+    if blob.is_empty() {
+        return Some(deeds);
+    }
+    let mut r = Reader::new(blob);
+    let now = r.u32()?;
+    while r.at < blob.len() {
+        let id = EntityId::from_u64(r.u64()?);
+        let ticks = now.wrapping_sub(r.u32()?);
+        let serial = u64::from(r.u8()?);
+        let flags = r.u8()?;
+        let speed = r.f32().filter(|s| s.is_finite())?;
+        let length = usize::from(r.u8()?);
+        let clip = std::str::from_utf8(r.take(length)?).ok()?.to_owned();
+        let play = ClipPlay {
+            serial,
+            speed,
+            looping: flags & 1 != 0,
+            snap: flags & 2 != 0,
+        };
+        deeds.push((
+            id,
+            Deed {
+                at: Vec3::ZERO,
+                clip,
+                play,
+                seconds: ticks as f32 / TICK_HZ as f32,
+            },
+        ));
+    }
+    Some(deeds)
 }
 
 // ---- the replica side ------------------------------------------------------------------------
@@ -1356,6 +1431,14 @@ fn decode_snapshot(
     let n = usize::from(r.u16()?);
     for _ in 0..n {
         world.destroyed.push(EntityId::from_u64(r.u64()?));
+    }
+    // T08-151: a host up to 0.1.5 ends here.
+    while r.at < bytes.len() {
+        let kind = r.u8()?;
+        let blob = r.blob()?;
+        if kind == ADDED_DEEDS {
+            world.deeds = Some(read_deeds(blob)?);
+        }
     }
     Some(Decoded {
         epoch,
