@@ -3761,6 +3761,26 @@ fn flooded(surface: f32) -> PlaySession {
     s
 }
 
+/// T06-092: the diving loop does not go on over the view of a player who died under water.
+#[test]
+fn a_death_under_water_ends_the_diving_loop() {
+    let mut s = flooded(4.0);
+    run(&mut s, &PlayInput::default(), 0.5);
+    s.gameplay_mut().take_world_sounds();
+    s.apply_damage_to_player(Damage {
+        amount: 1000.0,
+        damage_type: DamageType::Drowning,
+        dealer: Dealer::World,
+        direction: Vec3::ZERO,
+        point: Vec3::ZERO,
+    });
+    assert!(!s.vitals().is_alive());
+    run(&mut s, &PlayInput::default(), 0.5);
+    let heard = s.gameplay_mut().take_world_sounds();
+    let off = |w: &&WorldSound| **w == WorldSound::PlayerDiving { on: false };
+    assert_eq!(heard.iter().filter(off).count(), 1, "{heard:?}");
+}
+
 #[test]
 fn under_water_the_player_dives_and_drowns_once_the_breath_is_used_up() {
     let mut s = flooded(4.0);

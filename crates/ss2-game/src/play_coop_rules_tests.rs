@@ -112,12 +112,22 @@ fn an_easy_game_waves_off_a_players_own_blast_and_not_a_teammates() {
 fn a_dead_player_watches_a_living_teammate() {
     let mut s = team();
     s.set_respawn_on_fire(true);
+    s.as_player(PlayerSlot(1), |s| {
+        s.walker.position += Vec3::X * 3.0;
+        s.step_seats(&[], 0.0);
+    });
+    assert_eq!(s.ears().position, s.camera().position, "alive");
     kill(&mut s);
     assert_eq!(s.spectated_slot(), Some(PlayerSlot(1)));
+    assert_eq!(s.ears().position, s.camera().position, "not watching yet");
     for _ in 0..90 {
         s.step_seats(&[], DT);
     }
     let mate = s.player_info(PlayerSlot(1)).unwrap();
+    // T06-092: and hears what that one hears.
+    let eyes = s.as_player(PlayerSlot(1), |s| s.camera()).unwrap();
+    assert_eq!(s.ears().position, eyes.position);
+    assert!((s.ears().position - s.camera().position).length() > 1.0);
     let view = s.rendered_camera(1.5).position;
     assert!(
         (view - mate.feet).length() < 6.0,

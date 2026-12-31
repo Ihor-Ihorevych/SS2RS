@@ -109,6 +109,32 @@ fn hushing_the_saw_ends_the_cutting_and_keeps_the_engine() {
     assert_eq!(sources.state.cutting, SawSound::Silent);
 }
 
+/// T06-092: a dead player's saw is silent, and runs again when he gets up with it.
+#[test]
+fn the_saw_s_engine_rests_while_its_holder_lies_dead() {
+    let mut audio = NullAudio::new();
+    let id = audio.resources().sound("saw.wav");
+    let mut sources = SawAudio {
+        sounds: Some(Some([[Some(id); 3]; 2])),
+        ..SawAudio::default()
+    };
+    sources.state.engine = SawSound::Loop;
+    sources.play(&mut audio, 0, SawSound::Loop);
+    let engine = |s: &SawAudio, a: &NullAudio| s.status(a).1[0];
+    sources.holder_lives(&mut audio, true);
+    assert!(engine(&sources, &audio));
+    sources.holder_lives(&mut audio, false);
+    sources.holder_lives(&mut audio, false);
+    assert!(!engine(&sources, &audio));
+    sources.holder_lives(&mut audio, true);
+    assert!(engine(&sources, &audio));
+    // Given other weapons at the respawn, it stays silent.
+    sources.holder_lives(&mut audio, false);
+    sources.forget(&mut audio);
+    sources.holder_lives(&mut audio, true);
+    assert!(!engine(&sources, &audio));
+}
+
 #[test]
 fn the_retail_saw_s_sources_play_one_sound_each() {
     let dir = ss2_testkit::require_game_data!();

@@ -304,9 +304,9 @@ fn a_weapon_sound_with_a_delay_plays_when_its_time_comes() {
     let vfs = ss2_vfs::MemoryVfs::new();
     weapons.fired(&mut audio, &vfs, 3, 1);
     assert_eq!(weapons.playing(&audio), 0);
-    weapons.update(&mut audio, 0.1);
+    weapons.update(&mut audio, 0.1, true);
     assert_eq!(weapons.playing(&audio), 0);
-    weapons.update(&mut audio, 0.15);
+    weapons.update(&mut audio, 0.15, true);
     assert_eq!(
         weapons.playing(&audio),
         1,
@@ -364,7 +364,7 @@ fn reloading_is_heard_and_putting_down_drops_the_rest() {
     assert_eq!(weapons.playing(&audio), 1);
     weapons.fired(&mut audio, &vfs, 12, 1);
     weapons.observe(&mut audio, &vfs, &to(WeaponState::PuttingDown));
-    weapons.update(&mut audio, 1.0);
+    weapons.update(&mut audio, 1.0, true);
     assert_eq!(weapons.playing(&audio), 1, "the delayed one was dropped");
 }
 
@@ -950,12 +950,15 @@ fn a_held_weapon_is_heard_each_time_its_idle_animation_goes_round() {
     weapons.observe(&mut audio, &vfs, &to(WeaponState::Idle));
     let mut heard = Vec::new();
     for _ in 0..5 {
-        weapons.update(&mut audio, 0.5);
+        weapons.update(&mut audio, 0.5, true);
         heard.push(weapons.playing(&audio));
     }
     assert_eq!(heard, [1, 1, 2, 2, 3]);
+    // T06-092: not in a dead player's hands.
+    weapons.update(&mut audio, 1.0, false);
+    assert_eq!(weapons.playing(&audio), 3);
     weapons.observe(&mut audio, &vfs, &to(WeaponState::Recoil));
-    weapons.update(&mut audio, 5.0);
+    weapons.update(&mut audio, 5.0, true);
     assert_eq!(weapons.playing(&audio), 3);
 }
 
@@ -967,9 +970,9 @@ fn a_shots_later_sounds_come_with_its_stretched_animation() {
     let vfs = ss2_vfs::MemoryVfs::new();
     let mut weapons = weapon_with(&mut audio, WeaponClip::Fire, 0.5);
     weapons.fired_from(&mut audio, &vfs, Hand::Right, 9, 1, 2.0);
-    weapons.update(&mut audio, 0.9);
+    weapons.update(&mut audio, 0.9, true);
     assert_eq!(weapons.playing(&audio), 0);
-    weapons.update(&mut audio, 0.2);
+    weapons.update(&mut audio, 0.2, true);
     assert_eq!(weapons.playing(&audio), 1);
 }
 

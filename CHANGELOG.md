@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: while you lie dead and watch a teammate, you hear what happens around them, not around your own body. A saw's engine and the sound of diving stop when you die.
 - A boss or another enemy no longer throws you about during a cutscene or while you are invulnerable, and a boss that falls out of the level dies, so that the fight can end.
 
 ## [0.1.7] - 2026-12-31
