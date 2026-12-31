@@ -506,3 +506,41 @@ fn the_opening_movies_are_the_ones_the_install_has_in_the_original_order() {
     assert_eq!(movies.len(), 2);
     assert!(movies[0].ends_with("Boot_3rdParty.ogv") && movies[1].ends_with("Boot.ogv"));
 }
+
+/// T08-172: who skips a movie, or leaves it, does not hear its narrator over what comes next. One who saw it to its end does.
+#[test]
+fn the_line_being_spoken_ends_with_a_movie_that_is_skipped() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum End {
+        Skipped,
+        Left,
+        Seen,
+    }
+    for how in [End::Skipped, End::Left, End::Seen] {
+        let mut audio = crate::audio_out::start_headless(None).expect("the headless device");
+        let line = ss2_audio_api::SoundId::from_raw(9_999).expect("an id");
+        let ten_seconds = ss2_audio::SampleBuffer::new(48_000, 1, vec![0.1; 480_000]);
+        audio
+            .engine()
+            .add_sound(line, ten_seconds.expect("a buffer"));
+        let voice = audio.play(line, &PlayParams::ui()).expect("a voice");
+        let mut env = env(Some(install()));
+        env.audio = Some(&mut audio);
+        let mut screen = showing(&mut env);
+        if let Some(Current::Showing(show)) = &mut screen.current {
+            show.spoken.push(voice);
+        }
+        match how {
+            End::Skipped => screen.end(&mut env),
+            End::Left => screen.release(&mut env),
+            End::Seen => {}
+        }
+        assert!(run(&mut screen, &mut env, 2000).1, "{how:?}");
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            audio.engine().is_playing(voice),
+            how == End::Seen,
+            "{how:?}"
+        );
+    }
+}

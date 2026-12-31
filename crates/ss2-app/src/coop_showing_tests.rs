@@ -32,6 +32,10 @@ impl Team {
             for ((seat, left), over) in self.seats.iter_mut().zip(&mut self.over) {
                 *left -= DT;
                 seat.through = *left <= 0.0;
+                seat.held = *left > 1.0e6;
+                if !seat.through && !seat.held {
+                    seat.seen += DT;
+                }
                 if over.is_none() && seat.step(What::Entry, Some(notice)) == Next::Over {
                     *over = Some(self.time);
                 }
@@ -63,6 +67,8 @@ fn the_words_come_back_as_they_were() {
     let part = Part {
         number: 255,
         through: true,
+        unseen: false,
+        held: true,
         skip: false,
     };
     assert_eq!(Part::of(part.word()), part);
@@ -165,4 +171,36 @@ fn the_votes_on_a_scene_are_told_while_no_movie_is_shown() {
     assert_eq!((told.what, told.have, told.need), (What::Scene, 1, 2));
     host.open(What::Outro);
     assert_eq!(host.notice(Some((1, 2))).what, What::Outro);
+}
+
+/// T08-172: who comes in the middle, or has no such movie, waits for those who watch: he does not end it for them.
+#[test]
+fn who_has_nothing_to_watch_does_not_cut_the_movie_of_the_others() {
+    let mut team = Team::new(&[90.0, 90.0, 0.0]);
+    team.seconds(89.0);
+    assert_eq!(team.over, [None; 3], "two still watch");
+    team.seconds(2.0);
+    assert!(team.over.iter().all(|t| *t == team.over[0] && t.is_some()));
+    // The others only stand there with their windows in the background: he waits no longer than for one who loads.
+    let mut team = Team::new(&[f32::MAX, 0.0]);
+    team.seconds(PATIENCE - 1.0);
+    assert_eq!(team.over, [None; 2]);
+    team.seconds(2.0);
+    assert!(team.over[1].is_some());
+}
+
+/// T08-172: showings are counted from 1 in every game: one of the game before is not this one.
+#[test]
+fn a_host_who_counts_from_the_start_again_is_another_one() {
+    let mut host = Showing::default();
+    host.open(What::Entry);
+    host.step(DT, &[]);
+    let mut seat = Seat::default();
+    assert_eq!(seat.step(What::Entry, Some(host.notice(None))), Next::Over);
+    let mut host = Showing::default();
+    seat.hear(Some(host.notice(None)));
+    seat.begin();
+    host.open(What::Entry);
+    let on = seat.step(What::Entry, Some(host.notice(None)));
+    assert!(matches!(on, Next::On { .. }), "{on:?}");
 }

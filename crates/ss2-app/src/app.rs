@@ -1935,6 +1935,8 @@ impl App {
         coop.set_look(self.coop_ux.prefs.character.as_deref());
         self.chat = Default::default();
         self.team_roll = Default::default();
+        // Its movies are counted from the start (T08-172).
+        self.movie_seat = Default::default();
         self.coop = Some(coop);
     }
 
