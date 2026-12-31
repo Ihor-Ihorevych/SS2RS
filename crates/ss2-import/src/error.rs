@@ -15,8 +15,8 @@ pub enum ImportError {
     },
     /// The chosen folder holds no `.gro` archive, here or one or two levels below.
     NoArchives,
-    /// The chosen folder holds no `.gro` archive but a packed copy of the game (a zip, rar or 7z file): the picker cannot
-    /// take a file, so the player has to unpack it and choose the folder it makes.
+    /// The chosen folder holds no `.gro` archive but a packed copy of the game that cannot be read here: a rar or 7z file, or a zip file
+    /// that is not whole, has a password or is packed in a rare way ([`crate::zip_source`]). The player has to unpack it.
     PackedCopy {
         /// The name of the packed file.
         name: String,

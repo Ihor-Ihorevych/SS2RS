@@ -5,9 +5,10 @@ use std::thread::JoinHandle;
 
 use crate::copy::{CopyReport, copy_all};
 use crate::error::ImportError;
-use crate::plan::{Plan, plan};
+use crate::plan::{Plan, plan, zip_files};
 use crate::progress::{Cancel, Progress, Snapshot};
 use crate::tree::{DestTree, SourceTree};
+use crate::zip_source::ZipTree;
 
 /// Where the job is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,7 +68,7 @@ impl ImportJob {
             std::thread::Builder::new()
                 .name("ss2-import".into())
                 .spawn(move || {
-                    let end = run(&*source, &*dest, &state, &progress, &cancel);
+                    let end = run(source, &*dest, &state, &progress, &cancel);
                     if let Ok(mut s) = state.lock() {
                         *s = end;
                     }
@@ -120,15 +121,32 @@ impl ImportJob {
     }
 }
 
+/// What to copy from `source`, and the tree to copy it from: `source` itself, or a ZIP file in it that holds the game (T03-156).
+fn find(source: Arc<dyn SourceTree>) -> Result<(Arc<dyn SourceTree>, Plan), ImportError> {
+    let error = match plan(&*source) {
+        Ok(plan) => return Ok((source, plan)),
+        Err(e @ (ImportError::PackedCopy { .. } | ImportError::NotThisGame { .. })) => e,
+        Err(e) => return Err(e),
+    };
+    for entry in zip_files(&*source) {
+        if let Some(tree) = ZipTree::open(source.clone(), &entry)
+            && let Ok(plan) = plan(&tree)
+        {
+            return Ok((Arc::new(tree), plan));
+        }
+    }
+    Err(error)
+}
+
 fn run(
-    source: &dyn SourceTree,
+    source: Arc<dyn SourceTree>,
     dest: &dyn DestTree,
     state: &Mutex<JobState>,
     progress: &Progress,
     cancel: &Cancel,
 ) -> JobState {
-    let plan = match plan(source) {
-        Ok(plan) => Arc::new(plan),
+    let (source, plan) = match find(source) {
+        Ok((source, plan)) => (source, Arc::new(plan)),
         Err(e) => return JobState::Failed(e),
     };
     if cancel.requested() {
@@ -137,7 +155,7 @@ fn run(
     if let Ok(mut s) = state.lock() {
         *s = JobState::Copying { plan: plan.clone() };
     }
-    match copy_all(source, dest, &plan, progress, cancel) {
+    match copy_all(&*source, dest, &plan, progress, cancel) {
         Ok(report) => JobState::Finished { plan, report },
         Err(ImportError::Cancelled) => JobState::Cancelled,
         Err(e) => JobState::Failed(e),

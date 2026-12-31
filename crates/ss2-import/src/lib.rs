@@ -9,6 +9,7 @@
 //! - [`plan`]: find the install in the chosen folder (the folder that lists `All_PC_01.gro`, up to two levels down) and
 //!   list the `.gro` archives, the loose language files and the data-only mods (T03-061), which are what the engine reads; the
 //!   rest is named and left behind;
+//! - [`zip_source`]: a ZIP file in the folder as such a tree, when the folder holds no install itself (T03-156);
 //! - [`copy`]: the resume decision (a finished file of the same size is skipped), the chunked copy with progress, cancel,
 //!   a second try per file, a free-space check, and whole-file-or-nothing writes (`name.part`, renamed when complete);
 //! - [`job`]: all of it on a worker thread, polled once a frame;
@@ -32,6 +33,7 @@ pub mod plan;
 pub mod progress;
 pub mod saf;
 pub mod tree;
+pub mod zip_source;
 
 #[cfg(test)]
 mod mods_tests;

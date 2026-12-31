@@ -13,6 +13,9 @@ workspace = true
 
 [dependencies]
 ss2-vfs = { path = "../ss2-vfs" }
+# A ZIP file in the chosen folder is read as a folder (T03-156); both are what ss2-vfs reads the archives with.
+flate2.workspace = true
+zip.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+
+- On a phone, the import reads the game out of a ZIP file: copy the packed game to the phone as one file, into a folder of its own, and choose that folder.
+
 ### Changed
 
 - While you watch a co-op game you recorded, the jump key plays it 2, 4 or 8 times as fast, and opening the menu pauses it.

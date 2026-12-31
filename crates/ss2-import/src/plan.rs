@@ -202,6 +202,30 @@ pub(crate) fn is_gro(name: &str) -> bool {
         .is_some_and(|(stem, ext)| !stem.is_empty() && ext.eq_ignore_ascii_case("gro"))
 }
 
+/// The ZIP files of the chosen folder and of the folders an install is looked for in, the shallowest first (T03-156).
+pub fn zip_files(source: &dyn SourceTree) -> Vec<SourceEntry> {
+    let mut found = Vec::new();
+    let mut level = vec![source.root()];
+    for _ in 0..=SEARCH_DEPTH {
+        let mut next = Vec::new();
+        for id in level {
+            for entry in sorted(source.list(&id).unwrap_or_default()) {
+                if entry.is_dir {
+                    next.push(entry.id);
+                } else if entry
+                    .name
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("zip"))
+                {
+                    found.push(entry);
+                }
+            }
+        }
+        level = next;
+    }
+    found
+}
+
 /// A packed copy of the game: the picker cannot take a file, so a zip (or rar, or 7z) in the folder is all the player may have.
 fn is_packed(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(stem, ext)| {
