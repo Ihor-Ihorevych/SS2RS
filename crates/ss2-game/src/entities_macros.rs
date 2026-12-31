@@ -74,12 +74,13 @@ const MAX_HELD_EVENTS: usize = 256;
 /// spawner-state-machine.md` section 4) — `GetLastSpawned` is deliberately not here: it only
 /// reads a spawner, so a script that calls nothing else on one does not keep this module from
 /// starting it itself ([`GameplayWorld::spawners_referenced`]).
-const SPAWNER_START_COMMANDS: [&str; 5] = [
+const SPAWNER_START_COMMANDS: [&str; 6] = [
     "SpawnSimple",
     "SpawnGroup",
     "SpawnMaintainGroup",
     "RespawnByGroup",
     "SpawnOne",
+    crate::macros::SPAWN_GROUP_ONCE,
 ];
 
 /// The script commands that start an animation of a static model, a character or a camera
@@ -276,6 +277,9 @@ impl WorldHost<'_> {
                 }
                 "SpawnGroup" => {
                     let _ = self.world.trigger_spawner_group(t, &effective);
+                }
+                crate::macros::SPAWN_GROUP_ONCE => {
+                    let _ = self.world.start_spawner_group_once(t, &effective);
                 }
                 "SpawnMaintainGroup" => {
                     let _ = self.world.trigger_spawner_maintain_group(t, &effective);

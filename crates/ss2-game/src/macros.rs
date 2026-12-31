@@ -99,7 +99,7 @@
 //! Sim-safe: ordered maps only, no clock of its own (the caller passes `dt` and a fixed tick rate),
 //! so the same calls always give the same host calls in the same order.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_sim::wld_macro::{
@@ -542,6 +542,9 @@ struct Instance {
     /// The last value any of its threads gave a variable of its own, by name: only for
     /// [`MacroRuntime::variable`] (tests and diagnostics), never read by a script.
     last_local: BTreeMap<String, MacroValue>,
+    /// T08-165: the functions of it that have run or run now.
+    #[serde(default)]
+    started: BTreeSet<String>,
 }
 
 /// The macro interpreter of one level (module docs).
@@ -574,6 +577,9 @@ pub struct MacroRuntime {
     /// T08-126: the most players there were at once since the boot (0: not looked at yet), see
     /// [`Self::count_players_again`].
     players_seen: u32,
+    /// T08-165: the players there were at the boot are the baseline, none at all on a server that waits for its first one.
+    #[serde(default)]
+    players_looked_at: bool,
 }
 
 /// Who waits on a latent slot.
@@ -646,18 +652,24 @@ const SPAWN_ACTIONS: [&str; 5] = [
     "SpawnOne",
 ];
 
+/// T08-165: `SpawnGroup` in a count that runs again: only a spawner that nothing has started yet starts. A second
+/// `SpawnGroup` on one that has would make its next group, a craft more than there are players.
+pub(crate) const SPAWN_GROUP_ONCE: &str = "\u{1}SpawnGroup once";
+
 /// What a function does with the players ([`counting`]).
 #[derive(Default)]
 struct Counting {
     /// The variable that names the chapter the players are asked for in (`GetAllPlayersInRange(Chapter, range)`).
     chapter_var: Option<String>,
+    /// It asks for all the players of the level (`GetAllPlayersInRange()`, T08-165).
+    everybody: bool,
     /// It takes the number of members of a group (`macGetMembersCount`).
     counts: bool,
     /// It starts a spawner.
     spawns: bool,
 }
 
-/// Whether `block` asks for the players of a chapter, counts them and starts spawners.
+/// Whether `block` asks for the players of a chapter or of the level, counts them and starts spawners.
 fn counting(block: &MacroBlock, found: &mut Counting) {
     for statement in &block.statements {
         match statement {
@@ -668,6 +680,7 @@ fn counting(block: &MacroBlock, found: &mut Counting) {
                 ("GetAllPlayersInRange", Some(MacroVariant::Var(chapter))) => {
                     found.chapter_var.get_or_insert_with(|| chapter.clone());
                 }
+                ("GetAllPlayersInRange", None) => found.everybody = true,
                 ("macGetMembersCount", _) => found.counts = true,
                 _ => {}
             },
@@ -693,6 +706,32 @@ fn counting(block: &MacroBlock, found: &mut Counting) {
     }
 }
 
+/// Every `SpawnGroup` of `block` becomes a [`SPAWN_GROUP_ONCE`].
+fn spawn_groups_once(block: &mut MacroBlock) {
+    for statement in &mut block.statements {
+        match statement {
+            MacroStatement::Action { name, .. } if name == "SpawnGroup" => {
+                *name = SPAWN_GROUP_ONCE.to_string();
+            }
+            MacroStatement::If {
+                clauses, otherwise, ..
+            } => {
+                for (_, body) in clauses {
+                    spawn_groups_once(body);
+                }
+                if let Some(body) = otherwise {
+                    spawn_groups_once(body);
+                }
+            }
+            MacroStatement::Foreach { body, .. }
+            | MacroStatement::For { body, .. }
+            | MacroStatement::Block(body)
+            | MacroStatement::HandledBlock { body, .. } => spawn_groups_once(body),
+            _ => {}
+        }
+    }
+}
+
 /// `function` cut before its first wait for anything but time, with no handlers: what it does before it settles down
 /// to wait for the chapter's end. `None` when that part does not count the players and start spawners.
 fn counting_prefix(function: &MacroFunction) -> Option<MacroFunction> {
@@ -702,13 +741,29 @@ fn counting_prefix(function: &MacroFunction) -> Option<MacroFunction> {
         .iter()
         .position(|s| matches!(s, MacroStatement::Wait(c) if !matches!(c, BoolExpr::Time(_))))
         .unwrap_or(function.body.statements.len());
-    let body = MacroBlock {
+    let mut body = MacroBlock {
         id: function.body.id,
         statements: function.body.statements[..cut].to_vec(),
     };
     let mut found = Counting::default();
     counting(&body, &mut found);
-    (found.counts && found.spawns && found.chapter_var.is_some()).then(|| MacroFunction {
+    if found.chapter_var.is_none() {
+        // T08-165: such a function goes on after the craft are made, in `5_2` with a function that watches them all: that
+        // one runs already.
+        let last = body.statements.iter().rposition(|s| {
+            let mut one = Counting::default();
+            let alone = MacroBlock {
+                id: function.body.id,
+                statements: vec![s.clone()],
+            };
+            counting(&alone, &mut one);
+            one.spawns
+        });
+        body.statements.truncate(last.map_or(0, |k| k + 1));
+    }
+    spawn_groups_once(&mut body);
+    let asks = found.chapter_var.is_some() || found.everybody;
+    (found.counts && found.spawns && asks).then(|| MacroFunction {
         name: format!("{COUNT_AGAIN}{}", function.name),
         class: function.class.clone(),
         body,
@@ -740,6 +795,7 @@ impl MacroRuntime {
             send_depth: 0,
             inline_sends: Vec::new(),
             players_seen: 0,
+            players_looked_at: false,
         }
     }
 
@@ -774,6 +830,7 @@ impl MacroRuntime {
             vars,
             auto_start,
             last_local: BTreeMap::new(),
+            started: BTreeSet::new(),
         });
     }
 
@@ -1043,6 +1100,8 @@ impl MacroRuntime {
     /// this is a stand-in. Only the part of the function up to its first wait for something other than time runs
     /// again (the handlers and later waits of the script are not armed twice), a group already running is not
     /// started twice, and only while `chapter_running` says the chapter the script counts in is the one being played.
+    /// `1_4`, `3_4`, `5_1` and `5_2` count everybody in the level, once when a chapter starts the function (T08-165): one that
+    /// has run counts again as well, whatever chapter is played, and a spawner that has been started is left alone.
     /// `players` is the number of players now; the first call after the boot only takes it as the baseline. Returns
     /// how many scripts were started.
     pub fn count_players_again(
@@ -1054,8 +1113,9 @@ impl MacroRuntime {
             return 0;
         }
         let players = u32::try_from(players).unwrap_or(u32::MAX);
-        if self.players_seen == 0 {
+        if self.players_seen == 0 && !self.players_looked_at {
             self.players_seen = players;
+            self.players_looked_at = true;
             return 0;
         }
         if players <= self.players_seen {
@@ -1071,17 +1131,19 @@ impl MacroRuntime {
                 }
                 let mut found = Counting::default();
                 counting(&f.body, &mut found);
-                let Some(chapter) = found.chapter_var else {
-                    continue;
-                };
                 if !found.counts || !found.spawns {
                     continue;
                 }
-                let chapter = self.instances[i]
-                    .vars
-                    .get(&chapter)
-                    .and_then(MacroValue::entity);
-                if !chapter.is_some_and(chapter_running) {
+                let instance = &self.instances[i];
+                let due = match found.chapter_var {
+                    Some(chapter) => instance
+                        .vars
+                        .get(&chapter)
+                        .and_then(MacroValue::entity)
+                        .is_some_and(chapter_running),
+                    None => found.everybody && instance.started.contains(&f.name),
+                };
+                if !due {
                     continue;
                 }
                 let Some(copy) = counting_prefix(f) else {
@@ -1165,6 +1227,9 @@ impl MacroRuntime {
         let ends_with_thread = block_waits(&program.functions[f].body);
         for (h, handler) in program.functions[f].handlers.iter().enumerate() {
             self.arm_handler(owner, handler, (f, h), ends_with_thread, None);
+        }
+        if !self.instances[index].started.contains(function) {
+            self.instances[index].started.insert(function.to_owned());
         }
         Some(self.spawn(
             index,

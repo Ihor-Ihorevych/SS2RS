@@ -204,9 +204,13 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
     number): `6_5` (helicopters at the start of the boss chapter: 1, 2, 3 or 4 of them), `7_1` (aircraft, and a turret for the third and
     fourth player) and `7_4` (the balls of the arena) **count again when a player comes in** while that chapter is played, so that he
     has a vehicle too (a stand-in: the original counts once, a player who comes in later is on foot there); a player who comes back
-    into a seat that was held, or who dies and is born again, is not counted again. `1_4`, `3_4`, `5_1` and `5_2` count in the first seconds
-    of the level, not in a chapter: who comes later finds the craft that were made for the count then (a free one he can take) and no
-    more; no script waits for him to ride. `7_7` makes a fighter for each player born during the boss chapter (T08-121).
+    into a seat that was held, or who dies and is born again, is not counted again. `1_4`, `3_4`, `5_1` and `5_2` count everybody
+    in the level when a chapter starts the function that does it, and **count again for each player who comes in later** once it has run (T08-165).
+    `7_7` makes a fighter for each player born during the boss chapter (T08-121).
+  - *One vehicle for all* (T08-165): the rolling ball of `1_4` and the hovercraft of `1_4`, `1_7`, `5_1`, `5_2` and `7_7` are there once in the original,
+    whoever plays. **Ours:** a copy for each further player stands beside it, also for who comes in later, as long as the level's own one is
+    there; where there is no room beside it the next one waits until the first has driven off. The script takes a copy that is boarded for
+    its own craft, and ends the ride of all of them together. A wreck is not replaced.
   - *Teleports and the like* work for the player who steps into the area or the one nearest (`1_1`, `1_6`, `1_7`, `2_4`, `4_1`, `5_3`, `5_6`) or for all
     (`2_4`: `TeleportPlayersToCurentChapter`); a timer that kills the players (`7_3`, `7_4`, `7_5`) kills who is there when it ends, a late
     player too. Nothing more.

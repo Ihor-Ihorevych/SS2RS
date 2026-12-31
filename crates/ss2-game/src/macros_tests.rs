@@ -2368,3 +2368,76 @@ fn a_player_who_comes_in_is_counted_again_by_the_script_that_makes_vehicles() {
     assert_eq!(rt.count_players_again(3, &running), 0);
     assert_eq!(rt.count_players_again(4, &running), 0);
 }
+
+/// T08-165: the script of the hovercraft of `5_2`: it asks for everybody in the level, once, starts the group for that
+/// number and then a function that watches the craft.
+fn level_count_program() -> Arc<MacroProgram> {
+    let mut program = (*vehicle_count_program()).clone();
+    let main = &mut program.functions[0];
+    main.name = "Main".into();
+    main.handlers.clear();
+    main.body.statements.pop();
+    if let MacroStatement::Assign {
+        value: ObjExpr::Call { args, .. },
+        ..
+    } = &mut main.body.statements[1]
+    {
+        args.clear();
+    }
+    spawn_as(&mut main.body.statements[3], "SpawnGroup");
+    main.body
+        .statements
+        .push(action(var("WorldInfo"), "Watch", false));
+    Arc::new(program)
+}
+
+/// The spawn actions of the `If` statement are `name` from now on.
+fn spawn_as(statement: &mut MacroStatement, to: &str) {
+    if let MacroStatement::If { clauses, .. } = statement {
+        for (_, body) in clauses {
+            for s in &mut body.statements {
+                if let MacroStatement::Action { name, .. } = s {
+                    *name = to.into();
+                }
+            }
+        }
+    }
+}
+
+/// T08-165: a function that counted everybody in the level, once it has run, counts again for each who comes later, also the first one
+/// on a server that nobody was on; what follows the craft in the script is not run twice, and a function that only
+/// a script starts is not run at all.
+#[test]
+fn a_level_that_counted_everybody_at_its_start_counts_the_late_ones_too() {
+    let objects = vars(&[
+        ("WorldInfo", MacroValue::Entity(eid(100))),
+        ("Alone", MacroValue::Entity(eid(102))),
+        ("Together", MacroValue::Entity(eid(103))),
+    ]);
+    let mut rt = MacroRuntime::new(HZ);
+    rt.add_instance(eid(9), level_count_program(), "Main", objects.clone());
+    rt.add_instance_with_auto_start(eid(10), level_count_program(), "Main", objects, false);
+    let mut host = Crowd {
+        players: 0,
+        started: Vec::new(),
+    };
+    let nothing = |_: EntityId| false;
+    rt.boot(&mut host);
+    assert_eq!(rt.count_players_again(0, &nothing), 0, "nobody is on it");
+    for _ in 0..12 {
+        rt.think(DT, &mut host);
+    }
+    let watch = format!("Watch {:?}", Some(eid(100)));
+    assert_eq!(host.started, std::slice::from_ref(&watch));
+    let once = |id| format!("{SPAWN_GROUP_ONCE} {:?}", Some(eid(id)));
+    for (players, started) in [(1, 102), (2, 103), (3, 103)] {
+        host.started.clear();
+        host.players = players;
+        assert_eq!(rt.count_players_again(players, &nothing), 1);
+        assert_eq!(rt.count_players_again(players, &nothing), 0, "once each");
+        for _ in 0..12 {
+            rt.think(DT, &mut host);
+        }
+        assert_eq!(host.started, [once(started)], "{players} players");
+    }
+}

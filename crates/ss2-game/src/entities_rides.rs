@@ -125,6 +125,12 @@ pub(super) struct RideState {
     /// session has left to look at them: the level may have put the craft into another one.
     #[serde(default)]
     fresh: BTreeMap<EntityId, f32>,
+    /// T08-165: how fast each hovercraft that falls does, metres a second.
+    #[serde(default)]
+    pub(super) falling: BTreeMap<EntityId, f32>,
+    /// T08-165: the craft made for the others of a team, by the one the level made.
+    #[serde(default)]
+    pub(super) team: super::team_craft::TeamCrafts,
     /// What `fixed_mount` was of each seated puppet: seated, it neither walks nor stands in the
     /// others' way.
     walked: BTreeMap<EntityId, bool>,
@@ -187,6 +193,9 @@ const ROLLING_BALL_CLASS: &str = "SRollingBallCharacterEntity";
 /// A ball that moved further than this in one look jumped (a teleport, a restore): it does not
 /// roll for it, metres.
 const ROLL_JUMP: f32 = 5.0;
+
+/// An empty hovercraft this far above the place its springs hold it at falls, metres.
+const CRAFT_HANGS: f32 = 1.5;
 
 /// How far below a ball its floor is looked for, metres.
 const BALL_FALL_REACH: f32 = 200.0;
@@ -299,6 +308,11 @@ impl RideState {
 
     /// A puppet was made from `record`: remember the riders it is placed with, to be put on it at
     /// the next think.
+    /// Whether `id` was made with riders that are still to be placed.
+    pub(super) fn has_mounts_waiting(&self, id: EntityId) -> bool {
+        self.waiting.iter().any(|(ride, _, _)| *ride == id)
+    }
+
     pub(super) fn queue_mounts(&mut self, id: EntityId, record: &Record) {
         if let Some(RecordValue::Ref(Some(list))) =
             record.find(&MemberKey::named("SPuppetEntity", "en_hcpInstanceMounts"))
@@ -1108,10 +1122,19 @@ impl GameplayWorld {
         for ride in full {
             self.rides.announced.insert(ride);
             self.raise_spawner_event("AllRidersSittingInRide", ride);
+            // T08-165: the script waits for the level's own craft; whoever took a copy counts as well.
+            if let Some(original) = self.copied_from(ride)
+                && self.puppets.get(&original).is_some_and(|p| p.alive)
+                && self.rides.announced.insert(original)
+            {
+                self.raise_spawner_event("AllRidersSittingInRide", original);
+            }
         }
+        self.make_team_craft(physics, dt);
         self.step_ride_fixing(dt);
         self.drive_patrols(physics, dt);
         self.drop_balls(physics, dt);
+        self.drop_hovercraft(physics, dt);
         self.roll_balls(dt);
         let carried: Vec<(EntityId, Seated)> = self
             .rides
@@ -1179,6 +1202,58 @@ impl GameplayWorld {
             if (height - at.y).abs() > 1e-4 {
                 self.place_upright(id, Vec3::new(at.x, height, at.z), None);
             }
+        }
+    }
+
+    /// An empty hovercraft high above the floor falls to where its springs hold it (T08-165): `5_2` and the last fight of
+    /// `7_7` make theirs 3 to 10 m up, where nobody could get in. In the original it is a body of the physics.
+    ///
+    /// **Stand-in:** only its height, and only from more than [`CRAFT_HANGS`] above that place: one that was left on its
+    /// springs, or put on the floor by the level, stays as it is.
+    fn drop_hovercraft<S: SpatialQuery>(&mut self, physics: &S, dt: f32) {
+        let gravity = crate::ground::DEFAULT_GRAVITY;
+        let ridden: BTreeSet<EntityId> = self.rides.riders.values().map(|s| s.ride).collect();
+        let craft: Vec<(EntityId, Vec3, f32)> = self
+            .puppets
+            .values()
+            .filter(|p| p.present() && !p.patrol.is_patrolling())
+            .filter(|p| !ridden.contains(&p.entity) && !self.is_in_flight(p.entity))
+            .filter_map(|p| match self.ride_profile(p.entity)?.kind {
+                rides::RideKind::Ground(rides::Mobility { hover: Some(h), .. }) => {
+                    let lift = (-p.hull.bottom).max(0.0);
+                    Some((p.entity, p.position, lift + h.range(lift, gravity).rest))
+                }
+                _ => None,
+            })
+            .collect();
+        let empty: BTreeSet<EntityId> = craft.iter().map(|(id, ..)| *id).collect();
+        self.rides.falling.retain(|id, _| empty.contains(id));
+        // The floor, and what moves and carries: a lift, a door.
+        let carries = QueryFilter {
+            mask: ss2_physics::spatial::Layers::PLATFORM,
+            ..QueryFilter::default()
+        };
+        for (id, at, above) in craft {
+            let falls = self.rides.falling.get(&id).copied();
+            let from = at + Vec3::Y * 0.1;
+            let Some(floor) = Ray::new(from, Vec3::NEG_Y)
+                .and_then(|ray| physics.raycast(&ray, BALL_FALL_REACH, &carries))
+                .map(|hit| hit.point.y)
+            else {
+                continue;
+            };
+            let rest = floor + above;
+            if falls.is_none() && at.y - rest < CRAFT_HANGS {
+                continue;
+            }
+            let speed = falls.unwrap_or(0.0) + gravity * dt;
+            let height = (at.y - speed * dt).max(rest);
+            if height > rest {
+                self.rides.falling.insert(id, speed);
+            } else {
+                self.rides.falling.remove(&id);
+            }
+            self.place_upright(id, Vec3::new(at.x, height, at.z), None);
         }
     }
 
