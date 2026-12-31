@@ -119,7 +119,14 @@ pub fn word_key(id: &str, word: &str, shown: &str) -> Option<String> {
     let a_word = id != "language"
         && !shown.is_empty()
         && shown.chars().all(|c| c.is_ascii_alphabetic() || c == ' ');
-    a_word.then(|| format!("SS2RSOptions.Word.{}", shown.replace(' ', "")))
+    // Words that take another form beside the caption of these rows in Russian (T10-209).
+    let own_form = matches!(id, "shadows" | "subtitle_size") && word != "off";
+    let of = if own_form {
+        format!("SS2RSOptions.Row.{id}")
+    } else {
+        "SS2RSOptions.Word".to_owned()
+    };
+    a_word.then(|| format!("{of}.{}", shown.replace(' ', "")))
 }
 
 /// The word of the language row that asks for the language of the install or the system, and the key of our line for it.

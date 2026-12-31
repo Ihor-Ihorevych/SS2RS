@@ -61,6 +61,7 @@ pub(super) fn age(elapsed: Duration) -> String {
         0..60 => "just now".to_string(),
         60..3600 => format!("{} min ago", secs / 60),
         3600..86_400 => format!("{} h ago", secs / 3600),
+        86_400..172_800 => "1 day ago".to_string(),
         _ => format!("{} days ago", secs / 86_400),
     }
 }
@@ -455,6 +456,7 @@ mod tests {
         assert_eq!(age(Duration::from_secs(5)), "just now");
         assert_eq!(age(Duration::from_secs(300)), "5 min ago");
         assert_eq!(age(Duration::from_secs(7300)), "2 h ago");
+        assert_eq!(age(Duration::from_secs(90_000)), "1 day ago");
         assert_eq!(age(Duration::from_secs(200_000)), "2 days ago");
     }
 

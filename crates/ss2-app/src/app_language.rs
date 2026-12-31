@@ -12,6 +12,11 @@ impl App {
         self.levels.set_locale(&locale);
         self.levels.set_strings(table.clone());
         self.hud.set_strings(table.clone());
+        self.keyboard.set_strings(table.clone());
+        // T10-209: the first-run pages speak the language that was chosen before, not only the system's.
+        if let Some(wizard) = &mut self.wizard {
+            wizard.set_strings(table.clone());
+        }
         self.menu_view.set_strings(table);
         // T03-146: a game in Russian types on the Russian letters first.
         self.keyboard.set_home(locale.eq_ignore_ascii_case("rus"));

@@ -23,6 +23,7 @@ use std::borrow::Cow;
 use crate::draw::{Color, DrawList, Quad, TextAlign, TextRun};
 use crate::finger;
 use crate::geometry::{Rect, Vec2};
+use crate::l10n::StringTable;
 use ss2_core::input::NavInput;
 
 /// The share of the screen's height the keyboard takes, from the bottom: a text field in the middle stays visible. (For a
@@ -90,7 +91,7 @@ const HOLD: f32 = 0.4;
 
 /// A letter and its other forms (T10-200). Where a font of the game lacks one, the letter it is written with is drawn for it.
 const FORMS: [(char, &str); 20] = [
-    ('a', "àáâäãåąæ"),
+    ('a', "äàáâãåąæ"),
     ('c', "çćč"),
     ('d', "ď"),
     ('e', "éèêëęě"),
@@ -216,9 +217,16 @@ pub struct TouchKeyboard {
     focus: Option<(usize, usize)>,
     /// The other forms of the letter that was typed last, while its finger is down.
     choice: Option<Choice>,
+    /// The language of the words on the keys (T10-209).
+    strings: StringTable,
 }
 
 impl TouchKeyboard {
+    /// The language of the words on the keys.
+    pub fn set_strings(&mut self, strings: StringTable) {
+        self.strings = strings;
+    }
+
     /// How big it is on a screen `screen_h` canvas units high. Without a finger ([`finger::press`]) it is what it was: 46 % of
     /// the screen with room of 10 units around the keys. For a finger a row is as tall as [`finger::LEAST_MM`] (7 mm) and the
     /// keyboard no taller than [`MOST`] of the screen, with the safe room under it and beside it.
@@ -608,13 +616,14 @@ impl TouchKeyboard {
             quad(x, y, w, h, [0.0, 0.0, 0.0, 1.0]);
             quad(x, y + sink, w, h - 5.0, face);
             quad(x, y + sink, w, 3.0, face.map(|c| (c * 1.9 + 0.02).min(1.0)));
+            let word = |english| crate::own_text::say(&self.strings, english);
             let label: Cow<'static, str> = match key {
-                Key::Type(Typed::Char(' ')) => "space".into(),
+                Key::Type(Typed::Char(' ')) => word("space"),
                 Key::Type(Typed::Char(c)) => c.to_string().into(),
-                Key::Type(Typed::Backspace) => "delete".into(),
-                Key::Type(Typed::Enter) => "ENTER".into(),
-                Key::Type(Typed::Close) => "cancel".into(),
-                Key::Type(Typed::Paste) => "paste".into(),
+                Key::Type(Typed::Backspace) => word("delete"),
+                Key::Type(Typed::Enter) => word("ENTER"),
+                Key::Type(Typed::Close) => word("cancel"),
+                Key::Type(Typed::Paste) => word("paste"),
                 Key::Shift => "shift".into(),
                 // The page it leads to.
                 Key::Page => match self.next_page() {

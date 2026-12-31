@@ -709,3 +709,40 @@ fn two_players_leave_a_movie_together() {
         run(&mut all, 0.05);
     }
 }
+
+/// T10-209: every sentence of a server about votes has a line in the players' languages.
+#[test]
+fn what_a_server_says_about_votes_is_translated() {
+    let wishes = [
+        Wish::Restart,
+        Wish::Level("1_3_village".into()),
+        Wish::Out(2, "Ann".into()),
+    ];
+    let mut lines: Vec<String> = wishes
+        .iter()
+        .flat_map(|w| [w.told(1, 2), w.told(2, 2)])
+        .collect();
+    let seated = [(1, "Ann".to_owned()), (2, "Bob".to_owned())];
+    for level_votes in [false, true] {
+        let server = Dedicated {
+            level_votes,
+            ..Dedicated::default()
+        };
+        for asked in ["!map 9", "!kick Tom", "!kick Bob"] {
+            if let Err(why) = server.wish(1, word(asked).unwrap(), &seated, &[]) {
+                lines.push(why);
+            }
+        }
+    }
+    assert!(lines.len() >= 11, "{lines:?}");
+    for locale in ["rus", "deu"] {
+        let table = ss2_ui::l10n::own_table(locale);
+        for line in &lines {
+            assert_ne!(
+                ss2_ui::own_text::say_of_a_server(&table, line),
+                line.as_str(),
+                "{locale}"
+            );
+        }
+    }
+}
