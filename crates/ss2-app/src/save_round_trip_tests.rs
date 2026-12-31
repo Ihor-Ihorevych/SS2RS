@@ -934,3 +934,99 @@ fn a_load_keeps_the_view_and_a_restart_ends_the_old_weapons_beam() {
     assert!(!playing(&mut app).muzzle.beam_on());
     assert!(!playing(&mut app).session.renders_in_third_person());
 }
+
+/// T08-167: a guest who drives over the real ground, 100 ms each way from the host, is moved by his keys at once and is
+/// where the host has him a trip later: the ball and the hovercraft of `1_4` and a hovercraft of `5_1`.
+#[test]
+fn a_guest_drives_the_level_s_craft_as_the_host_does() {
+    use ss2_game::coop::{CoopHost, CoopReplica, NetInput, PlayerSlot};
+    const TRIP: usize = 6;
+    const DT: f32 = 1.0 / 60.0;
+    let _ = ss2_testkit::require_game_data!();
+    let seat = PlayerSlot(1);
+    for (level, chapter, craft) in [
+        ("1_4_ApproachingCity", "Chapter005", "RollingBall"),
+        ("1_4_ApproachingCity", "Chapter009", "HoverFighter"),
+        ("5_1_Village", "Chapter004", "HoverFighter"),
+    ] {
+        let folders = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+        let [mut host, mut guest] = folders.each_ref().map(|folder| {
+            let mut app = app(folder.path()).expect("the game data");
+            app.start_level = Some(level.to_string());
+            app.start_chapter = Some(chapter.to_string());
+            until_playing(&mut app);
+            app
+        });
+        frames(&mut host, 240);
+        let host = &mut playing(&mut host).session;
+        let guest = &mut playing(&mut guest).session;
+        guest.become_replica(seat);
+        assert!(CoopHost::add_player(host, seat, "Ann"));
+        let ride = host
+            .gameplay()
+            .rides()
+            .find(|r| {
+                let puppet = host.gameplay().puppet(*r);
+                puppet
+                    .and_then(|p| p.params_path.as_deref())
+                    .is_some_and(|p| p.contains(craft))
+            })
+            .expect("the craft");
+        assert_eq!(host.as_seat(seat, |s| s.enter_ride(ride, 0)), Some(true));
+        let mut up = std::collections::VecDeque::new();
+        let mut down = std::collections::VecDeque::new();
+        let mut there = Vec::new();
+        let mut here = Vec::new();
+        for tick in 1..=420_u32 {
+            if down.len() > TRIP {
+                let (at, acked, bytes, events): (u32, u32, Vec<u8>, Vec<Vec<u8>>) =
+                    down.pop_front().unwrap();
+                guest.apply_snapshot(at, acked, &bytes);
+                for event in events {
+                    guest.apply_event(&event);
+                }
+            }
+            let input = NetInput {
+                movement: match tick {
+                    0..=59 => [0; 3],
+                    60..=239 => [0, 0, 127],
+                    240..=329 => [90, 0, 90],
+                    _ => [0; 3],
+                },
+                yaw: tick as f32 * 0.004,
+                ..NetInput::default()
+            };
+            guest.predict(tick, &input, DT);
+            up.push_back((tick, input));
+            let mut acked = 0;
+            if up.len() > TRIP {
+                let (at, input) = up.pop_front().unwrap();
+                CoopHost::step(host, &[(seat, input)], DT);
+                acked = at;
+            }
+            down.push_back((
+                1000 + tick,
+                acked,
+                CoopHost::snapshot(host, seat),
+                host.take_events(),
+            ));
+            there.push(host.gameplay().entity_position(ride).unwrap());
+            here.push(
+                guest
+                    .own_ride()
+                    .and_then(|r| guest.gameplay().entity_position(r)),
+            );
+        }
+        let mut off: Vec<f32> = (60..there.len())
+            .map(|t| here[t - TRIP].expect("he drives it").distance(there[t]))
+            .collect();
+        off.sort_by(f32::total_cmp);
+        let (middle, worst) = (off[off.len() / 2], off[off.len() - 1]);
+        let stats = guest.prediction_stats();
+        let said = format!("{level} {chapter}: {middle} m, at most {worst} m apart, {stats:?}");
+        assert!(there[60].distance(there[330]) > 20.0, "{said}");
+        // The ball hits something on its way: the one moment they differ.
+        assert!(middle < 0.05 && worst < 1.5, "{said}");
+        assert!(stats.checks > 350 && stats.corrections <= 3, "{said}");
+    }
+}

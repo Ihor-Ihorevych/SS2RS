@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 /// `(file, member, why a save does not hold it)`; the file is under `crates/`.
 const LEFT_OUT: &[(&str, &str, &str)] = &[
     (
+        "ss2-game/src/play_rides.rs",
+        "placed",
+        "where a guest's own ride was put by its last step: made at every step, and a guest saves nothing",
+    ),
+    (
         "ss2-game/src/debris_box.rs",
         "middle",
         "a tumbling body's middle: put again from the model's placement at every step",
