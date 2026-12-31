@@ -2,6 +2,7 @@
 
 use super::tests::{item_record, pair, run};
 use super::*;
+use crate::coop::CoopHost as _;
 use crate::items::{self, ItemEffect, PowerUpIndex};
 use crate::player::PlayerVitals;
 
@@ -473,4 +474,41 @@ fn a_gone_id_the_client_never_had_takes_nothing_else_with_it() {
         before + 1,
         "the second pack is still there"
     );
+}
+
+/// T08-173: the taker hears it as his own, everybody else where he is; a guest's was heard by the host alone.
+#[test]
+fn what_a_guest_takes_is_heard_by_him_and_by_the_others() {
+    use crate::world_sounds::WorldSound;
+    let (mut host, mut client_a, mut client_b, at) = team();
+    let mut pack = item_record(10, at.to_array());
+    pack = pack.member(
+        "SBaseItemEntity",
+        "en_strBodyPath",
+        ss2_sim::RecordValue::Text("i.mdl".into()),
+    );
+    host.gameplay_mut().spawn_records(&[pack]);
+    for (client, slot) in [(&mut client_a, A), (&mut client_b, B)] {
+        send(&host, client, 9, slot);
+        client.gameplay_mut().take_world_sounds();
+    }
+    host.take_events();
+    host.as_player(A, |s| {
+        s.vitals = PlayerVitals::spawn(10.0, 0.0);
+        s.collect_pickups(None)
+    });
+    host.step_seats(&[], DT);
+    let told = host.take_events();
+    let heard = |client: &mut PlaySession| {
+        told.iter().for_each(|e| client.apply_event(e));
+        let sounds = client.gameplay_mut().take_world_sounds();
+        let picked = sounds.into_iter().filter_map(|s| match s {
+            WorldSound::PickedUp { .. } => Some("mine"),
+            WorldSound::OtherPickup { .. } => Some("another's"),
+            _ => None,
+        });
+        picked.collect::<Vec<_>>()
+    };
+    assert_eq!(heard(&mut client_a), ["mine"]);
+    assert_eq!(heard(&mut client_b), ["another's"]);
 }

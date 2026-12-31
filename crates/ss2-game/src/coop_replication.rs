@@ -168,6 +168,9 @@ pub struct HostEvents {
     puppets: BTreeMap<EntityId, (f32, bool)>,
     players: BTreeMap<u8, (bool, f32)>,
     fire: BTreeMap<u8, f32>,
+    /// T08-175: whether the app tells the shots, and the tick of the last one told of each seat.
+    shots_told: bool,
+    shot_at: BTreeMap<u8, u32>,
     exit_told: bool,
     /// T09-269: the campaign's end was told.
     end_told: bool,
@@ -209,6 +212,20 @@ pub struct Ping {
 
 /// Ticks between two marks of one player: a held or hammered key is no flood (chosen).
 const PING_GAP: u32 = 20;
+/// Ticks between two shots told of one player: twelve a second, more than an eye or an ear tells apart (chosen).
+const SHOT_GAP: u32 = 5;
+
+/// Whether the sound of `weapon` is one loop while its trigger is held (the minigun, the saw, the beam gun): the guests are
+/// told of the trigger, not of its shots.
+fn is_held_gun(weapon: u16) -> bool {
+    const MINIGUN: u16 = 5;
+    [
+        MINIGUN,
+        crate::circular_saw::CIRCULAR_SAW,
+        crate::beam_gun::BEAM_GUN,
+    ]
+    .contains(&weapon)
+}
 /// The most things said that are kept for an app that does not take them.
 const MAX_CHAT_KEPT: usize = 32;
 /// The most marks kept for an app that does not take them.
@@ -693,12 +710,37 @@ fn write_shared(
         .collect();
     w.u8(ADDED_DEEDS);
     w.blob(&deeds_blob(&deeds, session.net_tick()));
+    // T08-174: nothing at all where no script set anybody's health.
+    if !net.full_health.is_empty() {
+        let mut full = Writer::default();
+        for (id, health) in net.full_health.iter().take(MAX_SECTION) {
+            full.u64(id.to_u64());
+            full.f32(*health);
+        }
+        w.u8(ADDED_FULL_HEALTH);
+        w.blob(&full.0);
+    }
     parts.close(Part::Tail, w.0.len());
     w.0
 }
 
 /// The kind of the addition that says what the characters do (T08-151).
 const ADDED_DEEDS: u8 = 1;
+
+/// The kind of the addition with the full health of the characters whose health a script set (T08-174): the id and the
+/// health of each.
+const ADDED_FULL_HEALTH: u8 = 2;
+
+/// Reads that addition.
+fn read_full_health(blob: &[u8]) -> Option<Vec<(EntityId, f32)>> {
+    let mut r = Reader::new(blob);
+    let mut all = Vec::new();
+    while r.at < blob.len() {
+        let id = EntityId::from_u64(r.u64()?);
+        all.push((id, r.f32().filter(|h| h.is_finite() && *h >= 0.0)?));
+    }
+    Some(all)
+}
 
 /// The host's tick `now`, then for each character its id, the tick its clip began, the last eight bits of which start of
 /// it this is, bit 0 "looping" and bit 1 "snap", its speed, and its name. Nothing at all when nobody does anything.
@@ -1438,6 +1480,8 @@ fn decode_snapshot(
         let blob = r.blob()?;
         if kind == ADDED_DEEDS {
             world.deeds = Some(read_deeds(blob)?);
+        } else if kind == ADDED_FULL_HEALTH {
+            world.full_health = read_full_health(blob)?;
         }
     }
     Some(Decoded {
@@ -1887,18 +1931,12 @@ impl PlaySession {
         if !self.coop_host.on {
             return;
         }
-        let firing = input.buttons & held::FIRE != 0;
-        let Some(info) = self.player_info(slot) else {
-            return;
-        };
-        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
-        // throws the prop): nobody is to hear and see a gun that is not fired.
-        let gun_free = !self.seat_weapons_put_down(slot)
-            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
-        if !firing || !info.alive || !gun_free {
+        let weapon = self.trigger_on(slot, input);
+        // T08-175: the others are told by the shot.
+        let Some(weapon) = weapon.filter(|w| !self.coop_host.shots_told || is_held_gun(*w)) else {
             self.coop_host.fire.remove(&slot.0);
             return;
-        }
+        };
         let due = match self.coop_host.fire.get_mut(&slot.0) {
             None => true,
             Some(left) => {
@@ -1908,10 +1946,47 @@ impl PlaySession {
         };
         if due {
             self.coop_host.fire.insert(slot.0, FIRE_REPEAT);
-            if let Some(weapon) = info.held_weapon {
-                self.coop_note(NetEvent::WeaponFired { slot, weapon });
-            }
+            self.coop_note(NetEvent::WeaponFired { slot, weapon });
         }
+    }
+
+    /// The weapon in the hand of the player in `slot` whose trigger `input` holds down.
+    fn trigger_on(&mut self, slot: PlayerSlot, input: &NetInput) -> Option<u16> {
+        let info = self.player_info(slot)?;
+        // T08-111: not while his own weapons are put down (a ride's guns go off then) or his hands are full (the key
+        // throws the prop): nobody is to hear and see a gun that is not fired.
+        let holds = input.buttons & held::FIRE != 0
+            && info.alive
+            && !self.seat_weapons_put_down(slot)
+            && !self.as_player(slot, |s| s.hands_busy()).unwrap_or(false);
+        info.held_weapon.filter(|_| holds)
+    }
+
+    /// The weapon whose trigger the player in `slot` holds down now, by the input the host has of him (T08-175).
+    pub fn trigger_of(&mut self, slot: PlayerSlot) -> Option<u16> {
+        let input = self.last_input(slot)?;
+        self.trigger_on(slot, &input)
+    }
+
+    /// The player in `slot` has just fired `weapon` (T08-175): the guests hear and see it. Guests were told of the fire
+    /// key, five times a second whatever the gun: a shotgun of another player went off several times for each of its shots.
+    /// Nothing on a session that tells nobody. The guns whose trigger is one long sound are told of by the key still.
+    pub fn coop_note_shot(&mut self, slot: PlayerSlot, weapon: u16) {
+        if !self.coop_host.on || is_held_gun(weapon) {
+            return;
+        }
+        let now = self.net_tick;
+        let last = self.coop_host.shot_at.get(&slot.0);
+        if last.is_some_and(|at| now.wrapping_sub(*at) < SHOT_GAP) {
+            return;
+        }
+        self.coop_host.shot_at.insert(slot.0, now);
+        self.coop_note(NetEvent::WeaponFired { slot, weapon });
+    }
+
+    /// The app of this host says when a weapon fires ([`Self::coop_note_shot`]).
+    pub fn coop_shots_are_told(&mut self) {
+        self.coop_host.shots_told = true;
     }
 
     /// T08-075: what the clients are to show of the camera the host last told.

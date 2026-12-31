@@ -12,14 +12,17 @@
 
 use std::time::Duration;
 
-use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, VoiceId};
+use ss2_audio_api::{Audio, PlayParams, Priority, SoundId, Spatial, VoiceId};
+use ss2_core::math::Vec3;
 use ss2_format_ep::{EntityParams, ParamValue};
 use ss2_game::weapon_data::{nth_member, weapon_paths};
 use ss2_game::weapon_state::{WeaponEvent, WeaponState};
 use ss2_game::weapon_switch::InventoryEvent;
 use ss2_vfs::Vfs;
 
-const MINIGUN: u16 = 5;
+use crate::weapon_loops::carry_voices;
+
+pub(crate) const MINIGUN: u16 = 5;
 const CUT: Duration = Duration::from_millis(15);
 
 /// The five files, in the order of the parameter file's members 1 to 5.
@@ -42,6 +45,8 @@ pub(crate) struct MinigunAudio {
     /// The loops run: a bullet has left since the trigger was pressed.
     looping: bool,
     voices: [Option<VoiceId>; 3],
+    /// T08-175: where the player who holds it is; `None` for the own one, which is not placed.
+    place: Option<Vec3>,
     /// `None` until read.
     sounds: Option<[Option<SoundId>; 5]>,
 }
@@ -53,6 +58,12 @@ impl MinigunAudio {
             sounds: self.sounds,
             ..Self::default()
         }
+    }
+
+    /// It is another player's, who is at `place` now (T08-175).
+    pub(crate) fn carried_to(&mut self, audio: &mut dyn Audio, place: Vec3) {
+        self.place = Some(place);
+        carry_voices(audio, &self.voices, place);
     }
 
     /// Read the minigun's sounds and ask the bank for them.
@@ -146,6 +157,7 @@ impl MinigunAudio {
         };
         let mut params = PlayParams::sfx().with_priority(Priority::CRITICAL);
         params.looped = looped;
+        params.spatial = self.place.map(Spatial::at);
         match audio.play(sound, &params) {
             Ok(voice) => self.voices[source] = Some(voice),
             Err(why) => tracing::warn!("minigun sound not played: {why}"),
