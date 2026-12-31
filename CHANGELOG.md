@@ -12,7 +12,7 @@ mod author.
 
 ### Added
 
-- On a phone, the import reads the game out of a ZIP file: copy the packed game to the phone as one file, into a folder of its own, and choose that folder.
+- On a phone, the import reads the game out of a ZIP file: copy the packed game to the phone as one file. With access to all files the game finds it by itself, also in Download; without, put it into a folder of its own and choose that folder.
 
 ### Changed
 

@@ -162,6 +162,7 @@ impl WizardScene {
                 flow.set_strings(strings);
                 flow.set_quit_label(offer.quit_label);
                 flow.set_finder(crate::import_flow::system_finder());
+                flow.set_zip_finder(crate::import_flow::system_zip_finder());
                 Self::with_import(wizard, answerer, opener, flow)
             }
             None => Self::new(wizard, answerer, opener),

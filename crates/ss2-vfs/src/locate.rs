@@ -651,6 +651,12 @@ const SEARCH_TIME: std::time::Duration = std::time::Duration::from_millis(1500);
 /// Folders at the top of a storage that hold many files and never the game: other apps' and the camera's.
 const NOT_SEARCHED: [&str; 2] = ["Android", "DCIM"];
 
+/// Whether a phone's folder `name`, `depth` folders below the top of its storage, is looked into for the game (T03-121).
+pub fn is_searched(name: &str, depth: usize) -> bool {
+    !name.starts_with('.')
+        && (depth > 0 || !NOT_SEARCHED.iter().any(|n| n.eq_ignore_ascii_case(name)))
+}
+
 /// Every folder below `root` that holds the anchor archive (T03-121), as far as one gets while there is `time_left`.
 pub(crate) fn search_storage(
     env: &dyn Environment,
@@ -678,14 +684,10 @@ pub(crate) fn search_storage(
         if depth == SEARCH_DEPTH {
             continue;
         }
-        let searched = |name: &String| {
-            !name.starts_with('.')
-                && (depth > 0 || !NOT_SEARCHED.iter().any(|n| n.eq_ignore_ascii_case(name)))
-        };
         next.extend(
             entries
                 .into_iter()
-                .filter(|(name, folder)| *folder && searched(name))
+                .filter(|(name, folder)| *folder && is_searched(name, depth))
                 .map(|(name, _)| (dir.join(name), depth + 1)),
         );
     }
@@ -718,6 +720,14 @@ fn memory_cards(env: &dyn Environment) -> Vec<PathBuf> {
     names.iter().map(|name| storage.join(name)).collect()
 }
 
+/// The tops of a phone's storages: the main one, when it can be listed, then the memory cards.
+pub fn phone_storages(env: &dyn Environment) -> Vec<PathBuf> {
+    // One of the two spellings is enough.
+    let main = ANDROID_STORAGE_ROOTS.iter().map(PathBuf::from);
+    let main = main.into_iter().find(|root| env.list_dir(root).is_some());
+    main.into_iter().chain(memory_cards(env)).collect()
+}
+
 /// The places an install may be on a phone: the folders of [`ANDROID_FOLDER_NAMES`] in the main storage (read in place, needs the
 /// "all files access" permission), the app's own `game-data` folder, and wherever else it is in the main storage or on a memory card.
 fn android_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, PathBuf)>) {
@@ -735,13 +745,8 @@ fn android_candidates(env: &dyn Environment, out: &mut Vec<(CandidateSource, Pat
                 .join("files/game-data"),
         ));
     }
-    // One of the two spellings is enough.
-    let main = ANDROID_STORAGE_ROOTS.iter().map(PathBuf::from);
-    if let Some(root) = main.into_iter().find(|root| env.list_dir(root).is_some()) {
+    for root in phone_storages(env) {
         search_storage(env, root, for_a_while(), out);
-    }
-    for card in memory_cards(env) {
-        search_storage(env, card, for_a_while(), out);
     }
 }
 

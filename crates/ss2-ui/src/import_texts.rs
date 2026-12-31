@@ -12,9 +12,9 @@ pub const TITLE: &str = "Serious Sam 2 needs your game files";
 /// `SS2RSImport.BodyPlain`.
 pub const BODY_PLAIN: &str = "SS2RS does not come with the game: it plays your own copy of Serious Sam 2 for the PC. Put your install folder (the one that holds All_PC_01.gro and the other .gro files) on this device or on a memory card, unpacked or as one zip file in a folder of its own. Then tap Choose game folder and pick it. The archives the game reads (about 3 GB) are copied into the app once; nothing leaves the device. You can leave and come back: what is already copied is kept.";
 /// `SS2RSImport.BodyNeeded`.
-pub const BODY_NEEDED: &str = "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds All_PC_01.gro) to this phone or its memory card, unpacked, for example as {folder} next to DCIM and Download, then tap Allow access and switch it on. The game finds the folder and is played from there, nothing is copied. Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app, also out of a zip file in that folder.";
+pub const BODY_NEEDED: &str = "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds All_PC_01.gro) to this phone or its memory card, unpacked, for example as {folder} next to DCIM and Download, then tap Allow access and switch it on. The game is found and played from there. A zip file of the folder is found too and unpacked into the app (about 3 GB). Or tap Choose game folder and pick it: that copies the archives into the app.";
 /// `SS2RSImport.BodyGranted`.
-pub const BODY_GRANTED: &str = "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds All_PC_01.gro) to this phone or its memory card, unpacked, for example as {folder} next to DCIM and Download, then tap Look for the folder again. The game finds the folder and is played from there, nothing is copied. Or tap Choose game folder and pick it: that copies the archives (about 3 GB) into the app, also out of a zip file in that folder.";
+pub const BODY_GRANTED: &str = "SS2RS plays your own copy of Serious Sam 2 for the PC. Copy your Serious Sam 2 folder (the one that holds All_PC_01.gro) to this phone or its memory card, unpacked, for example as {folder} next to DCIM and Download, then tap Look for the folder again. The game is found and played from there. A zip file of the folder is found too and unpacked into the app (about 3 GB). Or tap Choose game folder and pick it: that copies the archives into the app.";
 /// `SS2RSImport.UnfinishedCopy`.
 pub const UNFINISHED_COPY: &str = "The copy from \"{name}\" was not finished: tap Continue copying, and it goes on where it stopped.";
 /// `SS2RSImport.LastPick`.
@@ -196,7 +196,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSImport.NotFound",
-        "The game was not found on this phone. Copy your Serious Sam 2 folder, the one that holds All_PC_01.gro, to it, then tap Look for the folder again.",
+        "The game was not found on this phone. Copy your Serious Sam 2 folder, the one that holds All_PC_01.gro, or a zip file of it to the phone, then tap Look for the folder again.",
     ),
     (
         "SS2RSImport.PickerFailed",

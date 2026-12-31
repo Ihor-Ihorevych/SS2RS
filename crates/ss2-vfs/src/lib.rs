@@ -61,8 +61,8 @@ pub use locate::{
     Candidate, CandidateSource, DATA_DIR_ENV, Discovery, Environment, FakeEnvironment,
     LoadedChoice, NEWEST_KNOWN_PATCH, Os, Rejected, RememberedChoice, Startup, StartupSource,
     SystemEnvironment, ValidationSummary, WizardReason, choice_file, dedupe_key, discover,
-    forget_choice, load_choice, parse_library_folders, parse_reg_query, resolve_startup,
-    save_choice, summarize,
+    forget_choice, is_searched, load_choice, parse_library_folders, parse_reg_query,
+    phone_storages, resolve_startup, save_choice, summarize,
 };
 pub use loose::LooseContent;
 pub use loose_language::{

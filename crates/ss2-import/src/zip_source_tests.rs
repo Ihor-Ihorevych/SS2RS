@@ -190,3 +190,33 @@ fn odd_names() {
     // Without its size, which a storage may not tell, the end of the file cannot be found.
     assert!(ZipTree::open(source, &SourceEntry { size: None, ..zip }).is_none());
 }
+
+/// T03-157: the ZIP is found in the Download folder among other files, and not where discovery never looks.
+#[test]
+fn the_games_zip_is_found_in_a_phones_storage() {
+    let zip = packed(&game());
+    let other = packed(&[("photos/a.jpg", 900)]);
+    let find = |files: &[(&str, &[u8])]| {
+        let dir = folder(files);
+        let storage: Arc<dyn SourceTree> = Arc::new(FsSource::new(dir.path()));
+        find_game_zip(&storage).map(|tree| tree.label())
+    };
+    let found = find(&[
+        ("Android/data/game.zip", &zip),
+        ("Download/a.zip", &other),
+        ("Download/broken.zip", b"PK"),
+        ("Download/sam.zip", &zip),
+        ("Documents/PC/old/sam2.zip", &zip),
+    ]);
+    assert_eq!(found.as_deref(), Some("sam.zip"));
+    let deepest = find(&[("Documents/PC/old/sam2.zip", &zip)]);
+    assert_eq!(deepest.as_deref(), Some("sam2.zip"));
+    for hidden in [
+        "Android/a.zip",
+        "DCIM/a.zip",
+        ".trash/a.zip",
+        "1/2/3/4/a.zip",
+    ] {
+        assert_eq!(find(&[(hidden, &zip)]), None, "{hidden}");
+    }
+}
