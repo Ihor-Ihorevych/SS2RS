@@ -826,6 +826,17 @@ impl GameplayWorld {
         self.slots.max_multiplier = percent;
     }
 
+    #[cfg(test)]
+    pub(crate) fn enemy_multipliers(&self) -> (i32, i32) {
+        (self.slots.multiplier, self.slots.max_multiplier)
+    }
+
+    /// The session's two multiplier options as `before` has them (T09-930).
+    pub(super) fn keep_enemy_multiplier_of(&mut self, before: &Self) {
+        self.slots.multiplier = before.slots.multiplier;
+        self.slots.max_multiplier = before.slots.max_multiplier;
+    }
+
     /// How many evil spawnees the lag-factor gate allows at once.
     fn lag_limit(&self) -> f32 {
         match self.slots.level_limit {

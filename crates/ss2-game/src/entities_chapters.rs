@@ -506,6 +506,9 @@ impl GameplayWorld {
     /// and [`Self::replica_reset`]).
     fn carry_into_reset(&mut self, next: &mut Self) {
         next.spawn_effective = self.spawn_effective;
+        // T09-930: the copy of the level is from before the session said how many play, and the scripts boot at once.
+        next.set_single_player(self.is_single_player());
+        next.keep_enemy_multiplier_of(self);
         // T08-125: whose screen this is, and whose turn: the copy of the level is from before anybody had a seat.
         next.local_slot = self.local_slot;
         next.acting_slot = self.acting_slot;

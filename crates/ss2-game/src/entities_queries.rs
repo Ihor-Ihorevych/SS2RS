@@ -90,8 +90,7 @@ impl GameplayWorld {
         self.single_player = single;
     }
 
-    #[cfg(test)]
-    pub(crate) fn single_player(&self) -> bool {
+    pub(crate) fn is_single_player(&self) -> bool {
         self.single_player
     }
 
