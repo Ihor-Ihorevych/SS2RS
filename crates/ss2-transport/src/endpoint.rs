@@ -31,8 +31,8 @@ use ss2_net::timesync::{ClockSync, SyncConfig};
 use crate::counted::Counted;
 use crate::delta::{apply_delta, apply_moved, encode_delta, encode_moved};
 use crate::wire::{
-    self, CAN_MOVED, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES, MAX_FRAGMENTS,
-    MAX_INPUT_BYTES, NO_BASELINE, Wire, WireEvent,
+    self, CAN_MOVED, CAN_TOGETHER, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES,
+    MAX_FRAGMENTS, MAX_INPUT_BYTES, NO_BASELINE, Wire, WireEvent,
 };
 use crate::{MAX_DATAGRAM, Transport};
 
@@ -910,13 +910,16 @@ impl<T: Transport> HostEndpoint<T> {
             return;
         }
         if !self.clients.contains_key(&peer) {
-            match wire::decode(bytes) {
-                Ok(Wire::Unknown) | Err(_) => self.transport.forget(peer),
-                Ok(_) => self.tell_unknown(peer, bytes.len(), now_us),
+            match wire::decode_all(bytes).first() {
+                Some(Wire::Unknown) | None => self.transport.forget(peer),
+                Some(_) => self.tell_unknown(peer, bytes.len(), now_us),
             }
             return;
         }
-        let Ok(msg) = wire::decode(bytes) else { return };
+        let msgs = wire::decode_all(bytes);
+        if msgs.is_empty() {
+            return;
+        }
         self.server.heard_from(peer, now_us);
         if let Some(c) = self.clients.get_mut(&peer) {
             c.answer.heard();
@@ -925,6 +928,13 @@ impl<T: Transport> HostEndpoint<T> {
             }
             c.heard_us = now_us;
         }
+        for msg in msgs {
+            self.on_wire(peer, msg, now_us);
+        }
+    }
+
+    /// One message of a client who has a seat.
+    fn on_wire(&mut self, peer: PeerId, msg: Wire, now_us: u64) {
         match msg {
             Wire::Input { frames } => {
                 let Some(c) = self.clients.get_mut(&peer) else {
@@ -985,6 +995,12 @@ impl<T: Transport> HostEndpoint<T> {
             Wire::Can { bits } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
                     c.can = bits;
+                }
+                // T08-143: he is told what he may use, as often as he says it (an answer may be lost). One who does not know the
+                // bit knows no answer either.
+                if bits & CAN_TOGETHER != 0 {
+                    let bits = CAN_TOGETHER;
+                    send_wire(&mut self.transport, peer, &Wire::Can { bits });
                 }
             }
             Wire::Word { word } => {
@@ -1741,6 +1757,9 @@ pub struct ClientEndpoint<T: Transport> {
     word: u32,
     told: Told,
     host_word: Option<u32>,
+    /// T08-143: what the host said he understands, and what goes to him with the next flush in one datagram when he does.
+    host_can: u32,
+    bundle: wire::Bundle,
 }
 
 /// How many things said wait for the host at most; more are dropped.
@@ -1820,6 +1839,8 @@ impl<T: Transport> ClientEndpoint<T> {
             word: 0,
             told: Told::default(),
             host_word: None,
+            host_can: 0,
+            bundle: wire::Bundle::default(),
         }
     }
 
@@ -2007,6 +2028,7 @@ impl<T: Transport> ClientEndpoint<T> {
             ),
             Wire::Unknown => self.rejoin_now(now_us),
             Wire::Word { word } => self.host_word = Some(word),
+            Wire::Can { bits } => self.host_can = bits,
             Wire::SayAck { seq } if seq == self.say_seq && !self.says.is_empty() => {
                 self.says.pop_front();
                 self.say_seq += 1;
@@ -2315,6 +2337,9 @@ impl<T: Transport> ClientEndpoint<T> {
                     }
                     self.tick_hz = hz.clamp(1, 1000);
                     self.connected = true;
+                    // The one who answers may be of an older version.
+                    self.host_can = 0;
+                    self.bundle = wire::Bundle::default();
                     if self.unsure.is_none() {
                         self.pending.push(ClientEvent::Connected {
                             slot: slot.saturating_add(1),
@@ -2386,8 +2411,8 @@ impl<T: Transport> ClientEndpoint<T> {
         }
     }
 
-    /// Sends the input for `tick` with the last few unacknowledged ones (redundancy). Ticks must
-    /// increase; inputs over 256 bytes are dropped.
+    /// Sends the input for `tick` with the last few unacknowledged ones (redundancy), with the next [`Self::flush`] at the
+    /// latest. Ticks must increase; inputs over 256 bytes are dropped.
     pub fn send_input(&mut self, tick: u32, bytes: &[u8]) {
         if !self.is_connected() || bytes.len() > MAX_INPUT_BYTES {
             return;
@@ -2411,7 +2436,22 @@ impl<T: Transport> ClientEndpoint<T> {
                 .into_iter()
                 .map(|f| (u32::try_from(f.tick).unwrap_or(u32::MAX), f.input))
                 .collect();
-            send_wire(&mut self.transport, self.server, &Wire::Input { frames });
+            self.say_with_others(&Wire::Input { frames });
+        }
+    }
+
+    /// Sends `msg`: with the others of this flush in one datagram when the host can read that (T08-143).
+    fn say_with_others(&mut self, msg: &Wire) {
+        if self.host_can & CAN_TOGETHER == 0 {
+            send_wire(&mut self.transport, self.server, msg);
+        } else if let Some(full) = self.bundle.add(msg) {
+            let _ = self.transport.send(self.server, &full);
+        }
+    }
+
+    fn send_bundle(&mut self) {
+        if let Some(bytes) = self.bundle.take() {
+            let _ = self.transport.send(self.server, &bytes);
         }
     }
 
@@ -2445,28 +2485,33 @@ impl<T: Transport> ClientEndpoint<T> {
             return;
         }
         if self.unsure.is_some() {
+            self.send_bundle();
             self.ping_if_due(now_us);
             self.transport.advance(now_us);
             return;
         }
         let gap = |at: Option<u64>, us: u64| at.is_none_or(|t| now_us.saturating_sub(t) >= us);
+        // T08-143: what travels together waits for the next input, unless there is none.
+        let say_gap = if self.host_can & CAN_TOGETHER == 0 {
+            SAY_GAP_US
+        } else if self.sent_input_since_flush {
+            0
+        } else {
+            2 * SAY_GAP_US
+        };
         let ack = self.receiver.ack_seq();
         let pause = if self.event_acks < EVENT_ACKS {
-            SAY_GAP_US
+            say_gap
         } else {
             EVENT_ACK_US
         };
         if ack > 0 && gap(self.event_ack_us, pause) {
             self.event_ack_us = Some(now_us);
             self.event_acks = self.event_acks.saturating_add(1);
-            send_wire(
-                &mut self.transport,
-                self.server,
-                &Wire::EventAck { seq: ack },
-            );
+            self.say_with_others(&Wire::EventAck { seq: ack });
         }
         if let Some(stamp) = self.ready {
-            send_wire(&mut self.transport, self.server, &Wire::Ready { stamp });
+            self.say_with_others(&Wire::Ready { stamp });
         }
         if let Some(bytes) = self.says.front()
             && self
@@ -2476,25 +2521,22 @@ impl<T: Transport> ClientEndpoint<T> {
             let seq = self.say_seq;
             let bytes = bytes.clone();
             self.say_sent_us = Some(now_us);
-            send_wire(&mut self.transport, self.server, &Wire::Say { seq, bytes });
+            self.say_with_others(&Wire::Say { seq, bytes });
         }
         if let Some(tick) = self.last_snapshot
-            && gap(self.snapshot_ack_us, SAY_GAP_US)
+            && gap(self.snapshot_ack_us, say_gap)
         {
             self.snapshot_ack_us = Some(now_us);
-            send_wire(
-                &mut self.transport,
-                self.server,
-                &Wire::SnapshotAck {
-                    tick,
-                    recent: self.recent_snapshots,
-                },
-            );
+            self.say_with_others(&Wire::SnapshotAck {
+                tick,
+                recent: self.recent_snapshots,
+            });
         }
         if self.told.is_due(self.word, now_us) {
             let word = Wire::Word { word: self.word };
-            send_wire(&mut self.transport, self.server, &word);
+            self.say_with_others(&word);
         }
+        // By itself, so that a host of an older version who took this one's place still reads it, and says that he does not know us.
         self.ping_if_due(now_us);
         if self.sent_input_since_flush {
             self.input_us = Some(now_us);
@@ -2503,6 +2545,7 @@ impl<T: Transport> ClientEndpoint<T> {
             self.send_input_packet();
         }
         self.sent_input_since_flush = false;
+        self.send_bundle();
         self.transport.advance(now_us);
     }
 
@@ -2517,7 +2560,9 @@ impl<T: Transport> ClientEndpoint<T> {
             send_wire(
                 &mut self.transport,
                 self.server,
-                &Wire::Can { bits: CAN_MOVED },
+                &Wire::Can {
+                    bits: CAN_MOVED | CAN_TOGETHER,
+                },
             );
         }
     }
