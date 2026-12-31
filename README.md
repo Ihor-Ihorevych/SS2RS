@@ -3,20 +3,21 @@
 An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious Sam 2*. It loads **your own copy** of the game's data and aims to play the game the way the original does — with a new, server-authoritative **co-op** netcode.
 
 <p align="center">
-  <img src="docs/images/screenshots/jungle.jpg" alt="The first level, the jungle, rendered by SS2RS" width="48%">
-  <img src="docs/images/screenshots/village-approach.jpg" alt="Approaching the village" width="48%">
+  <img src="docs/images/screenshots/jungle.jpg" alt="The jungle, level 1_1: soldiers pour out of the skull cave" width="48%">
+  <img src="docs/images/screenshots/chifang-bridge.jpg" alt="Chifang suburbs, level 3_1: fighters on the bridge" width="48%">
 </p>
 
 > **Status: beta (0.1.6).** The campaign runs from the first level on, and most levels have been played through by hand and work. What is left is **polish, mostly in level scripts and special moments** (see [Known rough spots](#known-rough-spots)). Co-op over the network is playable but young ([co-op guide](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/COOP.md)).
 
 ## Screenshots
 
-Level starts rendered by SS2RS from a Serious Sam 2 install: the 1_1 jungle and 1_2 village approach above, then 1_5, 3_1 and the 5_7 dragon arena. The levels, art and characters belong to Croteam and Devolver Digital and are shown only to illustrate what the engine does. The repository still ships no game files.
+Fights rendered by SS2RS (31 December 2026) from a Serious Sam 2 install, on the ultra preset: levels 1_1 and 3_1 above, then 5_3, 1_5, 3_1 and 7_3. A script holds the gun. The levels, art and characters belong to Croteam and Devolver Digital and are shown only to illustrate what the engine does. The repository still ships no game files.
 
 <p align="center">
-  <img src="docs/images/screenshots/city-suburbs.jpg" alt="The city suburbs, level 1_5" width="32%">
-  <img src="docs/images/screenshots/chifang.jpg" alt="Chifang suburbs, level 3_1" width="32%">
-  <img src="docs/images/screenshots/dragon-arena.jpg" alt="The dragon's arena, level 5_7" width="32%">
+  <img src="docs/images/screenshots/town.jpg" alt="The town, level 5_3" width="48%">
+  <img src="docs/images/screenshots/city.jpg" alt="The city suburbs, level 1_5" width="48%">
+  <img src="docs/images/screenshots/chifang-square.jpg" alt="Chifang suburbs, level 3_1" width="48%">
+  <img src="docs/images/screenshots/desert-arena.jpg" alt="The desert stadium, level 7_3" width="48%">
 </p>
 
 ## What it is — and is not
