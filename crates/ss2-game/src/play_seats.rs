@@ -309,6 +309,11 @@ impl PlaySession {
         (self.camera.yaw(), self.camera.pitch())
     }
 
+    /// Turn the local view to `yaw` and `pitch`, radians: a recording that is played (T08-025b).
+    pub fn set_view(&mut self, yaw: f32, pitch: f32) {
+        self.camera.set_view(yaw, pitch);
+    }
+
     /// The seated slots, lowest first.
     #[must_use]
     pub fn seated(&self) -> Vec<PlayerSlot> {

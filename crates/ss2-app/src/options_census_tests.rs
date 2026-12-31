@@ -162,7 +162,7 @@ fn reader_of(id: &str) -> Option<&'static str> {
         | "sprint"
         | "scope" => "AccessibilitySettings in the HUD, the menus, the picture and the controls",
         "player_name" | "host_port" | "max_players" | "net_graph" | "scoreboard_ping"
-        | "open_router_port" => "App::net_options_applied",
+        | "open_router_port" | "record_games" => "App::net_options_applied",
         "look_for_updates" => "App::look_for_updates at the next start",
         id if id.starts_with("key_") => "KeyMap in PlayControls (the file bindings.toml)",
         _ => return None,

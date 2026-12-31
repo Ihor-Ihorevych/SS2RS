@@ -131,6 +131,9 @@ struct Happened {
 }
 
 struct Outcome {
+    /// The client's game at the end, and the snapshots it got.
+    replica: PlaySession,
+    got: Vec<Vec<u8>>,
     difference: Option<String>,
     happened: Happened,
     host_out_per_sec: f64,
@@ -138,18 +141,23 @@ struct Outcome {
     snapshots_got: usize,
 }
 
-fn run_script<T: Transport>(
-    mut hrt: HostRuntime<NetHostLink<T>>,
-    mut crt: ClientRuntime<NetClientLink<T>>,
-    settle_frames: usize,
-) -> Outcome {
-    let records = [
+/// What stands in the room.
+fn things() -> [Record; 5] {
+    [
         puppet(1, [3.0, 0.0, -4.0]),
         puppet(2, [-2.5, 0.0, -6.25]),
         puppet(3, [1.0, 0.0, -9.0]),
         item(4, [2.0, 0.5, -2.0]),
         door(6, [0.0, 0.0, -5.0]),
-    ];
+    ]
+}
+
+fn run_script<T: Transport>(
+    mut hrt: HostRuntime<NetHostLink<T>>,
+    mut crt: ClientRuntime<NetClientLink<T>>,
+    settle_frames: usize,
+) -> Outcome {
+    let records = things();
     let (mut host, mut replica) = (session(), session());
     host.gameplay_mut().spawn_records(&records);
     replica.gameplay_mut().spawn_records(&records);
@@ -304,7 +312,10 @@ fn run_script<T: Transport>(
     let snapshots_got = cg.got.len();
     drop(sent);
     let difference = first_difference(hg.s, cg.s);
+    let got = cg.got;
     Outcome {
+        replica,
+        got,
         difference,
         happened,
         host_out_per_sec: host_out,
@@ -459,4 +470,66 @@ fn a_client_joining_a_horde_of_800_over_a_lossy_link_has_the_world_in_time() {
         );
         assert!(ticks <= 180, "joining took {ticks} ticks");
     }
+}
+
+/// T08-025b: a game that was recorded on a bad line and is played back tells the game the same snapshots in the same order and
+/// steps the same inputs, so the player's body, the characters and the door end where they ended.
+#[test]
+fn a_recorded_game_plays_back_as_it_was() {
+    use crate::coop_tape::{Player, Recorder};
+    let out = crate::coop_tape::tests::Shared::default();
+    let (ht, ct) = LoopbackNet::pair();
+    let server = ht.peer_id();
+    let hrt = host_over(Impaired::new(ht, LinkConfig::bad_wifi(), 5));
+    let mut crt = client_over(
+        Impaired::new(ct, LinkConfig::bad_wifi(), 6),
+        server,
+        "Ann",
+        0,
+    );
+    let recorder = Recorder::over(Box::new(out.clone()), "test".into(), "Ann").unwrap();
+    crt.link_mut().record(recorder);
+    let was = run_script(hrt, crt, 300);
+    let file = out.0.lock().unwrap().clone();
+    let raw: usize = was.got.iter().map(Vec::len).sum();
+    eprintln!(
+        "T08-025b: 12 s are {} B, of {raw} B of snapshots",
+        file.len()
+    );
+
+    let player = Player::parse(&file).unwrap();
+    assert_eq!(player.name(), "Ann");
+    let (_nobody, ct) = LoopbackNet::pair();
+    let mut crt = client_over(ct, server, "Ann", 0);
+    crt.link_mut().play(player);
+    let mut now_replica = session();
+    now_replica.gameplay_mut().spawn_records(&things());
+    let mut cg = RecReplica {
+        s: &mut now_replica,
+        got: Vec::new(),
+    };
+    // At another frame rate than it was recorded at, with the watcher's own keys down.
+    let dt = 1.0 / 97.0;
+    let own = NetInput {
+        movement: [127, 0, -127],
+        buttons: held::FIRE,
+        ..NetInput::default()
+    };
+    let mut frames = 0u64;
+    while !matches!(crt.state(), ConnState::Lost(_)) {
+        frames += 1;
+        assert!(frames < 97 * 60, "it comes to an end");
+        crt.frame(&mut cg, &own, dt, frames * 10_309);
+    }
+    assert_eq!(cg.got.len(), was.got.len());
+    assert!(cg.got == was.got, "the same snapshots");
+    let (then, now) = (&was.replica, &now_replica);
+    let feet = |s: &PlaySession| s.player_info(PlayerSlot(1)).unwrap().feet;
+    assert!(feet(then).distance(feet(now)) < 1.0e-3);
+    for p in then.gameplay().alive_puppets() {
+        let q = now.gameplay().puppet(p.entity).unwrap();
+        assert!(p.position.distance(q.position) < 1.0e-3);
+        assert_eq!(p.health, q.health);
+    }
+    assert_eq!(first_difference(then, now), None);
 }

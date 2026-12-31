@@ -143,7 +143,7 @@ pub fn launch_args() -> Option<&'static CoopArgs> {
     LAUNCH.get()
 }
 
-/// Takes `--host [PORT]`, `--dedicated`, `--max-players N`, `--password WORD` and `--name NAME` out of `args` and returns what
+/// Takes `--host [PORT]`, `--dedicated`, `--max-players N`, `--password WORD`, `--name NAME` and `--replay FILE` out of `args` and returns what
 /// is left; `--connect` stays for the shared launch options. `Ok(None)` when no co-op flag is there.
 ///
 /// # Errors
@@ -156,6 +156,7 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
     let mut dedicated = false;
     let mut password = String::new();
     let mut max_players: Option<String> = None;
+    let mut replay: Option<String> = None;
     let mut words = args.into_iter().peekable();
     while let Some(word) = words.next() {
         match word.as_str() {
@@ -184,6 +185,15 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
                 let value = words.next().ok_or("--max-players needs a number")?;
                 if max_players.replace(value).is_some() {
                     return Err("--max-players was given twice".into());
+                }
+            }
+            "--replay" => {
+                let value = words
+                    .next()
+                    .filter(|f| !f.is_empty())
+                    .ok_or("--replay needs the file of a recorded co-op game")?;
+                if replay.replace(value).is_some() {
+                    return Err("--replay was given twice".into());
                 }
             }
             "--name" => {
@@ -218,6 +228,9 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
             crate::coop_lan::first_name()
         }
     });
+    if replay.is_some() && (host.is_some() || connect.is_some()) {
+        return Err("--replay goes with neither --host nor --connect".into());
+    }
     let role = match (host, connect) {
         (Some(_), Some(_)) => return Err("--host and --connect cannot be used together".into()),
         (Some(port), None) => CoopRole::Host { port },
@@ -226,6 +239,13 @@ pub fn extract_args(args: Vec<String>) -> Result<(Option<CoopArgs>, Vec<String>)
         }
         (None, Some(addr)) => CoopRole::Client {
             addr: with_default_port(&addr),
+        },
+        (None, None) if replay.is_some() => CoopRole::Client {
+            addr: format!(
+                "{}{}",
+                crate::coop_tape::ADDRESS,
+                replay.unwrap_or_default()
+            ),
         },
         (None, None) if !password.is_empty() => {
             return Err("--password needs --host or --connect".into());
@@ -545,6 +565,10 @@ pub trait ClientLink {
     /// Says `text` to the host, reliably (T10-014b); `false` when it cannot be sent.
     fn say(&mut self, _text: &str) -> bool {
         false
+    }
+    /// A recording being played (T08-025b) has the input of the tick about to run; `None` for a live game.
+    fn recorded_step(&mut self) -> Option<crate::coop_tape::Next> {
+        None
     }
 }
 
@@ -1621,13 +1645,21 @@ impl<L: ClientLink> ClientRuntime<L> {
             let mut ran = 0;
             let mut first = true;
             while self.acc >= step_dt {
-                self.acc -= step_dt;
                 if ran == CLIENT_CATCH_UP {
                     self.acc = 0.0;
                     break;
                 }
+                let recorded = self.link.recorded_step();
+                if matches!(recorded, Some(crate::coop_tape::Next::Wait)) {
+                    // The time stays: the tick runs once the next frame has heard what comes before it.
+                    self.acc = self.acc.min(CLIENT_CATCH_UP as f32 * step_dt);
+                    break;
+                }
+                self.acc -= step_dt;
                 ran += 1;
-                let input = if first {
+                let input = if let Some(crate::coop_tape::Next::Input(input)) = recorded {
+                    input
+                } else if first {
                     self.since.first_tick(local)
                 } else {
                     NetInput {

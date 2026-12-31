@@ -57,6 +57,8 @@ pub(crate) struct CoopPrefs {
     pub(crate) scoreboard_ping: Option<bool>,
     /// Whether a hosted game asks the router to forward its UDP port (UPnP, T08-087). Off unless chosen: it opens a port to the internet.
     pub(crate) open_router_port: Option<bool>,
+    /// Whether the games this player joins are recorded (T08-025b). Off unless chosen.
+    pub(crate) record_games: Option<bool>,
     /// Whether the game asks at its start for a newer version (T12-029). On unless switched off.
     pub(crate) look_for_updates: Option<bool>,
 }
@@ -111,6 +113,11 @@ impl CoopPrefs {
         self.open_router_port.unwrap_or(false)
     }
 
+    /// Whether the games he joins are recorded (off unless chosen).
+    pub(crate) fn records_games(&self) -> bool {
+        self.record_games.unwrap_or(false)
+    }
+
     /// Whether the game asks at its start for a newer version (on unless switched off).
     pub(crate) fn looks_for_updates(&self) -> bool {
         self.look_for_updates.unwrap_or(true)
@@ -138,6 +145,7 @@ impl CoopPrefs {
                 "net_graph" => prefs.net_graph = parse_flag(&value),
                 "scoreboard_ping" => prefs.scoreboard_ping = parse_flag(&value),
                 "open_router_port" => prefs.open_router_port = parse_flag(&value),
+                "record_games" => prefs.record_games = parse_flag(&value),
                 "look_for_updates" => prefs.look_for_updates = parse_flag(&value),
                 _ => {}
             }
@@ -172,6 +180,9 @@ impl CoopPrefs {
         }
         if let Some(on) = self.open_router_port {
             out.push_str(&format!("open_router_port = {on}\n"));
+        }
+        if let Some(on) = self.record_games {
+            out.push_str(&format!("record_games = {on}\n"));
         }
         if let Some(on) = self.look_for_updates {
             out.push_str(&format!("look_for_updates = {on}\n"));
@@ -219,6 +230,7 @@ mod tests {
             net_graph: Some(true),
             scoreboard_ping: Some(false),
             open_router_port: Some(true),
+            record_games: Some(true),
             look_for_updates: Some(false),
         };
         assert_eq!(CoopPrefs::parse(&p.render()), p);

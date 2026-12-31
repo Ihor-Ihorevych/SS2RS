@@ -4751,3 +4751,83 @@ fn the_end_of_a_custom_level_leaves_the_campaigns_save_and_continue_alone() {
     assert_eq!(a.continue_saves().next(), Some(file));
     drop_saves(&dir);
 }
+
+/// T08-025b: a guest's game is recorded and then watched in a program that knows no host: the level loads, the recorded player walks
+/// where he walked whatever the watcher presses, and at the end the screen says so.
+#[test]
+fn a_recorded_co_op_game_is_watched_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = std::net::UdpSocket::bind("127.0.0.1:0")
+        .and_then(|s| s.local_addr())
+        .unwrap()
+        .port();
+    let args = |role| crate::coop_runtime::CoopArgs {
+        role,
+        name: "Ann".into(),
+        dedicated: false,
+        max_players: None,
+        password: String::new(),
+    };
+    let client = |addr: String| args(crate::coop_runtime::CoopRole::Client { addr });
+    let mut host = app();
+    host.coop_from_menu = true;
+    host.coop_menu_args = Some(args(crate::coop_runtime::CoopRole::Host { port }));
+    host.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut host);
+    let mut guest = app();
+    guest.begin_coop_wait(&client(format!("127.0.0.1:{port}")));
+    guest.coop.as_mut().unwrap().record_for_test(dir.path());
+    let me = ss2_game::coop::PlayerSlot(1);
+    let feet = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) if p.session.is_replica() => {
+            p.session.player_info(me).map(|i| i.feet)
+        }
+        _ => None,
+    };
+    let until = Instant::now() + Duration::from_secs(30);
+    let mut walked = Vec::new();
+    while walked.len() < 120 {
+        assert!(Instant::now() < until, "the guest never played");
+        run_script(&mut host, [ScriptStep::Frame]);
+        if walked.len() == 20 {
+            run_script(&mut guest, [key(KeyCode::W, true)]);
+        }
+        run_script(&mut guest, [ScriptStep::Frame]);
+        walked.extend(feet(&guest));
+        std::thread::sleep(Duration::from_millis(8));
+    }
+    let (from, to) = (walked[0], *walked.last().unwrap());
+    assert!(from.distance(to) > 2.0, "{from} to {to}");
+    drop(guest);
+    drop(host);
+
+    let file = std::fs::read_dir(dir.path()).unwrap().next().unwrap();
+    let file = file.unwrap().path();
+    let mut b = app();
+    b.begin_coop_wait(&client(format!(
+        "{}{}",
+        crate::coop_tape::ADDRESS,
+        file.display()
+    )));
+    assert!(b.failure.is_none() && b.coop_lookup.is_none());
+    run_script(&mut b, [key(KeyCode::S, true)]);
+    let mut seen = Vec::new();
+    let mut said = String::new();
+    let until = Instant::now() + Duration::from_secs(30);
+    while b.coop.is_some() {
+        assert!(Instant::now() < until, "it never ended");
+        run_script(&mut b, [ScriptStep::Frame]);
+        seen.extend(feet(&b));
+        if let Some((text, _)) = b.coop_banner() {
+            said = text;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let nearest = |p: ss2_core::math::Vec3| {
+        let far = seen.iter().map(|q| p.distance(*q));
+        far.fold(f32::MAX, f32::min)
+    };
+    assert!(walked.iter().all(|p| nearest(*p) < 0.2), "the same way");
+    assert!(seen.last().unwrap().distance(to) < 0.2);
+    assert_eq!(said, "The recording is over");
+}

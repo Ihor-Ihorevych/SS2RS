@@ -4212,6 +4212,17 @@ impl App {
                 let mut input = self.controls.frame(dt);
                 // T04-052: the options screen's mouse sensitivity and invert.
                 input.look = options::scaled_look(input.look, &self.game.gameplay);
+                // T08-025b: a recording has the player's keys, and what is in his hands.
+                let recorded = self.coop.as_ref().and_then(|c| c.recorded_input());
+                self.controls
+                    .set_recorded_fire(recorded.map(crate::coop_tape::fire_of));
+                if let Some(recorded) = &recorded {
+                    input = crate::coop_runtime::play_from_net(recorded);
+                    if let Some(weapons) = playing.weapons.as_mut() {
+                        let index = |n: u8| n.checked_sub(1).map(u16::from);
+                        weapons.follow(index(recorded.weapon), index(recorded.left_weapon));
+                    }
+                }
                 // T09-580: the player stands still while a cutscene camera is the view.
                 playing.cutscene_lock.step(
                     playing.session.gameplay().current_camera().is_some(),

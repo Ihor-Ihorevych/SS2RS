@@ -18,6 +18,7 @@ pub(crate) const MAX_PLAYERS: &str = "max_players";
 pub(crate) const NET_GRAPH: &str = "net_graph";
 pub(crate) const SCOREBOARD_PING: &str = "scoreboard_ping";
 pub(crate) const OPEN_ROUTER_PORT: &str = "open_router_port";
+pub(crate) const RECORD_GAMES: &str = "record_games";
 pub(crate) const LOOK_FOR_UPDATES: &str = "look_for_updates";
 
 /// The name row's own default. It stands for no name: a player without one gets one that others do not have
@@ -81,6 +82,13 @@ pub(crate) fn rows() -> Vec<RowSpec> {
         )
         .hint("Host only: asks your router (UPnP) to forward the host port while you host. From the next game."),
         RowSpec::new(
+            RECORD_GAMES,
+            "Record joined games",
+            RowKind::Toggle,
+            "off",
+        )
+        .hint("Keeps the next co-op games you join as files, with names and chat, to watch them again or to report a fault."),
+        RowSpec::new(
             LOOK_FOR_UPDATES,
             "Look for new versions",
             RowKind::Toggle,
@@ -109,6 +117,7 @@ pub(crate) fn load(screen: &mut SettingsScreen, prefs: &CoopPrefs, net_graph_now
             on_off(prefs.scoreboard_ping_on()).to_owned(),
         ),
         (OPEN_ROUTER_PORT, on_off(prefs.router_port_on()).to_owned()),
+        (RECORD_GAMES, on_off(prefs.records_games()).to_owned()),
         (
             LOOK_FOR_UPDATES,
             on_off(prefs.looks_for_updates()).to_owned(),
@@ -160,6 +169,11 @@ pub(crate) fn prefs_over(screen: &SettingsScreen, base: &CoopPrefs) -> CoopPrefs
         && on != base.router_port_on()
     {
         out.open_router_port = Some(on);
+    }
+    if let Some(on) = screen.applied(RECORD_GAMES).map(|t| t == "on")
+        && on != base.records_games()
+    {
+        out.record_games = Some(on);
     }
     if let Some(on) = screen.applied(LOOK_FOR_UPDATES).map(|t| t == "on")
         && on != base.looks_for_updates()

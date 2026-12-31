@@ -73,11 +73,37 @@ while let Some((tick, records)) = playback.step() {         // that tick's input
 
 A keyframe is the state **before** the inputs of its tick, so after restoring it, `step()` returns that tick's inputs first.
 
-## Not covered (follow-up T08-025b)
+## Recorded co-op games (T08-025b)
 
-This is the container only. Still to do: recording from the simulation (it does not exist yet: T08-003), the playback driver in the
-game and the `--replay <file>` launch option, a console command to save the last minutes, **compression** (snapshots will want it; a
-compressed record kind or whole-file wrapper needs a format version), replays across **different builds** (only the schema hash is
-compared; whether two builds with the same schema simulate identically is the determinism work of T07-026 and T08-026), and any
-**privacy review** of what a replay contains (player names in the notes, the host's name): a replay is meant to be attached to a
-public issue.
+`crates/ss2-app/src/coop_tape.rs` writes and plays recordings of a game that was **joined**. *Options, Network, Record joined games* (off unless
+chosen; `record_games` in `coop.toml`) records every game joined from then on as `co-op-<time>.ss2replay` in the folder `co-op` beside the log. The
+newest ten are kept, one ends by itself at 512 MiB, and it is handed to the system once a second, so a crash loses no more.
+`ss2-app --replay FILE` plays one: the level loads as in the recorded game, the recorded player walks and shoots with what they pressed, and at the end the
+screen says that the recording is over.
+
+What is in the file is what the client loop took in, in its order: an `Input` record for each tick the recorded player was stepped (the co-op input,
+22 bytes), and an `Event` record for each thing the host said. The first byte of an event is its kind:
+
+| Kind | Then |
+|---|---|
+| 0 connected | the seat |
+| 1 another host, 2 refused, 3 disconnected | nothing (the reason may name a host and is left out) |
+| 4 game event | the event as the host sent it |
+| 5 state of the world | host tick u32, acknowledged input u32, the state as `ss2_transport::delta::encode_moved` tells it against the one before |
+| 6 word on a showing | u32 |
+
+There are no `Snapshot` records: a state of the world says nothing of what events did before (doors, chapters, broken things), so a recording plays from its
+start and cannot be searched. Playing takes the place of the network under the same loop as a live game (`ClientLink`): a recorded tick is a tick of the
+game, and what the host said before it is heard before it, at any frame rate. So the played game goes through the code of the build that plays it,
+which is what a fault is looked for with. A recording of another network version or with other mods is refused with a sentence.
+
+### What a recording gives away (privacy)
+
+It is meant to be attached to a public issue, so: it holds the **names** of the players, what was written in the **chat**, the level and the mods' hash, and
+everything the recorded player did. It holds no address, no password and no reason text of the connection, and nothing of the machine but the build's
+version. Nothing sends it anywhere; the option's own hint says that names and chat are in it.
+
+## Not covered (follow-up T08-025c)
+
+The host's own game (it hears nothing from anybody; its guests can record), searching in a recording, choosing one in the menu (on a phone a file can be made
+but not watched), a free camera while watching, and state hashes.

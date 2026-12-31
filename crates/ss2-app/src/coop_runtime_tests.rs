@@ -1529,3 +1529,19 @@ fn a_player_who_does_nothing_loses_his_seat_on_a_server() {
         assert_eq!(away_at, if server { &when[..] } else { &[] });
     }
 }
+
+/// T08-025b: a recording is asked for like a host to join, and with none.
+#[test]
+fn a_recording_is_played_by_its_flag() {
+    let parse = |words: &[&str]| extract_args(words.iter().map(|w| (*w).to_owned()).collect());
+    let (args, rest) = parse(&["--replay", "C:/a b/x.ss2replay", "--portable"]).unwrap();
+    assert_eq!(rest, ["--portable"]);
+    let CoopRole::Client { addr } = args.unwrap().role else {
+        panic!("a client");
+    };
+    assert_eq!(addr, "recording:C:/a b/x.ss2replay");
+    assert!(parse(&["--replay"]).is_err());
+    assert!(parse(&["--replay", "a", "--replay", "b"]).is_err());
+    assert!(parse(&["--replay", "a", "--host"]).is_err());
+    assert!(parse(&["--replay", "a", "--connect", "h"]).is_err());
+}

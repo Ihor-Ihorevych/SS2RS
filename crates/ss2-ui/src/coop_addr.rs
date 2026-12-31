@@ -348,6 +348,7 @@ pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> 
 pub fn lost_text(reason: &str) -> String {
     match reason {
         "the host stopped" => "The host stopped the game".to_owned(),
+        "the recording is over" => "The recording is over".to_owned(),
         "the host stopped answering" => {
             "Lost the host: no answer for a minute. Check your network, then join again".to_owned()
         }
