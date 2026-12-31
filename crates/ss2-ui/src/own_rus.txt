@@ -268,6 +268,7 @@ SS2RSMsg.VotedForLevel=Вы проголосовали за {name}.
 SS2RSMsg.LevelVoteNote=На этом сервере игроки сами выбирают уровень: должно согласиться больше половины.
 SS2RSMsg.VoteNote=На этом сервере игроки решают вместе: должно согласиться больше половины остальных.
 SS2RSMsg.NotSaved=Игра не сохранена: {why}
+SS2RSMsg.PassedOver=Более новое сохранение не загружено: {why}
 SS2RSMsg.NextNotSaved=Следующий уровень не сохранен: {why}
 SS2RSMsg.GameLoaded=Игра загружена
 SS2RSMsg.BackupLoaded=Сохранение повреждено. Загружено предыдущее.
