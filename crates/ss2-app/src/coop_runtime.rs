@@ -97,6 +97,10 @@ const SILENT_SHIELD_COOLDOWN_TICKS: u32 = 40 * TICK_HZ;
 /// what he carries or drives is let go: a prop a door waits for, the only vehicle of the chapter.
 const LET_GO_TICKS: u32 = 10 * TICK_HZ;
 
+/// T08-180: a player of whom nothing was heard for this many ticks (three seconds, chosen: longer than a hitch) is away: the
+/// others can skip a scene without him.
+const AWAY_TICKS: u32 = 3 * TICK_HZ;
+
 /// How long the host holds a joiner's stream while its game loads the level before it gives up waiting for its
 /// "ready" and streams anyway (T08-013b); a very slow disk can take a minute.
 const READY_TIMEOUT_US: u64 = 120_000_000;
@@ -1304,6 +1308,10 @@ impl<L: HostLink> HostRuntime<L> {
             if seat.loading_since.is_none() && seat.shielded(now) {
                 game.protect_joiner(*slot);
             }
+            game.set_away(
+                PlayerSlot(*slot),
+                seat.loading_since.is_some() || seat.silent_ticks > AWAY_TICKS,
+            );
             if self.sends_idle_away && seat.idle_ticks == IDLE_TICKS {
                 tracing::info!(slot, name = %seat.name, "co-op: a player who did nothing for {IDLE_MINUTES} minutes is sent away");
                 // The number is a part of the sentence the player's game has in his language.
