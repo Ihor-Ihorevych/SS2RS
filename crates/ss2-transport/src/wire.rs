@@ -38,10 +38,15 @@ const TAG_SAY_ACK: u8 = 0x1B;
 const TAG_CAN: u8 = 0x1C;
 const TAG_SNAPSHOT_MOVED: u8 = 0x1D;
 const TAG_WORD: u8 = 0x1E;
-const TAG_MODS: u8 = 0x1F;
+const TAG_TOGETHER: u8 = 0x1F;
+const TAG_MODS: u8 = 0x20;
 
 /// [`Wire::Can`]: understands snapshots coded by [`crate::delta::encode_moved`] (T08-168).
 pub const CAN_MOVED: u32 = 1;
+/// [`Wire::Can`]: understands several messages in one datagram ([`Bundle`], T08-143).
+pub const CAN_TOGETHER: u32 = 2;
+/// The most messages of one [`Bundle`] that are read: an honest one has five or so, and each may ask for an answer.
+const MAX_TOGETHER: usize = 16;
 
 /// The most bytes of one [`Wire::Mods`].
 pub const MAX_MODS_BYTES: usize = 800;
@@ -123,7 +128,7 @@ pub enum Wire {
         /// The host counts a snapshot as lost only when its bit is clear.
         recent: u64,
     },
-    /// Client to host (T08-168): what this client understands beyond the first version of the protocol, a bit each
+    /// Client to host, and since T08-143 the host's answer to it (T08-168): what this side understands beyond the first version of the protocol, a bit each
     /// ([`CAN_MOVED`]). Sent with every ping, so that it needs no answer; a host that does not know the tag ignores it, and a
     /// client that never says it is sent what every version understands.
     Can {
@@ -166,6 +171,54 @@ pub enum Wire {
         /// The app's bytes, at most [`MAX_MODS_BYTES`].
         bytes: Vec<u8>,
     },
+}
+
+/// Several messages on their way in one datagram (T08-143): the tag, then each with its length (`u16`) before it. Every datagram
+/// costs 28 bytes of headers and more on a phone's radio, and a client has two or three things to say in every tick. Sent only to one
+/// who said [`CAN_TOGETHER`].
+#[derive(Debug, Default)]
+pub struct Bundle {
+    bytes: Vec<u8>,
+    count: usize,
+}
+
+impl Bundle {
+    /// Adds `msg`; what was in it already is returned to be sent when there is no room for both.
+    pub fn add(&mut self, msg: &Wire) -> Option<Vec<u8>> {
+        let one = encode(msg);
+        let full = self.count >= MAX_TOGETHER || self.bytes.len() + 3 + one.len() > MAX_DATAGRAM;
+        let before = if full { self.take() } else { None };
+        if self.bytes.is_empty() {
+            self.bytes.push(TAG_TOGETHER);
+        }
+        put_blob(&mut self.bytes, &one);
+        self.count += 1;
+        before
+    }
+
+    /// The datagram with all that is in it, which is then empty; a single message goes as itself.
+    pub fn take(&mut self) -> Option<Vec<u8>> {
+        let bytes = std::mem::take(&mut self.bytes);
+        match std::mem::take(&mut self.count) {
+            0 => None,
+            1 => Some(bytes[3..].to_vec()),
+            _ => Some(bytes),
+        }
+    }
+}
+
+/// The messages of a datagram: one, or those of a [`Bundle`]. What cannot be read of one is left out, and none is in another.
+pub fn decode_all(bytes: &[u8]) -> Vec<Wire> {
+    let Some((&TAG_TOGETHER, rest)) = bytes.split_first() else {
+        return decode(bytes).into_iter().collect();
+    };
+    let mut r = Reader { b: rest };
+    let mut out = Vec::new();
+    for _ in 0..MAX_TOGETHER {
+        let Ok(one) = r.blob() else { break };
+        out.extend(decode(&one));
+    }
+    out
 }
 
 /// Why bytes are not a wire message.
@@ -411,6 +464,38 @@ pub fn decode(bytes: &[u8]) -> Result<Wire, WireError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bundle_holds_what_fits_and_nothing_nested() {
+        let mut b = Bundle::default();
+        assert_eq!(b.take(), None);
+        let ack = Wire::EventAck { seq: 7 };
+        assert_eq!(b.add(&ack), None);
+        assert_eq!(b.take(), Some(encode(&ack)), "one goes as itself");
+        let input = Wire::Input {
+            frames: vec![(5, vec![1; 200]); 3],
+        };
+        assert_eq!(b.add(&input), None);
+        assert_eq!(b.add(&ack), None);
+        let full = b.add(&input).expect("no room for a second one");
+        assert!(full.len() <= MAX_DATAGRAM);
+        assert_eq!(decode_all(&full), [input.clone(), ack.clone()]);
+        assert_eq!(b.take(), Some(encode(&input)));
+        // Cut anywhere it gives what is whole.
+        for n in 0..full.len() {
+            assert!(decode_all(&full[..n]).len() < 2);
+        }
+        // One in another is not read, and of a flood of small ones a few.
+        let mut nested = vec![TAG_TOGETHER];
+        put_blob(&mut nested, &full);
+        assert_eq!(decode_all(&nested), []);
+        let mut many = vec![TAG_TOGETHER];
+        for _ in 0..100 {
+            put_blob(&mut many, &encode(&Wire::Ping { client_us: 1 }));
+        }
+        assert_eq!(decode_all(&many).len(), MAX_TOGETHER);
+        assert_eq!(decode(&full), Err(WireError::BadTag), "an older version");
+    }
 
     #[test]
     fn every_message_round_trips() {

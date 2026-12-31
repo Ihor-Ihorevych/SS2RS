@@ -393,7 +393,8 @@ fn a_fast_screen_sends_no_more_than_a_slow_one() {
     let fast = traffic(link, 60, 240, 5);
     println!("60 Hz {slow:?}, 240 Hz {fast:?}");
     assert!(fast.0 <= slow.0 * 3 / 2, "{slow:?} {fast:?}");
-    assert!(slow.0 <= 165, "{slow:?}");
+    // T08-143: what he has to say in a tick is one datagram.
+    assert!(slow.0 <= 70, "{slow:?}");
     assert!(slow.2 <= 60, "{slow:?}");
 }
 
