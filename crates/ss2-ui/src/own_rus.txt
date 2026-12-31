@@ -478,6 +478,7 @@ SS2RSOptions.Page.Accessibility=СПЕЦИАЛЬНЫЕ ВОЗМОЖНОСТИ
 SS2RSOptions.Page.Controller=ГЕЙМПАД
 SS2RSNetricsa.HintPad=КРЕСТОВИНА ВВЕРХ / ВНИЗ: задания    ВЛЕВО / ВПРАВО: описание
 SS2RSNetricsa.HintKeys=ВВЕРХ / ВНИЗ: задания    PAGE UP / PAGE DOWN: описание
+SS2RSNetricsa.HintFinger=НАЖМИТЕ "{exit}": закрыть    НАЖМИТЕ на страницу: {other}    ВЕДИТЕ пальцем: прокрутка
 SS2RSScores.You=(вы)
 SS2RSHUD.TheEnd=КОНЕЦ
 SS2RSPanel.Arrange=КНОПКИ: МЕСТО И РАЗМЕР

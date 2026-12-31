@@ -502,7 +502,7 @@ impl App {
     /// One finger report while Netricsa's page is open and the finger is not on its button: it scrolls the page.
     ///
     /// A **tap** on it (T03-144) is what a click of the mouse is there: it switches the left box between the description and
-    /// the level's figures, where a finger had no way to (the Use key, Enter or a click).
+    /// the level's figures, where a finger had no way to (the Use key, Enter or a click). On the word "exit" it closes the page (T10-204).
     pub(super) fn page_finger(&mut self, id: u64, phase: TouchPhase, x: f32, y: f32) -> AppControl {
         let now = self.clock.as_secs_f32();
         let slop = self.touch_slop();
@@ -529,7 +529,11 @@ impl App {
             _ => false,
         };
         if tapped && self.netricsa_open() {
-            self.hud.toggle_netricsa_left();
+            if self.hud.netricsa_exit_tapped(ss2_ui::Vec2 { x, y }) {
+                self.hud.close_netricsa();
+            } else {
+                self.hud.toggle_netricsa_left();
+            }
         }
         let ctx = MenuContext {
             scrollable: true,

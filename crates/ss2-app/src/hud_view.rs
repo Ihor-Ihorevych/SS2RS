@@ -421,6 +421,18 @@ impl HudView {
         }
     }
 
+    /// Name taps on the open page, not keys (T10-204).
+    pub(crate) fn set_netricsa_finger(&mut self, finger: bool) {
+        if let Some(page) = &mut self.page {
+            page.set_finger(finger);
+        }
+    }
+
+    /// Whether a tap at `at` is one on the open page's "exit".
+    pub(crate) fn netricsa_exit_tapped(&self, at: ss2_ui::Vec2) -> bool {
+        self.page.as_ref().is_some_and(|page| page.exit_tapped(at))
+    }
+
     /// Switch the open page's left box between the statistics and the description.
     pub(crate) fn toggle_netricsa_left(&mut self) {
         if let Some(page) = &mut self.page {
