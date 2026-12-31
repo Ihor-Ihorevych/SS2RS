@@ -31,6 +31,7 @@ impl MenuSkin {
             SlotMode::Demos => "PLAY DEMOS",
             SlotMode::Mods => "SELECT MOD",
             SlotMode::Players => "PLAYERS",
+            SlotMode::Levels => "SELECT LEVEL",
         };
         let page = match view.mode {
             SlotMode::Save => "SaveGame",
@@ -39,6 +40,7 @@ impl MenuSkin {
             SlotMode::Demos => "PlayDemo",
             SlotMode::Mods => "Mods",
             SlotMode::Players => "Players",
+            SlotMode::Levels => "Levels",
         };
         let caption = self.say(page, caption);
         Self::page_caption(out, zurich, &caption);
@@ -137,8 +139,11 @@ impl MenuSkin {
             };
             let level = self.say(page, &entry.level);
             put(zurich, ZURICH_SCALE * 0.85, &level, 274.0, WHITE);
-            let name = self.say(page, &entry.name);
-            put(verdana, small, &name, 298.0, PALE_BLUE);
+            // A level's name is its row's: once is enough.
+            if view.mode != SlotMode::Levels {
+                let name = self.say(page, &entry.name);
+                put(verdana, small, &name, 298.0, PALE_BLUE);
+            }
             put(verdana, small, &entry.date, 312.0, PALE_BLUE);
             // The fourth line is that of a game with mods (T10-186): the lines stand closer then.
             let lines = entry.details.len().min(MAX_DETAILS);
@@ -170,6 +175,7 @@ impl MenuSkin {
             SlotMode::Movies | SlotMode::Demos => "play",
             SlotMode::Mods => "on / off, left / right: order",
             SlotMode::Players => "throw out",
+            SlotMode::Levels => "vote",
         };
         self.draw_choose(page, select, 591.5, out);
         self.draw_back(page, "back", 54.5, out);
@@ -184,6 +190,7 @@ impl MenuSkin {
             let scale = ZURICH_SCALE * 0.8;
             let asked = match view.mode {
                 SlotMode::Players => "THROW OUT?",
+                SlotMode::Levels => "VOTE FOR IT?",
                 _ => "OVERWRITE?",
             };
             Self::text(

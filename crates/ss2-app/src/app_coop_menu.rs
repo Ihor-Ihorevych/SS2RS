@@ -10,6 +10,7 @@ use ss2_ui::data_wizard::WizardInput;
 use super::App;
 use crate::coop_lan::CoopPrefs;
 use crate::coop_runtime::{CoopArgs, CoopRole};
+use crate::play::TEST_ROOM_ID;
 use crate::scoreboard::Row;
 use ss2_ui::slot_screen::{SlotEntry, SlotMode, SlotScreen};
 
@@ -110,6 +111,23 @@ pub(super) fn rows_of(
 /// What the page says on a server (T08-177).
 const VOTE_NOTE: &str =
     "On this server the players decide together: more than half of the others have to agree.";
+
+/// "SELECT LEVEL" of a server whose players may vote for one (T10-151): the levels of this install. One the server has not is
+/// answered in the chat.
+pub(crate) fn level_vote(levels: &crate::play::Levels) -> SlotScreen {
+    let all = levels.shown_entries().into_iter();
+    let entries = all
+        .filter(|e| e.id != TEST_ROOM_ID)
+        .map(|e| SlotEntry::new(&e.id, &e.label, &e.id, &e.label))
+        .collect();
+    let mut screen = SlotScreen::new(SlotMode::Levels, entries);
+    screen.set_note(Some(LEVEL_NOTE.to_owned()));
+    screen
+}
+
+/// What that page says below the list.
+const LEVEL_NOTE: &str =
+    "On this server the players choose the level: more than half of them have to agree.";
 
 /// The list of the host's "PLAYERS" page: everybody but himself, the seat and the name together as the entry's key, so
 /// that another player who takes the seat is not taken for the one before.
@@ -269,17 +287,41 @@ impl App {
         }
     }
 
+    /// Says the `word` of a vote to the server; `false` when it cannot be sent.
+    fn vote(&mut self, word: &str) -> bool {
+        match (&mut self.coop, &mut self.phase) {
+            (Some(coop), Some(super::Phase::Playing(p))) => coop.say(&mut p.session, word),
+            _ => false,
+        }
+    }
+
+    /// "CHANGE LEVEL" of the pause menu on a server that lets its players choose (T10-151).
+    pub(super) fn open_level_vote(&mut self) {
+        self.slots = Some(level_vote(&self.levels));
+    }
+
+    /// This player's vote for the level `id`.
+    pub(super) fn vote_for_level(&mut self, id: &str) {
+        let voted = self.vote(&format!("{} {id}", super::dedicated::MAP_WORD));
+        let Some(screen) = &mut self.slots else {
+            return;
+        };
+        let name = screen.focused().map_or(id, |e| &e.name);
+        let text = if voted {
+            format!("You voted for {name}.")
+        } else {
+            "Not sent: the host does not answer.".to_owned()
+        };
+        screen.set_message(&text);
+    }
+
     /// Throw out the player of the list's entry `chosen`, if he still sits where he sat. On a server it is this player's vote for it.
     pub(super) fn throw_out(&mut self, chosen: &str) {
         if self.is_on_a_server() {
             let is_there = self.other_players().iter().any(|e| e.file == chosen);
             let name = chosen.split_once(':').map_or("", |(_, name)| name);
             let word = format!("{} {name}", super::dedicated::KICK_WORD);
-            let voted = is_there
-                && match (&mut self.coop, &mut self.phase) {
-                    (Some(coop), Some(super::Phase::Playing(p))) => coop.say(&mut p.session, &word),
-                    _ => false,
-                };
+            let voted = is_there && self.vote(&word);
             let text = match (is_there, voted) {
                 (true, true) => format!("You voted to throw {name} out."),
                 (true, false) => "Not sent: the host does not answer.".to_owned(),

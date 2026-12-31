@@ -74,6 +74,7 @@ impl AppState {
             | MenuCommand::UpdateGame
             | MenuCommand::RestartProgram
             | MenuCommand::OpenPlayers
+            | MenuCommand::OpenLevelVote
             | MenuCommand::OpenSetup => {}
             // The save and load lists open over the menu (T10-033); a save or load then moves the scene.
             MenuCommand::SaveGame | MenuCommand::LoadGame => {}

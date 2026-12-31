@@ -98,6 +98,8 @@ pub enum SlotMode {
     /// The players of a co-op game (T10-018b): the entries are the others in it, the row's right text the ping;
     /// choosing one asks, and yes gives [`SlotCommand::Load`] with him: the host throws him out.
     Players,
+    /// The levels a server's players may vote for (T10-151): choosing one asks, and yes gives [`SlotCommand::Load`] with it.
+    Levels,
 }
 
 impl SlotMode {
@@ -108,6 +110,7 @@ impl SlotMode {
             Self::Demos => "No demos.",
             Self::Mods => "No mods are installed.",
             Self::Players => "Nobody else is in the game.",
+            Self::Levels => "No levels.",
             _ => "No saved games.",
         }
     }
@@ -437,9 +440,11 @@ impl SlotScreen {
                 });
                 None
             }
-            (SlotMode::Save | SlotMode::Players, Some(entry)) if entry < self.entries.len() => {
+            (SlotMode::Save | SlotMode::Players | SlotMode::Levels, Some(entry))
+                if entry < self.entries.len() =>
+            {
                 // The original's "Overwrite?" opens on "yes"; our own "Throw out?" on "no".
-                let yes = self.mode == SlotMode::Save;
+                let yes = self.mode != SlotMode::Players;
                 self.confirm = Some(Confirm { entry, yes });
                 None
             }
@@ -454,7 +459,7 @@ impl SlotScreen {
 
     fn answer(&mut self, yes: bool) -> Option<SlotCommand> {
         let confirm = self.confirm.take()?;
-        if yes && self.mode == SlotMode::Players {
+        if yes && matches!(self.mode, SlotMode::Players | SlotMode::Levels) {
             let file = self.entries[confirm.entry].file.clone();
             return Some(SlotCommand::Load(file));
         }
@@ -655,6 +660,7 @@ impl SlotScreen {
             SlotMode::Demos => "Play demos",
             SlotMode::Mods => "Mods",
             SlotMode::Players => "Players",
+            SlotMode::Levels => "Select level",
         };
         let text = |out: &mut DrawList, pos: Vec2, text: String, size: f32, align| {
             out.texts.push(TextRun {
@@ -729,6 +735,7 @@ impl SlotScreen {
                 at,
                 match self.mode {
                     SlotMode::Players => format!("Throw {} out?", ask.name),
+                    SlotMode::Levels => format!("Vote for {}?", ask.name),
                     _ => format!("Overwrite {}?", ask.name),
                 },
                 40.0,

@@ -37,7 +37,7 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
 - **The players can throw somebody out** (T08-177): `!kick NAME` in the chat (the beginning of the name is enough), or *Players* in the
   pause menu. More than half of the others have to agree within a minute, and always two, so it takes three in the game. Who was voted out is
   kept out for 10 minutes, by the address, or by the name where all come from one address of the machine itself (a tunnel). A restart of the server forgets it.
-- **The players can choose the level** only with `--vote-level` (T08-177; `vote_level = true` in the settings file): `!map 2_1` in the chat, with more than
+- **The players can choose the level** only with `--vote-level` (T08-177; `vote_level = true` in the settings file): *Change Level* in the pause menu (T10-151, guests newer than 0.1.6) or `!map 2_1` in the chat, with more than
   half of all. Whoever is alone decides alone. They begin the level as `map` on the console does.
 - **A player who does nothing for 20 minutes gives his seat up** (T08-163): no key, no look around, no word in the chat. He reads why and can join
   again. A game hosted from the menu sends nobody away.

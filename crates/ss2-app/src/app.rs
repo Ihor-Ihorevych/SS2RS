@@ -109,7 +109,7 @@ mod cheats;
 #[path = "app_console_audio.rs"]
 mod console_audio;
 #[path = "app_coop_menu.rs"]
-mod coop_flow;
+pub(crate) mod coop_flow;
 #[path = "app_dedicated.rs"]
 mod dedicated;
 pub(crate) use dedicated::take_argument as take_dedicated_argument;
@@ -2698,6 +2698,8 @@ impl App {
             None => ss2_ui::CoopRole::None,
         });
         self.menu.set_votes(self.is_on_a_server());
+        let levels = matches!(&self.phase, Some(Phase::Playing(p)) if p.session.level_votes());
+        self.menu.set_level_votes(levels);
         match &self.phase {
             Some(Phase::Playing(p)) if !client && p.session.game_over() => {
                 let frozen = p.session.game_mode().frozen_at().is_some();
@@ -3016,6 +3018,7 @@ impl App {
                 MenuCommand::UpdateGame => self.update_game(),
                 MenuCommand::RestartProgram => self.restart_program(),
                 MenuCommand::OpenPlayers => self.open_players(),
+                MenuCommand::OpenLevelVote => self.open_level_vote(),
                 MenuCommand::OpenSetup => self.open_setup(None),
                 MenuCommand::OptionsApplied => {
                     self.options_applied();

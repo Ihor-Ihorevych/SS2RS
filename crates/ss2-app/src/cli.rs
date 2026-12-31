@@ -572,11 +572,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                 "pause" => Some(ScreenId::Pause),
                 "pause_host" => Some(ScreenId::PauseHost),
                 "pause_server" => Some(ScreenId::PauseServer),
+                "pause_server_levels" => Some(ScreenId::PauseServerLevels),
                 "about" => Some(ScreenId::About),
                 "game_over" => Some(ScreenId::GameOver),
                 other => {
                     return Err(format!(
-                        "unknown screen '{other}' (expected main, single, difficulty, levels, options, pause, pause_host, pause_server, about or game_over)"
+                        "unknown screen '{other}' (expected main, single, difficulty, levels, options, pause, pause_host, pause_server, pause_server_levels, about or game_over)"
                     ));
                 }
             };

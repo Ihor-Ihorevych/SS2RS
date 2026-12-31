@@ -99,7 +99,7 @@ pub(super) const RESTART_WORD: &str = "!restart";
 /// T08-177: this and a player's name: he shall go.
 pub(super) const KICK_WORD: &str = "!kick";
 /// T08-177: this and a level's name: the game shall go there.
-const MAP_WORD: &str = "!map";
+pub(super) const MAP_WORD: &str = "!map";
 /// How long such a word counts, seconds.
 const VOTE_SECONDS: f32 = 60.0;
 
@@ -571,6 +571,7 @@ impl App {
                 // T08-146: nor does anyone play the body's grab and throw.
                 let _ = playing.session.take_body_terms();
                 let _ = playing.session.gameplay_mut().take_effect_events();
+                playing.session.set_level_votes(server.level_votes);
                 if !playing.session.game_over() {
                     server.waited = 0.0;
                     let named = |slot: PlayerSlot| {

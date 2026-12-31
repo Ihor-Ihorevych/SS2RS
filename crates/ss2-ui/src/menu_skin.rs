@@ -130,9 +130,11 @@ fn page_of(screen: ScreenId) -> &'static str {
         ScreenId::Title | ScreenId::Main | ScreenId::MainContinue => "MainMenu",
         ScreenId::SingleNew | ScreenId::SingleContinue => "Singleplayer",
         ScreenId::Difficulty => "SelectDifficulty",
-        ScreenId::PauseOriginal | ScreenId::PauseHost | ScreenId::PauseServer | ScreenId::Pause => {
-            "InGameMenu"
-        }
+        ScreenId::PauseOriginal
+        | ScreenId::PauseHost
+        | ScreenId::PauseServer
+        | ScreenId::PauseServerLevels
+        | ScreenId::Pause => "InGameMenu",
         ScreenId::GameOver => "GameOver",
         ScreenId::Cheats => "Cheats",
         _ => "Options",
@@ -162,7 +164,9 @@ fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
             (320.0, 180.0 + 30.0 * i, 256.0, HAlign::Center)
         }
         // The in-game menu with one row more, in the same box.
-        ScreenId::PauseHost => (320.0, 150.0 + 30.0 * i, 256.0, HAlign::Center),
+        ScreenId::PauseHost | ScreenId::PauseServerLevels => {
+            (320.0, 150.0 + 30.0 * i, 256.0, HAlign::Center)
+        }
         // The original has no layout of its own for the game-over menu (T10-053): three rows in the in-game menu's box, centred on the box.
         ScreenId::GameOver => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         _ => return None,
@@ -200,6 +204,7 @@ fn room(screen: ScreenId) -> Option<Room> {
         ScreenId::PauseOriginal
         | ScreenId::PauseHost
         | ScreenId::PauseServer
+        | ScreenId::PauseServerLevels
         | ScreenId::Cheats
         | ScreenId::GameOver => (262.0, 818.0, 2),
         _ => return None,
@@ -332,6 +337,7 @@ pub(crate) fn back_rect(screen: ScreenId) -> Option<Rect> {
         ScreenId::PauseOriginal
         | ScreenId::PauseHost
         | ScreenId::PauseServer
+        | ScreenId::PauseServerLevels
         | ScreenId::Cheats => 169.0,
         _ => return None,
     };
@@ -716,6 +722,7 @@ impl MenuSkin {
             ScreenId::PauseOriginal
             | ScreenId::PauseHost
             | ScreenId::PauseServer
+            | ScreenId::PauseServerLevels
             | ScreenId::GameOver
             | ScreenId::Cheats => {
                 background(out, self.area.get(), UNDERLAY_TINT);
@@ -804,6 +811,7 @@ impl MenuSkin {
             ScreenId::PauseOriginal
                 | ScreenId::PauseHost
                 | ScreenId::PauseServer
+                | ScreenId::PauseServerLevels
                 | ScreenId::GameOver
                 | ScreenId::Cheats
         );
