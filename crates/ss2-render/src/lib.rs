@@ -92,6 +92,7 @@ pub use nine_slice::*;
 pub use quality_test::tier_for_fill_rate;
 pub use scissor::*;
 pub use shader_source::{SHADER_DIR, SHADER_FILES};
+pub use text::text_width;
 pub use ui_frame::{Filter, ImageDraw, ImageHandle, NineSliceDraw, UiCommand, UiFrame};
 pub use video_memory::{
     PRETEND_ENV as VIDEO_MEMORY_ENV, highest_tier_for, targets_estimate, texture_room,

@@ -66,6 +66,20 @@ fn lay_out(font_system: &mut FontSystem, run: &TextRun, scale: f32, min_px: f32)
     buffer
 }
 
+/// How wide `text` is drawn in a run of `size`, in canvas units: its longest line, not wrapped (T10-203). It loads the font each
+/// time: for a test or a tool, not for a frame.
+#[must_use]
+pub fn text_width(text: &str, size: f32) -> f32 {
+    let mut font_system = fonts();
+    let attrs = Attrs::new().family(Family::Name("Inter"));
+    let mut buffer = Buffer::new(&mut font_system, Metrics::new(size, size * 1.25));
+    buffer.set_size(None, None);
+    buffer.set_text(text, &attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(&mut font_system, false);
+    let lines = buffer.layout_runs().map(|run| run.line_w);
+    lines.fold(0.0, f32::max)
+}
+
 /// Draws text with glyphon. Each batch of text of a frame has its own `TextRenderer` (glyphon draws everything a
 /// renderer has prepared in one call, so text between two other draws needs a renderer of its own); they share
 /// one glyph atlas.

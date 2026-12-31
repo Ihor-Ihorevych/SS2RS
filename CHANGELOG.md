@@ -15,6 +15,10 @@ mod author.
 - On a server whose owner allows it (`--vote-level`), Change Level in the pause menu shows the levels with their pictures, and the players vote for one there. Before, it took `!map` in the chat.
 - The co-op games you recorded (Options, Network, Record joined games) are in the list of PLAY DEMOS in the main menu and play from there, also on a phone.
 
+### Fixed
+
+- Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
+
 ## [0.1.6] - 2026-12-31
 
 ### Changed

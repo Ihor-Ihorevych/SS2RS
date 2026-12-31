@@ -39,7 +39,7 @@ const LOW: (f32, f32) = (0.25, 0.6);
 /// The size of a name, canvas units.
 const SIZE: f32 = 30.0;
 /// The room a name has: a longer one is cut (T08-120: 24 letters make a plate as wide as a fifth of the screen).
-const NAME_ROOM: f32 = 300.0;
+const NAME_ROOM: f32 = 400.0;
 /// How far a plate moves to clear another one, canvas units.
 const STACK: f32 = 46.0;
 /// Players this near in distance count as equally near, so that their plates keep a steady order (T08-120).
