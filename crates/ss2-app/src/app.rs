@@ -309,7 +309,15 @@ fn client_events(
             // T10-014b: what somebody said.
             NetEvent::Chat { slot, text } => {
                 let name = playing.session.player_name(slot).unwrap_or("");
-                chat.heard(name, &text);
+                // T10-209: the seat of a host that nobody plays on is the server's own voice.
+                let server =
+                    slot == ss2_game::coop::PlayerSlot::HOST && nobody_hosts(&playing.session);
+                if server {
+                    let said = ss2_ui::own_text::say_of_a_server(hud.strings(), &text);
+                    chat.heard(name, &said);
+                } else {
+                    chat.heard(name, &text);
+                }
                 sound.menu_sound(crate::menu_view::CHAT_SOUND);
             }
             // T09-012: a place somebody marked.

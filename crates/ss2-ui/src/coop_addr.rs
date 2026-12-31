@@ -255,7 +255,7 @@ pub fn mods_differ_text(own_mods: &[String]) -> String {
         format!("You have these mods on: {}", own_mods.join(", "))
     };
     format!(
-        "Different mods: {own}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off"
+        "Different mods: {own}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the SELECT MOD page of the main menu. If the host plays without mods, switch yours off"
     )
 }
 
@@ -281,7 +281,7 @@ pub fn mods_facts(own: &[(String, String, u64)], hosts: &[(String, String, u64)]
     };
     if !own.iter().map(|m| &m.0).eq(hosts.iter().map(|m| &m.0)) {
         return format!(
-            "{MODS_REFUSED}: the host plays with {}, and you with {}. Pick the same ones in the same order on the MODS page of the main menu",
+            "{MODS_REFUSED}: the host plays with {}, and you with {}. Pick the same ones in the same order on the SELECT MOD page of the main menu",
             names(hosts),
             names(own)
         );
@@ -384,7 +384,7 @@ mod tests {
         };
         assert_eq!(
             say(&[], &[m("Ren", 1), m("Banned", 2)]),
-            "Different mods: the host plays with Ren, Banned, and you with no mods. Pick the same ones in the same order on the MODS page of the main menu"
+            "Different mods: the host plays with Ren, Banned, and you with no mods. Pick the same ones in the same order on the SELECT MOD page of the main menu"
         );
         assert!(
             say(&[m("Ren", 1)], &[]).contains("the host plays with no mods, and you with Ren.")
@@ -550,7 +550,7 @@ mod tests {
         assert!(
             mods.starts_with("Different mods: You have these mods on: Renovation, Extra")
                 && mods.contains("Ask the host which mods are on")
-                && mods.contains("MODS page"),
+                && mods.contains("SELECT MOD page"),
             "{mods}"
         );
         assert!(

@@ -224,7 +224,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSMsg.ModsTheirs",
-        "Different mods: the host plays with {theirs}, and you with {own}. Pick the same ones in the same order on the MODS page of the main menu",
+        "Different mods: the host plays with {theirs}, and you with {own}. Pick the same ones in the same order on the SELECT MOD page of the main menu",
     ),
     (
         "SS2RSMsg.ModsFiles",
@@ -232,11 +232,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSMsg.ModsDifferNone",
-        "Different mods: You have no mod on, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off",
+        "Different mods: You have no mod on, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the SELECT MOD page of the main menu. If the host plays without mods, switch yours off",
     ),
     (
         "SS2RSMsg.ModsDiffer",
-        "Different mods: You have these mods on: {mods}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the MODS page of the main menu. If the host plays without mods, switch yours off",
+        "Different mods: You have these mods on: {mods}, and the host plays with other ones (another mod, another version of one, or another order). Ask the host which mods are on, then pick the same ones, with the same files, on the SELECT MOD page of the main menu. If the host plays without mods, switch yours off",
     ),
     // The lists of saves, demos, movies, mods, players.
     ("SS2RSMsg.NewSave", "NEW SAVE"),
@@ -266,6 +266,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.MinAgo", "{n} min ago"),
     ("SS2RSMsg.HoursAgo", "{n} h ago"),
     ("SS2RSMsg.DaysAgo", "{n} days ago"),
+    ("SS2RSMsg.DayAgo", "1 day ago"),
     ("SS2RSMsg.InUse", "IN USE"),
     ("SS2RSMsg.ModOn", "ON"),
     ("SS2RSMsg.ModOff", "OFF"),
@@ -303,6 +304,44 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.VoteNote",
         "On this server the players decide together: more than half of the others have to agree.",
     ),
+    // T10-209: what a server says in the chat about votes ([`say_of_a_server`]); it writes English to everybody.
+    (
+        "SS2RSMsg.VoteOut",
+        "Throw {name} out? {have} of {need} votes. To agree, write !kick {name}",
+    ),
+    (
+        "SS2RSMsg.VoteLevel",
+        "Go to {level}? {have} of {need} votes. To agree, write !map {level}",
+    ),
+    (
+        "SS2RSMsg.VoteRestart",
+        "Start the chapter again? {have} of {need} votes. To agree, write !restart",
+    ),
+    ("SS2RSMsg.VoteIsOut", "{name} was voted out"),
+    ("SS2RSMsg.VoteIsLevel", "The game goes to {level}"),
+    ("SS2RSMsg.VoteIsRestart", "The chapter starts again"),
+    (
+        "SS2RSMsg.VoteNoLevels",
+        "This server does not let its players choose the level",
+    ),
+    (
+        "SS2RSMsg.VoteWhichLevel",
+        "Which level? Write !map and the beginning of its name, like !map 1_2",
+    ),
+    (
+        "SS2RSMsg.VoteWho",
+        "Who? Write !kick and the name of another player",
+    ),
+    (
+        "SS2RSMsg.VoteTooFew",
+        "It takes two players to vote a third one out",
+    ),
+    // T10-209: the keys of the keyboard on the screen.
+    ("SS2RSMsg.KeySpace", "space"),
+    ("SS2RSMsg.KeyDelete", "delete"),
+    ("SS2RSMsg.KeyEnter", "ENTER"),
+    ("SS2RSMsg.KeyCancel", "cancel"),
+    ("SS2RSMsg.KeyPaste", "paste"),
     ("SS2RSMsg.NotSaved", "The game was not saved: {why}"),
     ("SS2RSMsg.PassedOver", "A newer save was not loaded: {why}"),
     (
@@ -392,6 +431,22 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "it needs the mod {id}, which is not installed",
     ),
     ("SS2RSMsg.ModNeedsBad", "it needs the mod {id}, and {why}"),
+    (
+        "SS2RSMsg.ModCircle",
+        "it and the mods it needs need each other in a circle",
+    ),
+    (
+        "SS2RSMsg.ModNoFile",
+        "the folder Content has no file {id}.mod",
+    ),
+    (
+        "SS2RSMsg.ModBadFile",
+        "its .mod file cannot be read ({reason})",
+    ),
+    (
+        "SS2RSMsg.ModNoArchive",
+        "there is no .gro archive with files directly in its folder Content/{id}",
+    ),
     ("SS2RSMsg.ModCannotOn", "{name} cannot be turned on: {why}."),
     ("SS2RSMsg.ModStays", "{name} stays: another mod needs it."),
     (
@@ -611,7 +666,17 @@ fn fixed_len(template: &str) -> usize {
 
 /// The sentence for one line (or one run of lines) of `text`, if a template fits it.
 fn one(strings: &StringTable, text: &str, depth: usize) -> Option<String> {
-    let (key, english, found) = catalog()
+    one_of(catalog(), strings, text, depth)
+}
+
+/// [`one`] among `templates`.
+fn one_of(
+    templates: impl Iterator<Item = &'static (&'static str, &'static str)>,
+    strings: &StringTable,
+    text: &str,
+    depth: usize,
+) -> Option<String> {
+    let (key, english, found) = templates
         .filter_map(|(key, english)| fit(english, text).map(|found| (*key, *english, found)))
         .max_by_key(|(_, english, _)| fixed_len(english))?;
     let mut said = strings.translate(&format!("{key}={english}")).into_owned();
@@ -710,6 +775,13 @@ pub fn say<'a>(strings: &StringTable, text: &'a str) -> Cow<'a, str> {
         say_at(strings, text, DEPTH)
     };
     crate::pad_words::of_line(text, said)
+}
+
+/// What a server that nobody plays on said in the chat, in the language of `strings` (T10-209): its sentences about votes and no others,
+/// and the names in them as they are.
+pub fn say_of_a_server<'a>(strings: &StringTable, text: &'a str) -> Cow<'a, str> {
+    let votes = catalog().filter(|(key, _)| key.starts_with("SS2RSMsg.Vote"));
+    one_of(votes, strings, text, 0).map_or(Cow::Borrowed(text), Cow::Owned)
 }
 
 /// Every text of `list` (a screen drawn in plain fallback form: the single player setup, the level picker) in the language of `strings`.
@@ -903,6 +975,20 @@ mod tests {
                 assert!(!tail.is_empty(), "{key}: {{{name}}} is followed by a hole");
             }
         }
+    }
+
+    #[test]
+    fn a_servers_votes_are_said_in_the_players_language_and_its_names_are_kept() {
+        let table = crate::l10n::own_table("rus");
+        assert_eq!(
+            say_of_a_server(
+                &table,
+                "Throw just now out? 1 of 2 votes. To agree, write !kick just now"
+            ),
+            "Исключить игрока just now? Голосов: 1 из 2. Чтобы согласиться, напишите !kick just now"
+        );
+        // Nothing but votes: another line stays as it was written.
+        assert_eq!(say_of_a_server(&table, "2 days ago"), "2 days ago");
     }
 
     /// T10-194: a sentence of the catalog is said in Russian with its holes in place and its words kept (`ngrok tcp`), and every language

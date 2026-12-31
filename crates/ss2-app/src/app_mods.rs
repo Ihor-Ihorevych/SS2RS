@@ -98,19 +98,47 @@ pub(crate) fn cannot_run(installed: &InstalledMods, m: &InstalledMod) -> Option<
     {
         return Some(p.message.clone());
     }
-    // What it needs must be there and run too.
-    for needed in &m.requires {
-        match installed.get(needed) {
-            None => return Some(format!("it needs the mod {needed}, which is not installed")),
-            Some(other) if other.id() != m.id() => {
-                if let Some(why) = cannot_run_alone(other) {
-                    return Some(format!("it needs the mod {needed}, and {why}"));
-                }
+    // What it needs must be there and run too, and what that needs (T13-043).
+    let mut needs: Vec<&String> = m.requires.iter().collect();
+    let mut at = 0;
+    while let Some(needed) = needs.get(at).copied() {
+        at += 1;
+        let Some(other) = installed.get(needed) else {
+            return Some(format!("it needs the mod {needed}, which is not installed"));
+        };
+        if other.id() == m.id() {
+            continue;
+        }
+        if let Some(why) = cannot_run_alone(other) {
+            return Some(format!("it needs the mod {needed}, and {why}"));
+        }
+        for next in &other.requires {
+            if !needs.contains(&next) {
+                needs.push(next);
             }
-            Some(_) => {}
         }
     }
-    None
+    installed
+        .plan(&[m.id().to_owned()])
+        .is_err()
+        .then(|| "it and the mods it needs need each other in a circle".to_owned())
+}
+
+/// Why a mod of which something is there is not among the install's mods (T13-043), for a row of its own; `None` for a problem that
+/// the mod's own row tells, or that is not of one mod.
+fn kept_out(installed: &InstalledMods, p: &ss2_vfs::ModProblem) -> Option<String> {
+    if p.id.is_empty() || installed.get(&p.id).is_some() {
+        return None;
+    }
+    match p.kind {
+        ProblemKind::NoDescriptor => Some(format!("the folder Content has no file {}.mod", p.id)),
+        ProblemKind::BadDescriptor => Some(format!("its .mod file cannot be read ({})", p.message)),
+        ProblemKind::NoArchive => Some(format!(
+            "there is no .gro archive with files directly in its folder Content/{}",
+            p.id
+        )),
+        ProblemKind::BadNfo | ProblemKind::UnreadableArchive => None,
+    }
 }
 
 /// [`cannot_run`] without looking at what the mod needs.
@@ -215,9 +243,25 @@ pub(crate) fn entries(
         let at = order.iter().position(|id| id == m.id());
         (at.unwrap_or(order.len()), m.info.name.to_lowercase())
     });
-    mods.into_iter()
+    let mut rows: Vec<SlotEntry> = mods
+        .into_iter()
         .map(|m| entry(installed, m, &order, running, strings))
-        .collect()
+        .collect();
+    // T13-043: a mod that somebody put there and that cannot be loaded at all is listed too, with the reason.
+    for p in &installed.problems {
+        if let Some(why) = kept_out(installed, p)
+            && rows.iter().all(|r| r.file != p.id)
+        {
+            let status = own_text::say(strings, "Cannot be turned on");
+            let mut row = SlotEntry::new(&p.id, &p.id, "", &status);
+            row.age = "NOT RUN".to_owned();
+            let why = own_text::say(strings, &format!("Cannot run: {why}.")).into_owned();
+            row.details = wrap(&why, DETAIL_COLUMNS);
+            row.details.truncate(ss2_ui::menu_skin::mods::DETAIL_LINES);
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 fn entry(

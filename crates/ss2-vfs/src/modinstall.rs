@@ -49,6 +49,8 @@ pub enum ProblemKind {
     BadNfo,
     /// An archive of the mod cannot be opened: the mod cannot be mounted.
     UnreadableArchive,
+    /// Somebody put the mod's `.mod` file into the install, and its folder has no archive with content (T13-043): nothing to mount.
+    NoArchive,
 }
 
 /// Something wrong with one mod of the install; the scan goes on with the others.
@@ -270,6 +272,17 @@ pub fn scan_installed_mods(dir: impl AsRef<Path>) -> Result<InstalledMods> {
             if found.has_files() {
                 mods.push(found);
             } else {
+                // Those that the game's own patches describe are no mods anybody installed; a loose file is.
+                if found.descriptor == DescriptorSource::Loose {
+                    problems.push(ModProblem {
+                        id: found.info.id.clone(),
+                        kind: ProblemKind::NoArchive,
+                        message: format!(
+                            "there is no .gro archive with files in Content/{}/, so there is nothing to load",
+                            found.info.id
+                        ),
+                    });
+                }
                 without_files.push(found.info.id);
             }
         }
@@ -390,7 +403,7 @@ fn scan_one(
         return None;
     };
     let manifest = match bytes {
-        Ok(bytes) => ModManifest::parse(&String::from_utf8_lossy(&bytes)),
+        Ok(bytes) => ModManifest::parse(&crate::decode_text(&bytes)),
         Err(message) => Err(Error::invalid(".mod file", message)),
     };
     let manifest = match manifest {

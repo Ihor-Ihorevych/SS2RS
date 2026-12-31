@@ -171,6 +171,9 @@ impl WizardScene {
 
     /// The translations of the wizard's screens (the menu's entry: those in force there).
     pub(crate) fn set_strings(&mut self, strings: ss2_ui::l10n::StringTable) {
+        if let Some(flow) = &mut self.import {
+            flow.set_strings(strings.clone());
+        }
         self.wizard.set_strings(strings);
     }
 

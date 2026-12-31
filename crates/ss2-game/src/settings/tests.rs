@@ -2272,7 +2272,11 @@ fn a_word_has_the_originals_option_key_where_its_box_says_the_same() {
     );
     assert_eq!(
         key("shadows", "low", "Low").as_deref(),
-        Some("SS2RSOptions.Word.Low")
+        Some("SS2RSOptions.Row.shadows.Low")
+    );
+    assert_eq!(
+        key("shadows", "off", "Off").as_deref(),
+        Some("SS2RSOptions.Word.Off")
     );
     assert_eq!(key("resolution", "1920x1080", "1920x1080"), None);
     assert_eq!(key("language", "deu", "Deutsch"), None);

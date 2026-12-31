@@ -24,6 +24,8 @@ mod author.
 
 ### Fixed
 
+- Mods: a mod with one damaged level description no longer leaves the game without any level at every start; a mod that was put into the wrong folder or lacks a file is listed on the SELECT MOD page with the reason instead of not at all; a mod that needs a missing mod by way of another one says so before it is turned on.
+- In Russian and German: a server's questions about votes in the chat, and the keys of the keyboard on the screen, are translated (a German player also gets the ä first when holding the a); the page for mods and the automatic language are called as in the menu; "1 day ago", the shadows and the size of the subtitles read right; the first-run pages keep to the language you chose.
 - On a phone, when a game file is missing or damaged, the first page now says which one, and a whole copy elsewhere on the phone is used instead; before, it spoke of an option nobody had typed, and another folder that was chosen was forgotten at the next start. On a PC, a typed folder may start with `~`, and one that is not a full path is remembered too.
 - A window stretched over several monitors (more than 8192 pixels wide) no longer ends the game with a message about the graphics card, and the picture no longer gets blurrier for a while after the window was dragged or the PC slept.
 - A file of settings, controls or level records that cannot be read is no longer replaced by an empty one: it is kept beside it and you are told. A save is no longer lost when a virus scanner looks at the old one at that moment, and "New Game" also asks before it takes the place of a newer version's automatic save.
