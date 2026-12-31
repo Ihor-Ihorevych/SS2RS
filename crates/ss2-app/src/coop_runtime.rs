@@ -464,6 +464,12 @@ pub trait HostLink {
     }
     /// Sends an event to every client, reliably.
     fn send_event(&mut self, bytes: &[u8]);
+    /// The clients that are there and the last word of each (T08-171); `None` for one whose version knows no words.
+    fn words(&self) -> Vec<(u8, Option<u32>)> {
+        Vec::new()
+    }
+    /// The host's word to them all from now on (T08-171).
+    fn set_word(&mut self, _word: u32) {}
     /// Throws a client out.
     fn kick(&mut self, slot: u8, reason: &str);
     /// Pushes out what was queued.
@@ -528,6 +534,12 @@ pub trait ClientLink {
     /// Tells the host, with everything sent from now on, that the game follows the level start `stamp` and can take a
     /// snapshot; `None` stops (T08-013b).
     fn set_ready(&mut self, _stamp: Option<u32>) {}
+    /// This client's word to the host from now on (T08-171).
+    fn set_word(&mut self, _word: u32) {}
+    /// The host's last word; `None` while he told none (T08-171).
+    fn host_word(&self) -> Option<u32> {
+        None
+    }
     /// Says `text` to the host, reliably (T10-014b); `false` when it cannot be sent.
     fn say(&mut self, _text: &str) -> bool {
         false

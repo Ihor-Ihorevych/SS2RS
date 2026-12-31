@@ -31,6 +31,7 @@ mod coop_resolve;
 mod coop_runtime;
 mod coop_setup;
 mod coop_shot;
+mod coop_showing;
 mod coop_upnp;
 mod crosshair;
 mod cutscene_view;

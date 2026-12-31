@@ -1069,6 +1069,48 @@ pub(crate) fn tap_to_skip_prompt(strings: &StringTable) -> String {
         .translate("SS2RSCutscene.TapToSkip=Tap again to skip")
         .into_owned()
 }
+fn votes(strings: &StringTable, text: &str, have: u8, need: u8, key: &str) -> String {
+    let (have, need) = (have.to_string(), need.to_string());
+    let holes = [
+        ("have", have.as_str()),
+        ("need", need.as_str()),
+        ("plcmdFire", key),
+    ];
+    strings.translate_with(text, &holes)
+}
+/// T08-171: the line of a movie the whole team watches: how many want to skip it (`mine`: this player does), or that
+/// his is over (`through`) and he waits. `None` while there is nothing to say.
+pub(crate) fn team_note(
+    strings: &StringTable,
+    have: u8,
+    need: u8,
+    mine: bool,
+    through: bool,
+) -> Option<String> {
+    let text = match (have, mine) {
+        (0, _) if through => "SS2RSCutscene.WaitForTeam=Waiting for the other players...",
+        (0, _) => return None,
+        (_, true) => "SS2RSCutscene.Votes=Skip the movie: {have} of {need} votes",
+        (_, false) => {
+            "SS2RSCutscene.VotesAgree=Skip the movie: {have} of {need} votes. Space, a click or a tap is yours"
+        }
+    };
+    Some(votes(strings, text, have, need, ""))
+}
+/// T08-171: over a scene that some of the players want to skip.
+pub(crate) fn scene_votes(
+    strings: &StringTable,
+    have: u8,
+    need: u8,
+    fire_key: Option<&str>,
+) -> String {
+    let text = if fire_key.is_some() {
+        "SS2RSCutscene.SceneVotes=Skip: {have} of {need} votes. Press {plcmdFire} to agree"
+    } else {
+        "SS2RSCutscene.SceneVotesTap=Skip: {have} of {need} votes. Tap twice to agree"
+    };
+    votes(strings, text, have, need, fire_key.unwrap_or_default())
+}
 /// The prompt over a locked door (`ETRSObjectActionMessage.TheDoorIsLocked`).
 pub(crate) fn door_locked_prompt(strings: &StringTable) -> String {
     strings

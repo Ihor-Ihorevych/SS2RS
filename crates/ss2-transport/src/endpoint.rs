@@ -356,6 +356,34 @@ impl Answer {
     }
 }
 
+/// T08-171: when one side told its word ([`Wire::Word`]) last. A new word goes out at once and for a second ten times in it,
+/// for a datagram may be lost; one that stands, every second.
+#[derive(Clone, Copy, Debug, Default)]
+struct Told {
+    word: Option<u32>,
+    new_us: u64,
+    sent_us: u64,
+}
+
+impl Told {
+    fn is_due(&mut self, word: u32, now_us: u64) -> bool {
+        const FRESH_US: u64 = 1_000_000;
+        const OFTEN_US: u64 = 100_000;
+        if self.word != Some(word) {
+            self.word = Some(word);
+            self.new_us = now_us;
+        } else {
+            let fresh = now_us.saturating_sub(self.new_us) < FRESH_US;
+            let pause = if fresh { OFTEN_US } else { FRESH_US };
+            if now_us.saturating_sub(self.sent_us) < pause {
+                return false;
+            }
+        }
+        self.sent_us = now_us;
+        true
+    }
+}
+
 struct HostClient {
     slot: u8,
     answer: Answer,
@@ -370,6 +398,9 @@ struct HostClient {
     said: u32,
     /// T08-168: what the client understands ([`Wire::Can`]); 0 until it says so.
     can: u32,
+    /// T08-171: the client's word; `None` of one that knows no words. And what it was told of ours.
+    word: Option<u32>,
+    told: Told,
     /// T08-114: when a hello of a client that was in the game already was last taken for a return.
     back_us: u64,
     /// T08-135: when something of it last arrived, and when the events were last repeated to it after that.
@@ -470,6 +501,8 @@ pub struct HostEndpoint<T: Transport> {
     tick: u32,
     pending: Vec<HostEvent>,
     stats: HostNetStats,
+    /// T08-171: the app's word to the clients.
+    word: u32,
 }
 
 impl<T: Transport> HostEndpoint<T> {
@@ -506,6 +539,7 @@ impl<T: Transport> HostEndpoint<T> {
             tick: 0,
             pending: Vec::new(),
             stats: HostNetStats::default(),
+            word: 0,
         }
     }
 
@@ -624,6 +658,16 @@ impl<T: Transport> HostEndpoint<T> {
             .map(|t| u32::try_from(t).unwrap_or(u32::MAX))
     }
 
+    /// The connected clients and the last word of each (T08-171); `None` for one whose version knows no words.
+    pub fn words(&self) -> impl Iterator<Item = (u8, Option<u32>)> + '_ {
+        self.clients.values().map(|c| (c.slot, c.word))
+    }
+
+    /// The host's word, told to every client that knows words, from now on (T08-171).
+    pub fn set_word(&mut self, word: u32) {
+        self.word = word;
+    }
+
     /// How many addresses were refused since the last call because their mods are not the ones this host plays with (T13-041):
     /// each address once, however often its hello comes again. The app says it in its log so that whoever runs a server learns
     /// why a guest does not get in.
@@ -692,6 +736,8 @@ impl<T: Transport> HostEndpoint<T> {
                             pace: Default::default(),
                             said: 0,
                             can: 0,
+                            word: None,
+                            told: Told::default(),
                             back_us: now,
                             heard_us: now,
                             repeated_us: now,
@@ -936,6 +982,11 @@ impl<T: Transport> HostEndpoint<T> {
             Wire::Can { bits } => {
                 if let Some(c) = self.clients.get_mut(&peer) {
                     c.can = bits;
+                }
+            }
+            Wire::Word { word } => {
+                if let Some(c) = self.clients.get_mut(&peer) {
+                    c.word = Some(word);
                 }
             }
             Wire::Ready { stamp } => {
@@ -1280,6 +1331,9 @@ impl<T: Transport> HostEndpoint<T> {
                     send_events(&mut self.transport, *peer, &mut c.cursor, packet);
                 }
                 continue;
+            }
+            if c.word.is_some() && c.told.is_due(self.word, now_us) {
+                send_wire(&mut self.transport, *peer, &Wire::Word { word: self.word });
             }
             pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
             if c.is_unheard(now_us) {
@@ -1680,6 +1734,10 @@ pub struct ClientEndpoint<T: Transport> {
     says: VecDeque<Vec<u8>>,
     say_seq: u32,
     say_sent_us: Option<u64>,
+    /// T08-171: this app's word and when it was told, and the host's (`None` until he tells one: his version may know none).
+    word: u32,
+    told: Told,
+    host_word: Option<u32>,
 }
 
 /// How many things said wait for the host at most; more are dropped.
@@ -1756,7 +1814,20 @@ impl<T: Transport> ClientEndpoint<T> {
             says: VecDeque::new(),
             say_seq: 1,
             say_sent_us: None,
+            word: 0,
+            told: Told::default(),
+            host_word: None,
         }
+    }
+
+    /// This client's word, told to the host from now on (T08-171).
+    pub fn set_word(&mut self, word: u32) {
+        self.word = word;
+    }
+
+    /// The host's last word; `None` while he told none (his version may know none).
+    pub fn host_word(&self) -> Option<u32> {
+        self.host_word
     }
 
     /// Tells the host, with every flush from now on, that this client's game is built for the level start `stamp`
@@ -1841,6 +1912,7 @@ impl<T: Transport> ClientEndpoint<T> {
     fn another_host(&mut self) {
         self.receiver = EventReceiver::new(EventCursor::new());
         self.clock = ClockSync::new(SyncConfig::default());
+        self.host_word = None;
         self.pending.push(ClientEvent::AnotherHost);
     }
 
@@ -1931,6 +2003,7 @@ impl<T: Transport> ClientEndpoint<T> {
                 now_us,
             ),
             Wire::Unknown => self.rejoin_now(now_us),
+            Wire::Word { word } => self.host_word = Some(word),
             Wire::SayAck { seq } if seq == self.say_seq && !self.says.is_empty() => {
                 self.says.pop_front();
                 self.say_seq += 1;
@@ -2414,6 +2487,10 @@ impl<T: Transport> ClientEndpoint<T> {
                     recent: self.recent_snapshots,
                 },
             );
+        }
+        if self.told.is_due(self.word, now_us) {
+            let word = Wire::Word { word: self.word };
+            send_wire(&mut self.transport, self.server, &word);
         }
         self.ping_if_due(now_us);
         if self.sent_input_since_flush {
