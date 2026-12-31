@@ -942,6 +942,8 @@ pub(crate) struct PuppetDraws {
     /// T09-881: the world is stepped in ticks that are not the frames (a co-op host): a living body is drawn gliding from
     /// one tick's pose to the next ([`Glide`]).
     glide: bool,
+    /// T08-167: a guest's own ride, which goes with the ticks too: it glides as a host's bodies do.
+    glide_ride: Option<EntityId>,
     glides: BTreeMap<EntityId, Glide>,
     /// T09-881: which movement clip of each living body is drawn and since when ([`Dwell`]).
     dwells: BTreeMap<EntityId, Dwell>,
@@ -955,6 +957,16 @@ impl PuppetDraws {
         if self.glide != on {
             self.glide = on;
             self.glides.clear();
+        }
+    }
+
+    /// The ride a co-op guest drives himself (T08-167): his steps move it, 60 a second, and it is drawn gliding between them.
+    pub(crate) fn glide_ride(&mut self, ride: Option<EntityId>) {
+        if self.glide_ride != ride {
+            for id in [self.glide_ride, ride].into_iter().flatten() {
+                self.glides.remove(&id);
+            }
+            self.glide_ride = ride;
         }
     }
 
@@ -1013,6 +1025,7 @@ impl PuppetDraws {
     /// is the animation time now.
     pub(crate) fn carry_over(&mut self, before: &PuppetDraws, world: &GameplayWorld, time: f32) {
         self.glide = before.glide;
+        self.glide_ride = before.glide_ride;
         self.glides.clone_from(&before.glides);
         self.dwells.clone_from(&before.dwells);
         for (id, new) in &mut self.slots {
@@ -1323,7 +1336,12 @@ pub(crate) fn pose(
 ) -> Result<(), String> {
     for (&id, (transform, _)) in &mut draws.statics {
         if let Some(puppet) = world.puppet(id) {
-            *transform = static_transform(world, puppet);
+            let at = static_transform(world, puppet);
+            *transform = if draws.glide || draws.glide_ride == Some(id) {
+                draws.glides.entry(id).or_default().show(at, time)
+            } else {
+                at
+            };
         }
     }
     for (&id, slot) in &mut draws.slots {
@@ -1372,7 +1390,9 @@ pub(crate) fn pose(
         };
         // T09-881: a host's bodies glide from one tick to the next.
         let wanted = match wanted {
-            Some(at) if draws.glide => Some(draws.glides.entry(id).or_default().show(at, time)),
+            Some(at) if draws.glide || draws.glide_ride == Some(id) => {
+                Some(draws.glides.entry(id).or_default().show(at, time))
+            }
             other => other,
         };
         if let Some(moved) = wanted.filter(|m| *m != slot.transform) {

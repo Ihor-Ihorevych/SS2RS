@@ -39,6 +39,7 @@ use ss2_sim::EntityId;
 use super::{PLAYER_TARGET, PlayInput, PlaySession};
 #[path = "play_ride_net.rs"]
 mod net;
+pub(super) use net::ride_error;
 pub use net::{RideNet, RidePhase};
 
 /// How long nothing hurts a player who has just left a ride, seconds (T09-774).
@@ -90,7 +91,7 @@ fn tilt_rotation(pitch: f32) -> ss2_core::math::Quat {
 }
 
 /// What the session keeps of the ride the player sits in.
-#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct RideDrive {
     ride: EntityId,
     body: Walker,
@@ -130,6 +131,10 @@ pub(super) struct RideDrive {
     /// Seconds a rolling ball has been in the air (T06-090).
     #[serde(default)]
     aloft: f32,
+    /// T08-167: where the last step put the ride itself, and how it is turned: a guest's own ride is put back there after
+    /// a snapshot has put it where the host had it.
+    #[serde(skip)]
+    placed: Option<(Vec3, ss2_core::math::Quat)>,
 }
 
 /// The saved state of a ride from before `thrust` existed: free to walk.
@@ -541,6 +546,7 @@ impl PlaySession {
             sequence: None,
             seated_for: 0.0,
             aloft: 0.0,
+            placed: None,
         });
         // Look the way the ride faces.
         let eye = self.seat_eye().unwrap_or(position);
@@ -711,6 +717,98 @@ impl PlaySession {
         if !busy {
             drive.seated_for += dt.max(0.0);
         }
+        self.steer(&mut drive, &profile, input, busy, dt);
+        // The primary and the secondary fire keys, each on its own gun (T09-168).
+        for (slot, held) in [input.fire, input.alt_fire].into_iter().enumerate() {
+            let gun = if slot == 0 {
+                profile.gun.as_ref()
+            } else {
+                profile.secondary.as_ref()
+            };
+            let Some(gun) = gun else {
+                continue;
+            };
+            let ride = drive.ride;
+            // T09-168: a gun out of shots does not start one (`macSetPrimaryAmmo`).
+            let loaded = self.gameplay.ride_ammo(ride, slot) != Some(0);
+            // T09-246: it clicks instead (`ggp_sndNoAmmoClick`), once a press (stand-in: the original ends
+            // the shooting at the click; whether a held key tries again was not found).
+            if held
+                && !busy
+                && !loaded
+                && !std::mem::replace(&mut drive.clicked[slot], true)
+                && let Some(at) = self.gameplay.puppet(ride).map(|p| p.position)
+            {
+                self.gameplay.click_empty(at);
+            }
+            if !held {
+                drive.clicked[slot] = false;
+            }
+            // T09-855: a rider who lies dead in his seat presses the key only to come back.
+            let fire = held && !busy && loaded && self.vitals.is_alive();
+            let (started, due) = drive.guns[slot].step(gun, fire, dt);
+            let ended = drive.guns[slot].ended(fire, gun.wait_after);
+            if started.is_some() {
+                self.gameplay.spend_ride_ammo(ride, slot);
+            }
+            // The ride's own shooting clip, with its flash and its sound: a looping one from the
+            // first shot until the shooting ends, else once a shot (T09-233).
+            if let Some(pass) = started.and_then(|shot| gun.pass(shot))
+                && !pass.animation.is_empty()
+                && drive.gun_loops[slot].as_deref() != Some(pass.animation.as_str())
+            {
+                if let Some(old) = drive.gun_loops[slot].take() {
+                    self.gameplay.end_ride_shooting(ride, Some(&old), "");
+                }
+                self.gameplay.play_ride_clip(
+                    ride,
+                    &pass.animation,
+                    pass.period,
+                    pass.speed,
+                    pass.looping,
+                );
+                if pass.looping {
+                    drive.gun_loops[slot] = Some(pass.animation.clone());
+                }
+            }
+            if ended {
+                let looping = drive.gun_loops[slot].take();
+                self.gameplay
+                    .end_ride_shooting(ride, looping.as_deref(), &gun.reload);
+            }
+            if !due.is_empty() {
+                self.drive = Some(drive);
+                // T08-010b: a remote rider's shots meet the targets where he saw them (the host's own are of now).
+                let seen = self.last_input(self.active).map_or(0, |i| i.view_tick);
+                self.with_rewound_world(seen, |s| {
+                    for shot in due {
+                        s.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
+                    }
+                });
+                let Some(back) = self.drive.take() else {
+                    return;
+                };
+                drive = back;
+            }
+        }
+        let fallen = drive.body.position.y < self.floor_limit || !drive.body.position.is_finite();
+        self.drive = Some(drive);
+        if fallen && self.dying.is_none() {
+            self.fall_out_of_the_level();
+        }
+    }
+
+    /// A tick of the ride itself, by the keys and the look of who drives it (`busy`: he gets on or off, and no key reaches it):
+    /// it turns, goes, leans and is put there, and his eyes with it. A co-op guest takes this step of his own ride too, before
+    /// the host's word of it comes (T08-167): nothing in it but what it does to others ([`Self::ride_kicks`]) is the host's alone.
+    fn steer(
+        &mut self,
+        drive: &mut RideDrive,
+        profile: &crate::rides::RideProfile,
+        input: &PlayInput,
+        busy: bool,
+        dt: f32,
+    ) {
         self.camera.update(
             0.0,
             &crate::freefly::FreeFlyInput {
@@ -828,16 +926,11 @@ impl PlaySession {
                 };
                 &held
             };
-            self.drive_ground(&mut drive, mobility, keys, dt);
+            self.drive_ground(drive, mobility, keys, dt);
         }
         let lift = self.gameplay.ride_lift(drive.ride);
         if let RideKind::Air(flight) = profile.kind {
-            self.fly(
-                &mut drive,
-                &flight,
-                if busy { None } else { Some(input) },
-                dt,
-            );
+            self.fly(drive, &flight, if busy { None } else { Some(input) }, dt);
         } else if profile.kind != RideKind::Other {
             let at = drive.body.position + Vec3::Y * lift;
             match profile.kind {
@@ -944,90 +1037,19 @@ impl PlaySession {
             },
             dt,
         );
-        // The primary and the secondary fire keys, each on its own gun (T09-168).
-        for (slot, held) in [input.fire, input.alt_fire].into_iter().enumerate() {
-            let gun = if slot == 0 {
-                profile.gun.as_ref()
-            } else {
-                profile.secondary.as_ref()
-            };
-            let Some(gun) = gun else {
-                continue;
-            };
-            let ride = drive.ride;
-            // T09-168: a gun out of shots does not start one (`macSetPrimaryAmmo`).
-            let loaded = self.gameplay.ride_ammo(ride, slot) != Some(0);
-            // T09-246: it clicks instead (`ggp_sndNoAmmoClick`), once a press (stand-in: the original ends
-            // the shooting at the click; whether a held key tries again was not found).
-            if held
-                && !busy
-                && !loaded
-                && !std::mem::replace(&mut drive.clicked[slot], true)
-                && let Some(at) = self.gameplay.puppet(ride).map(|p| p.position)
-            {
-                self.gameplay.click_empty(at);
-            }
-            if !held {
-                drive.clicked[slot] = false;
-            }
-            // T09-855: a rider who lies dead in his seat presses the key only to come back.
-            let fire = held && !busy && loaded && self.vitals.is_alive();
-            let (started, due) = drive.guns[slot].step(gun, fire, dt);
-            let ended = drive.guns[slot].ended(fire, gun.wait_after);
-            if started.is_some() {
-                self.gameplay.spend_ride_ammo(ride, slot);
-            }
-            // The ride's own shooting clip, with its flash and its sound: a looping one from the
-            // first shot until the shooting ends, else once a shot (T09-233).
-            if let Some(pass) = started.and_then(|shot| gun.pass(shot))
-                && !pass.animation.is_empty()
-                && drive.gun_loops[slot].as_deref() != Some(pass.animation.as_str())
-            {
-                if let Some(old) = drive.gun_loops[slot].take() {
-                    self.gameplay.end_ride_shooting(ride, Some(&old), "");
-                }
-                self.gameplay.play_ride_clip(
-                    ride,
-                    &pass.animation,
-                    pass.period,
-                    pass.speed,
-                    pass.looping,
-                );
-                if pass.looping {
-                    drive.gun_loops[slot] = Some(pass.animation.clone());
-                }
-            }
-            if ended {
-                let looping = drive.gun_loops[slot].take();
-                self.gameplay
-                    .end_ride_shooting(ride, looping.as_deref(), &gun.reload);
-            }
-            if !due.is_empty() {
-                self.drive = Some(drive);
-                // T08-010b: a remote rider's shots meet the targets where he saw them (the host's own are of now).
-                let seen = self.last_input(self.active).map_or(0, |i| i.view_tick);
-                self.with_rewound_world(seen, |s| {
-                    for shot in due {
-                        s.fire_ride_blast(&gun.blasts[shot.blast], shot.barrel);
-                    }
-                });
-                let Some(back) = self.drive.take() else {
-                    return;
-                };
-                drive = back;
-            }
-        }
-        let fallen = drive.body.position.y < self.floor_limit || !drive.body.position.is_finite();
-        self.drive = Some(drive);
-        if fallen && self.dying.is_none() {
-            self.fall_out_of_the_level();
-        }
+        drive.placed = self.gameplay.puppet(drive.ride).map(|p| {
+            let (_, rotation, _) = p.model_transform.to_scale_rotation_translation();
+            (p.position, rotation)
+        });
     }
 
     /// The kicks of the ride the player drives at `velocities` (before and after its step), whose
     /// top speed is `nominal` (T09-238, [`crate::entities::GameplayWorld::kick_from_ride`]): the
     /// characters it kills count as the player's.
     fn ride_kicks(&mut self, ride: EntityId, velocities: [Vec3; 2], nominal: f32) {
+        if self.replica.is_some() {
+            return;
+        }
         let kicks = self
             .gameplay
             .kick_from_ride(ride, velocities, nominal, PLAYER_TARGET);
