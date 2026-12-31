@@ -1167,6 +1167,9 @@ pub enum WizardReason {
     RememberedUnusable(ValidationSummary),
     /// The folder named on the command line or in `SS2_DATA_DIR` does not pass the check.
     GivenUnusable(StartupSource, ValidationSummary),
+    /// The game's files on a phone (the app's own copy, or the folder found in its storage) do not pass the check. Nobody named
+    /// that folder, so the sentence says what is wrong with it (T03-160).
+    PhoneUnusable(ValidationSummary),
 }
 
 impl WizardReason {
@@ -1181,6 +1184,14 @@ impl WizardReason {
                 format!(
                     "The folder you chose before no longer works ({}): choose it again",
                     short_dir(&s.dir)
+                )
+            }
+            Self::PhoneUnusable(s) => {
+                let problem = s.lines.iter().find_map(|line| line.strip_prefix("ERROR: "));
+                format!(
+                    "The game's files in {} cannot be used ({}): copy them again",
+                    short_dir(&s.dir),
+                    problem.unwrap_or(&s.headline)
                 )
             }
             Self::GivenUnusable(source, s) => {

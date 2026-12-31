@@ -11,7 +11,7 @@ use ss2_ui::data_wizard::{DataWizard, WizardCommand, WizardInput, WizardView};
 use ss2_vfs::{Environment, LoadedChoice, Os, Startup, StartupSource, WizardReason, load_choice};
 
 use crate::data_location::{
-    Host, Step, forget, phone_candidate, startup, store_path, unix_now, wizard_for,
+    Host, Step, forget, phone_candidate, phone_startup, startup, store_path, unix_now, wizard_for,
 };
 
 const COMPLETE: [&str; 9] = [
@@ -616,6 +616,72 @@ fn a_phone_prefers_the_main_storage_folder_and_a_pc_folder_is_not_a_phone_folder
     let mut cwd = FakeEnvironment::new(Os::Android).with_dir("/work", &["All_PC_01.gro"]);
     cwd.current_dir = Some(PathBuf::from("/work"));
     assert_eq!(phone_candidate(&discover(&cwd, None)), None);
+}
+
+/// T03-160: the app names its own copy's folder at every start; when that copy is damaged, another folder must do.
+#[test]
+fn a_phone_whose_own_copy_is_damaged_plays_from_another_folder_or_says_what_is_missing() {
+    use ss2_vfs::resolve_startup;
+    let rig = Rig::new();
+    let env = TestEnv::none();
+    let (own, half, whole) = (rig.dir("game-data"), rig.dir("half"), rig.dir("whole"));
+    make_install(&own, &COMPLETE[..1]);
+    make_install(&half, &COMPLETE[..2]);
+    make_install(&whole, &COMPLETE);
+    let begin = |own: Option<&Path>| resolve_startup(&env, own, &rig.store());
+
+    let Startup::NeedsWizard(reason) =
+        phone_startup(&env, begin(Some(&own)), &rig.store(), || vec![half.clone()])
+    else {
+        panic!("expected the wizard");
+    };
+    let message = reason.message();
+    assert!(message.contains("game-data"), "{message}");
+    assert!(message.contains("All_PC_02.gro is missing"), "{message}");
+
+    // Nothing of the app's own: the folder that was found is named.
+    let Startup::NeedsWizard(reason) =
+        phone_startup(&env, begin(None), &rig.store(), || vec![half.clone()])
+    else {
+        panic!("expected the wizard");
+    };
+    let message = reason.message();
+    assert!(message.contains("All_PC_03.gro is missing"), "{message}");
+    assert_eq!(
+        phone_startup(&env, begin(None), &rig.store(), Vec::new),
+        Startup::NeedsWizard(WizardReason::FirstRun)
+    );
+
+    // A whole one behind it is used, and at the next start it is remembered, without a search.
+    let found = phone_startup(&env, begin(Some(&own)), &rig.store(), || {
+        vec![half.clone(), whole.clone()]
+    });
+    assert!(matches!(found, Startup::Ready { dir, .. } if dir == whole));
+    let next = phone_startup(&env, begin(Some(&own)), &rig.store(), || {
+        panic!("no search is needed")
+    });
+    assert!(matches!(
+        next,
+        Startup::Ready { dir, source: StartupSource::Remembered, .. } if dir == whole
+    ));
+}
+
+/// T03-160: only an absolute path can be remembered, and `~` is what a terminal makes of it.
+#[test]
+fn a_typed_path_is_made_a_full_one() {
+    let rig = Rig::new();
+    make_install(&rig.dir("Serious Sam 2"), &COMPLETE);
+    let mut env = ss2_vfs::FakeEnvironment::new(Os::Linux);
+    env.home_dir = Some(rig.tmp.path().to_path_buf());
+    let host = Host::new(&env, rig.store(), 1);
+    let check = |typed: &str| match host.answer(WizardCommand::Validate(PathBuf::from(typed))) {
+        crate::data_location::Answer::Report(report) => report,
+        other => panic!("{other:?}"),
+    };
+    let report = check("~/Serious Sam 2");
+    assert!(report.usable, "{report:?}");
+    assert_eq!(report.dir, rig.dir("Serious Sam 2"));
+    assert!(check("no such folder").dir.is_absolute());
 }
 
 #[test]

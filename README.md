@@ -34,7 +34,7 @@ You need your own, legally obtained copy of *Serious Sam 2*.
 **On a PC:**
 
 1. Download the package for your system from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) and unpack it (on Windows: right-click the zip, "Extract All") anywhere you can write, for example your Documents folder.
-2. Start `ss2-app` (on Windows `ss2-app.exe`, with a second window of text beside the game: it shows the log, and closing it closes the game). It looks for your Serious Sam 2 folder and, when it finds none, asks for it: type or paste the folder's path, or drop the folder on the window.
+2. Start `ss2-app` (on Windows `ss2-app.exe`, with a second window of text beside the game: it shows the log, and closing it closes the game). The first time, it lists the Serious Sam 2 folders it finds: choose yours, then "Use this folder". When it finds none, type or paste the folder's path, or drop the folder on the window.
 
 **On an Android phone** (experimental; Android 8 or newer, about 3 GB of free space):
 

@@ -640,6 +640,7 @@ SS2RSImport.RememberedUnusable=Der zuvor gewählte Ordner funktioniert nicht meh
 SS2RSImport.GivenData=Der mit --data angegebene Ordner funktioniert nicht ({dir}): Wähle den Ordner erneut
 SS2RSImport.GivenEnv=Der Ordner in SS2_DATA_DIR funktioniert nicht ({dir}): Wähle den Ordner erneut
 SS2RSImport.GivenFolder=Der Ordner funktioniert nicht ({dir}): Wähle den Ordner erneut
+SS2RSImport.PhoneUnusable=Die Spieldateien in {dir} sind nicht verwendbar ({reason}): Kopiere sie erneut
 SS2RSImport.ErrUnreadable=Der Ordner konnte nicht gelesen werden ({what}: {reason}).
 SS2RSImport.ErrNoArchives=In diesem Ordner wurden keine Serious-Sam-2-Archive (.gro-Dateien) gefunden.
 SS2RSImport.ErrPacked=Dieser Ordner enthält eine gepackte Kopie ({name}). Entpacke sie zuerst mit einem Dateimanager und wähle dann den entpackten Ordner.
