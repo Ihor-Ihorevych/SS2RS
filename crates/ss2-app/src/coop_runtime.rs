@@ -1243,6 +1243,8 @@ impl<L: HostLink> HostRuntime<L> {
                         let (_, old) = seat.queue.pop_front().unwrap_or_default();
                         if let Some((_, next)) = seat.queue.front_mut() {
                             next.pressed |= old.pressed;
+                            // T08-182: nor a quick shot or jump.
+                            next.buttons |= old.buttons & ONE_THING;
                         }
                     }
                 }

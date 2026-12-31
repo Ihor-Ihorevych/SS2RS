@@ -1253,6 +1253,21 @@ fn what_a_late_input_pressed_is_done_on_the_next_tick_and_once() {
     assert_eq!((again.pressed, again.buttons), (0, 0));
 }
 
+/// T08-182: a burst longer than the queue is merged; a shot in the part that is merged away is still fired, for one tick.
+#[test]
+fn a_quick_shot_in_a_late_burst_is_not_lost() {
+    let (mut rt, mut game) = ready_seat();
+    let fire = NetInput {
+        buttons: held::FIRE | held::CROUCH,
+        ..input(0.1)
+    };
+    rt.link_mut().incoming.push(input_of(10, &fire));
+    let after = (11..20).map(|t| input_of(t, &input(0.1)));
+    rt.link_mut().incoming.extend(after);
+    assert_eq!(tick(&mut rt, &mut game).buttons, held::FIRE);
+    assert_eq!(tick(&mut rt, &mut game).buttons, 0);
+}
+
 #[test]
 fn a_late_input_taps_only_what_the_host_did_not_see_go_down() {
     let (mut rt, mut game) = ready_seat();

@@ -110,8 +110,13 @@ impl Latch {
         }
     }
 
-    /// This frame's button state; whether the action is on.
-    fn update(&mut self, down: bool) -> bool {
+    /// This frame's button state; whether the action is on. `tapped`: the button went down and up again since the last frame
+    /// (T08-182), which switches a toggled action and is no hold.
+    fn update(&mut self, down: bool, tapped: bool) -> bool {
+        if tapped && self.0 == HoldMode::Toggle {
+            self.1.update(false);
+            self.1.update(true);
+        }
         self.1.update(down)
     }
 
@@ -521,6 +526,7 @@ impl PlayControls {
             alt_fire: tapped(self, ALT_FIRE),
             jump: tapped(self, JUMP),
         };
+        let (crouch_tapped, sprint_tapped) = (tapped(self, CROUCH), tapped(self, SPRINT));
         self.pressed_since_frame.clear();
         let keys_x = self.held_axis(MOVE_RIGHT) - self.held_axis(MOVE_LEFT);
         let keys_z = self.held_axis(MOVE_FORWARD) - self.held_axis(MOVE_BACKWARD);
@@ -528,7 +534,7 @@ impl PlayControls {
             .held_axis(JUMP)
             .max(f32::from(u8::from(self.tapped.jump)));
         // The same "crouch or sink" key(s) serve both roles, walking or flying (T09-007 module docs).
-        let down = if self.crouch_latch.update(self.action_held(CROUCH)) {
+        let down = if (self.crouch_latch).update(self.action_held(CROUCH), crouch_tapped) {
             1.0
         } else {
             0.0
@@ -541,7 +547,7 @@ impl PlayControls {
         movement.x = movement.x.clamp(-1.0, 1.0);
         movement.z = movement.z.clamp(-1.0, 1.0);
         // The same "sprint or fly faster" key(s) serve both roles (T09-007 module docs).
-        let mut faster = self.sprint_latch.update(self.action_held(SPRINT));
+        let mut faster = (self.sprint_latch).update(self.action_held(SPRINT), sprint_tapped);
         // A toggled sprint ends when the player stops moving.
         if faster
             && self.sprint_latch.0 == HoldMode::Toggle
@@ -708,6 +714,34 @@ mod tests {
         c.on_event(&ev(forward, false));
         assert!(!c.frame(0.016).sprint, "stopping ends it");
         assert!(!c.frame(0.016).sprint);
+    }
+
+    /// T08-182: on "toggle" a tap that is down and up again between two frames switches too; on "hold" it is no hold.
+    #[test]
+    fn a_tap_shorter_than_a_frame_switches_a_toggled_action() {
+        let mut c = PlayControls::with_keys(KeyMap::default());
+        let bound = |c: &PlayControls, action: &str| match c.keys().bindings(action)[0] {
+            Binding::Key(code) => code,
+            _ => panic!("a key binding"),
+        };
+        let (crouch, sprint) = (bound(&c, CROUCH), bound(&c, SPRINT));
+        let forward = bound(&c, MOVE_FORWARD);
+        let tap = |c: &mut PlayControls, code| {
+            c.on_event(&key(code, true));
+            c.on_event(&key(code, false));
+        };
+        tap(&mut c, crouch);
+        assert!(!c.frame(0.1).crouch);
+        c.set_hold_modes(HoldMode::Toggle, HoldMode::Toggle);
+        c.on_event(&key(forward, true));
+        for on in [true, false, true] {
+            tap(&mut c, crouch);
+            tap(&mut c, sprint);
+            for _ in 0..2 {
+                let input = c.frame(0.1);
+                assert_eq!((input.crouch, input.sprint), (on, on));
+            }
+        }
     }
 
     /// T10-097: with smoothing a frame's mouse movement is averaged with the frame before's (half now, half next frame); without it, taken as it is.
