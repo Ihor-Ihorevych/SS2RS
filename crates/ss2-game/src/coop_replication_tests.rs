@@ -167,7 +167,8 @@ fn a_replica_knows_what_a_puppet_does() {
     assert!((seconds - 0.5 - DT).abs() < 1.0e-3, "{seconds}");
 
     // An older host does not say: nothing changes. This one says that it is over.
-    let tail = bytes.len() - 1 - 4 - 4 - (8 + 4 + 1 + 1 + 4 + 1 + "Attack_Bite".len());
+    let rules = 1 + 4 + 1 + 4;
+    let tail = bytes.len() - rules - 1 - 4 - 4 - (8 + 4 + 1 + 1 + 4 + 1 + "Attack_Bite".len());
     apply_snapshot(&mut replica, 3, 0, &bytes[..tail]);
     assert_eq!(
         replica.replica_progress().2,
