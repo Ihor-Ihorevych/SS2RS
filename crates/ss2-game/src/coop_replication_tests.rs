@@ -221,6 +221,80 @@ fn a_replica_knows_which_player_a_puppet_looks_at() {
     assert_eq!(looks(&replica, ids[0]), None);
 }
 
+/// T08-174: what the host's think makes of a character besides: its upper body turned to the player it looks at, the
+/// water over it, and how much health is all of it.
+#[test]
+fn a_replica_turns_a_puppet_to_whom_it_looks_at_and_knows_its_full_health() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 2);
+    host.gameplay_mut().set_ai_player_slots(vec![1]);
+    let ids: Vec<_> = host.gameplay().alive_puppets().map(|p| p.entity).collect();
+    let limits = crate::spine_look::LookLimits {
+        max_heading: 1.0,
+        max_pitch: 0.5,
+        speed: std::f32::consts::FRAC_PI_2,
+    };
+    for s in [&mut host, &mut replica] {
+        for id in &ids {
+            let p = s.gameplay_mut().puppet_mut(*id).unwrap();
+            p.blackboard.foe = None;
+            p.alignment = crate::entities::Alignment::Evil;
+            p.keep_breath = Some(5.0);
+            p.body = Some(crate::puppet_body::PuppetBody {
+                health_bar: Default::default(),
+                stretch: 1.0,
+                view_origin: Vec3::Y * 1.6,
+                view_sitting: None,
+                pose_heights: None,
+                shoot_target: Vec3::Y,
+                max_health: Some(200.0),
+                healing: None,
+                kick: None,
+                forces_piercing_to_explode: false,
+                piercing_resilience: 1.0,
+                bones_move_hulls: false,
+                look: Some(limits),
+            });
+        }
+    }
+    let p = host.gameplay_mut().puppet_mut(ids[0]).unwrap();
+    p.blackboard.foe = Some(crate::foe::Foe::Player(0));
+    // A script gave it more than its file does.
+    (p.health, p.max_health, p.script.health_set) = (1000.0, 4000.0, true);
+    let p = host.gameplay_mut().puppet_mut(ids[1]).unwrap();
+    (p.health, p.max_health) = (50.0, 100.0);
+    let at = p.position;
+    replica.gameplay_mut().insert_fluid(
+        EntityId::new(9_000, 0),
+        crate::fluids::Fluid {
+            min: at - Vec3::splat(1.0),
+            max: at + Vec3::new(1.0, 20.0, 1.0),
+            density: 1000.0,
+            damping: 0.85,
+        },
+    );
+    // The difficulty of the host halves an enemy's health; the guest's level was made at its own.
+    replica.set_difficulty(crate::difficulty::Difficulty::Tourist);
+    let far = Vec3::new(40.0, 0.0, 0.0);
+    let bytes = encode_snapshot(&host, PlayerSlot(1));
+    apply_snapshot(&mut replica, 2, 0, &bytes);
+    let hull = crate::player_hull::PlayerHull::standing(far);
+    replica.gameplay_mut().set_player_hull(1, hull);
+    for _ in 0..120 {
+        replica.gameplay_mut().replica_advance(DT);
+    }
+    let bend = |id| replica.gameplay().puppet(id).unwrap().aiming().bend.0.abs();
+    assert!(bend(ids[0]) > 0.2, "{}", bend(ids[0]));
+    assert!(bend(ids[1]) < 1.0e-4, "it looks ahead");
+    let ratio = |id| {
+        let p = replica.gameplay().puppet(id).unwrap();
+        p.health / p.max_health
+    };
+    assert_eq!((ratio(ids[0]), ratio(ids[1])), (0.25, 0.5));
+    let under = |id| replica.gameplay().puppet(id).unwrap().breath.is_under();
+    assert_eq!((under(ids[0]), under(ids[1])), (false, true));
+}
+
 #[test]
 fn a_puppet_that_died_on_the_host_disappears_from_the_replica() {
     let (mut host, mut replica) = pair();

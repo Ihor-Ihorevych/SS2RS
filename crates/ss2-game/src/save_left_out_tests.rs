@@ -203,6 +203,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
         "co-op replica only",
     ),
     (
+        "ss2-game/src/entities_anim.rs",
+        "replica_waiting",
+        "co-op replica only",
+    ),
+    (
         "ss2-game/src/entities_level_flow.rs",
         "effects_before",
         "co-op replica only: the effects its host had started before it came",

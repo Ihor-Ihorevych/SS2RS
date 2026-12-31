@@ -36,6 +36,69 @@ impl PuppetRuntime {
     }
 }
 
+/// T08-174: what else the host's think makes of a body and a guest makes by itself.
+impl GameplayWorld {
+    /// The parts of an armoured body that its override clip opens, how the characters turn their upper bodies to whom the
+    /// host says they look at, and who is under water: read by the picture, the sounds and the hulls.
+    pub(super) fn replica_body_shows(&mut self, dt: f32) {
+        let clips = &self.anims.puppet_clips;
+        for p in self.puppets.values_mut().filter(|p| p.tools.has_armour()) {
+            let Some((clips, _)) = p.model_params().and_then(|m| clips.get(m)) else {
+                continue;
+            };
+            let clips = std::sync::Arc::clone(clips);
+            let target = p.locomotion.body().map(|(clip, _)| clip.to_owned());
+            let target = target.filter(|clip| !clips.moved_parts(clip).is_empty());
+            p.open_towards(&clips, target.as_deref(), dt);
+        }
+        self.turn_looks(self.macro_clock_seconds());
+        self.step_fluid_contacts();
+        for p in self.puppets.values_mut() {
+            let Some(period) = p.keep_breath else {
+                continue;
+            };
+            if p.alive && p.present() {
+                // What it says of a dive comes from the host.
+                let _ = p.breath.step(p.fluid.ratio, dt, period, p.max_health);
+            } else {
+                p.breath.reset();
+            }
+        }
+    }
+
+    /// The full health of the characters whose health a script set.
+    pub(super) fn full_health_now(&self) -> Vec<(EntityId, f32)> {
+        let set = |p: &&PuppetRuntime| p.script.health_set && p.alive && p.present();
+        let all = self.puppets.values().filter(set);
+        all.map(|p| (p.entity, p.max_health)).collect()
+    }
+
+    /// A guest's characters have the full health the host's have, for the bars and the crosshair: what the host `told`,
+    /// else what their files say at the difficulty of the host (which a guest learns after its level was made).
+    pub(super) fn full_health_follows(&mut self, told: &[(EntityId, f32)]) {
+        let factor = self.enemy_health_multiplier();
+        for p in self.puppets.values_mut().filter(|p| p.alive) {
+            if let Some(nominal) = p.body.and_then(|b| b.max_health) {
+                p.max_health = if p.alignment == crate::entities::Alignment::Evil {
+                    super::enemy_nominal_health(nominal, factor)
+                } else {
+                    nominal
+                };
+            }
+        }
+        for &(host, health) in told {
+            if let Some(local) = self.replica_puppet_id(host)
+                && let Some(p) = self.puppets.get_mut(&local)
+            {
+                p.max_health = health;
+            }
+        }
+        for p in self.puppets.values_mut() {
+            p.max_health = p.max_health.max(p.health);
+        }
+    }
+}
+
 impl GameplayWorld {
     /// What the characters do now, by id.
     pub(super) fn deeds_now(&self) -> Vec<(EntityId, Deed)> {
