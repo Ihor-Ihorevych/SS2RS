@@ -373,6 +373,12 @@ impl HudAssets {
             let path = format!("content/serioussam2/textures/menu/{name}.tex");
             assets.add_texture(renderer, vfs, HudImage::NetricsaPad(button), &path);
         }
+        // As large as the ones they stand for: the page draws a picture by its size.
+        if let Some((size, _)) = assets.image_size(HudImage::NetricsaPad(PadPicture::A)) {
+            for (button, image) in crate::pad_art::pictures(size) {
+                assets.add_image(renderer, HudImage::NetricsaPad(button), &image);
+            }
+        }
         // The strip of the text boxes and the scroll arrow also turned a quarter, because the renderer's turn would
         // not follow the HUD's stretch to the window (as the damage band below).
         for (flat, name, path) in [

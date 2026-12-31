@@ -14,6 +14,7 @@ use ss2_ui::hud::{HAlign, HudFrame, HudImage, PadPicture};
 use ss2_ui::l10n::StringTable;
 use ss2_ui::level_select::LevelsView;
 use ss2_ui::menu_skin::{LayoutFont, MenuImage, MenuSkin};
+use ss2_ui::pad_words;
 use ss2_ui::profile_screen::ProfileView;
 use ss2_ui::single_setup::SetupView;
 use ss2_ui::slot_screen::SlotView;
@@ -62,6 +63,9 @@ fn pictures() -> impl Iterator<Item = (MenuImage, String)> {
     )
 }
 
+/// How large the bar's pictures of a PlayStation pad's buttons are made, in pixels.
+const PAD_PIXELS: u32 = 64;
+
 struct Assets {
     skin: MenuSkin,
     images: HashMap<HudImage, ImageHandle>,
@@ -93,6 +97,14 @@ impl Assets {
                 Err(e) => tracing::warn!("menu picture not loaded: {e}"),
             }
         }
+        for (button, image) in crate::pad_art::pictures(PAD_PIXELS) {
+            match renderer.create_image(&image) {
+                Ok(handle) => {
+                    images.insert(HudImage::Menu(MenuImage::Pad(button)), handle);
+                }
+                Err(e) => tracing::warn!("a picture of a pad button was not made: {e}"),
+            }
+        }
         Ok(Assets {
             skin: MenuSkin::new(zurich, verdana),
             images,
@@ -105,7 +117,7 @@ impl Assets {
 fn pad_shown(pad: bool, has: impl Fn(HudImage) -> bool) -> bool {
     pad && [PadPicture::A, PadPicture::B, PadPicture::X, PadPicture::Y]
         .into_iter()
-        .all(|button| has(HudImage::Menu(MenuImage::Pad(button))))
+        .all(|button| has(HudImage::Menu(MenuImage::Pad(pad_words::picture(button)))))
 }
 
 /// The menus' assets and the frame built from them.

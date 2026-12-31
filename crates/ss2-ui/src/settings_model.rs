@@ -21,6 +21,8 @@
 
 use ss2_core::input::NavInput;
 
+use crate::options_panel::{KEY_SEPARATOR, PAD_ROW_PREFIX};
+
 /// What a row takes.
 #[derive(Clone, Debug, PartialEq)]
 pub enum RowKind {
@@ -1223,6 +1225,12 @@ fn format_value(row: &RowSpec, text: &str) -> String {
         },
         RowKind::Count { .. } => format!("{text}{suffix}"),
         RowKind::Key if text.is_empty() => "Not set".to_owned(),
+        // The names of a pad's buttons as the pad in use has them (T10-207); the value keeps the stored ones.
+        RowKind::Key if row.id.starts_with(PAD_ROW_PREFIX) => text
+            .split(KEY_SEPARATOR)
+            .map(crate::pad_words::shown)
+            .collect::<Vec<_>>()
+            .join(KEY_SEPARATOR),
         RowKind::Key => text.to_owned(),
         RowKind::Text { .. } if text.is_empty() => "Default".to_owned(),
         RowKind::Text { .. } => text.to_owned(),

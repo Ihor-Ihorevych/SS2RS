@@ -693,7 +693,8 @@ impl MenuSkin {
 
     /// A text of the screen `page` in the language in force.
     fn say<'a>(&self, page: &str, text: &'a str) -> Cow<'a, str> {
-        menu_text(&self.strings, page, self.in_hand(text))
+        let text = self.in_hand(text);
+        crate::pad_words::of_line(text, menu_text(&self.strings, page, text))
     }
 
     /// Draw `menu`'s screen into `out` (canvas units, appended) with the original's layout. `false`, and

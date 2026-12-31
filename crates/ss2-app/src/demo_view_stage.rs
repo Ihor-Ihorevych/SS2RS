@@ -514,7 +514,11 @@ impl Stage {
         for (i, line) in model.overlay_lines(controls).into_iter().enumerate() {
             text(list, 24.0, 18.0 + 38.0 * i as f32, line, 30.0, theme::TEXT);
         }
-        let key = if controls.pad { "Y" } else { "F" };
+        let key = if controls.pad {
+            ss2_ui::pad_words::line("Y")
+        } else {
+            "F".into()
+        };
         let camera_name = match controls.camera {
             CameraMode::Follow if controls.finger && !controls.pad => {
                 "camera: original player's eyes".into()
@@ -535,13 +539,13 @@ impl Stage {
             24.0,
             CANVAS_H - 78.0,
             if controls.pad {
-                crate::demo_view_model::PAD_HELP
+                ss2_ui::pad_words::line(crate::demo_view_model::PAD_HELP)
             } else if controls.finger {
-                crate::demo_view_model::FINGER_HELP
+                crate::demo_view_model::FINGER_HELP.into()
             } else {
-                crate::demo_view_model::HELP
+                crate::demo_view_model::HELP.into()
             }
-            .to_string(),
+            .into_owned(),
             22.0,
             Color([0.85, 0.85, 0.85, 1.0]),
         );

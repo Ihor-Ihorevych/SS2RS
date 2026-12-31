@@ -1316,3 +1316,20 @@ fn a_text_row_takes_short_text_without_control_characters_and_never_steps() {
         .is_err()
     );
 }
+
+/// T10-207: the buttons of a PlayStation pad are shown by its names; what is stored stays.
+#[test]
+fn a_pad_row_shows_the_names_of_the_pad_in_use() {
+    let rows = vec![
+        RowSpec::new("key_pad_use", "Use", RowKind::Key, "Pad X / Left Bumper"),
+        RowSpec::new("key_use", "Use", RowKind::Key, "E"),
+    ];
+    let screen = SettingsScreen::new(vec![TabSpec::new("Controller", rows)], 10.0).unwrap();
+    let shown = |id| screen.display_value(id).unwrap();
+    assert_eq!(shown("key_pad_use"), "Pad X / Left Bumper");
+    crate::pad_words::with_playstation(true, || {
+        assert_eq!(shown("key_pad_use"), "Square / L1");
+        assert_eq!(shown("key_use"), "E");
+    });
+    assert_eq!(screen.pending("key_pad_use"), Some("Pad X / Left Bumper"));
+}

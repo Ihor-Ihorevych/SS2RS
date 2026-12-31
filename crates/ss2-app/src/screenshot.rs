@@ -74,7 +74,8 @@ pub fn take(screen: Option<ScreenId>, out: &Path, size: (u32, u32)) -> Result<()
     }
     view.set_strings(strings.clone());
     view.set_window(size);
-    // A diagnostic: `SS2_SHOT_PAD=1` shows the screen as a player with a pad sees it (T10-166).
+    // A diagnostic: `SS2_SHOT_PAD=1` shows the screen as a player with a pad sees it (T10-166), `ps` with a PlayStation's.
+    ss2_ui::pad_words::set_playstation(std::env::var("SS2_SHOT_PAD").as_deref() == Ok("ps"));
     view.set_pad(std::env::var("SS2_SHOT_PAD").is_ok());
     let mut menu = Menu::new(Settings::default());
     menu.set_original(view.ready());

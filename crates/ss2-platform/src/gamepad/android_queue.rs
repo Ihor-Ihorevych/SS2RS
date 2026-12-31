@@ -107,6 +107,9 @@ impl AndroidInput {
             RawEvent::MotionEvent(motion) => take_motion(pads, motion, out),
             _ => InputStatus::Unhandled,
         }) {}
+        if !out.is_empty() {
+            super::used(self.pads.make());
+        }
     }
 
     /// [`Self::poll`] while the window does not have the focus: a pad's coming and going is told, not what it does.
