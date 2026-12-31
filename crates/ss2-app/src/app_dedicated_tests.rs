@@ -208,6 +208,7 @@ fn the_console_knows_its_orders() {
         order("map 1_2_ApproachingVillage"),
         Some(Order::Map(Some("1_2_ApproachingVillage".into())))
     );
+    assert_eq!(order("ban 2"), Some(Order::Ban(2)));
     assert_eq!(order("quit"), Some(Order::Quit));
 }
 
@@ -745,4 +746,81 @@ fn what_a_server_says_about_votes_is_translated() {
             );
         }
     }
+}
+
+/// T08-183: a level that cannot be loaded does not end the server: the game goes back to where it was, and the players read why.
+#[test]
+fn a_level_that_cannot_be_loaded_does_not_end_the_server() {
+    let mut a = server();
+    frames(&mut a, 0.1);
+    a.change_level("no_such_level".into());
+    let until = Instant::now() + Duration::from_secs(20);
+    while a.is_playing() || a.dedicated.as_ref().unwrap().tell.is_none() {
+        assert!(Instant::now() < until, "the load never failed");
+        frames(&mut a, FRAME.as_secs_f32());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    until_playing(&mut a);
+    assert!(!a.exit && a.failure.is_none());
+    assert!(session(&mut a).seat_player(PlayerSlot(1), "Ann"));
+    frames(&mut a, 0.1);
+    let server = a.dedicated.as_ref().unwrap();
+    assert!(server.tell.is_none() && server.failed.is_empty());
+    // One that cannot load any level ends, with the reason.
+    let mut a = app();
+    a.serve_from("no_such_level".to_owned());
+    while !a.exit {
+        assert!(Instant::now() < until, "it never ended");
+        frames(&mut a, FRAME.as_secs_f32());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let why = a.failure.as_deref().unwrap_or_default();
+    assert!(why.starts_with("no_such_level did not load: "), "{why}");
+}
+
+#[test]
+fn where_the_game_goes_after_a_level_that_failed() {
+    let mut server = Dedicated {
+        first: "1_1_jungle".into(),
+        place: Place {
+            level: "1_2_village".into(),
+            chapter: Some("Gate".into()),
+        },
+        ..Dedicated::default()
+    };
+    let to = |s: &Dedicated| {
+        let place = s.after_failure(&levels());
+        place.map(|p| (p.level, p.chapter.is_some()))
+    };
+    let at = |level: &str, chapter: bool| Some((level.to_owned(), chapter));
+    // Somebody sent it there: back to the chapter it was in.
+    server.did_not_load("1_10_town", "broken");
+    assert_eq!(to(&server), at("1_2_village", true));
+    // The campaign's next level: the one after it, then back.
+    server.going_on = true;
+    assert_eq!(to(&server), at("2_1_swamp", false));
+    server.did_not_load("2_1_swamp", "broken");
+    assert_eq!(to(&server), at("1_2_village", true));
+    server.did_not_load("1_2_village", "broken");
+    assert_eq!(to(&server), at("1_1_jungle", false));
+    server.did_not_load("1_1_jungle", "broken");
+    assert_eq!(to(&server), None);
+}
+
+/// T08-183: whose line is dead cannot vote, so more than half of the others is enough; and a vote is not against a namesake.
+#[test]
+fn a_vote_does_not_wait_for_who_is_away() {
+    let mut server = Dedicated {
+        away: vec![2],
+        ..Dedicated::default()
+    };
+    let all = team(&["Ann", "Bob"]);
+    server.heard(PlayerSlot(1), RESTART_WORD);
+    assert_eq!(server.count(0.1, &all, levels).1, Some(Wish::Restart));
+    let all = team(&["Bob", "Ann", "Bob"]);
+    server.heard(PlayerSlot(1), "!kick Bob");
+    server.heard(PlayerSlot(2), "!kick Bob");
+    let (said, _) = server.count(0.1, &all, levels);
+    assert!(said[0].starts_with("Throw Bob out? 1 of 2"), "{said:?}");
+    assert_eq!(server.votes[&1].0, Wish::Out(3, "Bob".into()));
 }

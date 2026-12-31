@@ -715,6 +715,15 @@ impl CoopApp {
         }
     }
 
+    /// T08-183: the host's console sends the one in `slot` away and keeps him out for a while. His name, `None` when nobody sits
+    /// there.
+    pub(crate) fn ban(&mut self, slot: u8) -> Option<String> {
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.ban(slot),
+            Live::Client { .. } => None,
+        }
+    }
+
     /// The weapon chosen for each hand (sent to the host with every input, T08-092).
     pub(crate) fn note_weapons(&mut self, right: Option<u16>, left: Option<u16>) {
         self.keys.note_weapons(right, left);

@@ -478,6 +478,7 @@ const KEPT_OUT_MINUTES: u64 = 10;
 const MINUTE_US: u64 = 60_000_000;
 /// What he reads.
 const VOTED_OUT: &str = "the other players voted you out";
+const THROWN_OUT: &str = "the host threw you out";
 
 /// By what a player who was voted out is known when he comes back (T08-177): the address, which a new name does not change, or the
 /// name where the address says nothing (a tunnel's guests all come from this machine).
@@ -500,6 +501,8 @@ impl Newcomer {
 #[derive(Clone, Debug)]
 struct KeptOut {
     who: Newcomer,
+    /// What he reads: [`VOTED_OUT`] or [`THROWN_OUT`].
+    why: &'static str,
     /// Until when, on the app's clock.
     until: u64,
     /// Those who played from the same address then (two phones on one Wi-Fi): they come back under their names (T08-178).
@@ -1076,15 +1079,24 @@ impl<L: HostLink> HostRuntime<L> {
     pub fn kick(&mut self, slot: u8) -> Option<String> {
         let name = self.remotes.get(&slot)?.name.clone();
         tracing::info!(slot, %name, "co-op: the host threw a player out");
-        self.link.kick(slot, "the host threw you out");
+        self.link.kick(slot, THROWN_OUT);
         Some(name)
     }
 
     /// T08-177: the players voted the client in `slot` out: he goes, and is kept out for [`KEPT_OUT_MINUTES`]. His name, `None` when
     /// nobody sits there.
     pub fn vote_out(&mut self, slot: u8) -> Option<String> {
+        self.keep_out(slot, VOTED_OUT)
+    }
+
+    /// T08-183: [`Self::kick`], and he is kept out as one who was voted out is.
+    pub fn ban(&mut self, slot: u8) -> Option<String> {
+        self.keep_out(slot, THROWN_OUT)
+    }
+
+    fn keep_out(&mut self, slot: u8, why: &'static str) -> Option<String> {
         let name = self.remotes.get(&slot)?.name.clone();
-        tracing::info!(slot, %name, "co-op: the players voted a player out");
+        tracing::info!(slot, %name, why, "co-op: a player goes and is kept out for {KEPT_OUT_MINUTES} minutes");
         let until = self.now_us + KEPT_OUT_MINUTES * MINUTE_US;
         let who = Newcomer::new(self.link.origin(slot), &name);
         let others = self.remotes.iter().filter(|(s, _)| **s != slot);
@@ -1092,19 +1104,39 @@ impl<L: HostLink> HostRuntime<L> {
             .filter(|(s, seat)| Newcomer::new(self.link.origin(**s), &seat.name) == who)
             .map(|(_, seat)| seat.name.to_lowercase())
             .collect();
-        self.kept_out.push(KeptOut { who, until, spared });
-        self.link.kick(slot, VOTED_OUT);
+        self.kept_out.push(KeptOut {
+            who,
+            why,
+            until,
+            spared,
+        });
+        self.link.kick(slot, why);
         Some(name)
     }
 
-    /// For how many minutes more the newcomer in `slot` is kept out; `None` for everybody who was not voted out.
-    fn kept_out_for(&mut self, slot: u8, name: &str) -> Option<u64> {
+    /// For how many minutes more the newcomer in `slot` is kept out, and why; `None` for everybody else.
+    fn kept_out_for(&mut self, slot: u8, name: &str) -> Option<(u64, &'static str)> {
         let now = self.now_us;
         self.kept_out.retain(|k| k.until > now);
         let who = Newcomer::new(self.link.origin(slot), name);
         let name = name.to_lowercase();
         let kept = (self.kept_out.iter()).find(|k| k.who == who && !k.spared.contains(&name))?;
-        Some((kept.until - now).div_ceil(MINUTE_US))
+        Some(((kept.until - now).div_ceil(MINUTE_US), kept.why))
+    }
+
+    /// `name`, or with a number after it when a guest has it already (T08-183): the names that the link tells apart can be the same
+    /// after [`sanitize_player_name`], and a vote or a saved seat would be the wrong one's.
+    fn free_name(&self, name: String) -> String {
+        let taken = |n: &str| {
+            let n = n.to_lowercase();
+            (self.remotes.values()).any(|seat| seat.name.to_lowercase() == n)
+        };
+        if !taken(&name) {
+            return name;
+        }
+        let begin: String = name.chars().take(MAX_PLAYER_NAME_CHARS - 4).collect();
+        let numbered = (2..=9).map(|n| format!("{} ({n})", begin.trim_end()));
+        numbered.into_iter().find(|n| !taken(n)).unwrap_or(name)
     }
 
     /// The seats of the connected clients.
@@ -1121,10 +1153,10 @@ impl<L: HostLink> HostRuntime<L> {
         for event in events {
             match event {
                 HostLinkEvent::Joined { slot, name } => {
-                    let name = sanitize_player_name(&name, slot);
-                    if let Some(minutes) = self.kept_out_for(slot, &name) {
-                        tracing::info!(slot, %name, "co-op: a player who was voted out came back too early");
-                        let why = format!("{VOTED_OUT}. Try again in {minutes} min");
+                    let name = self.free_name(sanitize_player_name(&name, slot));
+                    if let Some((minutes, why)) = self.kept_out_for(slot, &name) {
+                        tracing::info!(slot, %name, "co-op: a player who is kept out came back too early");
+                        let why = format!("{why}. Try again in {minutes} min");
                         self.link.kick(slot, &why);
                         continue;
                     }

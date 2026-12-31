@@ -533,6 +533,12 @@ impl PlaySession {
         }
     }
 
+    /// Whether the player in `slot` is not here now: nothing is heard of him, or his game loads (T08-180).
+    #[must_use]
+    pub fn is_away(&self, slot: PlayerSlot) -> bool {
+        self.away.contains(&slot)
+    }
+
     /// The input to step the weapons of `slot` with: the last one the host used, and the fire keys that any tick since the last
     /// call held (T08-182). The app steps the weapons once a frame; a host at under 60 frames a second runs several ticks in
     /// one, and a quick shot that was over by the last of them was never fired.

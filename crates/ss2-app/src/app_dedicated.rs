@@ -33,7 +33,7 @@ const STATISTICS_SECONDS: f32 = 15.0;
 const GAME_OVER_SECONDS: f32 = 8.0;
 
 /// What can be typed on the server's console.
-const ORDERS: &str = "status, kick NUMBER, map LEVEL or quit";
+const ORDERS: &str = "status, kick NUMBER, ban NUMBER, map LEVEL or quit";
 
 /// `--level last`: go on where the game was when the server ended (T08-140).
 const LAST: &str = "last";
@@ -92,6 +92,15 @@ pub(super) struct Dedicated {
     asked: Vec<(u8, Word)>,
     /// T08-177: the players may choose the level.
     level_votes: bool,
+    /// T08-183: the levels that could not be loaded since the game was last in one, the newest last, and why that one.
+    failed: Vec<String>,
+    why: String,
+    /// The game goes from one level of the campaign to the next, and not where somebody sent it.
+    going_on: bool,
+    /// What the players are to be told in the next level.
+    tell: Option<String>,
+    /// The seats of those who are not here now (their line is dead, their game loads): they cannot vote.
+    away: Vec<u8>,
 }
 
 /// T08-162: what a player writes in the chat of a server to have the chapter started again: nobody sits at the host, whose choice it is.
@@ -164,12 +173,16 @@ fn meant<'a>(wanted: &str, all: impl Iterator<Item = &'a str> + Clone) -> Option
 }
 
 impl Wish {
-    /// How many of the `seated` have to want it: more than half, without the one who shall go, and never one alone.
-    fn needs(&self, seated: usize) -> usize {
-        match self {
-            Self::Out(..) => (seated.saturating_sub(1) / 2 + 1).max(2),
-            _ => seated / 2 + 1,
-        }
+    /// How many of the `seated` have to want it: more than half, without the one who shall go and those who are `away`
+    /// (T08-183), and never one alone against another.
+    fn needs(&self, seated: &[(u8, String)], away: &[u8]) -> usize {
+        let goes = match self {
+            Self::Out(slot, _) => Some(*slot),
+            _ => None,
+        };
+        let here = seated.iter().filter(|(s, _)| Some(*s) != goes);
+        let more_than_half = here.filter(|(s, _)| !away.contains(s)).count() / 2 + 1;
+        more_than_half.max(if goes.is_some() { 2 } else { 1 })
     }
 
     /// What the server says to `have` votes of the `need` it takes.
@@ -198,6 +211,8 @@ impl Wish {
 enum Order {
     Status,
     Kick(u8),
+    /// As `kick`, and he is kept out for a while (T08-183).
+    Ban(u8),
     /// Another level, or the names of all of them.
     Map(Option<String>),
     Quit,
@@ -225,6 +240,7 @@ fn order(line: &str) -> Option<Order> {
         ("status", None) => Order::Status,
         ("quit" | "exit" | "stop", None) => Order::Quit,
         ("kick", Some(slot)) => slot.parse().map_or(Order::Unknown, Order::Kick),
+        ("ban", Some(slot)) => slot.parse().map_or(Order::Unknown, Order::Ban),
         ("map", level) => Order::Map(level.map(str::to_owned)),
         _ => Order::Unknown,
     };
@@ -249,6 +265,28 @@ impl Dedicated {
             // The next chapter is tried again (T08-162): a disk that was full for a minute is no reason to forget the rest.
             tracing::warn!(error = %e, "cannot write down where the game is: {}", file.display());
         }
+    }
+
+    /// The level `id` could not be loaded (T08-183).
+    pub(super) fn did_not_load(&mut self, id: &str, why: &str) {
+        self.failed.push(id.to_owned());
+        why.clone_into(&mut self.why);
+    }
+
+    /// Where the game goes after a level that could not be loaded: on in the campaign (the `levels`, in their order) when it was
+    /// on its way there, else back to where it was, else to the first level. `None` when none of these can be loaded either.
+    fn after_failure(&self, levels: &[String]) -> Option<Place> {
+        let last = self.failed.last()?;
+        let begun = |level: &String| Place {
+            level: level.clone(),
+            chapter: None,
+        };
+        let later = levels.iter().skip_while(|l| *l != last).skip(1);
+        let mut to = later
+            .filter(|_| self.going_on)
+            .map(begun)
+            .chain([self.place.clone(), begun(&self.first)]);
+        to.find(|p| !p.level.is_empty() && !self.failed.contains(&p.level))
     }
 
     /// T08-162: what the player in `slot` wrote; a [`Word`] is a vote.
@@ -278,9 +316,9 @@ impl Dedicated {
                     format!("Which level? Write {MAP_WORD} and the beginning of its name, like {MAP_WORD} 1_2")
                 }),
             Word::Kick(wanted) => {
-                let others = seated.iter().filter(|(slot, _)| *slot != by);
-                let name = meant(&wanted, others.map(|(_, name)| name.as_str()));
-                let found = name.and_then(|n| seated.iter().find(|(_, name)| name == n));
+                let mut others = seated.iter().filter(|(slot, _)| *slot != by);
+                let name = meant(&wanted, others.clone().map(|(_, name)| name.as_str()));
+                let found = name.and_then(|n| others.find(|(_, name)| name == n));
                 let (slot, name) = found.ok_or_else(|| {
                     format!("Who? Write {KICK_WORD} and the name of another player")
                 })?;
@@ -335,7 +373,7 @@ impl Dedicated {
                 continue;
             }
             let have = self.votes.values().filter(|(w, _)| *w == wish).count();
-            let need = wish.needs(seated.len());
+            let need = wish.needs(seated, &self.away);
             said.push(wish.told(have, need));
             if have >= need {
                 self.forget_votes();
@@ -369,13 +407,24 @@ impl App {
                 self.go_on_at(place);
                 return Ok(());
             }
+            if self.place_file().is_none() {
+                tracing::warn!(
+                    "this account has no folder for its options: where the game is cannot be written down"
+                );
+            }
             tracing::info!("no game of this server is written down: it starts with {wanted}");
         }
-        let first = self
-            .level_named(&wanted)
-            .ok_or_else(|| format!("the game has no level {wanted:?}"))?;
+        let first = self.level_named(&wanted).ok_or_else(|| {
+            let names = self.level_names().join(", ");
+            format!("the game has no level {wanted:?}. It has {names}")
+        })?;
         self.serve_from(first);
         Ok(())
+    }
+
+    fn level_names(&self) -> Vec<String> {
+        let all = self.levels.entries().into_iter().map(|e| e.id);
+        all.filter(|id| id != TEST_ROOM_ID).collect()
     }
 
     /// The level of that name, however its letters are written.
@@ -395,6 +444,7 @@ impl App {
         self.pending_end_movie = None;
         if let Some(server) = &mut self.dedicated {
             server.waited = 0.0;
+            server.going_on = false;
         }
         self.start_level = Some(level);
     }
@@ -452,8 +502,12 @@ impl App {
         std::thread::Builder::new()
             .name("ss2-console".into())
             .spawn(move || {
-                for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                    if say.send(line).is_err() {
+                // A line that is no UTF-8 is an unknown order, not the console's end.
+                for line in std::io::stdin().lock().split(b'\n').map_while(Result::ok) {
+                    if say
+                        .send(String::from_utf8_lossy(&line).into_owned())
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -526,14 +580,17 @@ impl App {
                     tracing::info!("nobody has the number {slot}");
                 }
             }
+            Some(Order::Ban(slot)) => {
+                if self.coop.as_mut().and_then(|c| c.ban(slot)).is_none() {
+                    tracing::info!("nobody has the number {slot}");
+                }
+            }
             Some(Order::Map(Some(name))) => match self.level_named(&name) {
                 Some(level) => self.change_level(level),
                 None => tracing::info!("the game has no level {name:?}: type map for their names"),
             },
             Some(Order::Map(None)) => {
-                let entries = self.levels.entries().into_iter().map(|e| e.id);
-                let names: Vec<_> = entries.filter(|id| id != TEST_ROOM_ID).collect();
-                tracing::info!("the levels: {}", names.join(", "));
+                tracing::info!("the levels: {}", self.level_names().join(", "));
             }
             Some(Order::Unknown) => tracing::info!("unknown: type {ORDERS}"),
         }
@@ -557,6 +614,7 @@ impl App {
                     self.campaign_ending = false;
                     self.pending_end_movie = None;
                 }
+                server.going_on = true;
                 self.leave_statistics();
             }
             return;
@@ -566,6 +624,8 @@ impl App {
                 let world = playing.session.gameplay();
                 let chapter = world.current_chapter().and_then(|c| world.entity_name(c));
                 server.is_at(&playing.level_id, chapter);
+                server.failed.clear();
+                server.going_on = false;
                 // Nobody looks at these here; the clients have copies of their own.
                 let _ = playing.session.take_combat_fx();
                 // T08-146: nor does anyone play the body's grab and throw.
@@ -578,7 +638,15 @@ impl App {
                         let name = playing.session.player_name(slot).unwrap_or("");
                         (slot.0, name.to_owned())
                     };
-                    let seated: Vec<_> = playing.session.seated().into_iter().map(named).collect();
+                    let slots = playing.session.seated();
+                    let away = slots.iter().filter(|s| playing.session.is_away(**s));
+                    server.away = away.map(|s| s.0).collect();
+                    let seated: Vec<_> = slots.into_iter().map(named).collect();
+                    if seated.len() > server.away.len()
+                        && let Some(line) = server.tell.take()
+                    {
+                        playing.session.chat(PlayerSlot::HOST, &line);
+                    }
                     let levels = || {
                         let all = self.levels.entries().into_iter().map(|e| e.id);
                         all.filter(|id| id != TEST_ROOM_ID).collect()
@@ -614,9 +682,24 @@ impl App {
                     self.continue_after_game_over();
                 }
             }
+            // T08-183: the server ended here and took everybody's game with it; one that goes on where it was (`--level last`) came
+            // back to the same broken level again and again.
             Some(Phase::Picking(_)) => {
-                self.failure = Some("the level did not load".into());
-                self.exit = true;
+                let levels: Vec<String> = (self.levels.entries().into_iter())
+                    .map(|e| e.id)
+                    .filter(|id| id != TEST_ROOM_ID)
+                    .collect();
+                if let Some(place) = server.after_failure(&levels) {
+                    let failed = server.failed.last().map_or("", String::as_str);
+                    server.tell = Some(format!("{failed} could not be loaded"));
+                    tracing::info!("the game goes on in {}", place.level);
+                    self.start_chapter = place.chapter;
+                    self.start_level = Some(place.level);
+                } else {
+                    let failed = server.failed.last().map_or("the level", String::as_str);
+                    self.failure = Some(format!("{failed} did not load: {}", server.why));
+                    self.exit = true;
+                }
             }
             _ => server.forget_votes(),
         }

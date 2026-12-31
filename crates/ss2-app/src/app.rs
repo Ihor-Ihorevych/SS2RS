@@ -4162,6 +4162,9 @@ impl App {
                         }
                         Err(e) => {
                             tracing::warn!("cannot load {name}: {e}");
+                            if let Some(server) = &mut self.dedicated {
+                                server.did_not_load(&id, &e.to_string());
+                            }
                             if self.coop.as_ref().is_some_and(|c| c.is_client()) {
                                 self.coop_leave = Some(format!("Cannot load {name}: {e}"));
                             }
