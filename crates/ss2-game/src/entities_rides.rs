@@ -1005,6 +1005,13 @@ impl GameplayWorld {
         self.puppets.get(&ride).and_then(|p| p.script.max_altitude)
     }
 
+    /// Say how high the aircraft `ride` climbs: a co-op guest, whom the host does not tell, learns it (T08-167).
+    pub(crate) fn set_max_altitude(&mut self, ride: EntityId, top: Option<f32>) {
+        if let Some(puppet) = self.puppets.get_mut(&ride) {
+            puppet.script.max_altitude = top;
+        }
+    }
+
     /// Put the aircraft `id` at `position`, turned by `rotation` (T09-168: heading, lean and bank).
     pub(crate) fn place_turned(&mut self, id: EntityId, position: Vec3, rotation: Quat) {
         let Some(puppet) = self.puppets.get_mut(&id) else {

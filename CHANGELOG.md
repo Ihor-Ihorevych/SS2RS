@@ -33,6 +33,7 @@ mod author.
 - `2_5 Land of Giants`: a match no longer breaks in your hand 15 seconds after you took it, so it can be carried to the dynamite, and it burns now; so does the burning rabbit of `7_2 City Part II`.
 - Co-op: a guest with a fast screen no longer sends several times the packets of one with a slow screen (about a fifth of the traffic is left at 240 frames a second), the host sends less than half as many small packets, and what happens in the world gets through a line with short drop-outs, as Wi-Fi has them, sooner. Works with hosts and guests of 0.1.x.
 - Co-op: fights need far less of the line (2 to 4 times smaller updates in the levels measured), and on a line that loses packets the others move more smoothly: an enemy who appears or dies no longer makes the host send most of the level's state again. Needs this version on both sides; with 0.1.x it plays as before.
+- Co-op: a guest's vehicle (ball, hovercraft, helicopter, dinosaur, gun turret) answers their keys at once, as their own feet do. It used to wait for the host's answer, a whole trip there and back. Works with hosts of 0.1.x.
 - Co-op: every player has a vehicle of their own where a level puts one ball or one hovercraft for all (the ball of "Approaching the City", `1_4`, and the hovercraft of `1_4`, `1_7`, `5_1`, `5_2` and `7_7`), also who joins later. Hovercraft that hung in the air out of reach (`5_2`, the last fight of `7_7`) come down to the floor, in single player too.
 
 ## [0.1.5] - 2026-12-30
