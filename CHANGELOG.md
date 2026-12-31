@@ -24,6 +24,7 @@ mod author.
 
 ### Fixed
 
+- Getting off a vehicle or a ball that stands against a wall puts you on the side with room, not behind the wall.
 - Dedicated server: a level that cannot be loaded no longer ends the server and everybody's game with it; it goes on in another level and says so in the chat. Its console has `ban NUMBER`. Votes no longer wait for a player whose connection is dead, and two players of the same name are told apart by a number.
 - A quick tap counts at a low frame rate: crouch and sprint set to "toggle" switch even when the tap is shorter than a frame, and in co-op a guest's quick shot is no longer lost when the host's game runs slowly or the shot arrives late in a burst.
 - Mods: a mod with one damaged level description no longer leaves the game without any level at every start; a mod that was put into the wrong folder or lacks a file is listed on the SELECT MOD page with the reason instead of not at all; a mod that needs a missing mod by way of another one says so before it is turned on.

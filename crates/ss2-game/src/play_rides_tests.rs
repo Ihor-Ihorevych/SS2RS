@@ -127,6 +127,31 @@ fn the_use_key_gets_in_the_keys_drive_and_the_use_key_gets_out() {
     assert!((s.feet() - to).length() < 4.0);
 }
 
+/// T09-927: out of a craft that stands against a wall the player gets off on the side he can stand on; he was put behind the
+/// wall. Away from walls he gets off where the seat says.
+#[test]
+fn nobody_gets_off_through_a_wall() {
+    // The room's wall is at z = -10, and the seat's side of the craft is turned to it.
+    for (z, through) in [(-9.0, true), (-3.0, false)] {
+        let (mut s, ride) = session();
+        let at = s.gameplay.puppet(ride).unwrap().position;
+        let turned = Some(-std::f32::consts::FRAC_PI_2);
+        (s.gameplay).place_upright(ride, Vec3::new(0.0, at.y, z), turned);
+        let me = s.me();
+        assert!(s.gameplay.board(me, ride, 0));
+        assert!(s.take_the_wheel(ride));
+        let seat_s = s.gameplay.exit_point(ride, 0).unwrap();
+        assert_eq!(seat_s.z < -10.0, through, "{seat_s}");
+        s.dismount();
+        let feet = s.feet();
+        if through {
+            assert!(feet.z > -9.0, "{feet}");
+        } else {
+            assert!((feet - seat_s).length() < 1e-3, "{feet} {seat_s}");
+        }
+    }
+}
+
 /// T09-224: a door behind the ride pulls its camera in at once, and with the way clear again the
 /// camera goes back out by a third of its distance a second (the rule of the view behind the
 /// player on foot), not in one jump.

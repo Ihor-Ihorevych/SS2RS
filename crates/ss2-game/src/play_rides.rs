@@ -646,10 +646,59 @@ impl PlaySession {
                 .or(Some(drive.body.position))
         });
         if let Some(at) = at {
+            let ride = drive.as_ref().map(|drive| drive.ride);
+            let at = ride.map_or(at, |ride| self.this_side_of_the_wall(ride, at));
             self.walker = Walker::new(at);
             self.camera.set_position(self.walker.eye(&self.walk));
         }
         self.gameplay.place_colliders(&mut self.physics);
+    }
+
+    /// T09-927: `at`, the place beside `ride` where its rider gets off; when a wall of the level stands between (a craft or a ball
+    /// parked against it), the first place round the ride that has none between, room for him and a floor. A turret stands where
+    /// the level's maker put it, and its place with it. With no such place it stays `at`.
+    fn this_side_of_the_wall(&self, ride: EntityId, at: Vec3) -> Vec3 {
+        const DOWN: f32 = 2.0;
+        let turret = self
+            .gameplay
+            .ride_profile(ride)
+            .is_none_or(|p| matches!(p.kind, RideKind::Turret { .. }));
+        let Some(puppet) = self.gameplay.puppet(ride).filter(|_| !turret) else {
+            return at;
+        };
+        let level = QueryFilter {
+            dynamics: false,
+            ..QueryFilter::default()
+        };
+        let radius = self.walk.radius;
+        let body = ss2_physics::query::Shape::Sphere { radius };
+        // Above a step or a low sill, which stop nobody.
+        let lifted = Vec3::Y * (radius + self.walk.step_height);
+        let from = Vec3::new(puppet.position.x, at.y, puppet.position.z);
+        let way_is_clear = |to: Vec3| {
+            let way = (self.physics).shapecast(&body, from + lifted, to - from, &level);
+            !matches!(way, Ok(Some(hit)) if !hit.started_overlapping)
+        };
+        if way_is_clear(at) {
+            return at;
+        }
+        let has_room = |to: Vec3| {
+            let mut inside = Vec::new();
+            let looked = (self.physics).overlap(&body, to + lifted, &level, &mut inside);
+            let floor = Ray::new(to + lifted, Vec3::NEG_Y)
+                .and_then(|ray| self.physics.raycast(&ray, lifted.y + DOWN, &level));
+            looked.is_ok() && inside.is_empty() && floor.is_some()
+        };
+        // The other side first, then the ends, then the corners.
+        [4.0, 2.0, 6.0, 1.0, 7.0, 3.0, 5.0]
+            .map(|eighth: f32| {
+                let turn =
+                    ss2_core::math::Quat::from_rotation_y(eighth * std::f32::consts::FRAC_PI_4);
+                from + turn * (at - from)
+            })
+            .into_iter()
+            .find(|to| way_is_clear(*to) && has_room(*to))
+            .unwrap_or(at)
     }
 
     /// Where the player's eyes are in its seat.
