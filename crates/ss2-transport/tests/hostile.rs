@@ -56,6 +56,7 @@ fn valid_messages() -> Vec<Wire> {
             baseline_tick: NO_BASELINE,
             index: 1,
             count: 3,
+            moved: false,
             data: vec![9; 100],
         },
         Wire::Ping { client_us: 5 },
@@ -139,6 +140,7 @@ fn a_length_prefix_that_lies_is_an_error() {
         baseline_tick: NO_BASELINE,
         index: 0,
         count: 1,
+        moved: false,
         data: vec![0; FRAGMENT_PAYLOAD + 1],
     });
     assert!(wire::decode(&big).is_err());
@@ -332,6 +334,7 @@ fn a_client_survives_a_hostile_host() {
                 baseline_tick: if k % 2 == 0 { NO_BASELINE } else { 3 },
                 index: (rng.below(MAX_FRAGMENTS)) as u16,
                 count: MAX_FRAGMENTS as u16,
+                moved: k % 3 == 0,
                 data: vec![0xaa; FRAGMENT_PAYLOAD],
             });
             let _ = fake_host.send(PeerId(1), &d);
@@ -506,6 +509,7 @@ fn whole(tick: u32) -> Vec<u8> {
         baseline_tick: NO_BASELINE,
         index: 0,
         count: 1,
+        moved: false,
         data: vec![1, 2, 3],
     })
 }
