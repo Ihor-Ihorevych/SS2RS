@@ -1583,6 +1583,15 @@ impl GameplayWorld {
         self.flow.effect_starts.get(&id).copied().unwrap_or(0)
     }
 
+    /// After a reset of `before` to a chapter the starts count on (T09-931): an effect that ran and is started again at
+    /// once is a second start to who watches, and a guest who was told of the effects has been there all along.
+    pub(super) fn keep_effect_starts_of(&mut self, before: &Self) {
+        self.flow
+            .effect_starts
+            .clone_from(&before.flow.effect_starts);
+        self.flow.effects_told = before.flow.effects_told;
+    }
+
     /// Seconds since effect `id` was last started; `None` when that is not known (it never was, or the save is
     /// older than this). Infinity for a co-op guest whose host started it before the guest came.
     #[must_use]

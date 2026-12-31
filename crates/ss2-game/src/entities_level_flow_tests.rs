@@ -1461,6 +1461,39 @@ fn a_secret_with_no_finder_goes_to_the_closest_player() {
     assert_eq!(world.take_script_messages()[0].player, near);
 }
 
+/// T09-931: after a reset to a chapter an effect that ran and is started at once plays again, for a guest too; the
+/// click of an empty weapon stays the mod's.
+#[test]
+fn an_effect_plays_again_after_a_reset_to_a_chapter() {
+    let (level, ids) = spawn(&[
+        plain(1, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(0)),
+        plain(2, "CEffectEntity").member("CEffectEntity", "en_bAutoStart", RecordValue::Int(0)),
+    ]);
+    let (mut host, mut client) = (level.clone(), level.clone());
+    host.set_no_ammo_click("Mod/Click.wav".to_owned());
+    for id in &ids {
+        act(&mut host, *id, "Start", &[]);
+    }
+    client.replica_apply(&host.replica_capture());
+    let shown = (host.effect_starts(ids[0]), client.effect_starts(ids[0]));
+
+    host.replica_reset(&level);
+    client.replica_reset(&level);
+    act(&mut host, ids[0], "Start", &[]);
+    client.replica_apply(&host.replica_capture());
+    assert_ne!(host.effect_starts(ids[0]), shown.0);
+    assert_ne!(client.effect_starts(ids[0]), shown.1);
+    assert_eq!(client.effect_age(ids[0]), Some(0.0), "it began just now");
+    for world in [&host, &client] {
+        assert_eq!(world.effect_state(ids[0]), Some(EffectState::Started));
+        assert_eq!(world.effect_state(ids[1]), Some(EffectState::Idle));
+    }
+    host.click_empty(Vec3::ZERO);
+    assert!(host.take_world_sounds().iter().any(
+        |s| matches!(s, crate::world_sounds::WorldSound::Click { sound, .. } if sound == "Mod/Click.wav")
+    ));
+}
+
 #[test]
 fn an_effects_age_counts_from_its_last_start_and_is_saved() {
     let (mut world, ids) = spawn(&[
