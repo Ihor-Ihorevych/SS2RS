@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: when a chapter starts again after the team died, its first enemies come in the number for all players, not for one.
 - Weapons: a cannon or grenade launcher you were charging no longer goes off when you die, a Serious Bomb thrown just before you get into a vehicle explodes, and with "only if stronger" a weaker weapon taken right after a stronger one no longer replaces it.
 - Co-op: while you lie dead and watch a teammate, you hear what happens around them, not around your own body. A saw's engine and the sound of diving stop when you die.
 - A boss or another enemy no longer throws you about during a cutscene or while you are invulnerable, and a boss that falls out of the level dies, so that the fight can end.

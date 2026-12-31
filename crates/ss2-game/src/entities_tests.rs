@@ -5916,6 +5916,27 @@ fn what_hangs_on_a_taken_item_outlives_it() {
     assert_ne!(world.objective(id(2)).unwrap(), undone);
 }
 
+/// T09-930: the copy a chapter restarts from is older than the players, but its scripts and first waves are for them.
+#[test]
+fn a_chapter_restarts_for_the_players_who_are_there() {
+    use crate::entities::ResetKind;
+
+    let mut world = GameplayWorld::new();
+    let report = world.spawn_records(&chapter_chain_records(1, [10, 11, 12], 20));
+    let level = world.clone();
+    world.set_start_chapter(report.entities[2].1.unwrap());
+    world.set_single_player(false);
+    world.set_enemy_multiplier(3);
+    world.set_enemy_max_multiplier(150);
+    world.boot_macros();
+    let mut save = world.chapter_save().unwrap();
+    for kind in [ResetKind::Death, ResetKind::Restart, ResetKind::Continue] {
+        world.reset_to_chapter_as(&level, &mut save, kind);
+        assert!(!world.is_single_player());
+        assert_eq!(world.enemy_multipliers(), (3, 150));
+    }
+}
+
 /// T09-241: a restart of the chapter gives the secrets back as the chapter began and the treasure with them;
 /// a death leaves the secrets found.
 #[test]
