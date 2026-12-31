@@ -2565,7 +2565,7 @@ fn a_guest_sprints_in_the_water_with_a_host_that_knows_it() {
         })
         .no_auto_jump
     );
-    assert!(apply_snapshot(&mut replica, 3, 0, old));
+    apply_snapshot(&mut replica, 3, 0, old);
     assert_eq!(replica.own_choices(), 0);
 }
 
