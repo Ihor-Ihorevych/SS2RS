@@ -1542,10 +1542,12 @@ impl NetEvent {
                 at: *position,
             },
             // T08-173: whoever took it: his own machine plays it as his, the others where he is.
-            WorldSound::PickedUp { model } | WorldSound::OtherPickup { model, .. } => Self::PickedUp {
-                slot: PlayerSlot(slot),
-                model: model.clone(),
-            },
+            WorldSound::PickedUp { model } | WorldSound::OtherPickup { model, .. } => {
+                Self::PickedUp {
+                    slot: PlayerSlot(slot),
+                    model: model.clone(),
+                }
+            }
             WorldSound::Player { .. }
             | WorldSound::OtherPlayer { .. }
             | WorldSound::Step { .. }
