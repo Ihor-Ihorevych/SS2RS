@@ -37,7 +37,7 @@ use ss2_audio_api::{
 };
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
-use ss2_game::combat_fx::{CombatFx, ProjectileView};
+use ss2_game::combat_fx::{CombatFx, ProjectileView, Surface, SurfaceImpact};
 use ss2_game::entities::{GameplayWorld, Speaker};
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
@@ -57,6 +57,7 @@ use crate::door_sound::DoorAudio;
 use crate::enemy_sound::EnemyAudio;
 use crate::minigun_sound::MinigunAudio;
 use crate::model_sounds::{Alternative, WeaponClip, weapon_cues};
+use crate::other_guns::OtherGuns;
 use crate::player_sound::PlayerAudio;
 use crate::puppet_loops::PuppetLoops;
 use crate::puppet_render::Playing;
@@ -860,6 +861,8 @@ pub(crate) struct LevelAudio {
     player: PlayerAudio,
     /// What the other players' bodies make of their steps, jumps and landings (T08-063).
     feels: BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
+    /// The other players' minigun, saw and beam (T08-175, `crate::other_guns`).
+    others: OtherGuns,
     /// What the level's scripts say (T06-030, `crate::speech_sound`).
     speech: SpeechAudio,
     /// The doors (T06-030, `crate::door_sound`).
@@ -895,6 +898,7 @@ impl LevelAudio {
             fight: FightAudio::new(materials.to_vec()),
             player: PlayerAudio::new(materials.to_vec()),
             feels: BTreeMap::new(),
+            others: OtherGuns::default(),
             speech: SpeechAudio::default(),
             doors: DoorAudio::new(),
             burning: BurningAudio::default(),
@@ -913,6 +917,7 @@ impl LevelAudio {
             // The next game's own.
             level: _,
             feels: _,
+            others: _,
             speech: _,
             ears: _,
             weapons,
@@ -934,6 +939,7 @@ impl LevelAudio {
         Self {
             level: LevelSounds::empty(),
             feels: BTreeMap::new(),
+            others: OtherGuns::default(),
             speech: SpeechAudio::default(),
             ears: Vec3::ZERO,
             weapons: weapons.begun_anew(),
@@ -1347,6 +1353,7 @@ impl AppAudio {
             level: _,
             left: _,
             feels: _,
+            others: _,
             speech: _,
             ears: _,
         } = &mut sounds;
@@ -1568,7 +1575,7 @@ impl AppAudio {
             );
             sounds.player.world(audio, vfs, &broke);
             // T08-063: the other players' steps, jumps and landings, derived alike on every machine.
-            other_players_feel(
+            let feet = other_players_feel(
                 &mut sounds.feels,
                 &mut sounds.player,
                 audio,
@@ -1576,6 +1583,10 @@ impl AppAudio {
                 session,
                 dt,
             );
+            // T08-173: and the dust or the splash under their feet, which a host's own walkers of them make.
+            if session.is_replica() {
+                feet.into_iter().for_each(|fx| session.add_combat_fx(fx));
+            }
             sounds.speech.frame(audio, dt);
             sounds.doors.sync(audio, vfs, session.gameplay());
             sounds.burning.sync(audio, vfs, &session.burning_puppets());
@@ -1786,6 +1797,33 @@ impl AppAudio {
         }
     }
 
+    /// The trigger of the other player in `slot` is down on `weapon` (T08-175).
+    pub(crate) fn other_trigger(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        slot: ss2_game::coop::PlayerSlot,
+        weapon: u16,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.others.trigger(audio, vfs, slot, weapon);
+        }
+    }
+
+    /// A frame of the guns the other players hold (T08-175).
+    pub(crate) fn other_guns(
+        &mut self,
+        sounds: &mut LevelAudio,
+        vfs: &dyn Vfs,
+        session: &PlaySession,
+        spin_up: &mut dyn FnMut(u16) -> f32,
+        dt: f32,
+    ) {
+        if let Some(audio) = &mut self.audio {
+            sounds.others.frame(audio, vfs, session, spin_up, dt);
+        }
+    }
+
     /// The weapon in `hand` fired `count` shots, with a recoil of `recoil` seconds.
     pub(crate) fn weapon_fired(
         &mut self,
@@ -1806,7 +1844,7 @@ impl AppAudio {
 
 /// The steps, jumps and landings of the players other than the local one (T08-063): from what the session
 /// knows of their bodies (host: the seats it runs; client: the replicated state), through the walker's own
-/// stride and the player voice's own rules ([`ss2_game::seat_feel`]), heard at their place.
+/// stride and the player voice's own rules ([`ss2_game::seat_feel`]), heard at their place. Returns what the steps throw up.
 fn other_players_feel(
     feels: &mut BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
     player: &mut PlayerAudio,
@@ -1814,7 +1852,8 @@ fn other_players_feel(
     vfs: &dyn Vfs,
     session: &PlaySession,
     dt: f32,
-) {
+) -> Vec<CombatFx> {
+    let mut thrown = Vec::new();
     let local = session.local_player();
     let seated = session.seated();
     feels.retain(|slot, _| seated.contains(slot) && *slot != local);
@@ -1835,11 +1874,24 @@ fn other_players_feel(
         for at in heard.steps.into_iter().flatten() {
             if let Some(material) = session.ground_material(at) {
                 player.other_step(audio, vfs, material, at);
+                thrown.push(CombatFx::Step {
+                    impact: SurfaceImpact {
+                        surface: Surface::World(material),
+                        point: at,
+                        normal: Vec3::Y,
+                        direction: Vec3::NEG_Y,
+                    },
+                    stretch: 1.0,
+                });
             }
         }
         // T08-065: a step in shallow water splashes at the surface.
         for position in heard.splashes.into_iter().flatten() {
             player.world(audio, vfs, &[WorldSound::WaterStep { position }]);
+            thrown.push(CombatFx::Wade {
+                point: position,
+                stretch: 1.0,
+            });
         }
         // The cries of a jump or landing, and the dive's sounds, at the head.
         for event in heard
@@ -1858,6 +1910,7 @@ fn other_players_feel(
             );
         }
     }
+    thrown
 }
 
 #[cfg(test)]

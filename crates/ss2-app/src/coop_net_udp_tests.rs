@@ -645,17 +645,18 @@ fn as_many_can_play_on_a_dedicated_server_as_it_says() {
 
 /// What a client of this build reads from a host announcing `hs`; the host seats nobody.
 fn refused_by(hs: ss2_net::protocol::Handshake) -> String {
-    refused_by_hosting(hs, MOD_HASH)
+    refused_by_hosting(hs, MOD_HASH, Vec::new())
 }
 
-/// [`refused_by`] for a host that plays with the mods whose hash is `mods`.
-fn refused_by_hosting(hs: ss2_net::protocol::Handshake, mods: u64) -> String {
+/// [`refused_by`] for a host that plays with the mods whose hash is `mods`, and says `told` of them.
+fn refused_by_hosting(hs: ss2_net::protocol::Handshake, mods: u64, told: Vec<u8>) -> String {
     let t = UdpTransport::bind("127.0.0.1:0").unwrap();
     let port = t.local_addr().unwrap().port();
     let mut cfg = HostConfig::new(hs);
     cfg.max_players = MAX_PLAYERS;
     cfg.tick_hz = TICK_HZ;
     cfg.mod_hash = mods;
+    cfg.mods = told;
     let host = HostRuntime::new(NetHostLink::new(HostEndpoint::new(t, cfg)));
     let mut rig = Rig::new(host, port);
     let addr = format!("127.0.0.1:{port}");
@@ -685,12 +686,37 @@ fn a_host_with_a_mod_refuses_a_client_without_it() {
         hash_of_mods(&[("b", 2), ("a", 1)]),
         "the order of loading is part of the game"
     );
-    let text = refused_by_hosting(handshake(), sam2);
+    let text = refused_by_hosting(handshake(), sam2, Vec::new());
     assert!(
         text.starts_with("Different mods: You have no mod on")
             && text.contains("Ask the host which mods are on"),
         "{text}"
     );
+    // T13-006b: a host that says which it plays with is not asked for them.
+    let mods = [("sam2renovation".to_owned(), "Renovation".to_owned(), 7)];
+    let text = refused_by_hosting(handshake(), sam2, encode_mods(&mods));
+    assert!(
+        text.starts_with("Different mods: the host plays with Renovation, and you with no mods."),
+        "{text}"
+    );
+}
+
+/// T13-006b: the list survives the trip, a name is one short line whatever is in it, and made-up bytes are no list.
+#[test]
+fn the_hosts_mods_are_read_as_they_were_written() {
+    let mods = vec![
+        ("sam2renovation".to_owned(), "Renovation".to_owned(), 7),
+        ("x".to_owned(), "Имя".to_owned(), u64::MAX),
+    ];
+    let bytes = encode_mods(&mods);
+    assert_eq!(decode_mods(&bytes), Some(mods));
+    assert_eq!(decode_mods(&encode_mods(&[])), Some(Vec::new()));
+    for cut in 0..bytes.len() {
+        assert_eq!(decode_mods(&bytes[..cut]), None, "{cut}");
+    }
+    let long = [("a\nb".to_owned(), "й".repeat(200), 1)];
+    let read = decode_mods(&encode_mods(&long)).unwrap();
+    assert_eq!((read[0].0.as_str(), read[0].1.len()), ("ab", 48));
 }
 
 #[test]
