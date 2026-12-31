@@ -1,10 +1,12 @@
 //! "Play Demos" (T10-165, the original's `CMSPlayDemo`): the list of the demos of the install, and the chosen one
 //! played in the game's window by the demo viewer ([`crate::demo_view_stage`], as `--demo-view` does). Esc goes back.
 //!
-//! Recording is not done, so there is no folder of demos of our own.
+//! Before them stand the co-op games this machine recorded (T08-025c, [`crate::coop_tape`]): such a one is played by the game itself,
+//! as a joined game is, and comes back to the list at its end.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::SystemTime;
 
 use ss2_core::input::NavInput;
 use ss2_game::play::PlayInput;
@@ -87,15 +89,66 @@ pub(crate) fn demo_list(install: &Path) -> Vec<SlotEntry> {
         .collect()
 }
 
+/// The co-op games that were recorded here, as rows of the list, the newest first.
+fn recorded_games(now: SystemTime) -> Vec<SlotEntry> {
+    let row = |(file, made): (PathBuf, SystemTime)| {
+        let mut entry = SlotEntry::new(&file.to_string_lossy(), "CO-OP GAME", "", "CO-OP GAME");
+        entry.age = super::slots_screen::age(now.duration_since(made).unwrap_or_default());
+        let offset = ss2_platform::local_time::utc_offset_seconds(made);
+        entry.date = super::slots_screen::date(made, offset);
+        entry
+    };
+    crate::coop_tape::all().into_iter().map(row).collect()
+}
+
 impl App {
-    /// Show the list of the demos over the menu.
+    /// Show the list of the demos over the menu, the co-op games recorded here before them.
     pub(super) fn open_demos(&mut self) {
-        let entries = self.levels.data_folder().map(demo_list).unwrap_or_default();
+        let mut entries = recorded_games(SystemTime::now());
+        entries.extend(self.levels.data_folder().map(demo_list).unwrap_or_default());
         self.slots = Some(SlotScreen::new(SlotMode::Demos, entries));
+    }
+
+    /// The list again after a recorded game, with what ended it; nothing is said of one that was left.
+    pub(super) fn recording_ended(&mut self, reason: &str) {
+        self.open_demos();
+        if reason != super::LEFT_COOP
+            && let Some(screen) = &mut self.slots
+        {
+            screen.set_message(reason);
+        }
+    }
+
+    /// Plays the co-op game recorded in `file`, as a game that was joined.
+    fn play_recorded_game(&mut self, file: &str) {
+        let args = crate::coop_runtime::CoopArgs {
+            role: crate::coop_runtime::CoopRole::Client {
+                addr: format!("{}{file}", crate::coop_tape::ADDRESS),
+            },
+            name: String::new(),
+            dedicated: false,
+            password: String::new(),
+            max_players: None,
+        };
+        match crate::coop_app::CoopApp::start(&args, "") {
+            Ok(coop) => {
+                self.slots = None;
+                self.coop_ux.joined = false;
+                self.coop_from_menu = true;
+                self.coop_menu_args = None;
+                self.pending_carry = None;
+                self.enter_waiting(coop);
+            }
+            Err(e) => self.demo_failed(&e),
+        }
     }
 
     /// Play the demo at `file`; the list stays beneath, for Esc to return to.
     pub(super) fn play_demo(&mut self, file: &str) {
+        if Path::new(file).extension() == Some(crate::coop_tape::EXTENSION.as_ref()) {
+            self.play_recorded_game(file);
+            return;
+        }
         let Some(install) = self.levels.data_folder().map(Path::to_path_buf) else {
             return;
         };

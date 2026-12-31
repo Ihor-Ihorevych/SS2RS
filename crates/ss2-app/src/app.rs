@@ -3958,6 +3958,7 @@ impl App {
                 return;
             }
             tracing::warn!("co-op: leaving the game: {reason}");
+            let watched = self.coop.as_ref().is_some_and(|c| c.is_recording());
             self.coop_wait = false;
             self.coop_lookup = None;
             self.coop = None;
@@ -3965,6 +3966,10 @@ impl App {
             self.leave_game();
             self.state.scene = Scene::Menu;
             self.menu.open_main();
+            if watched {
+                self.recording_ended(&reason);
+                return;
+            }
             self.join_ended(&reason); // T08-062: back to the Join form with the reason
             if let Some(window) = &self.window {
                 window.set_title(&format!("SS2RS - {reason}"));

@@ -55,7 +55,7 @@ fn slot_number(file: &str) -> Option<u32> {
 }
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
-fn age(elapsed: Duration) -> String {
+pub(super) fn age(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
         0..60 => "just now".to_string(),

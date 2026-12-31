@@ -244,6 +244,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.AutoSave", "AUTOSAVE"),
     ("SS2RSMsg.LeftOff", "WHERE YOU LEFT OFF"),
     ("SS2RSMsg.CoopAutoSave", "CO-OP AUTOSAVE"),
+    ("SS2RSMsg.CoopGame", "CO-OP GAME"),
     ("SS2RSMsg.CoopLeftOff", "CO-OP: WHERE YOU LEFT OFF"),
     ("SS2RSMsg.CustomLeftOff", "CUSTOM LEVEL: WHERE YOU LEFT OFF"),
     ("SS2RSMsg.NoMovies", "No movies."),
@@ -276,6 +277,14 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.CannotSave", "Cannot save: {why}"),
     ("SS2RSMsg.CannotContinue", "Cannot continue: {why}"),
     ("SS2RSMsg.CannotPlay", "Cannot play: {why}"),
+    (
+        "SS2RSMsg.RecordingVersion",
+        "this recording was made by {build}, which this version cannot play",
+    ),
+    (
+        "SS2RSMsg.RecordingMods",
+        "this recording was made with other mods than are on now",
+    ),
     ("SS2RSMsg.ThrownOut", "{name} was thrown out."),
     ("SS2RSMsg.PlayerLeft", "That player has left."),
     ("SS2RSMsg.VotedToThrow", "You voted to throw {name} out."),
