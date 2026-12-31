@@ -148,6 +148,9 @@ pub struct PlayInput {
     /// The sprint counts on land only (T09-896): the input of a co-op guest of 0.1.5 or older, whose own game knows no other,
     /// and of any guest of such a host.
     pub sprint_on_land_only: bool,
+    /// A co-op guest who has his auto jump switched off (T09-894); the player at this machine in his own game says it with
+    /// [`PlaySession::set_auto_jump`].
+    pub no_auto_jump: bool,
     /// Faster flying.
     pub boost: bool,
     /// Switch between walking and flying (pressed this frame).
@@ -1626,7 +1629,7 @@ impl PlaySession {
                     air_level: self.gameplay.air_control_override(),
                 };
                 let gravity = self.scene.gravity;
-                let walk_config = self.walk_now();
+                let walk_config = self.walk_now(input);
                 // T09-081: the enabled barrier fields that stop a player are part of the world
                 // the walker collides with.
                 let fields = self.gameplay.barrier_set();
@@ -3666,18 +3669,39 @@ impl PlaySession {
     }
 
     /// Whether the player jumps onto what is in his way by himself: his option "Use auto jump" (T09-891), given every
-    /// frame. It holds for the player at this machine in his own game; a co-op guest always has it.
+    /// frame. It holds for the player at this machine in his own game; a co-op guest tells his host with his inputs.
     pub fn set_auto_jump(&mut self, on: bool) {
         self.auto_jump = on;
     }
 
-    /// The numbers the player walks by now. A co-op guest's legs are the host's work, and nothing a guest sends says
-    /// what he chose (a stand-in: the original tells its server), so a guest always has the auto jump, on both machines.
+    /// What the player at this machine says with every input of a co-op game beside his keys (bits of
+    /// [`crate::coop::held`]): nothing to a host that has not said that it reads it, whose steps would differ from ours.
+    #[must_use]
+    pub fn own_choices(&self) -> u16 {
+        use crate::coop::held;
+        if !self.sprints_in_water() {
+            return 0;
+        }
+        let jump = if self.auto_jump {
+            0
+        } else {
+            held::NO_AUTO_JUMP
+        };
+        held::SPRINTS_IN_WATER | jump
+    }
+
+    /// The numbers the player walks by now with `input`. A co-op guest's legs are the host's work, so what he chose comes with
+    /// his input, on both machines (T09-894); a guest of 0.1.5 or older, or of such a host, always has the auto jump.
     /// Saves keep [`Self::walk`] as it was, which 0.1.1 would otherwise read without the auto jump for good.
-    pub(crate) fn walk_now(&self) -> WalkConfig {
+    pub(crate) fn walk_now(&self, input: &PlayInput) -> WalkConfig {
         let own = self.replica.is_none() && self.active == self.local;
+        let wanted = if own {
+            self.auto_jump
+        } else {
+            !input.no_auto_jump
+        };
         WalkConfig {
-            auto_jump: self.walk.auto_jump && (self.auto_jump || !own),
+            auto_jump: self.walk.auto_jump && wanted,
             ..self.walk
         }
     }

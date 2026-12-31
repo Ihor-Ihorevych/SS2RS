@@ -61,6 +61,8 @@ pub mod held {
     /// His [`SPRINT`] counts in the water too (T09-896). A client says so only to a host that said that it knows of it, and an
     /// older host passes over the bit, so both sides always step the same body.
     pub const SPRINTS_IN_WATER: u16 = 1 << 8;
+    /// His option "Use auto jump" is off (T09-894). Said under the same condition as [`SPRINTS_IN_WATER`].
+    pub const NO_AUTO_JUMP: u16 = 1 << 9;
 }
 
 /// Bits of [`NetInput::pressed`]: keys that went down on this tick.

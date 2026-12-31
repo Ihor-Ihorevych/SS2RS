@@ -327,6 +327,12 @@ fn client_events(
             // T08-045: what the host seat took, with the amount it gave.
             NetEvent::ItemTaken { slot, effect, full } if slot == local => {
                 hud.picked(&effect, full);
+                // T09-894: the snapshot says nothing of a weapon he had already.
+                if let ss2_game::items::ItemEffect::Weapon { index, .. } = effect
+                    && let Some(weapons) = playing.weapons.as_mut()
+                {
+                    weapons.receive_again(index);
+                }
             }
             // T08-049: the host's next level is announced by the host loop; this client follows it.
             // T08-048: the host's statistics screen follows: its silence is not a lost connection.

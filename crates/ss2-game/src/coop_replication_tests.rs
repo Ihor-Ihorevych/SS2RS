@@ -2559,6 +2559,19 @@ fn a_guest_sprints_in_the_water_with_a_host_that_knows_it() {
         assert!(input.sprint);
         assert_eq!(input.sprint_on_land_only, on_land_only);
     }
+    // T09-894: and with it whether he has the auto jump off; nothing of either to an older host.
+    replica.set_auto_jump(false);
+    let both = held::SPRINTS_IN_WATER | held::NO_AUTO_JUMP;
+    assert_eq!(replica.own_choices(), both);
+    assert!(
+        play_input_of(&NetInput {
+            buttons: both,
+            ..NetInput::default()
+        })
+        .no_auto_jump
+    );
+    assert!(apply_snapshot(&mut replica, 3, 0, old));
+    assert_eq!(replica.own_choices(), 0);
 }
 
 /// T09-012: a press of the mark key marks what the player looks at, once, for everybody.
