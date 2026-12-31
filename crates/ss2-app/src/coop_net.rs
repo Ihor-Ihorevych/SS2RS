@@ -323,6 +323,14 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep.send_event(bytes);
     }
 
+    fn words(&self) -> Vec<(u8, Option<u32>)> {
+        self.ep.words().collect()
+    }
+
+    fn set_word(&mut self, word: u32) {
+        self.ep.set_word(word);
+    }
+
     fn kick(&mut self, slot: u8, reason: &str) {
         self.ep.kick(slot, reason);
     }
@@ -710,6 +718,14 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
 
     fn flush(&mut self, now_us: u64) {
         self.ep.flush(now_us);
+    }
+
+    fn set_word(&mut self, word: u32) {
+        self.ep.set_word(word);
+    }
+
+    fn host_word(&self) -> Option<u32> {
+        self.ep.host_word()
     }
 
     fn say(&mut self, text: &str) -> bool {

@@ -1017,6 +1017,8 @@ struct App {
     movie_after: movies::MovieAfter,
     /// Whether movies play at all: off in a run with a frame limit and with `SS2_SKIP_MOVIES=1`.
     movies_on: bool,
+    /// T08-171: what the movie on the screen has to do with the one the team watches.
+    movie_seat: crate::coop_showing::Seat,
     /// T10-014b: what the players of a co-op game say, and the line being typed.
     chat: crate::chat::Chat,
     /// T10-046: whether a level just loaded waits for a key: in an interactive run that opened on the menu.
@@ -1573,6 +1575,7 @@ impl App {
             movie: None,
             movie_after: movies::MovieAfter::Nothing,
             movies_on: false,
+            movie_seat: Default::default(),
             chat: Default::default(),
             asks_key: false,
             start_key: entry::StartKey::Off,
@@ -2515,6 +2518,11 @@ impl App {
         self.stop_statistics_loop();
         match self.level_end.take().and_then(|end| end.next) {
             Some(id) => {
+                let movies = self.movies_of_level(&id);
+                self.show_to_the_team(
+                    crate::coop_showing::What::Entry,
+                    &[&movies.episode, &movies.intro],
+                );
                 self.start_loading(&id);
                 // The next level of the campaign: its episode and intro movies play once it is in.
                 self.entry_movies = true;
@@ -3721,11 +3729,11 @@ impl App {
         let Some(Phase::Playing(playing)) = &mut self.phase else {
             return;
         };
-        if let Some(current) = playing.session.gameplay().current_camera() {
+        if playing.session.gameplay().current_camera().is_some() {
+            // T08-171: with guests it is a vote; alone he has the majority.
             playing
                 .session
-                .gameplay_mut()
-                .camera_user_break(current.entity);
+                .vote_to_skip(ss2_game::coop::PlayerSlot::HOST);
             if playing.session.gameplay().current_camera().is_none() {
                 playing.cutscene_lock.skipped();
                 // T10-196: the scene was cut short, so what its people were still saying is not left to go on over the game.
@@ -3925,6 +3933,7 @@ impl App {
             return;
         }
         let time_factor = self.time_factor();
+        self.tell_part();
         // T10-165: a demo has the screen.
         if self.demo.is_some() {
             self.advance_demo(dt);
@@ -3936,6 +3945,14 @@ impl App {
                 coop.idle();
             }
             self.advance_movie(dt);
+            return;
+        }
+        // T08-171: a host with no movie on its screen (a server has none): the world stands while the team watches.
+        if self.level_end.is_none()
+            && matches!(self.phase, Some(Phase::Playing(_)))
+            && let Some(coop) = self.coop.as_mut().filter(|c| c.is_showing())
+        {
+            coop.idle();
             return;
         }
         // T10-020b: the world stands while its statistics are read.
@@ -4890,7 +4907,23 @@ impl App {
                 let hint = playing
                     .skip_hint
                     .step(dt, camera.is_some_and(|c| c.user_break));
-                let prompt = if camera.is_some() {
+                // T08-171: that somebody wants to skip it is told to everybody.
+                let votes = (self.coop.as_ref())
+                    .and_then(|coop| coop.notice())
+                    .filter(|n| n.what == crate::coop_showing::What::Scene && n.have > 0);
+                let prompt = if let (Some(votes), Some(_)) = (votes, &camera) {
+                    let key = (hand != InHand::Finger).then(|| {
+                        let keys = self.controls.keys();
+                        keys.prompt_name(controls::FIRE, hand, "Mouse Button 1")
+                    });
+                    let strings = self.hud.strings();
+                    Some(hud_view::scene_votes(
+                        strings,
+                        votes.have,
+                        votes.need,
+                        key.as_deref(),
+                    ))
+                } else if camera.is_some() {
                     hint.map(|by| {
                         if by == InHand::Finger {
                             return hud_view::tap_to_skip_prompt(self.hud.strings());

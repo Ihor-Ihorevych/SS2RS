@@ -190,6 +190,8 @@ pub(crate) struct MovieScreen {
     current: Option<Current>,
     hub: Option<StreamHub>,
     frame: UiFrame,
+    /// The line at the foot of the screen (T08-171).
+    note: Option<String>,
 }
 
 #[derive(Debug)]
@@ -275,6 +277,9 @@ const TEXT_W: f32 = 640.0;
 const SUBTITLE_BOTTOM: f32 = 420.0;
 /// Between two lines of text (units of the 640 by 480 screen).
 const LINE_GAP: f32 = 2.0;
+/// The line about the others (T08-171): under the subtitles.
+const NOTE_TOP: f32 = 440.0;
+const NOTE_SIZE: f32 = 16.0;
 /// The lettering sizes (units of the 640 by 480 screen); stand-ins for the original's fonts.
 const SUBTITLE_SIZE: f32 = 22.0;
 const CREDIT_TITLE_SIZE: f32 = 24.0;
@@ -371,6 +376,7 @@ impl MovieScreen {
             current: None,
             hub: None,
             frame: UiFrame::new(),
+            note: None,
         }
     }
 
@@ -388,6 +394,30 @@ impl MovieScreen {
             Some(Current::Opening { .. }) => false,
             None => false,
         }
+    }
+
+    /// Whether the movie that plays has been seen for long enough to be skipped (T08-171).
+    pub(crate) fn may_be_skipped(&self) -> bool {
+        matches!(&self.current, Some(Current::Showing(show)) if show.real >= SKIP_AFTER)
+    }
+
+    /// T08-171: it is over for the whole team: what plays fades out, however short it was seen, and nothing follows it.
+    /// One that stands still for want of the focus has no time to fade in: it is gone at once.
+    pub(crate) fn end(&mut self, env: &mut MovieEnv<'_>) {
+        self.note = None;
+        self.queue.clear();
+        match &mut self.current {
+            Some(Current::Showing(show)) if !show.held => {
+                show.skip.get_or_insert(0.0);
+            }
+            _ => self.release(env),
+        }
+    }
+
+    /// T08-171: a line at the foot of the screen: who else wants to skip, or that the others are waited for.
+    pub(crate) fn write(&mut self, note: Option<String>, env: &MovieEnv<'_>) {
+        self.note = note;
+        self.draw(env);
     }
 
     /// The focus went or came back: hold the movie or let it go on, now. A phone draws no frame once the app has left the screen, so
@@ -482,14 +512,22 @@ impl MovieScreen {
     /// Build this frame's picture.
     fn draw(&mut self, env: &MovieEnv<'_>) {
         self.frame.clear();
-        let Some(Current::Showing(show)) = &self.current else {
-            return;
-        };
-        let Some(shown) = picture_rect(env.window, show.play.info().display_aspect()) else {
-            return;
-        };
-        let text = text_area(env.window).unwrap_or(shown);
-        show.draw(&mut self.frame, shown, text, &env.style, &env.speech);
+        if let Some(Current::Showing(show)) = &self.current
+            && let Some(shown) = picture_rect(env.window, show.play.info().display_aspect())
+        {
+            let text = text_area(env.window).unwrap_or(shown);
+            show.draw(&mut self.frame, shown, text, &env.style, &env.speech);
+        }
+        if let (Some(note), Some(text)) = (&self.note, text_area(env.window)) {
+            let unit = text.w / TEXT_W;
+            let at = Vec2 {
+                x: text.x + text.w / 2.0,
+                y: text.y + NOTE_TOP * unit,
+            };
+            let size = NOTE_SIZE * unit;
+            self.frame
+                .text(at, note.clone(), size, Color([1.0; 4]), TextAlign::Center);
+        }
     }
 
     /// Stop everything and give the picture back to the renderer.

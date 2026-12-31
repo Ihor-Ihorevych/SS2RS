@@ -555,6 +555,11 @@ pub struct PlaySession {
     coop_views: std::sync::Mutex<coop_replication::relevancy::CoopViews>,
     /// Seconds a player just seated takes no damage (T08-037); per player.
     spawn_protection: f32,
+    /// T08-171: the camera sequence some players want to skip, and who.
+    skip_votes: Option<(
+        ss2_sim::EntityId,
+        std::collections::BTreeSet<crate::coop::PlayerSlot>,
+    )>,
     /// The auto-aim's capture angle over the distance (T09-236, [`crate::auto_aim`]).
     auto_aim_angle: AutoAimAngle,
     /// The player's own auto-aim option (`en_bAutoAiming`).
@@ -767,6 +772,7 @@ impl PlaySession {
             coop_host: Default::default(),
             coop_views: Default::default(),
             spawn_protection: 0.0,
+            skip_votes: None,
             auto_aim_angle: AutoAimAngle::retail(),
             auto_aiming: true,
             auto_aim_hands: false,
