@@ -222,6 +222,8 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
         }
     };
     let args = app_hot_reload::take_argument(args);
+    // T08-177: what the players of a server may decide.
+    let args = app::take_dedicated_argument(args);
     let mode = match cli::parse_args(args) {
         Ok(mode) => mode,
         Err(message) => {

@@ -50,6 +50,11 @@ pub trait Transport {
     fn tracked_peers(&self) -> usize {
         0
     }
+
+    /// The address `peer` comes from, for a transport that knows (T08-177).
+    fn origin(&self, _peer: PeerId) -> Option<std::net::IpAddr> {
+        None
+    }
 }
 
 pub(crate) mod counted;

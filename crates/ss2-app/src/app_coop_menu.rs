@@ -107,6 +107,10 @@ pub(super) fn rows_of(
         .collect()
 }
 
+/// What the page says on a server (T08-177).
+const VOTE_NOTE: &str =
+    "On this server the players decide together: more than half of the others have to agree.";
+
 /// The list of the host's "PLAYERS" page: everybody but himself, the seat and the name together as the entry's key, so
 /// that another player who takes the seat is not taken for the one before.
 fn player_entries(rows: &[Row]) -> Vec<SlotEntry> {
@@ -230,17 +234,24 @@ impl App {
         }
     }
 
-    /// T10-018b: "PLAYERS" of the host's pause menu: who else is in the game.
+    /// T10-018b: "PLAYERS" of the host's pause menu: who else is in the game. A guest of a server has it too (T08-177): there the
+    /// players decide.
     pub(super) fn open_players(&mut self) {
         let mut screen = SlotScreen::new(SlotMode::Players, self.other_players());
-        screen.set_note(self.coop.as_ref().and_then(|c| c.invite_line()));
+        screen.set_note(if self.is_on_a_server() {
+            Some(VOTE_NOTE.to_owned())
+        } else {
+            self.coop.as_ref().and_then(|c| c.invite_line())
+        });
         self.slots = Some(screen);
     }
 
-    /// The others in the game this machine hosts, by seat; none when it hosts none.
-    fn other_players(&self) -> Vec<SlotEntry> {
+    /// The others in the game this machine hosts, or on the server it is a guest of, by seat; else none.
+    pub(super) fn other_players(&self) -> Vec<SlotEntry> {
         match (&self.coop, &self.phase) {
-            (Some(coop), Some(super::Phase::Playing(p))) if !coop.is_client() => {
+            (Some(coop), Some(super::Phase::Playing(p)))
+                if !coop.is_client() || super::nobody_hosts(&p.session) =>
+            {
                 player_entries(&rows_of(coop, &p.session))
             }
             _ => Vec::new(),
@@ -258,8 +269,27 @@ impl App {
         }
     }
 
-    /// Throw out the player of the list's entry `chosen`, if he still sits where he sat.
+    /// Throw out the player of the list's entry `chosen`, if he still sits where he sat. On a server it is this player's vote for it.
     pub(super) fn throw_out(&mut self, chosen: &str) {
+        if self.is_on_a_server() {
+            let is_there = self.other_players().iter().any(|e| e.file == chosen);
+            let name = chosen.split_once(':').map_or("", |(_, name)| name);
+            let word = format!("{} {name}", super::dedicated::KICK_WORD);
+            let voted = is_there
+                && match (&mut self.coop, &mut self.phase) {
+                    (Some(coop), Some(super::Phase::Playing(p))) => coop.say(&mut p.session, &word),
+                    _ => false,
+                };
+            let text = match (is_there, voted) {
+                (true, true) => format!("You voted to throw {name} out."),
+                (true, false) => "Not sent: the host does not answer.".to_owned(),
+                (false, _) => "That player has left.".to_owned(),
+            };
+            if let Some(screen) = &mut self.slots {
+                screen.set_message(&text);
+            }
+            return;
+        }
         let seat = self
             .other_players()
             .iter()

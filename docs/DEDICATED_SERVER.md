@@ -34,6 +34,11 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   from its chapter after 8, and after the last level the first one of the command line starts again.
 - **The players can start the chapter again** (T08-162), for a level that is stuck: each writes `!restart` in the chat, or takes *Restart
   Chapter* in the pause menu (newer than 0.1.5), and with more than half of them within a minute it starts again. A level without a chapter begins from its start.
+- **The players can throw somebody out** (T08-177): `!kick NAME` in the chat (the beginning of the name is enough), or *Players* in the
+  pause menu. More than half of the others have to agree within a minute, and always two, so it takes three in the game. Who was voted out is
+  kept out for 10 minutes, by the address, or by the name where all come from one address of the machine itself (a tunnel). A restart of the server forgets it.
+- **The players can choose the level** only with `--vote-level` (T08-177; `vote_level = true` in the settings file): `!map 2_1` in the chat, with more than
+  half of all. Whoever is alone decides alone. They begin the level as `map` on the console does.
 - **A player who does nothing for 20 minutes gives his seat up** (T08-163): no key, no look around, no word in the chat. He reads why and can join
   again. A game hosted from the menu sends nobody away.
 - A port that is taken ends the program with the reason in the log (T08-162), so that a service manager sees it.
@@ -184,6 +189,7 @@ ends with status 2.
 | `max_players` | `--max-players` | 1 to 7, 4 |
 | `password` | `--password` | 1 to 128 bytes; it is handed on as an option, so other accounts of the machine may see it in the list of processes |
 | `level` | `--level` | the level to start in, `1_1_jungle`; `last` goes on where the game was |
+| `vote_level` | `--vote-level` | `true`: the players may choose the level |
 | `log_level` | `--log-level` | `off`, `error`, `warn`, `info`, `debug` or `trace` |
 | `difficulty` | `--set difficulty=` | `tourist`, `easy`, `normal`, `hard` or `serious` |
 | `[rules]` | `--set RULE=` each | the rules of the game: `true` or `false`, or a number. The game checks names and values at its start |

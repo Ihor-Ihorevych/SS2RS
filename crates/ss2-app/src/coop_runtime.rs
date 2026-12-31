@@ -469,6 +469,29 @@ pub enum HostLinkEvent {
     },
 }
 
+/// How long somebody who was voted out is kept out (T08-177, chosen).
+const KEPT_OUT_MINUTES: u64 = 10;
+const MINUTE_US: u64 = 60_000_000;
+/// What he reads.
+const VOTED_OUT: &str = "the other players voted you out";
+
+/// By what a player who was voted out is known when he comes back (T08-177): the address, which a new name does not change, or the
+/// name where the address says nothing (a tunnel's guests all come from this machine).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Newcomer {
+    From(std::net::IpAddr),
+    Named(String),
+}
+
+impl Newcomer {
+    fn new(origin: Option<std::net::IpAddr>, name: &str) -> Self {
+        match origin.map(|ip| ip.to_canonical()) {
+            Some(ip) if !ip.is_loopback() => Self::From(ip),
+            _ => Self::Named(name.to_lowercase()),
+        }
+    }
+}
+
 /// The host's side of the network, as the loop needs it.
 pub trait HostLink {
     /// Pumps the network and returns what happened since the last call.
@@ -494,6 +517,10 @@ pub trait HostLink {
     fn set_word(&mut self, _word: u32) {}
     /// Throws a client out.
     fn kick(&mut self, slot: u8, reason: &str);
+    /// The address the client in `slot` comes from, when the link knows it (T08-177).
+    fn origin(&self, _slot: u8) -> Option<std::net::IpAddr> {
+        None
+    }
     /// Pushes out what was queued.
     fn flush(&mut self, now_us: u64);
     /// Tells the link the next host tick the game will simulate (inputs are handed out up to it).
@@ -819,6 +846,8 @@ pub struct HostRuntime<L: HostLink> {
     tick: u32,
     acc: f32,
     remotes: BTreeMap<u8, RemoteInputs>,
+    /// T08-177: who was voted out, and until when (the app's clock) he is kept out.
+    kept_out: Vec<(Newcomer, u64)>,
     /// The level being played (T08-049).
     level: Option<LevelAnnounce>,
     /// Joins and leaves seen while the app was loading, handled by the next frame.
@@ -860,6 +889,7 @@ impl<L: HostLink> HostRuntime<L> {
             tick: 0,
             acc: 0.0,
             remotes: BTreeMap::new(),
+            kept_out: Vec::new(),
             // Until the app names the level (`begin_level`), the first start of an unnamed one.
             level: Some(LevelAnnounce {
                 counter: 1,
@@ -1032,6 +1062,27 @@ impl<L: HostLink> HostRuntime<L> {
         Some(name)
     }
 
+    /// T08-177: the players voted the client in `slot` out: he goes, and is kept out for [`KEPT_OUT_MINUTES`]. His name, `None` when
+    /// nobody sits there.
+    pub fn vote_out(&mut self, slot: u8) -> Option<String> {
+        let name = self.remotes.get(&slot)?.name.clone();
+        tracing::info!(slot, %name, "co-op: the players voted a player out");
+        let until = self.now_us + KEPT_OUT_MINUTES * MINUTE_US;
+        let who = Newcomer::new(self.link.origin(slot), &name);
+        self.kept_out.push((who, until));
+        self.link.kick(slot, VOTED_OUT);
+        Some(name)
+    }
+
+    /// For how many minutes more the newcomer in `slot` is kept out; `None` for everybody who was not voted out.
+    fn kept_out_for(&mut self, slot: u8, name: &str) -> Option<u64> {
+        let now = self.now_us;
+        self.kept_out.retain(|(_, until)| *until > now);
+        let who = Newcomer::new(self.link.origin(slot), name);
+        let (_, until) = self.kept_out.iter().find(|(w, _)| *w == who)?;
+        Some((until - now).div_ceil(MINUTE_US))
+    }
+
     /// The seats of the connected clients.
     pub fn clients(&self) -> impl Iterator<Item = u8> + '_ {
         self.remotes.keys().copied()
@@ -1047,6 +1098,12 @@ impl<L: HostLink> HostRuntime<L> {
             match event {
                 HostLinkEvent::Joined { slot, name } => {
                     let name = sanitize_player_name(&name, slot);
+                    if let Some(minutes) = self.kept_out_for(slot, &name) {
+                        tracing::info!(slot, %name, "co-op: a player who was voted out came back too early");
+                        let why = format!("{VOTED_OUT}. Try again in {minutes} min");
+                        self.link.kick(slot, &why);
+                        continue;
+                    }
                     if game.add_player(PlayerSlot(slot), &name) {
                         tracing::info!(slot, %name, "co-op: player joined");
                         self.remotes.insert(

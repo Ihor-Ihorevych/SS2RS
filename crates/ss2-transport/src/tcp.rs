@@ -388,6 +388,15 @@ impl Socket {
 }
 
 impl Transport for Socket {
+    fn origin(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        match self {
+            // The tunnel program is all that is seen of these.
+            Self::Host(..) if TcpHost::owns(peer) => None,
+            Self::Udp(udp) | Self::Host(udp, _) => udp.origin(peer),
+            Self::Tunnel(_) => None,
+        }
+    }
+
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
         match self {
             Self::Host(_, tcp) if TcpHost::owns(to) => tcp.send(to, bytes),

@@ -25,6 +25,7 @@ mod author.
 - Co-op: whoever cannot join because the mods differ now reads which mods the host plays with, or of which mod they have another version, instead of having to ask.
 - Co-op guests go by the host's rules: with infinite ammunition their guns no longer count down, no lives show when the host turned lives off, and with more enemies they can carry the extra ammunition and see the right totals at the end of a level.
 - Sprinting also makes a swimmer and a diver faster, as in the original. In co-op both the host and the guest need this version for it.
+- On a dedicated server the players can throw somebody out: Players in the pause menu, or `!kick NAME` in the chat, is a vote, and more than half of the others decide. A server started with `--vote-level` also lets them choose the level with `!map 2_1`.
 - New option on the Network page: Record joined games. It keeps the co-op games you join as files (names and chat included) beside the log, and `ss2-app --replay FILE` plays one again on a PC.
 - Co-op guests can switch their auto jump off (when the host has this version too), and with "Auto weapon change" on, a weapon they pick up again comes to their hand as in single player.
 - Co-op guests no longer see enemies and players slide on past the spot where they stopped and jump back when they move again.

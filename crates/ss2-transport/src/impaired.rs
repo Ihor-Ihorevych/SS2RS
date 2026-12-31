@@ -58,6 +58,10 @@ impl<T: Transport> Impaired<T> {
 }
 
 impl<T: Transport> Transport for Impaired<T> {
+    fn origin(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        self.inner.origin(peer)
+    }
+
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
         if bytes.len() > MAX_DATAGRAM {
             return Err(TransportError::TooLarge(bytes.len()));

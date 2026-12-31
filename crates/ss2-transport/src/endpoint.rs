@@ -1134,6 +1134,12 @@ impl<T: Transport> HostEndpoint<T> {
         events
     }
 
+    /// The address the client in `slot` comes from, when the transport knows it (T08-177).
+    pub fn origin(&self, slot: u8) -> Option<std::net::IpAddr> {
+        let (peer, _) = self.clients.iter().find(|(_, c)| c.slot == slot)?;
+        self.transport.origin(*peer)
+    }
+
     /// Whether [`send_snapshot`](Self::send_snapshot) would send the client in `slot` anything now. A line that carries less than
     /// it is given gets fewer snapshots (T08-142, [`crate::pace`]): there is no need to make one that is not sent.
     #[must_use]

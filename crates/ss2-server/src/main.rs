@@ -27,6 +27,7 @@ the same folder, and it needs the files of your own Serious Sam 2 install. Playe
   --password WORD        what players have to type to get in
   --max-players N        how many can play at once, 1 to 7 (4)
   --level NAME           the level to start in (1_1_jungle); last: go on where the game was when the server ended
+  --vote-level           the players may choose another level: more than half of them write !map LEVEL in the chat
   --mod NAME[,NAME]...   the mods to play, as their .mod names; --mod none: no mod. Without it the server plays what the account
                          running it chose in the game's MODS page (mods.toml), else the install's Content/CurrentMod.txt.
                          Players need the same mods or they are refused.
@@ -250,7 +251,7 @@ mod tests {
             "{help}"
         );
         // Every option a settings file stands for is told.
-        let all = "name = \"a\"\nport = 1\nmax_players = 1\npassword = \"a\"\nlevel = \"a\"\ndata_dir = \"a\"\nlog_level = \"off\"";
+        let all = "name = \"a\"\nport = 1\nmax_players = 1\npassword = \"a\"\nlevel = \"a\"\ndata_dir = \"a\"\nlog_level = \"off\"\nvote_level = true";
         for option in started(&["--config", "s"], Some(all))
             .split_whitespace()
             .filter(|w| w.starts_with("--") && *w != "--dedicated")

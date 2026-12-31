@@ -697,6 +697,14 @@ impl CoopApp {
         }
     }
 
+    /// T08-177: the players of this host voted the one in `slot` out. His name, `None` when nobody sits there.
+    pub(crate) fn vote_out(&mut self, slot: u8) -> Option<String> {
+        match &mut self.live {
+            Live::Host { rt, .. } => rt.vote_out(slot),
+            Live::Client { .. } => None,
+        }
+    }
+
     /// The weapon chosen for each hand (sent to the host with every input, T08-092).
     pub(crate) fn note_weapons(&mut self, right: Option<u16>, left: Option<u16>) {
         self.keys.note_weapons(right, left);

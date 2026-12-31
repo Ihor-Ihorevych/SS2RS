@@ -411,6 +411,10 @@ impl<T: Transport> HostLink for NetHostLink<T> {
         self.ep.kick(slot, reason);
     }
 
+    fn origin(&self, slot: u8) -> Option<std::net::IpAddr> {
+        self.ep.origin(slot)
+    }
+
     fn flush(&mut self, now_us: u64) {
         self.ep.flush(now_us);
     }

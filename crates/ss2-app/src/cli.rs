@@ -538,6 +538,7 @@ pub const APP_HELP: &str = concat!(
     "  --password WORD        the password of the co-op game to host or to join\n",
     "  --dedicated            host without playing: no window (needs the game files; type quit to stop);\n",
     "                         --level last goes on where the game of the server was\n",
+    "  --vote-level           let the players of a --dedicated game choose the level (!map LEVEL in the chat)\n",
     "  --max-players N        how many can play in the game --host or --dedicated hosts (4 unless the options say otherwise)\n",
     "  --replay FILE          watch a recorded co-op game (Options, Network, Record joined games)\n",
     "  --hot-reload           developer mode: serve loose files of Content, read sounds, weapon timings and shaders again\n",
@@ -570,11 +571,12 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Mode, Strin
                 "options" => Some(ScreenId::Options),
                 "pause" => Some(ScreenId::Pause),
                 "pause_host" => Some(ScreenId::PauseHost),
+                "pause_server" => Some(ScreenId::PauseServer),
                 "about" => Some(ScreenId::About),
                 "game_over" => Some(ScreenId::GameOver),
                 other => {
                     return Err(format!(
-                        "unknown screen '{other}' (expected main, single, difficulty, levels, options, pause, pause_host, about or game_over)"
+                        "unknown screen '{other}' (expected main, single, difficulty, levels, options, pause, pause_host, pause_server, about or game_over)"
                     ));
                 }
             };

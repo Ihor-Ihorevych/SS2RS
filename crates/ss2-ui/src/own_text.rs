@@ -133,6 +133,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.YouLeft", "You left the game"),
     ("SS2RSMsg.Removed", "The host removed you: {why}"),
     ("SS2RSMsg.Idle", "you did nothing for {n} minutes"),
+    ("SS2RSMsg.VotedOut", "the other players voted you out"),
+    (
+        "SS2RSMsg.VotedOutWait",
+        "the other players voted you out. Try again in {n} min",
+    ),
     ("SS2RSMsg.Lost", "Connection lost: {reason}"),
     ("SS2RSMsg.LeftCoop", "Left the co-op game"),
     // The banner of a joined or hosted game.
@@ -273,6 +278,11 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ("SS2RSMsg.CannotPlay", "Cannot play: {why}"),
     ("SS2RSMsg.ThrownOut", "{name} was thrown out."),
     ("SS2RSMsg.PlayerLeft", "That player has left."),
+    ("SS2RSMsg.VotedToThrow", "You voted to throw {name} out."),
+    (
+        "SS2RSMsg.VoteNote",
+        "On this server the players decide together: more than half of the others have to agree.",
+    ),
     ("SS2RSMsg.NotSaved", "The game was not saved: {why}"),
     (
         "SS2RSMsg.NextNotSaved",
@@ -810,6 +820,8 @@ mod tests {
             "left",
             "kicked: afk",
             "kicked: you did nothing for 20 minutes",
+            "kicked: the other players voted you out",
+            "kicked: the other players voted you out. Try again in 7 min",
             "weird",
         ] {
             texts.push(lost_text(reason));

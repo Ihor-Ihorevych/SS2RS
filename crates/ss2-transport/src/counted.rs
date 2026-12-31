@@ -64,6 +64,10 @@ impl<T: Transport> Counted<T> {
 }
 
 impl<T: Transport> Transport for Counted<T> {
+    fn origin(&self, peer: PeerId) -> Option<std::net::IpAddr> {
+        self.inner.origin(peer)
+    }
+
     fn send(&mut self, to: PeerId, bytes: &[u8]) -> Result<(), TransportError> {
         let r = self.inner.send(to, bytes);
         if r.is_ok() {
