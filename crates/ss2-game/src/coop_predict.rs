@@ -54,6 +54,7 @@ use crate::coop::{NetInput, PlayerSlot, TICK_HZ};
 use crate::coop_past::Past;
 use crate::entities::replica::{BodyNet, WorldNet};
 use crate::projectile::ProjectileId;
+use crate::rules::GameMode as _;
 
 /// How many predicted ticks are kept (about two seconds).
 pub const HISTORY: usize = 128;
@@ -127,6 +128,10 @@ struct Predicted {
     /// The own ride after the step (T08-167), when he drove one.
     drive: Option<super::rides::RideDrive>,
 }
+
+/// T10-202: after this many judgements in a row that only fit a walk, while the player held the sprint button, the host is
+/// taken for one that does not let its players sprint.
+const WALKS_NOT_SPRINTS: u32 = 3;
 
 /// How long (seconds of predicted time) a position error counts as the knockback of a hit the host reported.
 const HIT_WINDOW: f64 = 0.5;
@@ -233,6 +238,31 @@ pub struct Prediction {
     snaps: u64,
     error_sum: f64,
     max_error: f32,
+    /// T10-202: how many judgements in a row fitted a walk where a sprint was predicted.
+    walked: u32,
+}
+
+/// Whether the player asked for a sprint forward in every one of `steps`.
+fn sprints(steps: &[Predicted]) -> bool {
+    !steps.is_empty()
+        && steps
+            .iter()
+            .all(|e| e.input.buttons & crate::coop::held::SPRINT != 0 && e.input.movement[2] > 0)
+}
+
+/// Whether the walker of `s` is where the host has the player, and as fast.
+fn agrees(s: &PlaySession, host: &PlayerNet) -> bool {
+    position_error(s.walker.position, host.feet) <= POSITION_TOLERANCE
+        && (s.walker.velocity - host.velocity).length() <= VELOCITY_TOLERANCE
+}
+
+impl PlaySession {
+    /// Whether the sprint button says anything to the host now (T10-202): in a ride, or in a game that lets this player
+    /// sprint. A host steps a guest by its own rule, so one who has the option off must not ask.
+    #[must_use]
+    pub fn sprint_button_counts(&self) -> bool {
+        self.in_ride() || self.game_mode.rules().sprint_enabled()
+    }
 }
 
 impl Prediction {
@@ -505,6 +535,9 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         return;
     }
     if error <= POSITION_TOLERANCE && velocity_error <= VELOCITY_TOLERANCE {
+        if sprints(&steps) {
+            pred.walked = 0;
+        }
         pred.base = Some(stored);
         return;
     }
@@ -516,15 +549,16 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
         && steps.first().is_some_and(|f| f.tick == base.tick + 1)
         && steps.windows(2).all(|w| w[1].tick == w[0].tick + 1)
     {
-        s.walker = base.walker;
-        s.grip = base.grip;
-        s.stand_at(base.tick);
-        for e in &steps {
-            replay_step(s, e.tick, &e.input, e.dt);
-        }
-        let again = position_error(s.walker.position, host.feet);
-        let again_v = (s.walker.velocity - host.velocity).length();
-        if again <= POSITION_TOLERANCE && again_v <= VELOCITY_TOLERANCE {
+        let run_again = |s: &mut PlaySession| {
+            s.walker = base.walker.clone();
+            s.grip = base.grip.clone();
+            s.stand_at(base.tick);
+            for e in &steps {
+                replay_step(s, e.tick, &e.input, e.dt);
+            }
+            agrees(s, host)
+        };
+        if run_again(s) {
             pred.base = Some(Predicted {
                 walker: s.walker.clone(),
                 grip: s.grip.clone(),
@@ -538,6 +572,19 @@ fn reconcile_with(s: &mut PlaySession, pred: &mut Prediction, acked: u32, host: 
             keep_drawn_eye(s, pred, drawn);
             pred.resims += 1;
             return;
+        }
+        // T10-202: nothing on the wire says whether the host lets its players sprint, but where he puts a player who
+        // holds the button does. Predicting a sprint that he does not allow would pull the player back with every
+        // snapshot.
+        if s.game_mode.rules().sprint_enabled() && sprints(&steps) {
+            s.game_mode.rules_mut().set_sprint_enabled(false);
+            pred.walked = if run_again(s) { pred.walked + 1 } else { 0 };
+            if pred.walked < WALKS_NOT_SPRINTS {
+                s.game_mode.rules_mut().set_sprint_enabled(true);
+            } else {
+                pred.walked = 0;
+                tracing::info!("co-op: this host does not let its players sprint");
+            }
         }
     }
     // Rewind to the host's state of the acknowledged tick and replay what it has not seen.

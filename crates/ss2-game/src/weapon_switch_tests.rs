@@ -1110,3 +1110,58 @@ fn a_charge_a_fuse_and_a_last_round_go_on_after_a_save() {
         );
     }
 }
+
+/// T09-923: a left hand whose own weapon has run dry takes the next one that can fire, as the right hand does, and its key can
+/// choose for it; the Serious Bomb never comes to it.
+#[test]
+fn a_left_hand_that_runs_dry_takes_another_weapon() {
+    let mut cache = cache_with(&[
+        (12, colt()),
+        (1, data(0.2, 0.5, None, 0, 0)),
+        (3, data(0.2, 0.5, Some(AmmoKind::Shells), 1, 100)),
+        (11, data(0.2, 0.5, None, 0, 0)),
+    ]);
+    let vfs = MemoryVfs::new();
+    let mut owned = starting_weapons(false);
+    owned.insert(3);
+    owned.insert(11);
+    let mut pw = PlayerWeapons::new(owned, AutoChangeWeapon::Off, 12, &mut cache, &vfs);
+    pw.set_combo_weapons(true);
+    pw.ammo_mut().set_count(AmmoKind::Shells, 1);
+    pw.hold_choose_left(true);
+    pw.request_switch(SwitchRequest::Index(3), &mut cache, &vfs)
+        .unwrap();
+    pw.hold_choose_left(false);
+    shots(&mut pw, &mut cache, 100, false);
+    assert_eq!((pw.current(), pw.left_weapon()), (Some(12), Some(3)));
+
+    pw.set_alt_trigger(true);
+    assert_eq!(
+        shots(&mut pw, &mut cache, 4, false),
+        [(0, Hand::Left)],
+        "the last shell"
+    );
+    pw.set_alt_trigger(false);
+    shots(&mut pw, &mut cache, 200, false);
+    assert_eq!(
+        (pw.current(), pw.left_weapon()),
+        (Some(12), Some(1)),
+        "the first favourite that can fire; the right hand keeps its own"
+    );
+
+    // An empty weapon with nothing to take its place: the key still chooses.
+    let mut few = OwnedWeapons::EMPTY;
+    few.insert(3);
+    let mut cache = cache_with(&[(3, data(0.2, 0.5, Some(AmmoKind::Shells), 1, 100))]);
+    let mut pw = PlayerWeapons::new(few, AutoChangeWeapon::Off, 3, &mut cache, &vfs);
+    pw.set_combo_weapons(true);
+    pw.ammo_mut().set_count(AmmoKind::Shells, 1);
+    shots(&mut pw, &mut cache, 10, false);
+    assert!(pw.toggle_dual_wielding());
+    shots(&mut pw, &mut cache, 100, false);
+    pw.ammo_mut().set_count(AmmoKind::Shells, 0);
+    shots(&mut pw, &mut cache, 10, false);
+    assert_eq!(pw.left_machine().unwrap().state(), WeaponState::CantFire);
+    pw.hold_choose_left(true);
+    assert!(pw.choosing_left());
+}

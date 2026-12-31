@@ -39,6 +39,7 @@ use crate::item_particles::ItemParticles;
 use crate::load_ahead::{Prepared, key_of, memo};
 use crate::power_up_look::{PowerUpEffects, Sparks};
 use crate::projectile_render::GlowRun;
+use crate::prop_particles::PropParticles;
 use crate::puppet_effects::{ClipsOf, PuppetEffectsView, SlotPlace};
 use crate::puppet_render::Playing;
 
@@ -75,6 +76,8 @@ pub(crate) struct LevelParticles {
     power_ups: PowerUpEffects,
     /// The glows of the items in the world.
     items: ItemParticles,
+    /// What the props' own animations play (T09-924).
+    props: PropParticles,
     /// Seeds the next one-shot effect's random numbers.
     next_seed: u64,
     /// Whether [`Self::sync`] ran: its first run finds the state a level or a saved game left.
@@ -164,6 +167,7 @@ impl LevelParticles {
         }
         // T09-273: and what the items, placed or yet to be made, glow with.
         let items = ItemParticles::load(gameplay.item_model_paths(), &mut files, vfs);
+        let props = PropParticles::load(gameplay.prop_life_animations(), &mut files, vfs);
         tracing::info!(
             entities = entities.len(),
             files = files.len(),
@@ -178,6 +182,7 @@ impl LevelParticles {
             puppets: PuppetEffectsView::default(),
             power_ups: PowerUpEffects::default(),
             items,
+            props,
             next_seed: 1 << 32,
             synced: false,
             textures: Vec::new(),
@@ -416,6 +421,7 @@ impl LevelParticles {
         }
         self.synced = true;
         self.items.sync(gameplay, &mut self.system);
+        self.props.sync(gameplay, &mut self.system);
     }
 
     /// Step every effect by `dt` seconds for a camera at `camera`; the particles of the effects that ask for it

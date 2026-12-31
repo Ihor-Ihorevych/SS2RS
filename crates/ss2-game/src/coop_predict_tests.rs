@@ -737,3 +737,37 @@ fn a_client_that_falls_into_an_abyss_watches_from_where_he_fell() {
     );
     assert!(from.y - replica.feet().y > 0.5, "while the body fell on");
 }
+
+/// T10-202: a guest whose game lets him sprint, on a host that does not (nothing on the wire says so): after a few snapshots
+/// he predicts a walk, and is not pulled back any more. On a host that does, he goes on sprinting.
+#[test]
+fn a_guest_learns_that_his_host_does_not_let_him_sprint() {
+    for allowed in [false, true] {
+        let (mut host, mut replica) = pair();
+        host.game_mode.rules_mut().set_sprint_enabled(allowed);
+        replica.game_mode.rules_mut().set_sprint_enabled(true);
+        assert!(replica.sprint_button_counts());
+        let mut snapshots = std::collections::VecDeque::new();
+        let mut early = 0;
+        for tick in 1..=150u32 {
+            let input = NetInput {
+                movement: [0, 0, 127],
+                buttons: held::SPRINT,
+                ..NetInput::default()
+            };
+            tick_both(&mut host, &mut replica, tick, input);
+            snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+            if snapshots.len() > 6 {
+                let (acked, bytes) = snapshots.pop_front().unwrap();
+                apply_snapshot(&mut replica, acked, acked, &bytes);
+            }
+            if tick == 40 {
+                early = replica.prediction_stats().corrections;
+            }
+        }
+        assert_eq!(replica.sprint_button_counts(), allowed);
+        let stats = replica.prediction_stats();
+        assert_eq!(stats.corrections, early, "none later: {stats:?}");
+        assert!(early <= if allowed { 0 } else { 12 }, "{stats:?}");
+    }
+}
