@@ -710,12 +710,37 @@ fn write_shared(
         .collect();
     w.u8(ADDED_DEEDS);
     w.blob(&deeds_blob(&deeds, session.net_tick()));
+    // T08-174: nothing at all where no script set anybody's health.
+    if !net.full_health.is_empty() {
+        let mut full = Writer::default();
+        for (id, health) in net.full_health.iter().take(MAX_SECTION) {
+            full.u64(id.to_u64());
+            full.f32(*health);
+        }
+        w.u8(ADDED_FULL_HEALTH);
+        w.blob(&full.0);
+    }
     parts.close(Part::Tail, w.0.len());
     w.0
 }
 
 /// The kind of the addition that says what the characters do (T08-151).
 const ADDED_DEEDS: u8 = 1;
+
+/// The kind of the addition with the full health of the characters whose health a script set (T08-174): the id and the
+/// health of each.
+const ADDED_FULL_HEALTH: u8 = 2;
+
+/// Reads that addition.
+fn read_full_health(blob: &[u8]) -> Option<Vec<(EntityId, f32)>> {
+    let mut r = Reader::new(blob);
+    let mut all = Vec::new();
+    while r.at < blob.len() {
+        let id = EntityId::from_u64(r.u64()?);
+        all.push((id, r.f32().filter(|h| h.is_finite() && *h >= 0.0)?));
+    }
+    Some(all)
+}
 
 /// The host's tick `now`, then for each character its id, the tick its clip began, the last eight bits of which start of
 /// it this is, bit 0 "looping" and bit 1 "snap", its speed, and its name. Nothing at all when nobody does anything.
@@ -1455,6 +1480,8 @@ fn decode_snapshot(
         let blob = r.blob()?;
         if kind == ADDED_DEEDS {
             world.deeds = Some(read_deeds(blob)?);
+        } else if kind == ADDED_FULL_HEALTH {
+            world.full_health = read_full_health(blob)?;
         }
     }
     Some(Decoded {

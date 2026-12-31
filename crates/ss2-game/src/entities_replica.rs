@@ -183,6 +183,8 @@ pub struct WorldNet {
     pub progress: ProgressNet,
     /// T08-151: what the characters do over what they stand or move with, by id; `None` from a host who does not say.
     pub deeds: Option<Vec<(EntityId, super::replica_deeds::Deed)>>,
+    /// T08-174: the full health of the characters whose health a script set; the others' is known from their files.
+    pub full_health: Vec<(EntityId, f32)>,
     /// A partial snapshot (T08-051): `puppets`, `items` and `props` list only what the host chose
     /// to send, so what is not listed stays as it is; what is gone is in [`Self::destroyed`].
     pub partial: bool,
@@ -299,6 +301,7 @@ impl GameplayWorld {
             switches: self.switches_net(),
             body_tools: self.body_tools_net(),
             deeds: Some(self.deeds_now()),
+            full_health: self.full_health_now(),
             // What carries a body at rest is the host's business (T09-860), and a model of its own is known here
             // by the puppet it was (T09-886).
             corpses: self
@@ -474,6 +477,8 @@ impl GameplayWorld {
         if let Some(deeds) = &net.deeds {
             self.deeds_follow(deeds);
         }
+        self.full_health_follows(&net.full_health);
+        self.replica_waiting_clips();
         self.corpses.clone_from(&net.corpses);
         for corpse in &mut self.corpses {
             if let Some(own) = self.replica_own_models.get(&corpse.entity) {
@@ -1005,6 +1010,7 @@ impl GameplayWorld {
             p.locomotion.advance(dt);
             p.hear_copy(dt);
         }
+        self.replica_body_shows(dt);
         // T08-150: the hulls of a character whose hulls follow its bones are where its clips put them, as on the host: the
         // walking player is stopped by them in his predicted step, and the two bodies at two places made every contact a
         // correction.

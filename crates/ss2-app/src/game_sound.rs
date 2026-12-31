@@ -37,7 +37,7 @@ use ss2_audio_api::{
 };
 use ss2_core::math::Vec3;
 use ss2_core::settings::Settings;
-use ss2_game::combat_fx::{CombatFx, ProjectileView};
+use ss2_game::combat_fx::{CombatFx, ProjectileView, Surface, SurfaceImpact};
 use ss2_game::entities::{GameplayWorld, Speaker};
 use ss2_game::entities::{StaticSoundCommand, StaticSoundSetup};
 use ss2_game::music::MusicType;
@@ -1575,7 +1575,7 @@ impl AppAudio {
             );
             sounds.player.world(audio, vfs, &broke);
             // T08-063: the other players' steps, jumps and landings, derived alike on every machine.
-            other_players_feel(
+            let feet = other_players_feel(
                 &mut sounds.feels,
                 &mut sounds.player,
                 audio,
@@ -1583,6 +1583,10 @@ impl AppAudio {
                 session,
                 dt,
             );
+            // T08-173: and the dust or the splash under their feet, which a host's own walkers of them make.
+            if session.is_replica() {
+                feet.into_iter().for_each(|fx| session.add_combat_fx(fx));
+            }
             sounds.speech.frame(audio, dt);
             sounds.doors.sync(audio, vfs, session.gameplay());
             sounds.burning.sync(audio, vfs, &session.burning_puppets());
@@ -1840,7 +1844,7 @@ impl AppAudio {
 
 /// The steps, jumps and landings of the players other than the local one (T08-063): from what the session
 /// knows of their bodies (host: the seats it runs; client: the replicated state), through the walker's own
-/// stride and the player voice's own rules ([`ss2_game::seat_feel`]), heard at their place.
+/// stride and the player voice's own rules ([`ss2_game::seat_feel`]), heard at their place. Returns what the steps throw up.
 fn other_players_feel(
     feels: &mut BTreeMap<ss2_game::coop::PlayerSlot, ss2_game::seat_feel::SeatFeel>,
     player: &mut PlayerAudio,
@@ -1848,7 +1852,8 @@ fn other_players_feel(
     vfs: &dyn Vfs,
     session: &PlaySession,
     dt: f32,
-) {
+) -> Vec<CombatFx> {
+    let mut thrown = Vec::new();
     let local = session.local_player();
     let seated = session.seated();
     feels.retain(|slot, _| seated.contains(slot) && *slot != local);
@@ -1869,11 +1874,24 @@ fn other_players_feel(
         for at in heard.steps.into_iter().flatten() {
             if let Some(material) = session.ground_material(at) {
                 player.other_step(audio, vfs, material, at);
+                thrown.push(CombatFx::Step {
+                    impact: SurfaceImpact {
+                        surface: Surface::World(material),
+                        point: at,
+                        normal: Vec3::Y,
+                        direction: Vec3::NEG_Y,
+                    },
+                    stretch: 1.0,
+                });
             }
         }
         // T08-065: a step in shallow water splashes at the surface.
         for position in heard.splashes.into_iter().flatten() {
             player.world(audio, vfs, &[WorldSound::WaterStep { position }]);
+            thrown.push(CombatFx::Wade {
+                point: position,
+                stretch: 1.0,
+            });
         }
         // The cries of a jump or landing, and the dive's sounds, at the head.
         for event in heard
@@ -1892,6 +1910,7 @@ fn other_players_feel(
             );
         }
     }
+    thrown
 }
 
 #[cfg(test)]

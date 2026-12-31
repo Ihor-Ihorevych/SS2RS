@@ -260,6 +260,9 @@ pub(super) struct MacroAnims {
     /// T08-077, replica: the part of a tick its clock is ahead.
     #[serde(skip)]
     replica_part: f32,
+    /// T08-174, replica: the clips of entities that are not here yet, each with the clock when they were told.
+    #[serde(skip)]
+    pub(super) replica_waiting: Vec<(u64, super::NetClips)>,
 }
 
 impl MacroAnims {
