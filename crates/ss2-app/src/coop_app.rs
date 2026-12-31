@@ -754,6 +754,11 @@ impl CoopApp {
         matches!(self.live, Live::Client { .. })
     }
 
+    /// Whether this is a recording that is watched (T08-025c).
+    pub(crate) fn is_recording(&self) -> bool {
+        matches!(&self.live, Live::Client { rt, .. } if rt.link().played().is_some())
+    }
+
     /// Whether this is a host none of whose guests is there (T08-133).
     pub(crate) fn nobody_connected(&self) -> bool {
         matches!(&self.live, Live::Host { rt, .. } if rt.clients().next().is_none())

@@ -78,7 +78,7 @@ A keyframe is the state **before** the inputs of its tick, so after restoring it
 `crates/ss2-app/src/coop_tape.rs` writes and plays recordings of a game that was **joined**. *Options, Network, Record joined games* (off unless
 chosen; `record_games` in `coop.toml`) records every game joined from then on as `co-op-<time>.ss2replay` in the folder `co-op` beside the log. The
 newest ten are kept, one ends by itself at 512 MiB, and it is handed to the system once a second, so a crash loses no more.
-`ss2-app --replay FILE` plays one: the level loads as in the recorded game, the recorded player walks and shoots with what they pressed, and at the end the
+PLAY DEMOS in the main menu lists them, and `ss2-app --replay FILE` plays one too: the level loads as in the recorded game, the recorded player walks and shoots with what they pressed, and at the end the
 screen says that the recording is over.
 
 What is in the file is what the client loop took in, in its order: an `Input` record for each tick the recorded player was stepped (the co-op input,
@@ -103,7 +103,7 @@ It is meant to be attached to a public issue, so: it holds the **names** of the 
 everything the recorded player did. It holds no address, no password and no reason text of the connection, and nothing of the machine but the build's
 version. Nothing sends it anywhere; the option's own hint says that names and chat are in it.
 
-## Not covered (follow-up T08-025c)
+## Not covered (follow-up T08-025d)
 
-The host's own game (it hears nothing from anybody; its guests can record), searching in a recording, choosing one in the menu (on a phone a file can be made
-but not watched), a free camera while watching, and state hashes.
+The host's own game (it hears nothing from anybody; its guests can record), searching in a recording, a free camera while watching, a way
+to hand a file over from a phone, and state hashes.

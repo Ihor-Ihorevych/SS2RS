@@ -239,16 +239,38 @@ fn header(name: &str) -> ReplayHeader {
     }
 }
 
-/// Deletes the oldest recordings in `dir` until there is room for one more. Only files with a name as ours are looked at.
-fn make_room(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut ours: Vec<(u128, PathBuf)> = entries
+/// The recordings in `dir`, the oldest first, each with when it was made (milliseconds since 1970). Only files with a name as ours
+/// are looked at.
+fn ours_in(dir: &Path) -> Vec<(u128, PathBuf)> {
+    let mut ours: Vec<(u128, PathBuf)> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .filter_map(|e| Some((number_of(&e.file_name().into_string().ok()?)?, e.path())))
         .collect();
     ours.sort();
+    ours
+}
+
+/// The recordings there are, the newest first, each with when it was made (T08-025c).
+pub(crate) fn all() -> Vec<(PathBuf, std::time::SystemTime)> {
+    let folder = FOLDER.lock().unwrap_or_else(PoisonError::into_inner);
+    folder.as_deref().map(newest_first).unwrap_or_default()
+}
+
+fn newest_first(dir: &Path) -> Vec<(PathBuf, std::time::SystemTime)> {
+    let made = |ms: u128| {
+        let since = std::time::Duration::from_millis(ms.try_into().ok()?);
+        std::time::UNIX_EPOCH.checked_add(since)
+    };
+    let ours = ours_in(dir).into_iter().rev();
+    ours.filter_map(|(ms, path)| Some((path, made(ms)?)))
+        .collect()
+}
+
+/// Deletes the oldest recordings in `dir` until there is room for one more.
+fn make_room(dir: &Path) {
+    let ours = ours_in(dir);
     let over = (ours.len() + 1).saturating_sub(KEPT);
     for (_, path) in ours.into_iter().take(over) {
         if let Err(e) = std::fs::remove_file(&path) {
