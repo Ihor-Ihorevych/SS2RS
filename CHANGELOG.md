@@ -12,11 +12,13 @@ mod author.
 
 ### Changed
 
+- While you watch a co-op game you recorded, the jump key plays it 2, 4 or 8 times as fast, and opening the menu pauses it.
 - On a server whose owner allows it (`--vote-level`), Change Level in the pause menu shows the levels with their pictures, and the players vote for one there. Before, it took `!map` in the chat.
 - The co-op games you recorded (Options, Network, Record joined games) are in the list of PLAY DEMOS in the main menu and play from there, also on a phone.
 
 ### Fixed
 
+- Long subtitles of the films stay on the screen, with a bar as wide as the line, and two Russian buttons of the setup screen fit their text.
 - A thing you carry no longer goes through the end of a wall when you turn quickly; one thrown at that moment was lost behind the wall.
 - In co-op, the minigun, saw or beam of the only other player no longer goes on sounding after they left while firing.
 - When the players of a server vote somebody out, others who play from the same address (two phones on one Wi-Fi) can still come back after a lost connection.

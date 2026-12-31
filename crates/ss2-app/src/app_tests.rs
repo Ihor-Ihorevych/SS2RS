@@ -4832,6 +4832,46 @@ fn a_recorded_co_op_game_is_watched_again() {
     assert!(b.state.scene == Scene::Menu && b.failure.is_none());
     let mode = b.slots.as_ref().map(ss2_ui::slot_screen::SlotScreen::mode);
     assert_eq!(mode, Some(ss2_ui::slot_screen::SlotMode::Demos));
+
+    // T08-025e: again, with a menu over it for a while, and then four times as fast.
+    b.play_demo(&file.to_string_lossy());
+    until_playing(&mut b);
+    while feet(&b).is_none() {
+        assert!(Instant::now() < until, "it never began");
+        run_script(&mut b, [ScriptStep::Frame]);
+    }
+    let line = |a: &App| a.coop.as_ref().and_then(|c| c.watch_line());
+    assert!(line(&b).unwrap().contains("Jump: play faster"));
+    b.state.scene = Scene::Menu;
+    b.menu.open_pause();
+    let stood = (feet(&b), line(&b));
+    for _ in 0..200 {
+        run_script(&mut b, [ScriptStep::Frame]);
+    }
+    assert_eq!(stood, (feet(&b), line(&b)), "it stands behind the menu");
+    b.state.scene = Scene::Playing;
+    for down in [true, false, true, false] {
+        run_script(&mut b, [key(KeyCode::Space, down)]);
+        run_script(&mut b, [ScriptStep::Frame]);
+    }
+    assert!(
+        line(&b)
+            .unwrap()
+            .starts_with("Recording, 4 times as fast: 0:0")
+    );
+    let mut fast = Vec::new();
+    while fast
+        .last()
+        .is_none_or(|p: &ss2_core::math::Vec3| p.distance(to) > 0.2)
+    {
+        assert!(b.coop.is_some(), "it ended elsewhere: {:?}", fast.last());
+        run_script(&mut b, [ScriptStep::Frame]);
+        fast.extend(feet(&b));
+    }
+    // 120 frames or so were recorded, and it was played in a third of them at most.
+    assert!(fast.len() < 60, "{} frames", fast.len());
+    b.coop_leave = Some(super::LEFT_COOP.to_owned());
+    run_script(&mut b, [ScriptStep::Frame]);
     // One that is none: the list says why.
     std::fs::write(&file, "nothing").unwrap();
     b.play_demo(&file.to_string_lossy());

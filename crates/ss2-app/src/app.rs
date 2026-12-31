@@ -3942,6 +3942,25 @@ impl App {
                 || self.is_playing() && self.cutscene_is_view())
     }
 
+    /// [`Self::advance`], and again as often as a recording that is watched faster asks for (T08-025e).
+    fn advance_as_watched(&mut self, dt: f32) {
+        let began = Instant::now();
+        let mut steps = 0_u8;
+        loop {
+            self.advance(dt);
+            steps += 1;
+            let plays = self.state.scene == Scene::Playing
+                && self.coop_leave.is_none()
+                && self.movie.is_none()
+                && self.level_end.is_none()
+                && matches!(&self.phase, Some(Phase::Playing(p)) if p.entry.is_none());
+            let watch = self.coop.as_mut().and_then(crate::coop_app::CoopApp::watch);
+            if !plays || !watch.is_some_and(|w| w.goes_on(steps, began)) {
+                break;
+            }
+        }
+    }
+
     /// Advance the game scene by `dt` seconds.
     fn advance(&mut self, dt: f32) {
         if self.is_watched() {
@@ -4122,6 +4141,15 @@ impl App {
                     coop.idle();
                 }
             }
+            // T08-025e: a recording waits for nobody: it stands behind a screen, as a game played alone does.
+            Some(Phase::Playing(_))
+                if (standing || self.state.scene != Scene::Playing)
+                    && self.coop.as_ref().is_some_and(|c| c.is_recording()) =>
+            {
+                if standing {
+                    self.hud.tick_netricsa(dt);
+                }
+            }
             // T08-069: in a co-op run no screen over the game stops the connection: the world goes on behind it for the
             // others (the player of this machine stands still), the snapshots keep coming in and the acknowledgements
             // go out. Without that a client was silent for the host's idle timeout and had to rejoin.
@@ -4238,6 +4266,9 @@ impl App {
                 self.controls
                     .set_recorded_fire(recorded.map(crate::coop_tape::fire_of));
                 if let Some(recorded) = &recorded {
+                    if let Some(watch) = self.coop.as_mut().and_then(|c| c.watch()) {
+                        watch.key(input.jump);
+                    }
                     input = crate::coop_runtime::play_from_net(recorded);
                     if let Some(weapons) = playing.weapons.as_mut() {
                         let index = |n: u8| n.checked_sub(1).map(u16::from);
@@ -6429,6 +6460,13 @@ impl App {
             let text = ss2_ui::own_text::say(self.hud.strings(), &text);
             crate::coop_app::draw_banner(&mut self.draw_list, &text, cover);
         }
+        // T08-025e: how far a recording is, and the keys to watch it with.
+        if self.is_playing()
+            && let Some(text) = self.coop.as_ref().and_then(|c| c.watch_line())
+        {
+            let text = ss2_ui::own_text::say(self.hud.strings(), &text);
+            crate::coop_watch::draw(&mut self.draw_list, &text);
+        }
         // T08-145: the way out of the wait, for a finger as for a key.
         if self.coop_wait && self.state.scene == Scene::Playing {
             let strings = self.hud.strings();
@@ -7032,7 +7070,7 @@ impl AppHandler for App {
             self.sound
                 .menu_music(menu_view::MUSIC, menu && self.game.audio.menu_music);
         }
-        let shared = self.coop.is_some()
+        let shared = self.coop.as_ref().is_some_and(|c| !c.is_recording())
             && self.level_end.is_none()
             && self.movie.is_none()
             && matches!(&self.phase, Some(Phase::Playing(p)) if p.entry.is_none());
@@ -7050,7 +7088,7 @@ impl AppHandler for App {
         {
             profiling::profile_scope!("logic");
             self.dedicated_tick(dt);
-            self.advance(dt);
+            self.advance_as_watched(dt);
             self.tell_of_a_slow_picture();
             self.step_updates();
         }
