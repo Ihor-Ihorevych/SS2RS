@@ -24,6 +24,7 @@ mod author.
 
 ### Fixed
 
+- A file of settings, controls or level records that cannot be read is no longer replaced by an empty one: it is kept beside it and you are told. A save is no longer lost when a virus scanner looks at the old one at that moment, and "New Game" also asks before it takes the place of a newer version's automatic save.
 - Dedicated server: a player who does nothing for 20 minutes is also sent away when their connection was lost at that very moment.
 - Co-op: a player who is still loading or has lost the connection no longer holds up the vote to skip a cutscene.
 - Closing the game during the campaign's ending (or a phone doing so) no longer puts CONTINUE back before the last fight.

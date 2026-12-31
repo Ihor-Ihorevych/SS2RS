@@ -357,7 +357,8 @@ fn replace_save(
             // The new save is whole and on the disk: better than none.
             tracing::warn!(path = %path.display(), "the save before was not kept: {e}");
         }
-        std::fs::rename(&new, path)
+        // A virus scanner may look at the save that is replaced just now (T10-208).
+        ss2_core::replace::rename_patiently(&new, path)
     });
     if replaced.is_err() {
         // Half a file only takes room.

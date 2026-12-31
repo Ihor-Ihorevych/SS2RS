@@ -78,13 +78,15 @@ fn phone_limit(text: &str, limit: u32) -> u32 {
 /// The settings file's values with the options file's over them. A missing or unreadable options file is the same as an empty one: this never fails.
 pub(crate) fn load(core: &Settings, options_path: Option<&Path>) -> Loaded {
     let text = options_path
-        .and_then(|path| match std::fs::read(path) {
-            Ok(bytes) => Some(ss2_core::text::decode_text(&bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => {
-                tracing::warn!("cannot read {}: {e}; using defaults", path.display());
-                None
+        .and_then(|path| {
+            let bytes = ss2_core::replace::read_or_set_aside(path)?;
+            let text = ss2_core::text::decode_text(&bytes);
+            // Each line stands alone, so only a file that is no text is given up as a whole: a power cut can leave zeros.
+            if text.contains('\0') {
+                ss2_core::replace::set_aside(path, &"it is not a text");
+                return None;
             }
+            Some(text)
         })
         .unwrap_or_default();
     let mut game = GameSettings::from_core(core).with_options_text(&text);

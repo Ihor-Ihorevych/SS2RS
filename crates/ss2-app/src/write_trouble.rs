@@ -23,6 +23,8 @@ pub(crate) enum Kind {
     Records,
     /// The list of characters and which one is chosen.
     Profiles,
+    /// The recording of a co-op game.
+    Recording,
 }
 
 impl Kind {
@@ -42,13 +44,19 @@ impl Kind {
             Kind::Profiles => {
                 "Your choice of character could not be saved.\nThe disk may be full or the folder may be read-only."
             }
+            Kind::Recording => {
+                "This game is not recorded any more.\nThe disk may be full or the folder may be read-only."
+            }
         }
     }
 }
 
+/// The notice of a file that could not be read or understood (T10-208).
+const SET_ASIDE: &str = "One of your files could not be read, and the game goes on without it.\nIt is kept in its folder, with \".damaged\" after its name.";
+
 struct Told {
     /// A failure of this kind has been told and no write of it has worked since.
-    told: [bool; 3],
+    told: [bool; 4],
     /// Notices not yet taken by the app.
     waiting: Vec<&'static str>,
 }
@@ -57,7 +65,7 @@ thread_local! {
     /// Of the main thread, which writes all these files and draws the notice.
     static TOLD: RefCell<Told> = const {
         RefCell::new(Told {
-            told: [false; 3],
+            told: [false; 4],
             waiting: Vec::new(),
         })
     };
@@ -92,6 +100,9 @@ pub(crate) fn report<E: std::fmt::Display>(kind: Kind, path: &Path, result: Resu
 
 /// The notice to put up now, if one is waiting.
 pub(crate) fn take_notice() -> Option<&'static str> {
+    if ss2_core::replace::was_set_aside() {
+        return Some(SET_ASIDE);
+    }
     told(|state| (!state.waiting.is_empty()).then(|| state.waiting.remove(0)))
 }
 
