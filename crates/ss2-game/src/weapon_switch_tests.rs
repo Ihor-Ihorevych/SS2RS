@@ -1081,7 +1081,7 @@ fn a_burning_fuse_outlasts_getting_into_a_ride() {
         for tick in 0..60 {
             let now = tick as f32 * 0.1;
             let mut events = pw.set_riding(now < ride, &mut cache, &vfs);
-            events.extend(pw.step(0.1, true, &mut cache, &vfs));
+            events.extend(pw.step(0.1, now < ride, &mut cache, &vfs));
             let out = InventoryEvent::Weapon {
                 weapon: 11,
                 event: WeaponEvent::FuseBurned,
