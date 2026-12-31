@@ -381,6 +381,7 @@ pub fn play_from_net(input: &NetInput) -> PlayInput {
         jump: input.buttons & held::JUMP != 0,
         crouch: input.buttons & held::CROUCH != 0,
         sprint: input.buttons & held::SPRINT != 0,
+        sprint_on_land_only: input.buttons & held::SPRINTS_IN_WATER == 0,
         fire: input.buttons & held::FIRE != 0,
         alt_fire: input.buttons & held::ALT_FIRE != 0,
         use_object: input.pressed & pressed::USE != 0,

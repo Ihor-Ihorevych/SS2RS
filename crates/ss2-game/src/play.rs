@@ -145,6 +145,9 @@ pub struct PlayInput {
     /// Sprint (walk mode; T09-007, ×1.5 ground speed, cancelled while crouched). No effect while
     /// flying; `boost` is the fly-mode equivalent.
     pub sprint: bool,
+    /// The sprint counts on land only (T09-896): the input of a co-op guest of 0.1.5 or older, whose own game knows no other,
+    /// and of any guest of such a host.
+    pub sprint_on_land_only: bool,
     /// Faster flying.
     pub boost: bool,
     /// Switch between walking and flying (pressed this frame).
@@ -1601,6 +1604,7 @@ impl PlaySession {
                         && input.movement.z > SPRINT_FORWARD
                         && self.game_mode.rules().sprint_enabled()
                         && !self.is_power_up_active(PowerUpIndex::Speed),
+                    sprint_in_water: !input.sprint_on_land_only,
                     // T09-049: "serious speed"/"serious jump" (`crate::power_ups` module docs) —
                     // resolved here, once per tick, so the walker itself never has to know about
                     // power-ups either, same convention as sprint just above.

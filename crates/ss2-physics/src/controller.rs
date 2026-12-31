@@ -532,6 +532,8 @@ pub struct WalkInput {
     /// Sprint (T09-007): `×`[`WalkConfig::sprint_multiplier`] on the ground speed, ignored while
     /// crouched (`docs/re/player-movement-constants.md`'s `GetSpeedMultiplier` reading).
     pub sprint: bool,
+    /// The sprint counts in the water too (T09-896): it makes a swimmer and a diver faster along the two level axes.
+    pub sprint_in_water: bool,
     /// Extra ground-speed multiplier on top of sprint (T09-049, `ss2_game::power_ups`'s own
     /// "serious speed" `SPEED_MULTIPLIER`): the caller resolves whether the power-up is active
     /// and for how much longer; this field is just the resulting number, 1.0 doing nothing. Not
@@ -577,6 +579,7 @@ impl Default for WalkInput {
             jump: false,
             crouch: false,
             sprint: false,
+            sprint_in_water: false,
             speed_multiplier: 1.0,
             floor_grip: 1.0,
             jump_multiplier: 1.0,
@@ -1516,7 +1519,12 @@ impl Walker {
         } else {
             1.0
         };
-        let target = dir * cfg.swim_speed * power_up_speed;
+        let mut target = dir * cfg.swim_speed * power_up_speed;
+        // T09-896: not up and down.
+        if input.sprint && input.sprint_in_water && !self.crouched {
+            target.x *= cfg.sprint_multiplier;
+            target.z *= cfg.sprint_multiplier;
+        }
         let (accel, decel) = (cfg.swim_accel * h, cfg.swim_decel * h);
         // Buoyancy against gravity, by the pose's body density.
         let lift = buoyancy_lift(gravity.length(), self.fluid_ratio, self.fluid_density, dive);

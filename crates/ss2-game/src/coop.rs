@@ -58,6 +58,9 @@ pub mod held {
     pub const ZOOMED: u16 = 1 << 6;
     /// His "Auto aim" option is on (T08-092): the host bends his shots as his own screen marks them.
     pub const AUTO_AIM: u16 = 1 << 7;
+    /// His [`SPRINT`] counts in the water too (T09-896). A client says so only to a host that said that it knows of it, and an
+    /// older host passes over the bit, so both sides always step the same body.
+    pub const SPRINTS_IN_WATER: u16 = 1 << 8;
 }
 
 /// Bits of [`NetInput::pressed`]: keys that went down on this tick.
