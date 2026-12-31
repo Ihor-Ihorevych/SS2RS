@@ -4634,6 +4634,9 @@ impl App {
                     // T09-819: a ride puts the weapons down and they come up again after it.
                     let riding = playing.session.weapons_put_down();
                     let mut events = weapons.set_riding(riding, &mut playing.weapon_cache, vfs);
+                    if !alive {
+                        events.extend(weapons.drop_charges());
+                    }
                     events.extend(weapons.step(dt, fire_held, &mut playing.weapon_cache, vfs));
                     let time = playing.animation_time as f32;
                     for event in events {

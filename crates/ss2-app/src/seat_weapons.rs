@@ -358,6 +358,9 @@ fn step_hands(
 ) -> Vec<InventoryEvent> {
     weapons.set_alt_trigger(input.buttons & held::ALT_FIRE != 0 && alive && !put_down && !busy);
     let mut events = weapons.set_riding(put_down, cache, vfs);
+    if !alive {
+        events.extend(weapons.drop_charges());
+    }
     events.extend(weapons.step(dt, fire_held_of(input, alive, put_down, busy), cache, vfs));
     events
 }
