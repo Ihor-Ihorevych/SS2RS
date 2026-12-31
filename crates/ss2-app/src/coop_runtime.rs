@@ -854,6 +854,10 @@ const MAX_REFUSED_INPUTS: u32 = 120;
 const IDLE_MINUTES: u32 = 20;
 const IDLE_TICKS: u32 = IDLE_MINUTES * 60 * TICK_HZ;
 
+/// T08-181: and again so many ticks later (a minute, chosen) while he still sits there: a player whose line was gone at that
+/// very moment cannot be sent away then, and came back to a seat that was his for good.
+const IDLE_AGAIN_TICKS: u32 = 60 * TICK_HZ;
+
 /// The host's loop: collects inputs, steps the game at [`TICK_HZ`], sends snapshots and events.
 pub struct HostRuntime<L: HostLink> {
     link: L,
@@ -1312,7 +1316,9 @@ impl<L: HostLink> HostRuntime<L> {
                 PlayerSlot(*slot),
                 seat.loading_since.is_some() || seat.silent_ticks > AWAY_TICKS,
             );
-            if self.sends_idle_away && seat.idle_ticks == IDLE_TICKS {
+            let too_long = seat.idle_ticks.checked_sub(IDLE_TICKS);
+            if self.sends_idle_away && too_long.is_some_and(|t| t.is_multiple_of(IDLE_AGAIN_TICKS))
+            {
                 tracing::info!(slot, name = %seat.name, "co-op: a player who did nothing for {IDLE_MINUTES} minutes is sent away");
                 // The number is a part of the sentence the player's game has in his language.
                 self.link.kick(

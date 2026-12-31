@@ -1555,7 +1555,7 @@ fn the_events_that_wait_are_dropped_when_the_game_is_a_new_level() {
     assert!(fresh.events.is_empty(), "nothing of the old level");
 }
 
-/// T08-163: on a server a player who does nothing for twenty minutes gives his seat up, once; one who does or says anything keeps it, and
+/// T08-163: on a server a player who does nothing for twenty minutes gives his seat up; one who does or says anything keeps it, and
 /// so does everybody in a game somebody hosts at home.
 #[test]
 fn a_player_who_does_nothing_loses_his_seat_on_a_server() {
@@ -1568,7 +1568,7 @@ fn a_player_who_does_nothing_loses_his_seat_on_a_server() {
             rt.link_mut().incoming.push(joined);
         }
         let mut away_at = Vec::new();
-        for tick in 1..=IDLE_TICKS + 600 {
+        for tick in 1..=IDLE_TICKS + IDLE_AGAIN_TICKS + 600 {
             // 1 stands in a menu, 2 looks around now and then, 3 only talks, 4 sends nothing at all.
             let mut same = input(0.5);
             same.view_tick = tick;
@@ -1591,9 +1591,10 @@ fn a_player_who_does_nothing_loses_his_seat_on_a_server() {
         }
         let mut away = rt.link().kicked.clone();
         away.sort_unstable();
-        assert_eq!(away, if server { vec![1, 4] } else { vec![] });
+        // T08-181: twice, for this link lets nobody go: his line may be away at the very moment.
+        assert_eq!(away, if server { vec![1, 1, 4, 4] } else { vec![] });
         // By the game's clock, to the tick: 4 never did a thing, the first input of 1 was one.
-        let when = [IDLE_TICKS, IDLE_TICKS + 1];
+        let when = [0, 1, IDLE_AGAIN_TICKS, IDLE_AGAIN_TICKS + 1].map(|t| IDLE_TICKS + t);
         assert_eq!(away_at, if server { &when[..] } else { &[] });
     }
 }
