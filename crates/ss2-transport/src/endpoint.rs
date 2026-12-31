@@ -29,10 +29,10 @@ use ss2_net::snapshots::{DelayConfig, InterpolationDelay};
 use ss2_net::timesync::{ClockSync, SyncConfig};
 
 use crate::counted::Counted;
-use crate::delta::{apply_delta, encode_delta};
+use crate::delta::{apply_delta, apply_moved, encode_delta, encode_moved};
 use crate::wire::{
-    self, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES, MAX_FRAGMENTS, MAX_INPUT_BYTES,
-    NO_BASELINE, Wire, WireEvent,
+    self, CAN_MOVED, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES, MAX_FRAGMENTS,
+    MAX_INPUT_BYTES, NO_BASELINE, Wire, WireEvent,
 };
 use crate::{MAX_DATAGRAM, Transport};
 
@@ -55,6 +55,8 @@ const MAX_PARTIAL_SNAPSHOTS: usize = 4;
 /// How many sent snapshots the host keeps per client as possible baselines, and how many rebuilt
 /// ones the client keeps.
 const SNAPSHOT_HISTORY: usize = 64;
+/// A plain delta of this many bytes or fewer goes out as it is (T08-168): what moved is looked for only in a bigger one.
+const SMALL_DELTA: usize = 300;
 /// The most datagrams one `poll` reads; a flood waits for the next call, so a poll always ends.
 const MAX_DATAGRAMS_PER_POLL: usize = 4096;
 /// The most bytes of rebuilt snapshots a client keeps as baselines (a hostile host could otherwise
@@ -243,6 +245,8 @@ pub struct HostNetStats {
     pub full_snapshots: u64,
     /// Snapshots sent as deltas.
     pub delta_snapshots: u64,
+    /// Those of them that say which pieces moved (T08-168).
+    pub moved_snapshots: u64,
     /// What the snapshots sent would have cost whole, in bytes.
     pub snapshot_raw_bytes: u64,
     /// What they cost as sent (deltas or full), in bytes of payload.
@@ -364,6 +368,8 @@ struct HostClient {
     pace: crate::pace::Pace,
     /// T10-014b: the number of the last thing the client said.
     said: u32,
+    /// T08-168: what the client understands ([`Wire::Can`]); 0 until it says so.
+    can: u32,
     /// T08-114: when a hello of a client that was in the game already was last taken for a return.
     back_us: u64,
     /// T08-135: when something of it last arrived, and when the events were last repeated to it after that.
@@ -685,6 +691,7 @@ impl<T: Transport> HostEndpoint<T> {
                             quality: Default::default(),
                             pace: Default::default(),
                             said: 0,
+                            can: 0,
                             back_us: now,
                             heard_us: now,
                             repeated_us: now,
@@ -926,6 +933,11 @@ impl<T: Transport> HostEndpoint<T> {
                     }
                 }
             }
+            Wire::Can { bits } => {
+                if let Some(c) = self.clients.get_mut(&peer) {
+                    c.can = bits;
+                }
+            }
             Wire::Ready { stamp } => {
                 if let Some(c) = self.clients.get(&peer) {
                     self.pending.push(HostEvent::Ready {
@@ -1066,6 +1078,7 @@ impl<T: Transport> HostEndpoint<T> {
         }
         let unheard = c.is_unheard(now);
         let lossy = c.is_lossy();
+        let can_moved = c.can & CAN_MOVED != 0;
         let round_trip = c.quality.rtt_us().or(c.answer.took_us);
         let s = &mut c.snaps;
         if s.drip.is_some() {
@@ -1104,41 +1117,61 @@ impl<T: Transport> HostEndpoint<T> {
         }
         let mut payload = None;
         let mut sure = None;
+        // The smaller of the two codings, for a client that knows both.
+        let code = |base: &[u8]| {
+            let plain = encode_delta(base, bytes);
+            if can_moved && plain.len() > SMALL_DELTA {
+                let moved = encode_moved(base, bytes);
+                if moved.len() < plain.len() {
+                    return (moved, true);
+                }
+            }
+            (plain, false)
+        };
         if let Some((bt, bb)) = base {
-            let mut d = encode_delta(bb, bytes);
+            let (mut d, mut moved) = code(bb);
             let mut on = *bt;
             sure = Some((tick, 0));
-            // On a long line the confirmed one is several snapshots old, and when somebody appeared since then, all that comes
-            // after him in the bytes has moved. So one or two in a row are made against a newer one that itself needs only
-            // what is confirmed, if that saves a datagram. When it is lost, so are they: not on a line that loses packets.
+            // On a long line the confirmed one is several snapshots old and much has changed since; for a client that takes
+            // plain deltas only, all that comes after somebody new in the bytes has moved too. So one or two in a row are made
+            // against a newer one that itself needs only what is confirmed, if that saves a datagram. When it is lost, so are
+            // they: not on a line that loses packets.
             if !lossy
+                && d.len() > FRAGMENT_PAYLOAD
                 && let Some((near, used)) = s.sure
                 && near > *bt
                 && used < MAX_ON_UNCONFIRMED
                 && let Some((_, nb)) = s.sent.iter().find(|(t, _)| *t == near)
             {
-                let e = encode_delta(nb, bytes);
+                let (e, e_moved) = code(nb);
                 if e.len().div_ceil(FRAGMENT_PAYLOAD) < d.len().div_ceil(FRAGMENT_PAYLOAD) {
-                    (d, on) = (e, near);
+                    (d, moved, on) = (e, e_moved, near);
                     sure = Some((near, used + 1));
                 }
             }
             if d.len() < bytes.len() {
-                payload = Some((d, on));
+                payload = Some((
+                    d,
+                    Coded {
+                        baseline: on,
+                        moved,
+                    },
+                ));
             }
         }
         s.sure = sure;
-        let (payload, baseline) = payload.unwrap_or_else(|| (bytes.to_vec(), NO_BASELINE));
+        let (payload, coded) = payload.unwrap_or_else(|| (bytes.to_vec(), Coded::WHOLE));
         if payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1) > MAX_FRAGMENTS {
             return;
         }
-        if baseline == NO_BASELINE {
+        if coded == Coded::WHOLE {
             s.last_full_us = Some(now);
             s.pending_full = Some(tick);
             s.resends = 0;
             self.stats.full_snapshots += 1;
         } else {
             self.stats.delta_snapshots += 1;
+            self.stats.moved_snapshots += u64::from(coded.moved);
         }
         self.stats.snapshot_raw_bytes += bytes.len() as u64;
         self.stats.snapshot_payload_bytes += payload.len() as u64;
@@ -1147,7 +1180,7 @@ impl<T: Transport> HostEndpoint<T> {
             s.sent.pop_front();
         }
         c.quality.note_sent(tick, now);
-        if baseline == NO_BASELINE {
+        if coded == Coded::WHOLE {
             start_whole(
                 &mut self.transport,
                 peer,
@@ -1166,7 +1199,7 @@ impl<T: Transport> HostEndpoint<T> {
                 peer,
                 tick,
                 acked_input_tick,
-                baseline,
+                coded,
                 &payload,
             );
         }
@@ -1199,7 +1232,10 @@ impl<T: Transport> HostEndpoint<T> {
             peer,
             tick,
             acked_input_tick,
-            baseline_tick,
+            Coded {
+                baseline: baseline_tick,
+                moved: false,
+            },
             bytes,
         );
     }
@@ -1285,24 +1321,32 @@ impl<T: Transport> HostEndpoint<T> {
     }
 }
 
+/// What a snapshot's bytes are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Coded {
+    /// The tick of the snapshot they are a delta against, or [`NO_BASELINE`].
+    baseline: u32,
+    /// Which of the two deltas ([`crate::delta`]).
+    moved: bool,
+}
+
+impl Coded {
+    const WHOLE: Self = Self {
+        baseline: NO_BASELINE,
+        moved: false,
+    };
+}
+
 fn send_fragments<T: Transport>(
     t: &mut T,
     peer: PeerId,
     tick: u32,
     acked_input_tick: u32,
-    baseline_tick: u32,
+    coded: Coded,
     bytes: &[u8],
 ) {
     let count = bytes.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
-    send_fragment_range(
-        t,
-        peer,
-        tick,
-        acked_input_tick,
-        baseline_tick,
-        bytes,
-        0..count,
-    );
+    send_fragment_range(t, peer, tick, acked_input_tick, coded, bytes, 0..count);
 }
 
 /// Sends the fragments `range` of `bytes` (of all `bytes.len() / FRAGMENT_PAYLOAD` rounded up).
@@ -1311,7 +1355,7 @@ fn send_fragment_range<T: Transport>(
     peer: PeerId,
     tick: u32,
     acked_input_tick: u32,
-    baseline_tick: u32,
+    coded: Coded,
     bytes: &[u8],
     range: std::ops::Range<usize>,
 ) {
@@ -1326,9 +1370,10 @@ fn send_fragment_range<T: Transport>(
             &Wire::Snapshot {
                 tick,
                 acked_input_tick,
-                baseline_tick,
+                baseline_tick: coded.baseline,
                 index: u16::try_from(i).unwrap_or(u16::MAX),
                 count: count16,
+                moved: coded.moved,
                 data: bytes[lo.min(hi)..hi].to_vec(),
             },
         );
@@ -1348,7 +1393,7 @@ fn start_whole<T: Transport>(
 ) {
     let count = payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
     if count <= WHOLE_BURST_FRAGMENTS {
-        send_fragments(t, peer, tick, acked_input_tick, NO_BASELINE, &payload);
+        send_fragments(t, peer, tick, acked_input_tick, Coded::WHOLE, &payload);
         return;
     }
     send_fragment_range(
@@ -1356,7 +1401,7 @@ fn start_whole<T: Transport>(
         peer,
         tick,
         acked_input_tick,
-        NO_BASELINE,
+        Coded::WHOLE,
         &payload,
         0..WHOLE_BURST_FRAGMENTS,
     );
@@ -1386,7 +1431,7 @@ fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now
         peer,
         d.tick,
         d.acked_input_tick,
-        NO_BASELINE,
+        Coded::WHOLE,
         &d.payload,
         d.next..end,
     );
@@ -1572,7 +1617,7 @@ struct LateArrival {
 
 struct Partial {
     acked_input_tick: u32,
-    baseline_tick: u32,
+    coded: Coded,
     count: usize,
     got: usize,
     parts: Vec<Option<Vec<u8>>>,
@@ -1871,11 +1916,15 @@ impl<T: Transport> ClientEndpoint<T> {
                 baseline_tick,
                 index,
                 count,
+                moved,
                 data,
             } => self.on_fragment(
                 tick,
                 acked_input_tick,
-                baseline_tick,
+                Coded {
+                    baseline: baseline_tick,
+                    moved,
+                },
                 index,
                 count,
                 data,
@@ -1911,7 +1960,7 @@ impl<T: Transport> ClientEndpoint<T> {
         &mut self,
         tick: u32,
         acked_input_tick: u32,
-        baseline_tick: u32,
+        coded: Coded,
         index: u16,
         count: u16,
         data: Vec<u8>,
@@ -1942,12 +1991,12 @@ impl<T: Transport> ClientEndpoint<T> {
         let count = usize::from(count);
         let p = self.partial.entry(tick).or_insert_with(|| Partial {
             acked_input_tick,
-            baseline_tick,
+            coded,
             count,
             got: 0,
             parts: vec![None; count],
         });
-        if p.count != count || p.parts[usize::from(index)].is_some() {
+        if p.count != count || p.coded != coded || p.parts[usize::from(index)].is_some() {
             return;
         }
         p.parts[usize::from(index)] = Some(data);
@@ -1960,12 +2009,15 @@ impl<T: Transport> ClientEndpoint<T> {
                 self.link.record_packet(false);
             }
             self.partial = self.partial.split_off(&tick.saturating_add(1));
-            let whole = if p.baseline_tick == NO_BASELINE {
+            let whole = if p.coded == Coded::WHOLE {
                 Some(payload.clone())
             } else {
                 self.baselines
-                    .get(&p.baseline_tick)
-                    .and_then(|b| apply_delta(b, &payload))
+                    .get(&p.coded.baseline)
+                    .and_then(|b| match p.coded.moved {
+                        true => apply_moved(b, &payload),
+                        false => apply_delta(b, &payload),
+                    })
             };
             let Some(bytes) = whole else {
                 // The host will notice there is no acknowledgement and send a whole one.
@@ -1974,7 +2026,7 @@ impl<T: Transport> ClientEndpoint<T> {
                 return;
             };
             self.link.record_packet(true);
-            if p.baseline_tick == NO_BASELINE {
+            if p.coded == Coded::WHOLE {
                 self.stats.full_snapshots += 1;
                 self.stats.last_full_bytes = payload.len();
             } else {
@@ -1997,7 +2049,7 @@ impl<T: Transport> ClientEndpoint<T> {
             };
             self.last_snapshot = Some(tick);
             self.anchor.get_or_insert((tick, now_us));
-            self.last_baseline = p.baseline_tick;
+            self.last_baseline = p.coded.baseline;
             self.baselines.insert(tick, bytes.clone());
             let mut held: usize = self.baselines.values().map(Vec::len).sum();
             while self.baselines.len() > SNAPSHOT_HISTORY
@@ -2381,6 +2433,11 @@ impl<T: Transport> ClientEndpoint<T> {
                 &mut self.transport,
                 self.server,
                 &Wire::Ping { client_us: now_us },
+            );
+            send_wire(
+                &mut self.transport,
+                self.server,
+                &Wire::Can { bits: CAN_MOVED },
             );
         }
     }
