@@ -220,3 +220,46 @@ fn the_games_zip_is_found_in_a_phones_storage() {
         assert_eq!(find(&[(hidden, &zip)]), None, "{hidden}");
     }
 }
+
+/// T03-158: a damaged ZIP leaves no piece: it may hold bad bytes, and the whole ZIP that replaces it would go on from them.
+#[test]
+fn a_damaged_zip_leaves_no_piece() {
+    let whole = packed(&[("x.txt", 1), (ARCHIVE, 3 << 20)]);
+    let mut bad = whole.clone();
+    bad[1 << 20] ^= 0x40;
+    let from = folder(&[("sam.zip", &bad)]);
+    let to = tempfile::tempdir().unwrap();
+    let end = import(from.path(), Arc::new(FsDest::new(to.path())));
+    assert!(matches!(end, JobState::Failed(_)), "{end:?}");
+    let piece = format!("{ARCHIVE}{}", crate::fs::PART_SUFFIX);
+    assert!(!to.path().join(piece).exists());
+}
+
+/// T03-158: a file of the game that cannot be unpacked refuses the ZIP before 3 GB are copied, not after; any other file does not.
+#[test]
+fn what_would_fail_late_is_refused_at_once() {
+    for (path, good) in [
+        ("Content/SeriousSam2/Locales/rus/Game.tbl", false),
+        ("Content/Texts/a.txt", true),
+    ] {
+        let mut bytes = packed(&[(ARCHIVE, 1000), (path, 10)]);
+        let at = bytes.windows(4).rposition(|w| w == b"PK\x01\x02").unwrap();
+        bytes[at + 8] |= 1;
+        let from = folder(&[("sam.zip", &bytes)]);
+        let end = import(from.path(), Arc::new(FakeDest::new()));
+        assert_eq!(matches!(end, JobState::Finished { .. }), good, "{end:?}");
+        let refused = matches!(end, JobState::Failed(ImportError::PackedCopy { .. }));
+        assert_eq!(refused, !good, "{end:?}");
+    }
+}
+
+/// T03-158: a name of thousands of folders would fill the memory; it is no file of the tree.
+#[test]
+fn a_very_deep_name_is_left_out() {
+    let deep = "a/".repeat(2_000) + "b.gro";
+    let from = folder(&[("sam.zip", &packed(&[(ARCHIVE, 10), (&deep, 10)]))]);
+    let source: Arc<dyn SourceTree> = Arc::new(FsSource::new(from.path()));
+    let zip = crate::plan::zip_files(&*source).remove(0);
+    let tree = ZipTree::open(source, &zip).unwrap();
+    assert_eq!((tree.files.len(), tree.folders.len()), (1, 1));
+}

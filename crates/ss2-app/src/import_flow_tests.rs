@@ -1730,3 +1730,33 @@ fn a_search_without_a_zip_ends_on_the_welcome_page() {
     assert_eq!(flow.poll(), FlowEvent::None);
     assert!(matches!(flow.screen().view(), ImportView::Welcome { .. }));
 }
+
+/// T03-158: *Try again* after a ZIP that was found failed looks again, since the player may have replaced the file.
+#[test]
+fn try_again_looks_for_the_zip_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    let setup = Setup {
+        backend: phone(true, false),
+        dest: copy.clone(),
+    };
+    let mut flow = ImportFlow::new(&setup, None, false, accepting());
+    flow.set_finder(Arc::new(|| None));
+    let looks = Mutex::new(0);
+    flow.set_zip_finder(Arc::new(move || {
+        let mut looks = looks.lock().unwrap();
+        *looks += 1;
+        // The first one is damaged.
+        let mut zip = install();
+        if *looks == 1 {
+            zip.fail_reading("All_PC_01.gro", 9);
+        }
+        Some(Arc::new(zip))
+    }));
+    tap(&mut flow, "Look for the folder again");
+    assert_eq!(settle(&mut flow), FlowEvent::None);
+    let failed = matches!(flow.screen().view(), ImportView::Failed { .. });
+    assert!(failed, "{:?}", flow.screen().view());
+    tap(&mut flow, "Try again");
+    assert_eq!(settle(&mut flow), FlowEvent::Accepted(copy));
+}

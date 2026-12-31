@@ -16,7 +16,7 @@ use flate2::read::DeflateDecoder;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::error::ImportError;
-use crate::plan::{is_gro, is_zip, plan};
+use crate::plan::{Plan, is_gro, is_zip, plan};
 use crate::tree::{SourceEntry, SourceTree, skip_by_reading};
 
 /// How much is read at a time where the list of files is.
@@ -80,6 +80,8 @@ struct Packed {
     size: u64,
 }
 
+/// A path in a ZIP with more parts than this is none of the game's.
+const MOST_PARTS: usize = 16;
 /// How far below the top of a storage a ZIP is looked for, as discovery does for an unpacked install.
 const FIND_DEPTH: usize = 3;
 /// How many folders of a storage are looked into at most.
@@ -101,7 +103,7 @@ pub fn find_game_zip(storage: &Arc<dyn SourceTree>) -> Option<ZipTree> {
                 }
             } else if is_zip(&entry.name)
                 && let Some(tree) = ZipTree::open(storage.clone(), &entry)
-                && plan(&tree).is_ok()
+                && tree.plan().is_some()
             {
                 return Some(tree);
             }
@@ -140,7 +142,10 @@ impl ZipTree {
             // Some packers of Windows write `\`.
             let path = about.name().ok()?.replace('\\', "/");
             let (folder, path) = (path.ends_with('/'), path.trim_matches('/').to_owned());
-            if path.is_empty() || path.split('/').any(|part| part.is_empty() || part == "..") {
+            if path.is_empty()
+                || path.split('/').any(|part| part.is_empty() || part == "..")
+                || path.split('/').count() > MOST_PARTS
+            {
                 continue;
             }
             let readable = !about.encrypted()
@@ -188,6 +193,14 @@ impl ZipTree {
             files,
             folders,
         })
+    }
+
+    /// What to copy out of it. `None` when it is not the game, or when a file of the game in it could not be unpacked: better now than
+    /// after 3 GB (T03-158). A mod's file does not count, a mod is left out alone.
+    pub fn plan(&self) -> Option<Plan> {
+        plan(self)
+            .ok()
+            .filter(|plan| plan.files.iter().all(|f| self.files.contains_key(&f.id)))
     }
 
     fn open_file(&self, id: &str) -> io::Result<Box<dyn Read + Send>> {

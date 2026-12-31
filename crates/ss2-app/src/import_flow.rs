@@ -154,6 +154,8 @@ pub(crate) struct ImportFlow {
     /// Where an install is looked for in the main storage (T03-080); `None` when there is no such place.
     finder: Option<Finder>,
     zip_finder: Option<ZipFinder>,
+    /// Whether `source` is a ZIP file that `zip_finder` found: its list of files is of that moment, so *Try again* looks again.
+    found_zip: bool,
     /// The folder under check that the flow accepts when the check passes (the copy, or a folder found in place).
     check_dir: PathBuf,
     /// Whether the folder under check is one the player's own files are read from, where they are (a permission may be what is
@@ -308,6 +310,7 @@ impl ImportFlow {
             source: None,
             finder: None,
             zip_finder: None,
+            found_zip: false,
             check_dir: setup.dest.clone(),
             in_place: false,
             since_access_poll: 0.0,
@@ -466,6 +469,7 @@ impl ImportFlow {
             FsDest::new(dir).with_free_space(Box::new(move || backend.free_space(&free_dir))),
         );
         self.source = Some(source.clone());
+        self.found_zip = false;
         self.finished = None;
         self.mods_note = None;
         // What the folder holds before this try writes anything: the copy's patch level, and whether an earlier try was cut off.
@@ -524,6 +528,7 @@ impl ImportFlow {
                 }
             },
             ImportCommand::Rescan => self.rescan(),
+            ImportCommand::Retry if self.found_zip => self.look_for_zip(NOT_FOUND_MESSAGE),
             ImportCommand::Retry => match self.source.clone() {
                 Some(source) => self.start_job(source),
                 None => self.show_welcome(),
@@ -556,6 +561,7 @@ impl ImportFlow {
             WelcomeWith(&'static str),
             Cancelled,
             Start(Arc<dyn SourceTree>),
+            StartFound(Arc<dyn SourceTree>),
             Fail(String, String, bool),
             Refused(Verdict),
             FailWith(ImportError),
@@ -600,7 +606,7 @@ impl ImportFlow {
                 PickState::Idle | PickState::Waiting => Next::Nothing,
             },
             Stage::LookingForZip(rx, otherwise) => match rx.try_recv() {
-                Ok(Some(zip)) => Next::Start(zip),
+                Ok(Some(zip)) => Next::StartFound(zip),
                 Ok(None) | Err(TryRecvError::Disconnected) => Next::WelcomeWith(otherwise),
                 Err(TryRecvError::Empty) => Next::Nothing,
             },
@@ -689,6 +695,10 @@ impl ImportFlow {
                 ));
             }
             Next::Start(source) => self.start_job(source),
+            Next::StartFound(zip) => {
+                self.start_job(zip);
+                self.found_zip = true;
+            }
             Next::Fail(message, hint, retry) => self.fail(message, hint, retry),
             Next::Refused(verdict) => self.refuse(verdict),
             Next::FailWith(error) => self.fail_with(&error),
