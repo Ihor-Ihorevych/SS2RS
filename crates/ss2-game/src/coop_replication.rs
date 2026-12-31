@@ -701,8 +701,8 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
         // So far back only the transport's recovery from a broken tick goes: what was kept by tick is wrong.
         replica.remote = Default::default();
     }
-    // T08-169: of what is missing here the repeated record counts as a new one.
-    let lacks = |id| session.gameplay.replica_lacks(id, &replica.astray);
+    // T08-169, T08-170: the repeated record of who is missing here, or of whom something was not heard, counts as a new one.
+    let lacks = |slot| session.gameplay.replica_lacks(slot, &replica.astray);
     let Some(decoded) = decode_snapshot(bytes, &lacks) else {
         replica.refused += 1;
         tracing::warn!(
@@ -814,7 +814,13 @@ pub fn apply_snapshot(session: &mut PlaySession, tick: u32, acked_input_tick: u3
             transform: p.transform,
         })
         .collect();
-    session.remote_push(tick, &decoded.players, &puppets, &decoded.world);
+    session.remote_push(
+        tick,
+        &decoded.players,
+        &puppets,
+        &decoded.world,
+        &decoded.still,
+    );
     let listed: Vec<PlayerSlot> = decoded.players.iter().map(|p| p.slot).collect();
     session.keep_only_seats(&listed);
     for p in &decoded.players {
@@ -1218,12 +1224,25 @@ struct Decoded {
     secrets: u32,
     world: WorldNet,
     /// The puppets, items and props the host has, also those this snapshot says nothing new of (T08-169).
-    listed: Vec<EntityId>,
+    listed: Vec<crate::entities::replica_list::Slot>,
+    /// Those of them that it says nothing new of, where the host last said they are (T08-170).
+    still: Vec<super::coop_predict::PuppetRef>,
     projectiles: Vec<u8>,
 }
 
-/// Reads a snapshot. Of whom this world `lacks` the repeated record counts as a new one.
-fn decode_snapshot(bytes: &[u8], lacks: &dyn Fn(EntityId) -> bool) -> Option<Decoded> {
+fn place_of(b: &BodyNet) -> super::coop_predict::PuppetRef {
+    super::coop_predict::PuppetRef {
+        id: b.id,
+        position: b.position,
+        transform: b.transform,
+    }
+}
+
+/// Reads a snapshot. A repeated record that this world `lacks` counts as a new one.
+fn decode_snapshot(
+    bytes: &[u8],
+    lacks: &dyn Fn(crate::entities::replica_list::Slot) -> bool,
+) -> Option<Decoded> {
     let mut r = Reader::new(bytes);
     if r.u8()? != VERSION {
         return None;
@@ -1249,36 +1268,53 @@ fn decode_snapshot(bytes: &[u8], lacks: &dyn Fn(EntityId) -> bool) -> Option<Dec
     let timer = (r.u32()? as f32 / 1000.0, r.u32()? as f32 / 1000.0);
     world.progress.timer = has_timer.then_some(timer);
     let mut listed = Vec::new();
+    let mut still = Vec::new();
     let mut flags: [Vec<bool>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (section, flag) in flags.iter_mut().enumerate() {
         let n = usize::from(r.u16()?);
         let map = r.take(n.div_ceil(8))?;
         let mut present: Vec<bool> = (0..n).map(|i| map[i / 8] >> (i % 8) & 1 != 0).collect();
         for on in &mut present {
-            // A repeated record is read to move on, and dropped, unless its entity is missing here.
+            // Of a repeated record only the place is kept, unless it is news here.
+            let from = r.at;
+            let hash =
+                |r: &Reader<'_>| crate::entities::replica_list::hash_of(&r.bytes[from..r.at]);
             match section {
                 0 => {
                     let p = r.puppet()?;
-                    listed.push(p.id);
-                    *on = *on || lacks(p.id);
+                    let slot = (p.id, hash(&r));
+                    listed.push(slot);
+                    *on = *on || lacks(slot);
                     if *on {
                         world.puppets.push(p);
+                    } else {
+                        still.push(super::coop_predict::PuppetRef {
+                            id: p.id,
+                            position: p.position,
+                            transform: p.transform,
+                        });
                     }
                 }
                 1 => {
                     let b = r.body()?;
-                    listed.push(b.id);
-                    *on = *on || lacks(b.id);
+                    let slot = (b.id, hash(&r));
+                    listed.push(slot);
+                    *on = *on || lacks(slot);
                     if *on {
                         world.items.push(b);
+                    } else {
+                        still.push(place_of(&b));
                     }
                 }
                 _ => {
                     let b = r.body()?;
-                    listed.push(b.id);
-                    *on = *on || lacks(b.id);
+                    let slot = (b.id, hash(&r));
+                    listed.push(slot);
+                    *on = *on || lacks(slot);
                     if *on {
                         world.props.push(b);
+                    } else {
+                        still.push(place_of(&b));
                     }
                 }
             }
@@ -1330,6 +1366,7 @@ fn decode_snapshot(bytes: &[u8], lacks: &dyn Fn(EntityId) -> bool) -> Option<Dec
         secrets,
         world,
         listed,
+        still,
         projectiles,
     })
 }

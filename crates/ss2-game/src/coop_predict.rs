@@ -77,6 +77,12 @@ const SLIDE_RATE: f32 = 3.0;
 pub const MAX_EXTRAPOLATION_US: u64 = 150_000;
 /// A remote entity that moves further than this between two snapshots was teleported: no blend.
 pub const TELEPORT_DISTANCE: f32 = 5.0;
+/// Host ticks after which an entity whose news may be put off (it is far) is taken to stand: a little more than the four
+/// snapshots a far one waits (T08-170).
+const PUT_OFF_TICKS: u32 = 12;
+/// The news of a puppet this near to a player come with the next snapshot whatever the budget (metres; a little less than
+/// the host's [`super::coop_replication::relevancy::Budget::always_m`]).
+const AT_ONCE_M: f32 = 34.0;
 /// The farthest back a shot is judged against, in host ticks (500 ms at 60 Hz: the 100 ms a client smooths over and
 /// 400 ms of ping, T08-010b; a game through a tunnel has 150 to 250 ms). The players are a team, so nobody loses by
 /// a long one.
@@ -984,12 +990,25 @@ impl PlaySession {
         players: &[PlayerNet],
         puppets: &[PuppetRef],
         world: &WorldNet,
+        still: &[PuppetRef],
     ) {
         let Some(r) = self.replica.as_mut() else {
             return;
         };
         let local = r.local;
         let w = &mut r.remote;
+        // (An id is of one kind only: what has no track in one of them is passed over.)
+        let still: Vec<(u64, BodyPose, bool)> = still
+            .iter()
+            .map(|p| {
+                let near = |of: &PlayerNet| of.feet.distance(p.position) < AT_ONCE_M;
+                let pose = BodyPose::of(p.position, &p.transform);
+                (p.id.to_u64(), pose, players.iter().any(near))
+            })
+            .collect();
+        for kind in [&mut w.puppets, &mut w.props, &mut w.items] {
+            kind.push_still(tick, &still);
+        }
         let others: Vec<(u8, PlayerPose)> = players
             .iter()
             .filter(|p| p.slot != local)
@@ -1156,6 +1175,8 @@ pub trait Placement: Interpolate {
 struct Track<P: Placement> {
     buffer: SnapshotBuffer<P>,
     newest: Option<(u32, P)>,
+    /// The newest is of a snapshot that had nothing new of it (T08-170).
+    still: bool,
 }
 
 /// Renders remote entities between the two snapshots around a render time (generic over the
@@ -1199,6 +1220,38 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
         }
     }
 
+    /// T08-170: the entities that the snapshot of host tick `tick` has nothing new of, with what the host last said of them. One
+    /// whose news always come at once (`true`) stands there since: silence of it is no lost snapshot, and it is not carried on
+    /// past its place. One that the host may have put off stands when nothing came for [`PUT_OFF_TICKS`].
+    pub fn push_still(&mut self, tick: u32, entities: &[(K, P, bool)]) {
+        let time = tick_time_us(tick);
+        for (key, pose, at_once) in entities {
+            let Some(track) = self.tracks.get_mut(key) else {
+                continue;
+            };
+            let Some((newest, last)) = track.newest.as_ref() else {
+                continue;
+            };
+            if tick <= *newest || last.distance(pose) > TELEPORT_DISTANCE {
+                continue;
+            }
+            if track.still {
+                // It stands on: its last word is of now.
+                track.buffer.forget(u64::from(*newest));
+            } else if !at_once && tick - *newest < PUT_OFF_TICKS {
+                continue;
+            }
+            (track.buffer).push(
+                u64::from(tick),
+                time,
+                pose.clone(),
+                SnapshotFlags::default(),
+            );
+            track.newest = Some((tick, pose.clone()));
+            track.still = true;
+        }
+    }
+
     fn push_poses(&mut self, tick: u32, entities: &[(K, P)]) {
         let time = tick_time_us(tick);
         for (key, pose) in entities {
@@ -1212,6 +1265,7 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
                     max_extrapolation_us: MAX_EXTRAPOLATION_US,
                 }),
                 newest: None,
+                still: false,
             });
             if track.newest.as_ref().is_some_and(|(t, _)| tick <= *t) {
                 continue;
@@ -1227,6 +1281,7 @@ impl<K: Ord + Copy, P: Placement> RemoteInterpolator<K, P> {
                 SnapshotFlags { teleport },
             );
             track.newest = Some((tick, pose.clone()));
+            track.still = false;
         }
     }
 
