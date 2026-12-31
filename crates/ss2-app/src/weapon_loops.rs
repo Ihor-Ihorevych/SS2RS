@@ -147,6 +147,8 @@ type SawIds = [[Option<SoundId>; 3]; 2];
 pub(crate) struct SawAudio {
     state: SawSoundState,
     voices: [Option<VoiceId>; 2],
+    /// Its holder lies dead: the engine is not heard (T06-092).
+    dead: bool,
     /// T08-175: where the player who holds it is; `None` for the own one, which is not placed.
     place: Option<Vec3>,
     /// `None` until read; `Some(None)` when the saw's file cannot be read.
@@ -205,6 +207,19 @@ impl SawAudio {
             self.state.cutting = SawSound::Silent;
             self.play(audio, 1, SawSound::Silent);
         }
+    }
+
+    /// The engine stops with its holder's life, and runs again if he gets up with the same saw (T06-092).
+    pub(crate) fn holder_lives(&mut self, audio: &mut dyn Audio, lives: bool) {
+        if !lives {
+            self.hush(audio);
+            if let Some(voice) = self.voices[0].take() {
+                audio.stop(voice, CUT);
+            }
+        } else if self.dead && self.state.engine == SawSound::Loop && self.voices[0].is_none() {
+            self.play(audio, 0, SawSound::Loop);
+        }
+        self.dead = !lives;
     }
 
     /// The weapons are replaced with no events (a new boot): the engine stops too.

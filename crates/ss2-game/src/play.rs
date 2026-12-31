@@ -3013,6 +3013,8 @@ impl PlaySession {
     /// drowning once the breath is used up.
     fn step_water(&mut self, dt: f32) {
         if !self.vitals.is_alive() {
+            // T06-092: he may lie there for good, so the loop does not wait for a respawn.
+            self.leave_water();
             return;
         }
         let events = self.breath.step(

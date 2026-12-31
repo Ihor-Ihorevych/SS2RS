@@ -322,19 +322,37 @@ impl PlaySession {
         camera
     }
 
-    /// The view of a player lying dead, on foot; `None` alive (or in a ride).
-    pub(super) fn death_camera(&self) -> Option<Camera> {
-        let seconds = self.dying.or_else(|| {
+    /// For how long the player has lain dead, as far as the view goes; `None` alive.
+    fn death_view_seconds(&self) -> Option<f32> {
+        self.dying.or_else(|| {
             // A replica's seat has been dead as long as the view needs.
             (self.replica.is_some() && !self.vitals.is_alive()).then_some(DEATH_VIEW_SECONDS)
-        })?;
-        if seconds >= DEATH_VIEW_SECONDS
-            && let Some(slot) = self.spectated_slot()
-            && let Some(Some(mate)) = self.parked.get(slot.index())
-        {
+        })
+    }
+
+    /// The eyes of the teammate whom the screen of a dead player shows, once it does.
+    fn watched_eyes(&self) -> Option<&crate::freefly::FreeFlyCamera> {
+        if self.death_view_seconds()? < DEATH_VIEW_SECONDS {
+            return None;
+        }
+        let mate = self.parked.get(self.spectated_slot()?.index())?.as_ref()?;
+        Some(&mate.camera)
+    }
+
+    /// Where the player hears from: his own eyes, or those of the teammate he watches (T06-092).
+    #[must_use]
+    pub fn ears(&self) -> Camera {
+        self.watched_eyes()
+            .map_or_else(|| self.camera(), crate::freefly::FreeFlyCamera::camera)
+    }
+
+    /// The view of a player lying dead, on foot; `None` alive (or in a ride).
+    pub(super) fn death_camera(&self) -> Option<Camera> {
+        let seconds = self.death_view_seconds()?;
+        if let Some(eyes) = self.watched_eyes() {
             // T08-052, T08-061: the dead player of a team watches a living teammate from behind,
             // the camera pulled in where a wall is in the way.
-            return Some(self.follow_camera(&mate.camera));
+            return Some(self.follow_camera(eyes));
         }
         if self.drive.is_some() || self.mode != Mode::Walk {
             return None;

@@ -699,15 +699,17 @@ impl WeaponAudio {
         }
     }
 
-    /// Play the cues whose time has come.
-    pub(crate) fn update(&mut self, audio: &mut dyn Audio, dt: f32) {
+    /// Play the cues whose time has come; those of the idle animation only while its holder `lives`.
+    pub(crate) fn update(&mut self, audio: &mut dyn Audio, dt: f32, lives: bool) {
         let mut due = Vec::new();
         self.delayed.retain_mut(|d| {
             d.left -= dt;
             if d.left > 0.0 {
                 return true;
             }
-            due.push((d.hand, d.sound, d.params));
+            if lives || d.again.is_none() {
+                due.push((d.hand, d.sound, d.params));
+            }
             d.left += d.again.unwrap_or(0.0);
             d.again.is_some()
         });
@@ -1502,7 +1504,7 @@ impl AppAudio {
             }
         }
         // T09-129: while a cutscene camera plays the ears are at its shot.
-        let heard = ears.copied().unwrap_or_else(|| session.camera());
+        let heard = ears.copied().unwrap_or_else(|| session.ears());
         if let Err(why) = audio.set_listener(&listener_from(&heard)) {
             tracing::debug!("listener not set: {why}");
         }
@@ -1545,7 +1547,11 @@ impl AppAudio {
             let t = session.gameplay().model().world_transform(entity).ok()?;
             Some(Vec3::from_array(t.translation))
         });
-        sounds.weapons.update(audio, dt);
+        // T06-092: the weapon in a dead player's hands neither runs nor is played with.
+        let lives = session.vitals().is_alive();
+        sounds.saw.holder_lives(audio, lives);
+        sounds.left.saw.holder_lives(audio, lives);
+        sounds.weapons.update(audio, dt, lives);
         if let Some(vfs) = vfs {
             for contact in &touched {
                 sounds.contacts.play(audio, vfs, contact);
