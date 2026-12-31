@@ -328,6 +328,49 @@ fn a_kick_whose_goodbye_is_lost_still_throws_the_client_out() {
     );
 }
 
+/// T08-184: wrong passwords are counted by the address: a new port for each did not stop anybody. A minute later the right one is
+/// let in.
+#[test]
+fn a_new_port_does_not_give_new_tries_at_the_password() {
+    let ht = UdpTransport::bind("127.0.0.1:0").unwrap();
+    let addr = ht.local_addr().unwrap();
+    let mut hc = HostConfig::new(hs());
+    hc.password = Some(b"secret".to_vec());
+    let mut host = HostEndpoint::new(ht, hc);
+    // What a new client with this password is told.
+    let mut try_it = |password: &[u8], mut now: u64| {
+        let mut ct = UdpTransport::bind_for(addr).unwrap();
+        let server = ct.connect_to(addr);
+        let mut cc = ClientConfig::new(hs(), "Net");
+        cc.password = password.to_vec();
+        let mut client = ClientEndpoint::connect(ct, server, cc, now);
+        for _ in 0..400 {
+            now += 1_000;
+            client.flush(now);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            host.poll(now);
+            host.flush(now);
+            for e in client.poll(now) {
+                match e {
+                    ClientEvent::Connected { .. } => return ("in".to_owned(), 0),
+                    ClientEvent::Refused { reason } => {
+                        return (reason, host.take_wrong_passwords());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("no answer");
+    };
+    for n in 0..10 {
+        let (told, wrong) = try_it(b"guess", n * 1_000_000);
+        assert!(told.contains("password") && wrong >= 1, "{n}: {told}");
+    }
+    let (told, wrong) = try_it(b"secret", 20_000_000);
+    assert!(told.starts_with("too many") && wrong == 0, "{told}");
+    assert_eq!(try_it(b"secret", 61_000_000).0, "in");
+}
+
 #[test]
 fn real_sockets_on_localhost() {
     let ht = UdpTransport::bind("127.0.0.1:0").unwrap();

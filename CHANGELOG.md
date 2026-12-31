@@ -24,6 +24,7 @@ mod author.
 
 ### Fixed
 
+- A co-op game with a password: wrong passwords are counted by the address, so trying again from another port no longer gives new tries, and the host's log says when somebody guesses.
 - Getting off a vehicle or a ball that stands against a wall puts you on the side with room, not behind the wall.
 - Dedicated server: a level that cannot be loaded no longer ends the server and everybody's game with it; it goes on in another level and says so in the chat. Its console has `ban NUMBER`. Votes no longer wait for a player whose connection is dead, and two players of the same name are told apart by a number.
 - A quick tap counts at a low frame rate: crouch and sprint set to "toggle" switch even when the tap is shorter than a frame, and in co-op a guest's quick shot is no longer lost when the host's game runs slowly or the shot arrives late in a burst.

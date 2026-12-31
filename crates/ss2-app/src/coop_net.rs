@@ -368,6 +368,9 @@ pub struct NetHostLink<T: Transport> {
     ep: HostEndpoint<T>,
     /// How many refusals for other mods were told in the log ([`MAX_MOD_REFUSALS_LOGGED`]).
     mod_refusals_logged: u32,
+    /// The wrong passwords not told of yet, and when the log last did (T08-184).
+    wrong_passwords: u32,
+    told_us: Option<u64>,
 }
 
 impl<T: Transport> NetHostLink<T> {
@@ -376,6 +379,8 @@ impl<T: Transport> NetHostLink<T> {
         Self {
             ep,
             mod_refusals_logged: 0,
+            wrong_passwords: 0,
+            told_us: None,
         }
     }
 
@@ -393,6 +398,15 @@ impl<T: Transport> HostLink for NetHostLink<T> {
             for line in mod_refusal_lines(&mut self.mod_refusals_logged, refused, &mod_names()) {
                 tracing::warn!("{line}");
             }
+        }
+        // T08-184: whoever runs a server sees that somebody guesses, in a line a minute at most.
+        let wrong = self
+            .wrong_passwords
+            .saturating_add(self.ep.take_wrong_passwords());
+        self.wrong_passwords = wrong;
+        if wrong > 0 && (self.told_us).is_none_or(|at| now_us.saturating_sub(at) >= 60_000_000) {
+            tracing::warn!("co-op: {wrong} wrong password(s) since the last such line");
+            (self.wrong_passwords, self.told_us) = (0, Some(now_us));
         }
         events
             .into_iter()
