@@ -16,6 +16,7 @@ mod author.
 
 ### Fixed
 
+- In co-op every player can take the Serious Bombs that lie in the secrets, once each, like the other weapons; the first one to find a bomb took it from everybody else.
 - Co-op guests no longer see enemies and players slide on past the spot where they stopped and jump back when they move again.
 - Player profiles no longer vanish from the list when the file that lists them is damaged or empty (a power cut, a flat battery, a slip in an editor): the game used to start as the first player, and the next profile made or renamed then dropped the others for good. The list is now mended from its backup and from the profiles' own folders. Settings, key bindings, options, the chosen mods and the game's folder are also written so that a power cut cannot leave an empty file.
 - Co-op: a guest no longer throws a grenade or fires into a cut-scene, and with friendly fire on, a teammate's explosion now also hurts on Tourist and Easy (only a player's own blast is harmless there).
