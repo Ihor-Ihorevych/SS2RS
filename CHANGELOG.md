@@ -18,6 +18,7 @@ mod author.
 
 - In co-op every player can take the Serious Bombs that lie in the secrets, once each, like the other weapons; the first one to find a bomb took it from everybody else.
 - Co-op guests see what an enemy does when it strikes, shoots or acts: the right animation, from its start, and the weapon it draws or throws. Before, many enemies attacked a guest without moving. Host and guest both need this version for it; with 0.1.5 it stays as it was.
+- Co-op: a guest's game sends less than half as many packets as before, which helps on a slow upload and a phone's mobile network. Host and guest both need this version for it.
 - Co-op guests see the other players crouch, swim, dive, jump and fall, with the dust or the splash of their steps; before, they always stood or ran. And what a guest picks up is heard, by them and by the players near them: only the host's own pick-ups had a sound for everybody.
 - Co-op guests see enemies turn their upper body and head to the player they aim at, the Pyramid open its doors, and new enemies rise out of the ground or appear with their animation; and the health bars of bosses are right also when the host plays at another difficulty.
 - Co-op guests no longer see enemies and players slide on past the spot where they stopped and jump back when they move again.
