@@ -325,6 +325,14 @@ impl WorldSounds {
         self.no_ammo_click = file;
     }
 
+    /// The same settings with nothing waiting to be heard, for a world made again (T09-931).
+    pub(crate) fn silenced(&self) -> Self {
+        Self {
+            no_ammo_click: self.no_ammo_click.clone(),
+            ..Self::default()
+        }
+    }
+
     /// A shot with no shots left clicks at `position`.
     pub fn click_empty(&mut self, position: Vec3) {
         let sound = if self.no_ammo_click.is_empty() {
