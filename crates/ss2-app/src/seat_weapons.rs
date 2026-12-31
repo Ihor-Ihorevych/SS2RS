@@ -160,7 +160,7 @@ impl SeatWeapons {
         vfs: &dyn Vfs,
         dt: f32,
     ) {
-        let Some(input) = session.last_input(slot) else {
+        let Some(input) = session.take_weapon_input(slot) else {
             return;
         };
         // A death or a continue gives the seat its chapter's weapons again.
@@ -442,6 +442,28 @@ mod tests {
             (true, false),
             "his auto-aim is untouched"
         );
+    }
+
+    /// T08-182: a host whose frame runs two ticks steps the weapons once: a shot that was over by the second tick counts, once.
+    #[test]
+    fn a_quick_shot_between_two_ticks_of_one_frame_is_not_lost() {
+        let mut s = session();
+        let slot = PlayerSlot(1);
+        assert!(s.seat_player(slot, "Bob"));
+        let fire = NetInput {
+            buttons: held::FIRE | held::CROUCH,
+            ..NetInput::default()
+        };
+        s.step_seats(&[(slot, fire)], 0.01);
+        s.step_seats(&[(slot, NetInput::default())], 0.01);
+        assert_eq!(s.last_input(slot).unwrap().buttons, 0);
+        assert_eq!(s.take_weapon_input(slot).unwrap().buttons, held::FIRE);
+        assert_eq!(s.take_weapon_input(slot).unwrap().buttons, 0);
+        // Held on, every frame has it.
+        s.step_seats(&[(slot, fire)], 0.01);
+        for _ in 0..2 {
+            assert_eq!(s.take_weapon_input(slot).unwrap().buttons, fire.buttons);
+        }
     }
 
     /// T09-821: the host's copy of a seat's weapons goes down with its ride and comes back after it.

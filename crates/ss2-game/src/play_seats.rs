@@ -533,7 +533,17 @@ impl PlaySession {
         }
     }
 
-    /// The last input the host used for `slot` (what the app steps that seat's weapons with).
+    /// The input to step the weapons of `slot` with: the last one the host used, and the fire keys that any tick since the last
+    /// call held (T08-182). The app steps the weapons once a frame; a host at under 60 frames a second runs several ticks in
+    /// one, and a quick shot that was over by the last of them was never fired.
+    pub fn take_weapon_input(&mut self, slot: PlayerSlot) -> Option<NetInput> {
+        let seat = self.seat_info.get_mut(slot.index())?.as_mut()?;
+        let mut input = seat.last_input;
+        input.buttons |= std::mem::take(&mut seat.fired_since);
+        Some(input)
+    }
+
+    /// The last input the host used for `slot`.
     #[must_use]
     pub fn last_input(&self, slot: PlayerSlot) -> Option<NetInput> {
         self.seat_info
@@ -848,6 +858,7 @@ impl PlaySession {
                     pinged.push(*slot);
                 }
                 seat.last_input = *input;
+                seat.fired_since |= input.buttons & (held::FIRE | held::ALT_FIRE);
                 acted.push(*slot);
             }
         }
@@ -968,6 +979,8 @@ pub(super) const UNTIL_HE_ACTS: f32 = f32::MAX;
 pub(super) struct SeatInfo {
     pub(super) name: String,
     pub(super) last_input: NetInput,
+    /// The fire keys held in a tick since the app last stepped the seat's weapons ([`PlaySession::take_weapon_input`]).
+    fired_since: u16,
     pub(super) held_weapon: Option<u16>,
     /// The weapon in the left hand of a player with two (T08-065).
     pub(super) held_left: Option<u16>,
@@ -1050,6 +1063,7 @@ impl SeatInfo {
         Self {
             name: name.chars().take(32).collect(),
             last_input: NetInput::default(),
+            fired_since: 0,
             held_weapon: None,
             held_left: None,
             inventory: InventoryNet::default(),
