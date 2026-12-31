@@ -281,6 +281,12 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSMsg.RecordingVersion",
         "this recording was made by {build}, which this version cannot play",
     ),
+    ("SS2RSMsg.RecordingAt", "Recording: {at} of {length}"),
+    (
+        "SS2RSMsg.RecordingFast",
+        "Recording, {n} times as fast: {at} of {length}",
+    ),
+    ("SS2RSMsg.RecordingKeys", "Jump: play faster. Menu: pause"),
     (
         "SS2RSMsg.RecordingMods",
         "this recording was made with other mods than are on now",

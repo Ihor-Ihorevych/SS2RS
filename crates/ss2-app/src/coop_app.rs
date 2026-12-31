@@ -57,6 +57,8 @@ enum Live {
 /// The running co-op connection of this process.
 pub(crate) struct CoopApp {
     clock: AppClock,
+    /// T08-025e: how a recording is watched; nothing in a live game.
+    watch: crate::coop_watch::Watch,
     live: Live,
     /// The level of the game that runs (empty before a client has one).
     level: String,
@@ -145,7 +147,12 @@ impl CoopApp {
         level: &str,
         remote: Option<std::net::SocketAddr>,
     ) -> Result<Self, String> {
-        let clock = AppClock::new();
+        let recording = matches!(&args.role, CoopRole::Client { addr } if addr.starts_with(crate::coop_tape::ADDRESS));
+        let clock = if recording {
+            AppClock::of_a_recording()
+        } else {
+            AppClock::new()
+        };
         let players = args.max_players.unwrap_or_else(coop_net::max_players);
         let seats = coop_net::seats_for(players, args.dedicated);
         let live = match &args.role {
@@ -215,6 +222,7 @@ impl CoopApp {
         Ok(Self {
             beacon,
             clock,
+            watch: Default::default(),
             live,
             level: level.to_owned(),
             following: None,
@@ -310,6 +318,7 @@ impl CoopApp {
 
     /// Keeps the connection alive while the app loads a level or shows the statistics (no frames of play).
     pub(crate) fn idle(&mut self) {
+        self.clock.wait();
         let now = self.clock.now_us();
         let dt = now.saturating_sub(self.idle_at) as f32 / 1_000_000.0;
         self.idle_at = now;
@@ -452,6 +461,7 @@ impl CoopApp {
         } else {
             self.ended_for = 0.0;
         }
+        self.clock.play(dt);
         self.announce(self.clock.now_us());
         self.poll_router();
         if self.is_host() {
@@ -759,6 +769,22 @@ impl CoopApp {
         matches!(&self.live, Live::Client { rt, .. } if rt.link().played().is_some())
     }
 
+    /// T08-025e: how the recording that plays is watched; `None` in a live game.
+    pub(crate) fn watch(&mut self) -> Option<&mut crate::coop_watch::Watch> {
+        self.is_recording().then_some(&mut self.watch)
+    }
+
+    /// T08-025e: what the screen says of the recording that plays.
+    pub(crate) fn watch_line(&self) -> Option<String> {
+        let Live::Client { rt, .. } = &self.live else {
+            return None;
+        };
+        if !matches!(rt.state(), ConnState::Connected(_)) {
+            return None;
+        }
+        self.watch.line(rt.link().played()?)
+    }
+
     /// Whether this is a host none of whose guests is there (T08-133).
     pub(crate) fn nobody_connected(&self) -> bool {
         matches!(&self.live, Live::Host { rt, .. } if rt.clients().next().is_none())
@@ -934,6 +960,7 @@ impl CoopApp {
         Self {
             beacon: None,
             clock,
+            watch: Default::default(),
             live: Live::Host {
                 port: 0,
                 rt: coop_net::host_with(AppTransport::Test(transport), ""),

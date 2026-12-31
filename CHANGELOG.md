@@ -12,6 +12,7 @@ mod author.
 
 ### Changed
 
+- While you watch a co-op game you recorded, the jump key plays it 2, 4 or 8 times as fast, and opening the menu pauses it.
 - On a server whose owner allows it (`--vote-level`), Change Level in the pause menu shows the levels with their pictures, and the players vote for one there. Before, it took `!map` in the chat.
 - The co-op games you recorded (Options, Network, Record joined games) are in the list of PLAY DEMOS in the main menu and play from there, also on a phone.
 

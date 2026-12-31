@@ -459,7 +459,7 @@ names are `short` (3 letters), `mid` (16), `long` (24), `cyr` (Cyrillic, 16 and 
 five-digit kills and deaths, pings of 155 to 935 ms), `guest` (it is seat 1's screen, not the host's), `names` (the names over the
 heads, `bunch` puts them close together), `chat` (six lines with joined and left), `team` (the death lines), `mission` (a script line),
 `dead` (the prompt to come back), `watch` and `out` (watching somebody, with and without lives), `wait` and `loading` (the host
-does not answer, and the host's first snapshot). The pictures are game content: they stay in the scratch folder.
+does not answer, and the host's first snapshot), `tape` (the line of a recording that is watched). The pictures are game content: they stay in the scratch folder.
 
 ```sh
 SS2_SHOT_TEAM=4:long:board,names,chat,team,mission ss2-app --level 1_1_jungle --screenshot out.png --size 1920x1080 --hud --boss 0.5

@@ -300,6 +300,8 @@ pub(crate) struct Player {
     /// What is left, as it stands in the file: a state of the world is unpacked when its turn comes, for all of them together
     /// would take hundreds of MiB.
     left: VecDeque<Record>,
+    /// How many ticks were played, and how many there are.
+    ticks: (usize, usize),
     /// The state of the world the next one is told against.
     before: Vec<u8>,
     word: Option<u32>,
@@ -349,11 +351,25 @@ impl Player {
         if !matches!(replay.end(), ReplayEnd::Complete) {
             tracing::warn!("co-op: the recording is cut short: {:?}", replay.end());
         }
+        let ticks = replay
+            .records()
+            .iter()
+            .filter(|r| matches!(r, Record::Input { .. }));
         Ok(Self {
+            ticks: (0, ticks.count()),
             left: replay.records().iter().cloned().collect(),
             name: meta(made, "name"),
             ..Self::default()
         })
+    }
+
+    /// How far it was played and how long it is, in seconds (T08-025e).
+    pub(crate) fn seconds(&self) -> (u32, u32) {
+        let (played, all) = self.ticks;
+        (
+            crate::coop_watch::seconds(played),
+            crate::coop_watch::seconds(all),
+        )
     }
 
     /// Who recorded it.
@@ -395,6 +411,7 @@ impl Player {
         else {
             return Next::Wait;
         };
+        self.ticks.0 += 1;
         match input_of(&record) {
             Some(input) => {
                 self.last = Some(input);
