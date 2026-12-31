@@ -38,6 +38,9 @@ pub(crate) fn config() -> DynamicResolutionConfig {
 /// display are 2.0), so it says what the passes do not: the GPU was late, and what it was late by is the input.
 const SLOW_WALL: f32 = 1.15;
 
+/// A wall-clock frame of so many milliseconds is no slow picture: the window was dragged by its title bar, or the PC slept (T04-185).
+const STOOD_STILL: f32 = 1000.0;
+
 /// The share of the target the GPU must have been busy for before a slow wall-clock frame is laid at its door (T04-152).
 /// Under it the processor is what was slow (a horde on a weak laptop), and a smaller picture would only be a blurrier one.
 /// Low on purpose: the window and the processor leave out up to 6.7 ms on the chip measured (a slow frame of its GPU never showed under a
@@ -130,6 +133,9 @@ impl ScaleInput {
         wall_ms: f32,
         world_drawn: bool,
     ) -> Option<f32> {
+        if wall_ms >= STOOD_STILL {
+            return None;
+        }
         let target = config().target_ms;
         let goal = if self.limit == 0 {
             target
@@ -218,6 +224,9 @@ mod tests {
         let small = run(&mut input, &mut control, 40, None, |_, _| 33.3);
         assert!(small < 0.6, "{small}");
         assert_eq!(run(&mut input, &mut control, 6000, None, jitter), 0.75);
+        // T04-185: a window held by its title bar for five seconds is none.
+        assert_eq!(run(&mut input, &mut control, 1, None, |_, _| 5000.0), 0.75);
+        assert_eq!(run(&mut input, &mut control, 40, None, jitter), 0.75);
     }
 
     #[test]
