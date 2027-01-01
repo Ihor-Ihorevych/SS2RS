@@ -192,8 +192,8 @@ impl Whole {
         let most = (speed * AT_ONCE_US / 1e6).max(least);
         self.allowed = (self.allowed + speed * since / 1e6).min(most);
         let free = room - out as f64;
-        let n = (free.min(self.allowed).min(MAX_PER_FLUSH).max(0.0) as usize)
-            .min(self.count - self.next);
+        let n =
+            (free.min(self.allowed).clamp(0.0, MAX_PER_FLUSH) as usize).min(self.count - self.next);
         if n == 0 {
             return Step::Wait;
         }
