@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.8] - 2027-01-01
+
 ### Fixed
 
 - Co-op: when a guest's connection stood still for some seconds, the sounds and sparks of that time no longer come all at once when it is back.
