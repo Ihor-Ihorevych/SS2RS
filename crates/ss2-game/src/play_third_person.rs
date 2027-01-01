@@ -141,6 +141,9 @@ impl PlaySession {
             self.step_ride_camera(dt);
             return;
         }
+        if self.step_follow_camera(dt) {
+            return;
+        }
         if !self.renders_in_third_person() {
             self.third_person.ratio = 1.0;
             return;

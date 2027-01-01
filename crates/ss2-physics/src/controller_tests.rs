@@ -867,6 +867,31 @@ fn crouching_lowers_the_eye_and_the_body_and_sprint_does_not_change_the_pose() {
     );
 }
 
+/// T07-104: the eye went on from the height it was on its way to, so a crouch of a moment dropped the view all the way
+/// in one frame.
+#[test]
+fn a_crouch_let_go_at_once_moves_the_eye_without_a_jump() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    run(&w, &mut p, &idle(), 0.3);
+    let whole = cfg.eye_height - cfg.crouch_eye_height;
+    let mut last = p.eye(&cfg).y;
+    let mut lowest = last;
+    for frame in 0..40 {
+        // Down and up again every two frames, then up for good.
+        let crouch = frame < 12 && frame % 4 < 2;
+        p.step(&w, &cfg, GRAVITY, &WalkInput { crouch, ..idle() }, DT);
+        let eye = p.eye(&cfg).y;
+        // A frame is a sixth of the blend.
+        assert!((eye - last).abs() < whole * 0.25, "{last} to {eye}");
+        lowest = lowest.min(eye);
+        last = eye;
+    }
+    assert!(lowest < cfg.eye_height - 0.05, "it did go down: {lowest}");
+    assert!((last - p.position.y - cfg.eye_height).abs() < 1e-3);
+}
+
 #[test]
 fn crouching_under_a_low_ceiling_blocks_standing_back_up() {
     // A ceiling below the standing height but above the crouch height.
@@ -1668,6 +1693,52 @@ fn the_ground_does_not_carry_a_walker_through_a_wall_or_one_in_the_air() {
     let at = p.position;
     p.ride(&w, &cfg, Vec3::new(0.0, MAX_CARRY + 1.0, 0.0));
     assert_eq!(p.position, at);
+}
+
+/// T07-104: a door that closes on a player who stands still went through him.
+#[test]
+fn a_moving_part_pushes_aside_a_walker_who_stands_still_but_not_into_a_wall() {
+    let cfg = WalkConfig::PROVISIONAL;
+    let leaf = |x: f32| crate::query::DynamicCollider {
+        id: crate::query::ColliderId(9),
+        layers: Layers::PLATFORM,
+        shape: Shape::Box {
+            half_extents: Vec3::new(1.0, 1.5, 0.1),
+        },
+        position: Vec3::new(x, 1.5, 0.0),
+        material: PhysMaterialId::default(),
+    };
+    let sweep = |w: &mut QueryWorld, p: &mut Walker| {
+        // Its edge comes from x = -2 to x = 0.5 at 2.5 m/s.
+        for i in 0..=60 {
+            w.set_dynamic(vec![leaf(-3.0 + 2.5 * i as f32 / 60.0)]);
+            p.step(w, &cfg, GRAVITY, &idle(), DT);
+        }
+    };
+    let mut w = world(&[floor()]);
+    let mut p = Walker::new(Vec3::ZERO);
+    sweep(&mut w, &mut p);
+    assert!(p.grounded && p.position.y.abs() < 0.03, "{}", p.position);
+    let edge = 0.5;
+    assert!(
+        p.position.x >= edge + cfg.radius - 0.03 && p.position.x < edge + cfg.radius + 0.1,
+        "{}",
+        p.position
+    );
+    // It stands now, and so does he.
+    let at = p.position;
+    run(&w, &mut p, &idle(), 0.5);
+    assert!((p.position - at).length() < 0.03, "{} to {at}", p.position);
+
+    // With a wall behind him he stays on this side of it, and does not shake.
+    let wall = (Vec3::new(0.6, 0.0, -5.0), Vec3::new(1.6, 6.0, 5.0));
+    let mut w = world(&[floor(), wall]);
+    let mut p = Walker::new(Vec3::ZERO);
+    sweep(&mut w, &mut p);
+    assert!(p.position.x < 0.6 - cfg.radius + 0.02, "{}", p.position);
+    let at = p.position;
+    run(&w, &mut p, &idle(), 0.5);
+    assert!((p.position - at).length() < 0.03, "{} to {at}", p.position);
 }
 
 #[test]

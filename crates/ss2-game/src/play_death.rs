@@ -14,11 +14,7 @@
 //! that falls 100 m under the level.
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_physics::ballistics;
-use ss2_physics::query::QueryFilter;
 use ss2_render_api::Camera;
-
-use crate::third_person::{PROBE_RADIUS, WALL_GAP};
 
 use super::{DeathCause, Mode, PlayInput, PlaySession};
 use crate::chapter_start::PlayerBoot;
@@ -292,34 +288,34 @@ impl PlaySession {
     }
 
     /// The view behind a teammate whose view is `eyes`: the third-person rig of the player's own
-    /// camera, stopped at the level's geometry (the same probe as [`Self::step_third_person`]).
+    /// camera, pulled in as far as [`Self::step_follow_camera`] found.
     fn follow_camera(&self, eyes: &crate::freefly::FreeFlyCamera) -> Camera {
         let mut camera = eyes.camera();
-        let (target, wanted) =
-            self.player_cameras
-                .place(camera.position, camera.forward(), eyes.pitch());
-        let length = (wanted - target).length();
-        let ratio = if length > f32::EPSILON {
-            ballistics::sweep_hit(
-                &self.physics,
-                PROBE_RADIUS,
-                target,
-                wanted,
-                &QueryFilter {
-                    dynamics: false,
-                    ..QueryFilter::default()
-                },
-            )
-            .ok()
-            .flatten()
-            .map_or(1.0, |h| {
-                ((h.distance - WALL_GAP).max(0.0) / length).min(1.0)
-            })
-        } else {
-            1.0
-        };
+        let (target, wanted) = self.follow_rig(eyes);
+        // What came between since that step counts at once.
+        let ratio = self
+            .camera_hit(target, wanted)
+            .map_or(self.third_person.ratio, |r| r.min(self.third_person.ratio));
         camera.position = target + (wanted - target) * ratio;
         camera
+    }
+
+    /// Where the camera behind a teammate looks from and where it wants to be.
+    fn follow_rig(&self, eyes: &crate::freefly::FreeFlyCamera) -> (Vec3, Vec3) {
+        let camera = eyes.camera();
+        self.player_cameras
+            .place(camera.position, camera.forward(), eyes.pitch())
+    }
+
+    /// One step of the camera behind a watched teammate: as the player's own, a wall, a door or a lift pulls it in at once,
+    /// and with the way clear it goes back out by and by (T07-104). `false` when nobody is watched.
+    pub(super) fn step_follow_camera(&mut self, dt: f32) -> bool {
+        let Some((target, wanted)) = self.watched_eyes().map(|eyes| self.follow_rig(eyes)) else {
+            return false;
+        };
+        let hit = self.camera_hit(target, wanted);
+        self.third_person.ratio = crate::third_person::pulled_in(self.third_person.ratio, hit, dt);
+        true
     }
 
     /// For how long the player has lain dead, as far as the view goes; `None` alive.
