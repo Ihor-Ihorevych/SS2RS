@@ -60,12 +60,13 @@ impl RotatingFile {
     /// fresh `<stem>.log`.
     ///
     /// # Errors
-    /// [`Error::Io`] naming the folder or file that could not be created, rotated or opened.
+    /// [`Error::Io`] naming the folder or file that could not be created or opened. A file that could not be rotated is
+    /// written on (T12-038).
     pub fn open(cfg: FileLogConfig) -> Result<Self> {
         fs::create_dir_all(&cfg.dir).map_err(|e| Error::io(&cfg.dir, e))?;
         let current = cfg.current();
         if fs::metadata(&current).is_ok_and(|m| m.len() > 0) {
-            rotate_files(&cfg).map_err(|e| Error::io(&current, e))?;
+            let _ = rotate_files(&cfg);
         }
         let file = open_current(&cfg).map_err(|e| Error::io(&current, e))?;
         let size = file.metadata().map_or(0, |m| m.len());
@@ -76,9 +77,11 @@ impl RotatingFile {
         })
     }
 
+    /// A fresh file, or (T12-038) the same one for another `max_bytes` where another program does not let it be renamed: a
+    /// log that is too long is better than none.
     fn rotate(&mut self) -> io::Result<()> {
         self.file = None; // close before renaming
-        rotate_files(&self.cfg)?;
+        let _ = rotate_files(&self.cfg);
         self.file = Some(open_current(&self.cfg)?);
         self.size = 0;
         Ok(())
@@ -121,22 +124,27 @@ fn open_current(cfg: &FileLogConfig) -> io::Result<File> {
 
 /// Shift `<stem>.N.log` up by one (dropping the oldest beyond `keep`) and move the current file
 /// to `<stem>.1.log`; with `keep == 0` the current file is simply removed.
+///
+/// The current file is put aside first (`<stem>.0.log`), so that the older ones stay as they are when it cannot be moved
+/// (T12-038). An older one that cannot be moved does not keep the others from it.
 fn rotate_files(cfg: &FileLogConfig) -> io::Result<()> {
     let current = cfg.current();
     if cfg.keep == 0 {
         return remove_if_exists(&current);
     }
-    remove_if_exists(&cfg.old(cfg.keep))?;
+    if !current.exists() {
+        return Ok(());
+    }
+    let aside = cfg.old(0);
+    fs::rename(&current, &aside)?;
+    let _ = remove_if_exists(&cfg.old(cfg.keep));
     for index in (1..cfg.keep).rev() {
         let from = cfg.old(index);
         if from.exists() {
-            fs::rename(&from, cfg.old(index + 1))?;
+            let _ = fs::rename(&from, cfg.old(index + 1));
         }
     }
-    if current.exists() {
-        fs::rename(&current, cfg.old(1))?;
-    }
-    Ok(())
+    fs::rename(&aside, cfg.old(1))
 }
 
 fn remove_if_exists(path: &std::path::Path) -> io::Result<()> {
@@ -228,6 +236,50 @@ mod tests {
         assert_eq!(read(tmp.path(), "ss2.1.log"), "4\nx");
         assert_eq!(read(tmp.path(), "ss2.2.log"), "3\nx");
         assert!(!tmp.path().join("ss2.3.log").exists(), "only 2 old files");
+    }
+
+    /// T12-038: the old file's name cannot be had (here a folder with something in it has it).
+    #[test]
+    fn a_log_that_cannot_be_rotated_goes_on() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("ss2.1.log/inside")).unwrap();
+        std::fs::write(tmp.path().join("ss2.log"), "old session\n").unwrap();
+        let mut log = RotatingFile::open(cfg(tmp.path(), 10, 1)).unwrap();
+        for line in ["aaaaaa\n", "bbbbbb\n", "cccccc\n"] {
+            log.write_all(line.as_bytes()).unwrap();
+            assert!(read(tmp.path(), "ss2.log").ends_with(line));
+        }
+    }
+
+    /// T12-038: another program reads the log and lets nobody rename it: the older logs stay, and the log goes on.
+    #[cfg(windows)]
+    #[test]
+    fn a_log_that_another_program_holds_goes_on_and_costs_no_older_one() {
+        use std::os::windows::fs::OpenOptionsExt;
+        /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+        const READ_AND_WRITE: u32 = 1 | 2;
+        let tmp = tempfile::tempdir().unwrap();
+        for old in ["1", "2", "3"] {
+            std::fs::write(tmp.path().join(format!("ss2.{old}.log")), old).unwrap();
+        }
+        let mut log = RotatingFile::open(cfg(tmp.path(), 10, 3)).unwrap();
+        log.write_all(b"aaaaaa\n").unwrap();
+        let mut options = OpenOptions::new();
+        options.read(true).share_mode(READ_AND_WRITE);
+        let held = options.open(tmp.path().join("ss2.log")).unwrap();
+        for _ in 0..5 {
+            log.write_all(b"bbbbbb\n").unwrap();
+        }
+        for old in ["1", "2", "3"] {
+            assert_eq!(read(tmp.path(), &format!("ss2.{old}.log")), old);
+        }
+        let all = "aaaaaa\n".to_owned() + &"bbbbbb\n".repeat(5);
+        assert_eq!(read(tmp.path(), "ss2.log"), all);
+        drop(held);
+        log.write_all(b"cccccc\n").unwrap();
+        assert_eq!(read(tmp.path(), "ss2.1.log"), all);
+        assert_eq!(read(tmp.path(), "ss2.log"), "cccccc\n");
+        assert_eq!(read(tmp.path(), "ss2.3.log"), "2");
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- The game's log goes on, and keeps its older files, when another program has it open at the moment a new file is begun. It stopped then, so a report sent after a crash lacked the last minutes.
 - Linux: the keys and the crosshair of the original game's profile are taken over also from a copy of the game whose folder names are in small letters.
 - After a player chose another profile, the name and character for co-op, the other co-op settings and the places and sizes of the touch buttons went on being kept in the profile the game had started with. Each profile keeps its own now.
 - The quick save of a co-op game you host no longer replaces the quick save of your own campaign, and "Continue" no longer opens it. It is in the load list as "CO-OP QUICK SAVE", and F9 loads it while you host.
