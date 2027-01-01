@@ -64,7 +64,7 @@ fn save_of(playing: &Playing, name: &str, mods: Vec<String>) -> SaveDraft {
 }
 
 /// Why a joined player cannot save or load (T08-022c).
-const ONLY_THE_HOST: &str = "only the host can do that in a co-op game";
+pub(super) const ONLY_THE_HOST: &str = "only the host can do that in a co-op game";
 
 /// Whether the level is at a point a save can come back to: not with the player dead, nor on the
 /// way out of the level.

@@ -1957,9 +1957,19 @@ fn a_scene_is_skipped_when_most_of_the_players_want_it() {
     }
     assert!(shown(&host));
     assert_eq!(host.skip_votes(), Some((1, 2)));
+    host.gameplay_mut().take_script_messages();
+    deliver(&mut host, &mut replica);
+    replica.gameplay_mut().take_script_messages();
     assert!(host.vote_to_skip(PlayerSlot::HOST));
     assert!(!shown(&host));
     assert_eq!(host.skip_votes(), None);
+    // T10-211: what was being said stops on every machine.
+    host.step_seats(&[], DT);
+    deliver(&mut host, &mut replica);
+    for session in [&mut host, &mut replica] {
+        let said = session.gameplay_mut().take_script_messages();
+        assert!(matches!(&said[..], [line] if line.clear), "{said:?}");
+    }
     // The next scene is another vote.
     play(&mut host);
     assert_eq!(host.skip_votes(), None);
@@ -2015,7 +2025,8 @@ fn a_clients_skip_breaks_the_hosts_camera() {
     host.step_seats(&[(PlayerSlot(1), skip_input())], DT);
     assert!(host.gameplay().current_camera().is_none(), "broken");
     assert!(host.gameplay().camera_was_interrupted(cam));
-    assert_eq!(deliver(&mut host, &mut replica), 1);
+    // The end, and that nobody talks on.
+    assert_eq!(deliver(&mut host, &mut replica), 2);
     assert!(replica.gameplay().current_camera().is_none());
 
     // The press held on into the next camera does not break it: only a new press does.

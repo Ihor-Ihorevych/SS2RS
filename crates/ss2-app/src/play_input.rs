@@ -217,6 +217,21 @@ impl PlayControls {
         })
     }
 
+    /// [`Self::release_all`], except that a pulled trigger stays pulled: it tells of every small movement, so the next one would
+    /// count as a new pull (T10-211).
+    pub(crate) fn release_all_but_triggers(&mut self) {
+        let pulled: Vec<Binding> = [GamepadAxis::LeftTrigger, GamepadAxis::RightTrigger]
+            .into_iter()
+            .filter(|axis| self.trigger_down(*axis))
+            .map(|axis| Binding::GamepadAxis {
+                axis,
+                positive: true,
+            })
+            .collect();
+        self.release_all();
+        self.held.extend(pulled);
+    }
+
     fn action_held(&self, action: &str) -> bool {
         self.keys
             .bindings(action)

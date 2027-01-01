@@ -312,6 +312,20 @@ pub struct ScriptMessage {
 }
 
 impl ScriptMessage {
+    /// The order to `player` to stop the conversation ([`Self::clear`]).
+    fn clearing(player: EntityId) -> Self {
+        Self {
+            player,
+            speaker: Speaker::Netricsa,
+            sound: None,
+            text: String::new(),
+            stay: 0.0,
+            jingle: None,
+            clear: true,
+            puppet: None,
+        }
+    }
+
     /// The id for a line meant for every player (an objective notice): no seat's own.
     #[must_use]
     pub fn everyone() -> EntityId {
@@ -1121,6 +1135,12 @@ impl GameplayWorld {
         self.flow.messages.push(message);
     }
 
+    /// What a `ClearConversation` to every player does, for a scene that was cut short (T10-196). **Stand-in:** the original's
+    /// scripts decide what a user break clears (they get the `UserBreak` event); whether one of a level does is not known.
+    pub(crate) fn clear_conversation(&mut self) {
+        self.flow_push_message(ScriptMessage::clearing(ScriptMessage::everyone()));
+    }
+
     /// `AddBeacon`/`SetCurrentBeacon` of `CNavigationalBeaconEntity` (section 4).
     fn flow_beacon_action(&mut self, targets: &[EntityId], name: &str) -> Option<ActionOutcome> {
         match name {
@@ -1364,16 +1384,7 @@ impl GameplayWorld {
             // stopped and the line on show goes; lines said after it are heard.
             "ClearConversation" => {
                 for &t in targets {
-                    self.flow_push_message(ScriptMessage {
-                        player: t,
-                        speaker: Speaker::Netricsa,
-                        sound: None,
-                        text: String::new(),
-                        stay: 0.0,
-                        jingle: None,
-                        clear: true,
-                        puppet: None,
-                    });
+                    self.flow_push_message(ScriptMessage::clearing(t));
                 }
                 return Some(ActionOutcome::Done);
             }

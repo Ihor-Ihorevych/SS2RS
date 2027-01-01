@@ -267,15 +267,6 @@ fn level_sounds(
     }
 }
 
-/// What a `ClearConversation` does, for a scene the player cut short (T10-196): the line on show and the ones waiting go, the
-/// Netricsa icon's lines with them, and the voices stop in the middle of the word. **Stand-in:** the original's scripts decide
-/// what a user break clears (they get the `UserBreak` event); that no script of a level clears it is not known.
-fn stop_the_conversation(sound: &mut AppAudio, hud: &mut HudView, playing: &mut Playing) {
-    playing.said.clear();
-    hud.clear_conversation();
-    sound.clear_speech(&mut playing.sounds);
-}
-
 /// The host's events that have no queue of their own, on a client (a host has none). The playing frame takes them, and so
 /// does the frame under the pause menu or Netricsa's page, so that nothing piles up to play at once when it closes
 /// (T09-853). Gives the movie of the campaign's end when the host has ended it.
@@ -3833,8 +3824,6 @@ impl App {
                 .vote_to_skip(ss2_game::coop::PlayerSlot::HOST);
             if playing.session.gameplay().current_camera().is_none() {
                 playing.cutscene_lock.skipped();
-                // T10-196: the scene was cut short, so what its people were still saying is not left to go on over the game.
-                stop_the_conversation(&mut self.sound, &mut self.hud, playing);
             }
         }
     }
@@ -4223,6 +4212,8 @@ impl App {
                 if standing {
                     self.hud.tick_netricsa(dt);
                 }
+                // T10-211: the picture goes on with the world, or a scene would be behind its voices when the screen closes.
+                playing.animation_time += f64::from(dt);
                 if let Some(coop) = &mut self.coop {
                     coop.modal_frame(&mut playing.session, dt);
                     if let Some(reason) = coop.ended() {
@@ -4265,8 +4256,10 @@ impl App {
                         self.sound.fight(&mut playing.sounds, vfs, &fights, &live);
                     }
                 }
-                // T09-913: a player who died while the page was open cannot reach the respawn through it.
-                if standing && !playing.session.vitals().is_alive() {
+                // T09-913: a player who died while the page was open cannot reach the respawn through it. T10-211: nor is a scene
+                // that a teammate set off watched, or skipped, from under it.
+                let scene = playing.session.gameplay().current_camera().is_some();
+                if standing && (scene || !playing.session.vitals().is_alive()) {
                     self.hud.close_netricsa();
                 }
                 // T09-913: the team may reach the exit, or the scripts end the campaign, while this host reads or has a

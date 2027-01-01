@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: a scene no longer lags behind its voices after a menu was open, and skipping it stops the talking for every player. A mouse button or trigger that opens Netricsa closes it too.
 - An update no longer fails because a virus scanner is still looking at the new program, and one that does fail says where to get the new version.
 - Co-op: whoever comes back in the middle of a level has at least the weapons and ammunition that a new player gets there, and the host starts the next level with as much ammunition as the guests.
 - What you carry comes with you through a co-op portal instead of flying after you through the walls, and you let go of it when the game puts you into a vehicle.

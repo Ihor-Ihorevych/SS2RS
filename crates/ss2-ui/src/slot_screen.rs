@@ -307,6 +307,12 @@ impl SlotScreen {
         self.message = Some(text.to_string());
     }
 
+    /// That line, while it stands.
+    #[must_use]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_deref()
+    }
+
     /// A line that stands under the list whenever there is no message (T08-099: where others join the game).
     pub fn set_note(&mut self, text: Option<String>) {
         self.note = text;
