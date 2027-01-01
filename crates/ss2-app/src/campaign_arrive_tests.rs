@@ -54,6 +54,8 @@ struct Asks {
     most: f32,
     /// Only the enemies whose file or spawner has this in its name are told, with their way.
     trace: Option<String>,
+    /// Where the player stays while enemies are about, whatever else the tool would do.
+    stand: Option<Vec3>,
 }
 
 /// What one enemy did.
@@ -310,6 +312,11 @@ impl Ghost<'_> {
         if self.g().current_camera().is_some() {
             self.news = self.d.time();
             return;
+        }
+        if let Some(stand) = self.asks.stand.filter(|_| self.left() > 0)
+            && self.d.session().feet().distance(stand) > 3.0
+        {
+            self.d.teleport(stand);
         }
         let eye = self.d.session().camera().position;
         let feet = self.d.session().feet();
@@ -645,8 +652,10 @@ impl Ghost<'_> {
             }
             if self.d.frames.is_multiple_of(EVERY) {
                 self.look();
-                self.go_further();
-                self.hunt();
+                if self.asks.stand.is_none() {
+                    self.go_further();
+                    self.hunt();
+                }
             }
             let now = self.d.time();
             if now > end || (self.left() == 0 && now - self.news > quiet) {
@@ -968,6 +977,10 @@ fn every_enemy_arrives() {
         further: number("SS2_ARRIVE_FURTHER", 0.0),
         most: number("SS2_ARRIVE_MOST", 900.0),
         trace: std::env::var("SS2_ARRIVE_TRACE").ok(),
+        stand: std::env::var("SS2_ARRIVE_STAND").ok().map(|at| {
+            let at: Vec<f32> = at.split(',').map(|n| n.parse().expect("x,y,z")).collect();
+            Vec3::new(at[0], at[1], at[2])
+        }),
     };
     let only = std::env::var("SS2_ARRIVE_CHAPTER").ok();
     for level in super::sweep::asked_levels(&dir, &asked, "SS2_ARRIVE_PART") {
