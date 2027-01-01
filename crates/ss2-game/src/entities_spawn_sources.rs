@@ -261,7 +261,8 @@ impl GameplayWorld {
                 .map(|p| p.position),
             gravity: self.spawn_gravity,
         };
-        let (k, total) = rt.turn().in_formation(false);
+        // Always one of the whole run on this path, with an enemy multiplier too (`docs/re/spawner-spawn-side.md` section 2).
+        let (k, total) = (rt.spawned as usize, rt.total as usize);
         launcher.velocity(&ctx, at, std::f32::consts::FRAC_PI_4, k, total.max(1))
     }
 
