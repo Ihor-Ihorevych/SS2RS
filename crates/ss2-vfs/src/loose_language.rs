@@ -160,7 +160,8 @@ impl std::fmt::Debug for LooseLanguageFiles {
 }
 
 /// The folders of `dir` called `name` ignoring case, in name order. A file system that tells the cases apart may have several.
-fn folders_ignoring_case(dir: &Path, name: &str) -> Vec<PathBuf> {
+#[must_use]
+pub fn folders_ignoring_case(dir: &Path, name: &str) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };

@@ -66,8 +66,8 @@ pub use locate::{
 };
 pub use loose::LooseContent;
 pub use loose_language::{
-    LANGUAGE_ROOT, LOOSE_LANGUAGE_LAYER, LooseLanguageFiles, find_ignoring_case, is_language_file,
-    is_language_path,
+    LANGUAGE_ROOT, LOOSE_LANGUAGE_LAYER, LooseLanguageFiles, find_ignoring_case,
+    folders_ignoring_case, is_language_file, is_language_path,
 };
 pub use memory::MemoryVfs;
 pub use modcheck::{
