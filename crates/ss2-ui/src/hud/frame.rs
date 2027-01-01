@@ -117,7 +117,7 @@ pub enum HudImage {
     BarHighlight,
     /// The icon of an ammunition kind.
     Ammo(AmmoIcon),
-    /// Crosshair number `n` of the player's choice (`PlayerCrosshairs.rsc`, 0 to 19).
+    /// Crosshair number `n` of the player's choice (`PlayerCrosshairs.rsc`, 0 to 19); 20 is the sight of a ride.
     Crosshair(u8),
     /// The ring on the enemy under the crosshair (`Crosshairs/AutoAimTarget`).
     AutoAimTarget,
