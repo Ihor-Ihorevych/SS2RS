@@ -7122,14 +7122,24 @@ impl GameplayWorld {
                 (Some(graph), Some(destination)) if puppet.blackboard.foe.is_some() => {
                     let key = puppet.entity.to_u64();
                     puppet.nav.pass_reach = puppet.motion.map_or(0.0, |m| m.pass_speed) * dt;
+                    // T09-899: a way ends where a player stands, as the original's does, not where he is looked at: that
+                    // point may be nearer to a floor over his head than to his own.
+                    let over_feet = Vec3::Y
+                        * puppet
+                            .blackboard
+                            .foe
+                            .and_then(crate::foe::Foe::player)
+                            .and_then(|i| Some(player_positions.get(i)?.y - player_feet.get(i)?.y))
+                            .unwrap_or(0.0_f32)
+                            .max(0.0);
                     let out = puppet.nav.drive(&NavInput {
                         graph,
                         // T09-411: a floating puppet's route is on the bed under it.
                         position: puppet.ground.bed().map_or(puppet.position, |y| {
                             Vec3::new(puppet.position.x, y, puppet.position.z)
                         }),
-                        destination,
-                        last_seen: puppet.blackboard.foe_last_seen,
+                        destination: destination - over_feet,
+                        last_seen: puppet.blackboard.foe_last_seen - over_feet,
                         now,
                         limits: puppet.nav.settings.limits(puppet.motion.as_ref()),
                         eligible: !puppet.fixed_mount

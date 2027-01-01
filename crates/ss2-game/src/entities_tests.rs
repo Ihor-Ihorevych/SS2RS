@@ -2231,6 +2231,32 @@ fn a_puppet_goes_round_a_hole_of_the_mesh_on_the_navigation_mover() {
     assert!(world.puppet(id).unwrap().nav.plans() >= 1);
 }
 
+/// T09-899: a player under a walkway 3 m over the floor is looked at 1.75 m over his feet, which is nearer to the walkway than to
+/// the floor. The way to him still ends on his floor: nobody looks for one up there, or stands for want of it.
+#[test]
+fn a_puppet_comes_to_the_player_who_stands_under_a_walkway() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    // The floor, and a walkway across it that nothing leads up to.
+    let mut mesh = crate::navigation::tests::mesh_of(&[(0, 0, 60, 60), (0, 40, 60, 6)]);
+    mesh.nodes[1].plane[0] = 3.0;
+    let (mut world, ids) = nav_world(
+        ss2_world::nav::NavGraph::new(mesh),
+        &[Vec3::new(30.0, 0.0, 5.0)],
+        |r| r,
+    );
+    let hull = crate::player_hull::PlayerHull::standing(Vec3::new(30.0, 0.0, 43.0));
+    world.set_player_hull(0, hull);
+    let seen_at = [hull.feet + Vec3::Y * crate::player_hull::PLAYER_VIEW_TARGET];
+    for _ in 0..900 {
+        world.think_ai(&physics, &seen_at, &profile, 1.0 / 60.0);
+    }
+    let puppet = world.puppet(ids[0]).unwrap();
+    let left = horizontal(puppet.position, hull.feet);
+    assert!(left <= profile.attack_range + 0.5, "{left} m away");
+    assert_eq!(puppet.nav.failures(), 0, "his own floor is free");
+}
+
 /// `en_bDisableNavigation` keeps a puppet on its straight line: it walks into the hole.
 #[test]
 fn a_puppet_with_navigation_disabled_walks_straight() {
