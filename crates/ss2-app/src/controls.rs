@@ -462,6 +462,15 @@ pub(crate) fn name_of(binding: Binding) -> Option<String> {
     }
 }
 
+/// Every name of a key, a mouse button or a pad's button.
+#[cfg(test)]
+pub(crate) fn every_name() -> impl Iterator<Item = &'static str> {
+    (KEY_NAMES.iter().map(|(_, n)| *n))
+        .chain(MOUSE_NAMES.iter().map(|(_, n)| *n))
+        .chain(PAD_NAMES.iter().map(|(_, n)| *n))
+        .chain(TRIGGER_NAMES.iter().map(|(_, n)| *n))
+}
+
 /// The key, mouse button or pad button called `name` (any case).
 pub(crate) fn binding_named(name: &str) -> Option<Binding> {
     let name = name.trim();
@@ -704,7 +713,7 @@ impl KeyMap {
         let button = match hand {
             InHand::Keys => None,
             InHand::Pad => (self.pad_names(action).first())
-                .map(|name| ss2_ui::pad_words::shown(name).to_owned()),
+                .map(|name| ss2_ui::pad_words::shown(name).into_owned()),
             InHand::Finger => match action {
                 FIRE => Some("FIRE"),
                 ALT_FIRE => Some("ALT FIRE"),
@@ -712,7 +721,7 @@ impl KeyMap {
                 JUMP => Some("JUMP"),
                 _ => None,
             }
-            .map(str::to_owned),
+            .map(|name| ss2_ui::key_words::word(name).into_owned()),
         };
         // T10-213: a key by what is printed on it.
         button.unwrap_or_else(|| {

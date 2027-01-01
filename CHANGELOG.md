@@ -15,6 +15,7 @@ mod author.
 - Linux: "exclusive" fullscreen on a Wayland desktop fills the screen instead of leaving the game in its window, a link that no browser opens shows its address, and the first start lists the game of your Steam once, not twice.
 - When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.
 - More of the sky is there: the horizon in `1_4`, the whirl of clouds over `4_2` to `4_4`, the haze in `6_5` and the city's skyline in `7_1` and `7_2`.
+- In German and Russian, the controls page and the on-screen hints name the keys, the mouse buttons and the controller's buttons in that language.
 - On a phone, the long lines of the German and Russian in-game menu no longer run into each other. The field of view no longer shows a question mark after its number, and an action without a key says so in both languages.
 - Clouds move across the sky in fourteen levels, as in the original; they were missing. Rays of light fall through them in Kwongo's arena, and lightning shows in the sky of `4_3`.
 - Co-op: you see and hear a teammate's slower gun again while they fire a fast one in the other hand.

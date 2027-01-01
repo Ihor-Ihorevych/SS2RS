@@ -670,6 +670,36 @@ fn the_lines_of_two_columns_stay_apart_in_every_language() {
     }
 }
 
+/// T10-216: a line too long for its room is smaller and keeps its middle; it stood too high.
+#[test]
+fn a_shrunk_line_keeps_its_middle() {
+    let middle_of = |text: &str| {
+        let mut out = HudFrame::default();
+        let (at, font) = (Vec2 { x: 500.0, y: 300.0 }, font(MenuImage::ZurichFont));
+        MenuSkin::line(
+            &mut out,
+            &font,
+            text,
+            at,
+            40.0,
+            HAlign::Center,
+            WHITE,
+            100.0,
+        );
+        // The letters of the line itself come after those of its shadow.
+        match out.cmds.last() {
+            Some(HudCmd::Image { rect, .. }) => (rect.y + rect.h / 2.0, rect.h),
+            other => panic!("{other:?}"),
+        }
+    };
+    let (short, long) = (middle_of("one"), middle_of(&"long".repeat(20)));
+    assert!(
+        long.1 < short.1 * 0.5,
+        "{long:?} is not smaller than {short:?}"
+    );
+    assert!((short.0 - long.0).abs() < 0.01, "{short:?} {long:?}");
+}
+
 fn press_quit(menu: &mut Menu) {
     nav(menu, NavInput::Up);
     assert!(nav(menu, NavInput::Activate).is_empty(), "asks first");

@@ -77,14 +77,12 @@ const LINES: [&str; 11] = [
 ];
 
 /// What the player reads for the button `name`, the name of a binding ("Pad A") or "Start".
-pub fn shown(name: &str) -> &str {
-    if !playstation() {
-        return name;
+pub fn shown(name: &str) -> Cow<'_, str> {
+    let theirs = NAMES.iter().find(|(stored, _)| *stored == name);
+    match theirs.filter(|_| playstation()) {
+        Some((_, theirs)) => Cow::Borrowed(theirs),
+        None => crate::key_words::word(name),
     }
-    NAMES
-        .iter()
-        .find(|(stored, _)| *stored == name)
-        .map_or(name, |(_, theirs)| theirs)
 }
 
 /// `line`, which names buttons as single words ("B: back"), for the pad in use.

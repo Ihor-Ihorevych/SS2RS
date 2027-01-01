@@ -564,7 +564,7 @@ impl MenuSkin {
     }
 
     /// One line with the originals' black drop shadow. `at` is the top, `height` the line's height, both in
-    /// canvas units; a line wider than `room` is shrunk to it.
+    /// canvas units; a line wider than `room` is shrunk to it about its middle.
     #[allow(clippy::too_many_arguments)]
     fn line(
         out: &mut HudFrame,
@@ -577,7 +577,7 @@ impl MenuSkin {
         room: f32,
     ) {
         let (height, up) = out.menu_line(height);
-        let at = Vec2 {
+        let mut at = Vec2 {
             x: at.x,
             y: at.y - up,
         };
@@ -585,6 +585,7 @@ impl MenuSkin {
         let width = font.width(text) as f32 * k;
         if width > room && room > 0.0 {
             k *= room / width;
+            at.y += height * (1.0 - room / width) / 2.0;
         }
         let shadow = Vec2 {
             x: at.x + height * 0.06,
@@ -998,7 +999,12 @@ impl MenuSkin {
                 centre,
                 HAlign::Center,
                 value_color,
-                r.w * 0.24,
+                // The names in a key's box stay off its edges.
+                if row.key {
+                    r.w * 0.24 - 8.0 * SX
+                } else {
+                    r.w * 0.24
+                },
             );
             if row.can_decrease {
                 put(
