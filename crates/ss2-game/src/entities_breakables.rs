@@ -443,6 +443,11 @@ impl Scenery {
 }
 
 impl GameplayWorld {
+    /// The death spawners the static models name that have not broken yet.
+    pub(super) fn scenery_death_spawners(&self) -> impl Iterator<Item = EntityId> + '_ {
+        self.scenery.death_spawners.values().copied()
+    }
+
     /// Read what the static models' records say about breaking. Called by
     /// [`Self::spawn_records`], after the spawners are known.
     pub(super) fn collect_scenery(&mut self, records: &[Record], report: &SpawnReport) {
