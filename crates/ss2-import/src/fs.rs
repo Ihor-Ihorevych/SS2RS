@@ -117,14 +117,27 @@ pub const PART_SUFFIX: &str = ".part";
 /// A folder without it and without an unfinished piece is taken as complete, which is what a copy of 0.1.0 and 0.1.1 is.
 pub const UNFINISHED_MARKER: &str = ".ss2rs-copy-unfinished";
 
-/// Whether the game-data folder `dir` holds a copy that was begun and not finished: the marker, or a piece an earlier try left.
+/// The marker a copy writes instead of [`UNFINISHED_MARKER`] when the folder held a whole copy already (T03-164): files are
+/// replaced one by one, each when it is whole, so the game can be played whenever the import stops.
+pub const UPDATE_MARKER: &str = ".ss2rs-update-unfinished";
+
+/// Whether the game-data folder `dir` holds a copy that was begun and not finished, so that there is no game to play in it yet:
+/// the marker, or a piece an earlier try left. Not a whole copy into which another import was begun ([`UPDATE_MARKER`]).
 pub fn copy_unfinished(dir: &Path) -> bool {
-    dir.join(UNFINISHED_MARKER).is_file()
-        || fs::read_dir(dir).is_ok_and(|entries| {
-            entries
-                .flatten()
-                .any(|e| e.file_name().to_string_lossy().ends_with(PART_SUFFIX))
-        })
+    dir.join(UNFINISHED_MARKER).is_file() || (!dir.join(UPDATE_MARKER).is_file() && has_piece(dir))
+}
+
+/// Whether an earlier try left a piece of a file directly in `dir`.
+fn has_piece(dir: &Path) -> bool {
+    any_name(dir, |name| name.ends_with(PART_SUFFIX))
+}
+
+fn any_name(dir: &Path, wanted: impl Fn(&str) -> bool) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries
+            .flatten()
+            .any(|e| wanted(&e.file_name().to_string_lossy()))
+    })
 }
 
 /// How many bytes are written at most before the storage is asked to really have them (T03-060). What a device that lost
@@ -188,29 +201,50 @@ impl FsDest {
         &self.dir
     }
 
-    /// Whether an earlier try left a copy it had not finished ([`copy_unfinished`]).
+    /// Whether an earlier try left something to go on with: a copy it had not finished ([`copy_unfinished`]), or an import into
+    /// a whole copy ([`UPDATE_MARKER`]), beside which the game can be played.
     pub fn has_unfinished(&self) -> bool {
-        copy_unfinished(&self.dir)
+        self.dir.join(UPDATE_MARKER).is_file() || copy_unfinished(&self.dir)
     }
 
-    /// Say that a copy is under way here (the marker, [`UNFINISHED_MARKER`]); written once.
+    /// Say that a copy is under way here (the marker, [`UNFINISHED_MARKER`], or [`UPDATE_MARKER`] in a folder that holds a
+    /// whole copy); written once.
     fn mark_started(&self) -> io::Result<()> {
-        let marker = self.dir.join(UNFINISHED_MARKER);
-        if marker.is_file() {
+        if self.dir.join(UNFINISHED_MARKER).is_file() || self.dir.join(UPDATE_MARKER).is_file() {
             return Ok(());
         }
-        fs::write(marker, b"A copy of the game's files into this folder was begun and has not been checked yet.\n")
+        let whole = !has_piece(&self.dir)
+            && any_name(&self.dir, |name| {
+                name.to_ascii_lowercase().ends_with(".gro")
+            });
+        if whole {
+            return fs::write(
+                self.dir.join(UPDATE_MARKER),
+                b"Another import into this copy of the game's files was begun and has not been checked yet.\n",
+            );
+        }
+        self.mark_unfinished()
     }
 
-    /// The copy is whole and passed the install check: remove the marker. No marker is not an error.
+    fn mark_unfinished(&self) -> io::Result<()> {
+        fs::write(
+            self.dir.join(UNFINISHED_MARKER),
+            b"A copy of the game's files into this folder was begun and has not been checked yet.\n",
+        )
+    }
+
+    /// The copy is whole and passed the install check: remove the markers. No marker is not an error.
     ///
     /// # Errors
-    /// The error of the removal, when the marker is there and cannot be removed.
+    /// The error of the removal, when a marker is there and cannot be removed.
     pub fn finish(&self) -> io::Result<()> {
-        match fs::remove_file(self.dir.join(UNFINISHED_MARKER)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        for marker in [UNFINISHED_MARKER, UPDATE_MARKER] {
+            match fs::remove_file(self.dir.join(marker)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     /// Remove the finished archives of this folder that the install check found damaged, and their pieces, so that the next
@@ -235,6 +269,10 @@ impl FsDest {
                 removed.push(name.clone());
             }
             let _ = fs::remove_file(self.part(name));
+        }
+        if !removed.is_empty() {
+            // T03-164: what was whole is not any more, so the next start goes on with the copy.
+            let _ = self.mark_unfinished();
         }
         removed
     }
@@ -339,7 +377,7 @@ impl DestTree for FsDest {
     }
 
     fn unfinished(&self) -> bool {
-        copy_unfinished(&self.dir)
+        self.has_unfinished()
     }
 
     fn list_files(&self) -> Option<Vec<String>> {
@@ -729,7 +767,7 @@ mod tests {
         assert!(!copy_unfinished(to.path()), "a copy of an older version");
         write(to.path(), "Movies_PC_01.gro.part", b"half");
         assert!(copy_unfinished(to.path()));
-        fs::remove_file(to.path().join("Movies_PC_01.gro.part")).unwrap();
+        let to = tempfile::tempdir().unwrap();
         let dest = FsDest::new(to.path());
         assert!(!dest.has_unfinished());
         // The first file made by a copy writes the marker; the one after it leaves it as it is.
@@ -740,6 +778,33 @@ mod tests {
         dest.finish().unwrap();
         assert!(!dest.has_unfinished());
         assert!(!FsDest::new(to.path().join("not-there")).has_unfinished());
+    }
+
+    /// T03-164: an import into a whole copy leaves the game playable wherever it stops, is gone on with by the next one, and
+    /// does not outlive its end; a copy that lost a damaged archive is not whole any more.
+    #[test]
+    fn another_import_into_a_whole_copy_does_not_make_it_unfinished() {
+        let to = tempfile::tempdir().unwrap();
+        write(to.path(), "All_PC_01.gro", b"whole");
+        let dest = FsDest::new(to.path());
+        // Cut off in the middle of a file: its piece stays.
+        drop(dest.create("Patch_02_070.gro").unwrap());
+        assert!(to.path().join("Patch_02_070.gro.part").is_file());
+        assert!(!copy_unfinished(to.path()), "the game can be played");
+        assert!(dest.has_unfinished() && dest.unfinished(), "to go on with");
+        // The next try finds the piece and the mark, and is still the same kind.
+        drop(dest.create("Patch_02_070.gro").unwrap());
+        assert!(!copy_unfinished(to.path()));
+        dest.commit("Patch_02_070.gro").unwrap();
+        dest.finish().unwrap();
+        assert!(!dest.has_unfinished());
+
+        drop(dest.create("Patch_02_070.gro").unwrap());
+        assert_eq!(dest.remove_damaged(&["All_PC_01.gro".into()]).len(), 1);
+        assert!(copy_unfinished(to.path()));
+        dest.finish().unwrap();
+        fs::remove_file(to.path().join("Patch_02_070.gro.part")).unwrap();
+        assert!(!dest.has_unfinished(), "both marks are gone");
     }
 
     #[test]

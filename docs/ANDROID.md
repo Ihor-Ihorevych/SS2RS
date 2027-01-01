@@ -216,6 +216,9 @@ A copy also carries a small mark, `.ss2rs-copy-unfinished` in the game-data fold
 removed when the copy and the install check have both succeeded. A start that finds the mark (or a piece) in the app's own folder
 does not play from it: it shows the import page with "The copy of the game's files was not finished. Continue?". A folder with
 neither (a copy of 0.1.0 or 0.1.1, or `adb push`) counts as whole, and the mark is never written into a folder used in place.
+An import into a folder that holds a whole copy already (for a language, a mod or a patch) writes `.ss2rs-update-unfinished`
+instead (T03-164): each file is replaced only when its new one is whole, so the game starts as before if that import is stopped,
+and the welcome page still offers *Continue copying*. A damaged archive taken away turns it into the first mark.
 When the install check names damaged archives of the copy, those files (only those, only in the app's own folder) are removed and
 *Try again* copies them anew. A loose language file is written as `name.part` in its own folder and renamed when whole, like an
 archive; a cut-off one is gone on with (its first 1 MB and last 40 MB are compared) or, when the pieces differ, written again, and a

@@ -4,7 +4,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use ss2_import::fake::FakeSource;
-use ss2_import::fs::UNFINISHED_MARKER;
+use ss2_import::fs::{UNFINISHED_MARKER, UPDATE_MARKER};
 use ss2_ui::geometry::{Rect, Vec2};
 
 use super::*;
@@ -484,6 +484,39 @@ fn the_apps_own_unfinished_folder_is_not_taken_as_an_install_found_in_place() {
         .map(|t| t.text.to_string())
         .collect();
     assert!(text.contains("was not finished"), "{text}");
+}
+
+/// T03-164: an import into a whole copy that was stopped leaves that copy to be played, at the start and by the look for the
+/// folder, and the next import still goes on with it.
+#[test]
+fn a_whole_copy_is_played_beside_an_import_that_was_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = dir.path().join("game-data");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::write(copy.join("All_PC_01.gro"), b"x").unwrap();
+    std::fs::write(copy.join(UPDATE_MARKER), b"m").unwrap();
+    std::fs::write(copy.join("Patch_02_070.gro.part"), b"half").unwrap();
+    assert!(!is_unfinished_copy(&copy, &copy));
+    let setup = Setup {
+        backend: phone(true, false),
+        dest: copy.clone(),
+    };
+    let mut flow = ImportFlow::new(&setup, None, false, accepting());
+    let found = copy.clone();
+    flow.set_finder(Arc::new(move || Some(found.clone())));
+    assert!(matches!(
+        flow.screen().view(),
+        ImportView::Welcome {
+            unfinished: true,
+            ..
+        }
+    ));
+    tap(&mut flow, "Look for the folder again");
+    assert_eq!(settle(&mut flow), FlowEvent::Accepted(copy.clone()));
+    assert!(
+        copy.join(UPDATE_MARKER).is_file() && !is_unfinished_copy(&copy, &copy),
+        "nothing was copied: the next start must not take the piece for a first copy's"
+    );
 }
 
 /// T03-141: which folder a start must not play from.
