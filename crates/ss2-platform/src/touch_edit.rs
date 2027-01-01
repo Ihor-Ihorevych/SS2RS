@@ -191,6 +191,7 @@ impl TouchEditor {
     pub fn new(settings: TouchSettings, layout: &TouchLayout, width: u32, height: u32) -> Self {
         let mut controls = TouchControls::new(settings, width, height);
         controls.set_team(true);
+        controls.set_scores(true);
         controls.set_combo(Some(true));
         // The dual-weapon switch is drawn lit in a game; here only the selected control is bright.
         controls.set_lit(crate::touch_controls::TouchButton::Combo, false);

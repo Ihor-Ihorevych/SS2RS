@@ -58,9 +58,11 @@ fn action_of(button: TouchButton) -> Option<&'static str> {
         TouchButton::Netricsa => DISPLAY_NETRICSA,
         TouchButton::Mark => PING,
         TouchButton::Chat => CHAT,
-        TouchButton::Pause | TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand => {
-            return None;
-        }
+        TouchButton::Pause
+        | TouchButton::Sprint
+        | TouchButton::Combo
+        | TouchButton::LeftHand
+        | TouchButton::Scores => return None,
     })
 }
 
@@ -609,12 +611,15 @@ impl App {
             .touch_controls
             .get_or_insert_with(|| TouchControls::new(prefs.settings, window.0, window.1));
         controls.set_layout(&prefs.layout);
-        controls.set_team(self.coop.is_some());
+        // Nobody reads a mark or a line in a recording that is watched; its scores are there (T03-161).
+        controls.set_team(self.coop.as_ref().is_some_and(|c| !c.is_recording()));
+        controls.set_scores(self.coop.is_some());
         controls.set_sprint(sprint);
         controls.set_second_fire(second_fire);
         controls.set_combo(combo);
         controls.set_lit(TouchButton::Sprint, self.controls.touch_sprint());
         controls.set_lit(TouchButton::LeftHand, self.controls.touch_choose_left());
+        controls.set_lit(TouchButton::Scores, self.controls.touch_scores());
         controls.set_screen(
             window.0,
             window.1,
@@ -657,6 +662,10 @@ impl App {
                 let on = !self.controls.touch_choose_left();
                 self.controls.set_touch_choose_left(on);
             }
+            TouchButton::Scores if pressed => {
+                let on = !self.controls.touch_scores();
+                self.controls.set_touch_scores(on);
+            }
             // Whoever shoots has chosen.
             TouchButton::Fire | TouchButton::AltFire if pressed => {
                 self.controls.set_touch_choose_left(false);
@@ -665,7 +674,7 @@ impl App {
         }
         matches!(
             button,
-            TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+            TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand | TouchButton::Scores
         )
     }
 
@@ -753,6 +762,8 @@ impl App {
             window.1,
         );
         if !self.shows_touch_controls() {
+            // A scene, or a pad in the hands: the button that takes the score table away is gone.
+            self.controls.set_touch_scores(false);
             return;
         }
         let page = self.hud.netricsa_open();
@@ -941,7 +952,10 @@ mod tests {
             assert_eq!(escape, button == TouchButton::Pause, "{button:?}");
             let switch = matches!(
                 button,
-                TouchButton::Sprint | TouchButton::Combo | TouchButton::LeftHand
+                TouchButton::Sprint
+                    | TouchButton::Combo
+                    | TouchButton::LeftHand
+                    | TouchButton::Scores
             );
             assert_eq!(events.is_empty(), switch, "{button:?}");
         }

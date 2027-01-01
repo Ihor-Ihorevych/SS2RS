@@ -320,6 +320,7 @@ fn touch_shot(
     let settings = crate::touch_overlay::TouchPrefs::from(None, &env, true).settings;
     let mut controls = TouchControls::new(settings, size.0, size.1);
     controls.set_team(true);
+    controls.set_scores(true);
     controls.set_combo((what != "usual").then_some(true));
     if what == "usual" {
         // As in a game with sprinting allowed and the sniper rifle in hand.

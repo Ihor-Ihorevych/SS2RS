@@ -24,7 +24,7 @@ const MAX_PIXELS: u32 = 2048;
 const PRESSED_STYLE: &str = ".idle{display:none}.pressed{display:inline}";
 
 /// The drawings, at the number [`drawing_of`] gives.
-const DRAWINGS: [&str; 18] = [
+const DRAWINGS: [&str; 19] = [
     include_str!("../assets/touch/fire.svg"),
     include_str!("../assets/touch/alt_fire.svg"),
     include_str!("../assets/touch/jump.svg"),
@@ -43,6 +43,7 @@ const DRAWINGS: [&str; 18] = [
     include_str!("../assets/touch/combo.svg"),
     include_str!("../assets/touch/left_hand.svg"),
     include_str!("../assets/touch/scope.svg"),
+    include_str!("../assets/touch/scores.svg"),
 ];
 
 /// The drawing of a control in [`DRAWINGS`], and whether it is held.
@@ -65,6 +66,7 @@ fn drawing_of(kind: ShapeKind) -> (u8, bool) {
                 TouchButton::Chat => 14,
                 TouchButton::Combo => 15,
                 TouchButton::LeftHand => 16,
+                TouchButton::Scores => 18,
             };
             (drawing, held)
         }
@@ -270,6 +272,7 @@ mod tests {
     fn shapes(settings: TouchSettings, width: u32, height: u32) -> Vec<Shape> {
         let mut controls = TouchControls::new(settings, width, height);
         controls.set_team(true);
+        controls.set_scores(true);
         controls.set_combo(Some(true));
         let mut shapes = controls.overlay();
         controls.set_second_fire(Some(SecondFire::Scope));

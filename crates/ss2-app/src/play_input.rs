@@ -182,6 +182,8 @@ pub(crate) struct PlayControls {
     touch_sprint: bool,
     /// The touch controls' left hand switch is on: as if the choose-left-weapon key were held.
     touch_choose_left: bool,
+    /// The touch controls' score table is up (T03-161): until the button is tapped again, or a menu opens.
+    touch_scores: bool,
 }
 
 impl PlayControls {
@@ -418,9 +420,19 @@ impl PlayControls {
         std::mem::take(&mut self.chat)
     }
 
-    /// The co-op scoreboard key, held (T08-048).
+    /// The co-op scoreboard key, held (T08-048), or the touch controls' switch for it.
     pub(crate) fn scoreboard_held(&self) -> bool {
-        self.action_held(crate::controls::SCOREBOARD)
+        self.touch_scores || self.action_held(crate::controls::SCOREBOARD)
+    }
+
+    /// Set the touch controls' switch for the score table (T03-161).
+    pub(crate) fn set_touch_scores(&mut self, on: bool) {
+        self.touch_scores = on;
+    }
+
+    /// Whether the touch controls' score table is up.
+    pub(crate) fn touch_scores(&self) -> bool {
+        self.touch_scores
     }
 
     /// The choose-left-weapon key, held, or the touch controls' switch for it.
