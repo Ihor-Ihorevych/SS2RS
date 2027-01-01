@@ -8,8 +8,9 @@
 //! are prompt and slower while they are late. The client needs to know nothing of this, and the event is an empty one unless the
 //! game had one to send anyway.
 //!
-//! What is missing after the last confirmation was lost: the snapshot is sent again, slower, and from its end, so that what follows
-//! a gap is not always the same.
+//! What is missing after the last confirmation was lost: the snapshot is sent again, and from its end, so that what follows a gap
+//! is not always the same. Slower when the line was seen to be full; when it only loses some, as fast, and the next passes follow
+//! at once.
 
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -38,6 +39,8 @@ const WAITING_US: f64 = 180_000.0;
 const AT_ONCE_US: f64 = 40_000.0;
 /// When something was lost the next pass is no faster than this share of the speed.
 const AFTER_LOSS: f64 = 0.7;
+/// Up to this many passes follow each other at once on a line that loses some but is not full.
+const AT_ONCE_PASSES: u8 = 3;
 /// Without a confirmation for three times as long as they take, and at least this long, what is on its way counts as lost.
 const LOST_US: u64 = 1_000_000;
 /// The client has the last fragment, and this long to say that the snapshot is whole.
@@ -153,12 +156,16 @@ impl Whole {
             self.known = true;
         }
         if self.next >= self.count {
-            if !self.parts.is_empty() {
-                return Step::Wait;
-            }
-            let done = *self.done_us.get_or_insert(now_us);
-            if now_us.saturating_sub(done) < ANSWER_US {
-                return Step::Wait;
+            // Once something was lost on a line that has room, the next pass does not wait for the end of this one.
+            let at_once = !self.known && (1..AT_ONCE_PASSES).contains(&self.passes);
+            if !at_once {
+                if !self.parts.is_empty() {
+                    return Step::Wait;
+                }
+                let done = *self.done_us.get_or_insert(now_us);
+                if now_us.saturating_sub(done) < ANSWER_US {
+                    return Step::Wait;
+                }
             }
             if self.passes >= resends {
                 return Step::GiveUp;
@@ -167,7 +174,7 @@ impl Whole {
             self.next = 0;
             self.done_us = None;
             // A line whose queue was never seen to grow loses some of everything, however slow it goes.
-            if self.known || self.passes > 1 {
+            if self.known || self.passes > AT_ONCE_PASSES {
                 self.known = true;
                 self.most = self.speed().unwrap_or(MOST_PER_SEC).min(self.most) * AFTER_LOSS;
             }
@@ -176,16 +183,14 @@ impl Whole {
         let (speed, room) = self.pace();
         let since = now_us.saturating_sub(self.reckoned_us.unwrap_or(now_us)) as f64;
         self.reckoned_us = Some(now_us);
-        self.allowed = (self.allowed + speed * since / 1e6).min(
-            (speed * AT_ONCE_US / 1e6).max(LEAST_FRAGMENTS).max(
-                // The first ones go at once.
-                if self.sent == 0 {
-                    FIRST_FRAGMENTS as f64
-                } else {
-                    0.0
-                },
-            ),
-        );
+        // (The first ones go at once.)
+        let least = if self.sent == 0 {
+            FIRST_FRAGMENTS as f64
+        } else {
+            LEAST_FRAGMENTS
+        };
+        let most = (speed * AT_ONCE_US / 1e6).max(least);
+        self.allowed = (self.allowed + speed * since / 1e6).min(most);
         let free = room - out as f64;
         let n = (free.min(self.allowed).min(MAX_PER_FLUSH).max(0.0) as usize)
             .min(self.count - self.next);
