@@ -88,14 +88,9 @@ fn apply_seat_explosion(
     kills
 }
 
-/// How close a puppet-owned projectile must come to the axis of the player's hull
-/// ([`PlayerHull::axis_distance`]: 0.1 m off its surface) before
-/// [`PlaySession::update`] treats it as a hit (T09-048, `crate::projectile::ProjectileWorld::detonate_near`'s
-/// own module docs on why this is a proximity check — the player is not a
-/// [`ss2_physics::query::DynamicCollider`] of this session's own collision world at all, exactly
-/// as [`PlaySession::fire_weapon_shot`]'s own docs already say of the player's own shots). It is
-/// taken where the step ends and, for a shot that flew past him, at the nearest point of its
-/// straight way through the step (T09-855). A stand-in, not a reading.
+/// How close the middle of a projectile always has to come to the axis of the player's hull to hit
+/// (T09-048), metres: 0.15 m off its surface. One with a bigger body hits as that body touches
+/// (T09-940); the many tiny ones keep this reach, a **stand-in**.
 pub const ENEMY_SHOT_HIT_RADIUS: f32 = 0.6;
 
 /// How far below its eyes a character's throwing hand is, metres (T09-213). **Stand-in**.
@@ -1442,7 +1437,7 @@ impl PlaySession {
             // `ProjectileWorld::step` above already swept it against every `DamageTarget` it knows
             // (every puppet) — but the player is not one (`PlaySession::fire_weapon_shot`'s own
             // docs: "the player is not a `DynamicCollider` of this session's own collision world"),
-            // so arrival here is a proximity check instead (`ProjectileWorld::detonate_near`'s own
+            // so arrival here is a proximity check instead (`ProjectileWorld::detonate_on`'s own
             // module docs), not a second physics sweep.
             self.for_each_player(Self::catch_enemy_shots);
             self.for_each_player(Self::catch_friendly_shots);
@@ -1749,30 +1744,37 @@ impl PlaySession {
         }
     }
 
-    /// A puppet-owned projectile that has arrived at this player's hull hits it (T09-048).
+    /// A puppet-owned projectile whose body touches this player's hits it (T09-048).
     fn catch_enemy_shots(&mut self) {
         let hull = self.hit_hull();
-        while let Some(explosion) = self.projectiles.detonate_where(PLAYER_TARGET, |at| {
-            (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
-        }) {
-            self.impact_marks.record(explosion.position);
-            // A touch: the direct damage and the whole range damage, as what a projectile
-            // touched takes in [`projectile::apply_explosion`] (T09-306).
-            let amount = explosion.direct_damage + explosion.area_damage;
-            if amount > 0.0 {
-                // Not modelled: the projectile's own travel direction at impact (module docs on
-                // `detonate_near`: it does not hand that back) — so, unlike a melee hit, this
-                // knockback direction is zero (no push) rather than guessed.
-                self.apply_damage_to_player(Damage {
-                    amount,
-                    damage_type: explosion.damage_type,
-                    dealer: Dealer::Puppet(explosion.owner),
-                    direction: Vec3::ZERO,
-                    point: explosion.position,
-                });
-            }
-            self.hurt_others_with_blast(&explosion);
+        while let Some((explosion, way)) = self.projectiles.detonate_on(&hull, None, &self.physics)
+        {
+            self.take_touch(&explosion, way, None);
         }
+    }
+
+    /// What a projectile that touched this player does to him and to those beside him: the direct
+    /// damage and the whole range damage, as what a projectile touched takes in
+    /// [`projectile::apply_explosion`] (T09-306), from where it came (T09-940).
+    fn take_touch(
+        &mut self,
+        explosion: &Explosion,
+        way: Vec3,
+        from: Option<crate::coop::PlayerSlot>,
+    ) {
+        self.impact_marks.record(explosion.position);
+        let amount = explosion.direct_damage + explosion.area_damage;
+        if amount > 0.0 {
+            let harm = Damage {
+                amount,
+                damage_type: explosion.damage_type,
+                dealer: Dealer::Puppet(explosion.owner),
+                direction: way.normalize_or_zero(),
+                point: explosion.position,
+            };
+            self.apply_damage_from_seat(harm, from);
+        }
+        self.hurt_others_with_blast(explosion);
     }
 
     /// T09-855: the blast of a shot that ended on the player at play reaches those beside him.
@@ -1793,26 +1795,10 @@ impl PlaySession {
             return;
         }
         let hull = self.hit_hull();
-        while let Some(explosion) =
-            self.projectiles
-                .detonate_seat_shot_where(PLAYER_TARGET, self.active.0, |at| {
-                    (hull.axis_distance(at) <= ENEMY_SHOT_HIT_RADIUS).then_some(at)
-                })
-        {
-            self.impact_marks.record(explosion.position);
-            let amount = explosion.direct_damage + explosion.area_damage;
-            if amount > 0.0 {
-                let harm = Damage {
-                    amount,
-                    damage_type: explosion.damage_type,
-                    dealer: Dealer::Puppet(explosion.owner),
-                    direction: Vec3::ZERO,
-                    point: explosion.position,
-                };
-                let from = crate::coop::PlayerSlot(explosion.shooter);
-                self.apply_damage_from_seat(harm, Some(from));
-            }
-            self.hurt_others_with_blast(&explosion);
+        let me = Some(self.active.0);
+        while let Some((explosion, way)) = self.projectiles.detonate_on(&hull, me, &self.physics) {
+            let from = crate::coop::PlayerSlot(explosion.shooter);
+            self.take_touch(&explosion, way, Some(from));
         }
     }
 
@@ -1911,7 +1897,7 @@ impl PlaySession {
                 // always launches at fire power 0. `CGenericProjectileProperties`'s own
                 // owner is the puppet (`puppet-attacks.md` section 5.3) — its `TargetId`,
                 // not the player's — so a kill through this path (T09-003's own path via
-                // `detonate_near`, above) can name the real attacker.
+                // `detonate_on`, above) can name the real attacker.
                 let Some(attacker) = self.gameplay.puppet(attack.attacker) else {
                     return;
                 };

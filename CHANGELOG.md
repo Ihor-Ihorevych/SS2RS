@@ -12,6 +12,8 @@ mod author.
 
 ### Fixed
 
+- Big enemy projectiles (a tank's rockets, cannon balls, thrown axes and rocks) hit a player whom they visibly touch; they used to fly past unless their very middle came close.
+- The red flash tells which side a rocket or another projectile that hit a player directly came from.
 - Enemies who run into a light crate or barrel knock it aside instead of bouncing off it as off a wall; a heavy one still stops them.
 - Enemies come straight to a player who stands under a walkway, a balcony or stairs: they looked for a way to the floor overhead, went a long way round or stood still. The same goes for your allies, and for those who fight them.
 
