@@ -340,3 +340,26 @@ fn a_guest_who_types_a_name_joins_the_host_opened_at_the_menu() {
     }
     assert!(guest.coop.as_ref().is_some_and(|c| c.is_client()));
 }
+
+/// T10-225: the character of a mod that is off is still the player's when the mod is on again, and another one chosen is that one.
+#[test]
+fn a_character_that_is_not_there_now_stays_chosen() {
+    let mut a = app();
+    let ux = &mut a.coop_ux;
+    ux.looks = vec![String::new(), "netricsa".to_owned()];
+    for (mine, index, then) in [
+        (Some("of_a_mod"), 0, Some("of_a_mod")),
+        (Some("of_a_mod"), 1, Some("netricsa")),
+        (Some("netricsa"), 0, None),
+        (None, 1, Some("netricsa")),
+        (Some("netricsa"), 7, Some("netricsa")),
+    ] {
+        ux.prefs.character = mine.map(str::to_owned);
+        ux.keep_character(index);
+        assert_eq!(ux.prefs.character.as_deref(), then, "{mine:?} at {index}");
+    }
+    // Joining a game goes the same way.
+    a.coop_ux.prefs.character = Some("of_a_mod".to_owned());
+    a.coop_start(&request(false, "friend.example", 0));
+    assert_eq!(a.coop_ux.prefs.character.as_deref(), Some("of_a_mod"));
+}

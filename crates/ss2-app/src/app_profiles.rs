@@ -98,9 +98,9 @@ impl App {
             return;
         };
         if let Some(screen) = &self.coop_screen
-            && let Some(look) = self.coop_ux.looks.get(screen.chosen_character())
+            && !self.coop_ux.looks.is_empty()
         {
-            self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
+            self.coop_ux.keep_character(screen.chosen_character());
             self.coop_ux.save_prefs();
             self.wear_chosen_character();
         }
