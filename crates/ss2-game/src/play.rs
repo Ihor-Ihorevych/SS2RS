@@ -3679,14 +3679,23 @@ impl PlaySession {
     /// walker's substeps. His eyes, the view behind him and his body ([`Self::body_placement`]) are drawn on by the same, so that none
     /// shakes against the others; nothing in the game reads it.
     pub(crate) fn drawn_ahead(&self) -> Vec3 {
-        if self.mode == Mode::Walk && self.drive.is_some() && self.vitals.is_alive() {
-            // In a ride the view is the ride's: drawn on the way the ride was going (T09-882).
-            self.ridden * self.view_ahead
-        } else if self.mode == Mode::Walk && self.drive.is_none() && self.vitals.is_alive() {
-            // The ground that carried him goes on as it was going, as far as the frame is past the step (T09-882).
-            self.walker.lead_after(self.view_ahead) + self.ridden * self.view_ahead
+        let afoot = self.drive.is_none();
+        if self.mode == Mode::Walk && self.vitals.is_alive() {
+            Self::ahead(&self.walker, self.ridden, afoot, self.view_ahead)
         } else {
             Vec3::ZERO
+        }
+    }
+
+    /// [`Self::drawn_ahead`] of a living player with this walker, `seconds` past the step.
+    pub(super) fn ahead(walker: &Walker, ridden: Vec3, afoot: bool, seconds: f32) -> Vec3 {
+        // The ground that carried him goes on as it was going, as far as the frame is past the step (T09-882). In a ride the
+        // view is the ride's: drawn on the way that was going.
+        let carried = ridden * seconds;
+        if afoot {
+            walker.lead_after(seconds) + carried
+        } else {
+            carried
         }
     }
 

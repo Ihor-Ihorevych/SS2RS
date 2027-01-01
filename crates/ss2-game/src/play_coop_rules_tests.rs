@@ -136,6 +136,38 @@ fn a_dead_player_watches_a_living_teammate() {
     );
 }
 
+/// T08-186: a co-op host draws a walking teammate on between the ticks; the camera of a dead host who watches him goes along.
+#[test]
+fn the_camera_behind_a_watched_teammate_is_drawn_on_with_his_body() {
+    let mut s = team();
+    s.set_respawn_on_fire(true);
+    kill(&mut s);
+    let mate = PlayerSlot(1);
+    let walk = NetInput {
+        movement: [0, 0, 127],
+        ..NetInput::default()
+    };
+    for _ in 0..90 {
+        s.step_seats(&[], DT);
+    }
+    for _ in 0..20 {
+        s.step_seats(&[(mate, walk)], DT);
+    }
+    assert_eq!(s.spectated_slot(), Some(mate));
+    let mut seen = |ahead| {
+        s.set_view_ahead(ahead);
+        let body = s.as_player(mate, |s| s.body_placement().0).unwrap();
+        (body, s.rendered_camera(1.5).position)
+    };
+    let (body, view) = seen(0.0);
+    let (body_on, view_on) = seen(0.01);
+    assert!((body_on - body).length() > 0.02, "he walks");
+    assert!(
+        ((view_on - view) - (body_on - body)).length() < 1e-3,
+        "{view} to {view_on}, {body} to {body_on}"
+    );
+}
+
 #[test]
 fn a_death_respawns_that_player_alone_even_when_everybody_lies_dead() {
     let mut s = team();

@@ -291,13 +291,31 @@ impl PlaySession {
     /// camera, pulled in as far as [`Self::step_follow_camera`] found.
     fn follow_camera(&self, eyes: &crate::freefly::FreeFlyCamera) -> Camera {
         let mut camera = eyes.camera();
+        // Drawn on with his body (T08-186): a host's ticks are not the frames, and the body shook before a camera that stood.
+        let ahead = self.watched_ahead();
         let (target, wanted) = self.follow_rig(eyes);
+        let (target, wanted) = (target + ahead, wanted + ahead);
         // What came between since that step counts at once.
         let ratio = self
             .camera_hit(target, wanted)
             .map_or(self.third_person.ratio, |r| r.min(self.third_person.ratio));
         camera.position = target + (wanted - target) * ratio;
         camera
+    }
+
+    /// How far on from the last tick the body of the watched teammate is drawn ([`Self::drawn_ahead`], as his own seat has it).
+    fn watched_ahead(&self) -> Vec3 {
+        self.spectated_slot()
+            .and_then(|slot| self.parked.get(slot.index())?.as_ref())
+            .filter(|mate| mate.mode == Mode::Walk && mate.vitals.is_alive())
+            .map_or(Vec3::ZERO, |mate| {
+                Self::ahead(
+                    &mate.walker,
+                    mate.ridden,
+                    mate.drive.is_none(),
+                    self.view_ahead,
+                )
+            })
     }
 
     /// Where the camera behind a teammate looks from and where it wants to be.
