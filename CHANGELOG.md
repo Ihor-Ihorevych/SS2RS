@@ -15,6 +15,7 @@ mod author.
 - Clouds move across the sky in fourteen levels, as in the original; they were missing. Rays of light fall through them in Kwongo's arena, and lightning shows in the sky of `4_3`.
 - Co-op: you see and hear a teammate's slower gun again while they fire a fast one in the other hand.
 - Co-op guests: you are no longer pulled back when Serious Speed or Serious Jump runs out, and the view sways smoothly under water.
+- The number of enemies at the end of a level counts those that come out of others or out of crates, as in the original.
 - On German, French and similar keyboards, the controls page and the on-screen hints now show the letter printed on a key once you have pressed it (Y instead of Z, for example).
 - Android: an accidental Back swipe no longer cancels a level while it loads, or throws you out of a co-op game.
 - The loading bar no longer jumps back shortly before the level starts.

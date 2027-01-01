@@ -3302,6 +3302,9 @@ pub struct GameplayWorld {
     dormant_puppet_templates: usize,
     /// How many evil puppets the level placed live (the enemies of the kills total, [`Self::kills_total`]).
     placed_enemies: u32,
+    /// The death spawners that what the level placed names, each with whether what it makes is in the kills total (a
+    /// puppet that is no enemy takes its own out of it), as the level was loaded.
+    placed_deaths: Vec<(EntityId, bool)>,
     /// Bumped whenever a puppet joins or leaves the live roster ([`Self::roster_serial`]).
     roster_serial: u64,
     /// Same for placed props; see [`Self::dormant_prop_templates`].
@@ -3563,6 +3566,7 @@ impl GameplayWorld {
             spawners_unreferenced: 0,
             dormant_puppet_templates: 0,
             placed_enemies: 0,
+            placed_deaths: Vec::new(),
             roster_serial: 0,
             dormant_item_templates: 0,
             dormant_prop_templates: 0,
@@ -4305,6 +4309,7 @@ impl GameplayWorld {
         self.collect_death_spawners(records, &report);
         self.collect_level_flow(records, &report);
         self.collect_scenery(records, &report);
+        self.collect_placed_deaths();
         self.collect_macro_anims(records, &report);
         self.collect_posed_hulls(records, &report);
         self.collect_barriers(records, &report);
