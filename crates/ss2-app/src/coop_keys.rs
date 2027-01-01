@@ -68,6 +68,12 @@ impl CoopKeys {
         self.ping_left = HOLD;
     }
 
+    /// Whether a press waits to be told.
+    #[cfg(test)]
+    pub(crate) fn holds_a_press(&self) -> bool {
+        self.grenade_left > 0.0 || self.reload_left > 0.0
+    }
+
     /// Age the presses by `dt` and write what is still held into `input`.
     pub fn apply(&mut self, input: &mut NetInput, dt: f32) {
         (input.weapon, input.left_weapon) = self.weapons;

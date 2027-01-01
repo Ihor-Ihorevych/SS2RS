@@ -1,5 +1,6 @@
 //! What the app does when the machine under it changes or fails in play (T03-101): the graphics card that stopped for good.
 
+#[cfg(test)]
 use super::saves::QUICK_SAVE;
 use super::{App, Phase};
 
@@ -16,11 +17,15 @@ impl App {
         tracing::error!("the graphics stopped for good: {error}");
         let shown = matches!(&self.phase, Some(Phase::Playing(p)) if p.uploaded.is_some());
         let saved = shown.then(|| {
-            let saved = self.write_save_with(QUICK_SAVE, "", false).is_ok();
+            let saved = self.write_save_with(self.quick_file(), "", false).is_ok();
             crate::save_writer::flush();
             saved
         });
-        self.failure = Some(crate::failure::graphics_stopped(error, saved));
+        self.failure = Some(crate::failure::graphics_stopped(
+            error,
+            saved,
+            self.hosting_coop(),
+        ));
         self.exit = true;
     }
 

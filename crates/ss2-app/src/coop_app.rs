@@ -714,6 +714,14 @@ impl CoopApp {
         }
     }
 
+    /// T08-192: the seats of this host whose games are still loading the level.
+    pub(crate) fn loading(&self) -> Vec<u8> {
+        match &self.live {
+            Live::Host { rt, .. } => rt.loading().collect(),
+            Live::Client { .. } => Vec::new(),
+        }
+    }
+
     /// T08-177: the players of this host voted the one in `slot` out. His name, `None` when nobody sits there.
     pub(crate) fn vote_out(&mut self, slot: u8) -> Option<String> {
         match &mut self.live {
@@ -958,6 +966,12 @@ impl CoopApp {
             Live::Host { rt, .. } => Some(rt.link().endpoint().stats().bytes_out_per_sec),
             Live::Client { .. } => None,
         }
+    }
+
+    /// Whether a press of the grenade or the reload key waits to be told to the host.
+    #[cfg(test)]
+    pub(crate) fn holds_a_press(&self) -> bool {
+        self.keys.holds_a_press()
     }
 
     /// T08-025b: what this client hears and does is recorded in `dir`.

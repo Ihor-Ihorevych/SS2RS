@@ -14,6 +14,10 @@ mod author.
 
 - Long subtitles in the largest sizes (extra large subtitles together with a large text size) no longer run off the screen, in movies and in the levels.
 - Linux: the keys and the crosshair of the original game's profile are taken over also from a copy of the game whose folder names are in small letters.
+- After a player chose another profile, the name and character for co-op, the other co-op settings and the places and sizes of the touch buttons went on being kept in the profile the game had started with. Each profile keeps its own now.
+- The quick save of a co-op game you host no longer replaces the quick save of your own campaign, and "Continue" no longer opens it. It is in the load list as "CO-OP QUICK SAVE", and F9 loads it while you host.
+- On a server, whoever had loaded a level first could pass a vote alone (start the chapter again, go to another level) while the others were still loading. Players who are still loading count now.
+- While a recorded co-op game is watched, the reload key and the hand grenade key no longer do anything in the picture.
 - Co-op: a player whose copy of the game has other patches than the host's is told so when a level is not the same in both. They used to play on with things missing or in the wrong place.
 - A copy of the game without its patches, or with only the early ones, has its real menus, lettering, pictures and crosshair. It had a bare list of buttons for a menu.
 - A report sent after a crash says more about it: the log no longer has a line for every single shot.
