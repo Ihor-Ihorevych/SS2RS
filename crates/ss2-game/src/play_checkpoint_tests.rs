@@ -803,6 +803,51 @@ fn a_chapter_reached_while_the_first_player_is_dead_is_saved() {
     assert_eq!(s.gameplay.current_chapter(), Some(second));
 }
 
+/// T09-950: a chapter that starts while the only player lies dead, or in the very update that kills
+/// him, is the one he comes back to, with the weapons he held.
+#[test]
+fn a_chapter_reached_while_the_only_player_is_dead_is_where_he_comes_back() {
+    for same_update in [false, true] {
+        let (mut s, second, _) = level();
+        s.set_respawn_on_fire(true);
+        s.update(&PlayInput::default(), DT);
+        s.set_checkpoint_carry(carry("1"));
+        if same_update {
+            assert!(s.gameplay.activate_chapter(second));
+        }
+        kill_player(&mut s);
+        if !same_update {
+            assert!(s.gameplay.activate_chapter(second));
+            s.update(&PlayInput::default(), DT);
+        }
+        assert!(
+            !s.checkpoint_wants_carry(),
+            "nothing is saved of a dead player"
+        );
+
+        s.ask_respawn();
+        s.update(&PlayInput::default(), DT);
+        assert_eq!(s.gameplay.current_chapter(), Some(second), "{same_update}");
+        assert_eq!(s.health(), 70.0, "the second chapter's");
+        let given = s.boot_inventory(PlayerBoot::Respawn, &carry("9")).unwrap();
+        assert!(given.weapons.contains_key("9"), "{given:?}");
+        assert!(s.checkpoint_wants_carry(), "now it is, and the game");
+    }
+}
+
+/// T09-950: and so is a chapter that starts in the update that answers the fire press.
+#[test]
+fn a_chapter_that_starts_as_the_player_asks_to_come_back_counts() {
+    let (mut s, second, _) = level();
+    s.set_respawn_on_fire(true);
+    s.update(&PlayInput::default(), DT);
+    kill_player(&mut s);
+    s.ask_respawn();
+    assert!(s.gameplay.activate_chapter(second));
+    s.update(&PlayInput::default(), DT);
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
+}
+
 /// T09-855: a restart gives the host his lives of the chapter's start, a client keeps his own
 /// (not the host's), and the board of each is the chapter start's, not the abandoned attempt's.
 #[test]

@@ -187,13 +187,11 @@ impl PlaySession {
         self.level_boot.as_deref()
     }
 
-    /// Make the chapter save if a chapter has become current. A dead player keeps the one before,
-    /// and the chapter that ends the level is not one to come back to.
+    /// Make the chapter save if a chapter has become current, whether the player lives or lies dead
+    /// (T09-950, `chapter-restore.md` section 5: at every chapter start). The chapter that ends the
+    /// level is not one to come back to.
     pub(super) fn mark_checkpoint(&mut self) {
-        // T09-855: in a team any living player keeps the chapter, whoever's turn steps the world.
-        if (!self.vitals.is_alive() && !(self.is_coop() && self.another_player_alive()))
-            || self.gameplay.activated_level_exit().is_some()
-        {
+        if self.gameplay.activated_level_exit().is_some() {
             return;
         }
         let Some(chapter) = self.gameplay.current_chapter() else {
