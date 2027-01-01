@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- With more enemies than the level has (the co-op option), each group arrives in its whole formation, as in the original.
 - On a fast ride, a stutter or a low frame rate could carry the player over the place that starts the next part of a level, which then never came. What is passed between two frames counts now.
 - Enemies that charge and kick, such as the Neanderthals, turn back at the player at once instead of standing idle for up to a second after each kick. Kleerofski charges at where the player stood, so that one can step aside.
 - Exploding barrels and other things, lava, and an enemy's own rockets hurt enemies as much as in the original; they did six times that.

@@ -428,6 +428,47 @@ pub(super) enum Think {
     Direct,
 }
 
+/// Which spawnee of its run one is.
+#[derive(Clone, Copy, Default)]
+struct Turn {
+    /// How many came before it.
+    index: usize,
+    /// How many the run makes.
+    total: usize,
+    /// How many a group has.
+    group: usize,
+    /// The session's multiplier makes more of them than the level has.
+    multiplied: bool,
+}
+
+impl Turn {
+    /// Its place and how many there are, for a formation or a launcher: one of the whole run, or,
+    /// `in_groups`, of a group. A multiplied spawner fills the places of its group again and again
+    /// (T09-949, `docs/re/spawner-spawn-side.md` section 2).
+    fn in_formation(self, in_groups: bool) -> (usize, usize) {
+        if self.multiplied {
+            let group = self.group.max(1);
+            (self.index % group, group)
+        } else if in_groups {
+            (self.index, self.group)
+        } else {
+            (self.index, self.total)
+        }
+    }
+}
+
+impl SpawnerRuntime {
+    /// Which one its next spawnee is.
+    fn turn(&self) -> Turn {
+        Turn {
+            index: self.spawned as usize,
+            total: self.total as usize,
+            group: self.group as usize,
+            multiplied: self.times > 1,
+        }
+    }
+}
+
 /// One spawner's own running procedure (module docs), advanced by
 /// [`GameplayWorld::think_spawners`] once one of the `trigger_spawner_*` methods starts it.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -1306,8 +1347,17 @@ impl GameplayWorld {
             Some(at) => (Arc::new(without_formation(&extras)), at),
             None => (extras, base),
         };
-        let (template, origin, velocity) =
-            self.plan_spawn(&extras, &template, base, index, total, group);
+        let (template, origin, velocity) = self.plan_spawn(
+            &extras,
+            &template,
+            base,
+            Turn {
+                index,
+                total,
+                group,
+                multiplied: false,
+            },
+        );
         let launch = Launch {
             dropped: from_source.is_some(),
             ..Launch::of(&extras, velocity)
@@ -1863,13 +1913,12 @@ impl GameplayWorld {
             ),
             position: rt.position,
         });
-        let (k, total, group) = (rt.spawned as usize, rt.total as usize, rt.group as usize);
+        let turn = rt.turn();
         let (extras, base) = match from_source {
             Some(at) => (Arc::new(without_formation(&extras)), at),
             None => (extras, base),
         };
-        let (template, origin, velocity) =
-            self.plan_spawn(&extras, &template, base, k, total, group);
+        let (template, origin, velocity) = self.plan_spawn(&extras, &template, base, turn);
         let launch = Launch {
             dropped: from_source.is_some(),
             ..Launch::of(&extras, velocity)
@@ -2794,7 +2843,7 @@ impl GameplayWorld {
             multi: None,
             ..(*setup.extras).clone()
         };
-        let (template, origin, velocity) = self.plan_spawn(&extras, &template, at, 0, 0, 0);
+        let (template, origin, velocity) = self.plan_spawn(&extras, &template, at, Turn::default());
         let launch = Launch::of(&extras, velocity);
         if self.effect_delay(&extras).is_some() {
             let now = self.spawner_clock;
@@ -3045,8 +3094,7 @@ impl GameplayWorld {
         }
     }
 
-    /// Where spawnee number `k` of `total` (a group of `group`) of `extras` appears and what it
-    /// is: the template the multi-spawner chooses (or `template`), the formation's placement
+    /// Where the spawnee of `turn` of `extras` appears and what it is: the template the multi-spawner chooses (or `template`), the formation's placement
     /// around the spawner's origin, the launcher's velocity, the upright orientation
     /// (`SpawnSourceAndSpawnEffect` steps 2 to 4, `SpawnOneSpawnee` steps 1 and 2).
     fn plan_spawn(
@@ -3054,9 +3102,7 @@ impl GameplayWorld {
         extras: &SpawnExtras,
         template: &Arc<Record>,
         base: Placement,
-        k: usize,
-        total: usize,
-        group: usize,
+        turn: Turn,
     ) -> (Arc<Record>, Placement, Vec3) {
         // T09-691: the markers a mover carries are where it has taken them.
         let now = |e: EntityId| self.marker_now(e);
@@ -3074,13 +3120,14 @@ impl GameplayWorld {
         };
         let mut origin = base;
         if let Some(formation) = formation.as_ref().or(extras.formation.as_ref()) {
-            let count = if extras.group_spawner { group } else { total };
+            let (k, count) = turn.in_formation(extras.group_spawner);
             origin = formation.placement(&ctx, &mut self.spawn_fresh, base, k, count);
         }
         if extras.add_to_y != 0.0 && extras.multi.is_none() {
             origin.position.y += extras.add_to_y;
         }
         let mut velocity = Vec3::ZERO;
+        let (k, total) = turn.in_formation(false);
         if let Some(launcher) = launcher.as_ref().or(extras.launcher.as_ref()) {
             velocity = launcher.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
             // A markers launcher also turns the spawnee to the marker's orientation.
@@ -3094,6 +3141,8 @@ impl GameplayWorld {
         if let Some(cone) = &extras.random_cone {
             velocity = cone.velocity(&ctx, origin, std::f32::consts::FRAC_PI_4, k, total);
         }
+        // More spawnees only repeat the templates' cycle: the whole run counts.
+        let (k, total) = (turn.index, turn.total);
         let chosen = extras
             .multi
             .as_ref()

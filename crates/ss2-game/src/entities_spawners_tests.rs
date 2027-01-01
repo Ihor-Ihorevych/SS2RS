@@ -2723,6 +2723,30 @@ fn a_multiplied_spawner_hands_its_formation_the_fitted_group() {
     assert!(between_groups < 9.0, "the curve's, not the tweak's");
 }
 
+/// T09-949: and every group stands in the whole formation, not in a part of a longer one.
+#[test]
+fn each_group_of_a_multiplied_spawner_fills_the_formation() {
+    let mut world = GameplayWorld::new();
+    world.set_spawner_objects([line_formation()].into());
+    let spawner = with_member(
+        spawner(100, 200, &Spec::new(4, 2)),
+        "SSpawnerEntity",
+        "54",
+        RecordValue::Ref(Some(900)),
+    );
+    let report = world.spawn_records(&[spawner, puppet(200)]);
+    let id = report.entities[0].1.unwrap();
+    world.set_enemy_multiplier(2);
+    assert!(world.trigger_spawner_simple(id, &effective()));
+    let (total, group) = (world.spawners[0].total, world.spawners[0].group);
+    assert_eq!((total, group), (8, 4));
+    let made = run_for(&mut world, 60.0);
+    let xs: Vec<f32> = made.iter().map(|(_, e)| x_of(&world, *e)).collect();
+    assert_eq!(xs.len(), 8);
+    assert_eq!((xs[0], xs[3]), (0.0, 10.0), "{xs:?}");
+    assert_eq!(xs[..4], xs[4..]);
+}
+
 /// T09-817: a markers launcher's first marker names the formation the group is fitted to.
 #[test]
 fn a_markers_launchers_first_marker_names_the_formation_of_the_group() {
