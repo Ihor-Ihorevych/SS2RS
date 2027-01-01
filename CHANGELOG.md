@@ -12,7 +12,7 @@ mod author.
 
 ### Fixed
 
-- Enemies come straight to a player who stands under a walkway, a balcony or stairs: they looked for a way to the floor overhead, went a long way round or stood still (T09-899).
+- Enemies come straight to a player who stands under a walkway, a balcony or stairs: they looked for a way to the floor overhead, went a long way round or stood still. The same goes for your allies, and for those who fight them.
 
 ## [0.1.8] - 2027-01-01
 

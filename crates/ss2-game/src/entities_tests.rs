@@ -2231,20 +2231,20 @@ fn a_puppet_goes_round_a_hole_of_the_mesh_on_the_navigation_mover() {
     assert!(world.puppet(id).unwrap().nav.plans() >= 1);
 }
 
+/// A floor, and a walkway `height` over it that nothing leads up to.
+fn floor_and_walkway(height: f32) -> ss2_world::nav::NavGraph {
+    let mut mesh = crate::navigation::tests::mesh_of(&[(0, 0, 60, 60), (0, 40, 60, 6)]);
+    mesh.nodes[1].plane[0] = height;
+    ss2_world::nav::NavGraph::new(mesh)
+}
+
 /// T09-899: a player under a walkway 3 m over the floor is looked at 1.75 m over his feet, which is nearer to the walkway than to
 /// the floor. The way to him still ends on his floor: nobody looks for one up there, or stands for want of it.
 #[test]
 fn a_puppet_comes_to_the_player_who_stands_under_a_walkway() {
     let physics = QueryWorld::new();
     let profile = AiProfile::default();
-    // The floor, and a walkway across it that nothing leads up to.
-    let mut mesh = crate::navigation::tests::mesh_of(&[(0, 0, 60, 60), (0, 40, 60, 6)]);
-    mesh.nodes[1].plane[0] = 3.0;
-    let (mut world, ids) = nav_world(
-        ss2_world::nav::NavGraph::new(mesh),
-        &[Vec3::new(30.0, 0.0, 5.0)],
-        |r| r,
-    );
+    let (mut world, ids) = nav_world(floor_and_walkway(3.0), &[Vec3::new(30.0, 0.0, 5.0)], |r| r);
     let hull = crate::player_hull::PlayerHull::standing(Vec3::new(30.0, 0.0, 43.0));
     world.set_player_hull(0, hull);
     let seen_at = [hull.feet + Vec3::Y * crate::player_hull::PLAYER_VIEW_TARGET];
@@ -2255,6 +2255,31 @@ fn a_puppet_comes_to_the_player_who_stands_under_a_walkway() {
     let left = horizontal(puppet.position, hull.feet);
     assert!(left <= profile.attack_range + 0.5, "{left} m away");
     assert_eq!(puppet.nav.failures(), 0, "his own floor is free");
+}
+
+/// T09-938: so does the way to another puppet, which is looked at in its eyes.
+#[test]
+fn a_puppet_comes_to_the_ally_who_stands_under_a_walkway() {
+    let physics = QueryWorld::new();
+    let profile = AiProfile::default();
+    let ally_at = Vec3::new(30.0, 0.0, 43.0);
+    let places = [Vec3::new(30.0, 0.0, 5.0), ally_at];
+    let (mut world, ids) = nav_world(floor_and_walkway(1.9), &places, |r| r);
+    world.puppet_mut(ids[1]).unwrap().alignment = Alignment::Good;
+    for _ in 0..900 {
+        world.puppet_mut(ids[1]).unwrap().position = ally_at;
+        world.think_ai(&physics, &[], &profile, 1.0 / 60.0);
+    }
+    let puppet = world.puppet(ids[0]).unwrap();
+    let eye = world
+        .puppet(ids[1])
+        .unwrap()
+        .eye_point(profile.eye_height)
+        .y;
+    assert!(eye > 1.9 / 2.0, "nearer to the walkway: {eye}");
+    assert_eq!(puppet.nav.failures(), 0, "the ally's own floor is free");
+    let left = horizontal(puppet.position, ally_at);
+    assert!(left <= profile.attack_range + 0.5, "{left} m away");
 }
 
 /// `en_bDisableNavigation` keeps a puppet on its straight line: it walks into the hole.
