@@ -415,6 +415,16 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("SaveGame", "save", "SaveGame.bbrButtonBar.Right00"),
     ("LoadGame", "load", "LoadGame.bbrButtonBar.Right00"),
     ("Movies", "play", "SS2RSMenu.Play"),
+    ("Movies", "OPENING", "SS2RSMovies.Opening"),
+    ("Movies", "ENDING AND CREDITS", "SS2RSMovies.Ending"),
+    ("Movies", "TRAILER", "SS2RSMovies.Trailer"),
+    ("Movies", "TRAILER 2", "SS2RSMovies.Trailer2"),
+    ("Movies", "EPISODE", "SS2RSMovies.EpisodeCaps"),
+    ("Movies", "INTRO", "SS2RSMovies.IntroCaps"),
+    ("Movies", "OUTRO", "SS2RSMovies.OutroCaps"),
+    ("Movies", "episode", "SS2RSMovies.Episode"),
+    ("Movies", "intro", "SS2RSMovies.Intro"),
+    ("Movies", "outro", "SS2RSMovies.Outro"),
     ("Statistics", "continue", "Statistics.bbrButtonBar.Right00"),
     ("Statistics", "back", "Statistics.bbrButtonBar.Left00"),
     ("Statistics", "CONTINUE", "SS2RSMenu.Continue"),
@@ -1020,6 +1030,16 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// T10-217: the movies that belong to no level and what each movie is.
+    #[test]
+    fn the_movie_page_is_said_in_the_language() {
+        let (german, russian) = (own_table("deu"), own_table("rus"));
+        assert_eq!(menu_text(&german, "Movies", "OPENING"), "VORSPANN");
+        assert_eq!(menu_text(&russian, "Movies", "EPISODE"), "ЭПИЗОД");
+        assert_eq!(menu_text(&russian, "Movies", "outro"), "конец");
+        assert_eq!(menu_text(&russian, "Movies", "KWONGO"), "KWONGO");
     }
 
     #[test]

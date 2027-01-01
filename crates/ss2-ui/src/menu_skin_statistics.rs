@@ -37,14 +37,19 @@ impl MenuSkin {
                 TextAlign::Center => HAlign::Center,
                 TextAlign::Right => HAlign::Right,
             };
-            let (x, y, color) = (line.x, line.y, line.color);
             // A player's numbers are three parts (T10-200).
             let text = if line.text.contains(PART_GAP) {
                 detail_text(&self.strings, &line.text).into()
             } else {
                 self.say("Statistics", &line.text)
             };
-            Self::text(out, font, scale, &text, x, y, align, color);
+            let at = Vec2 {
+                x: line.x * SX,
+                y: line.y * SY,
+            };
+            let height = font.line_height() as f32 * scale * SY;
+            let room = line.room() * SX;
+            Self::line(out, font, &text, at, height, align, line.color, room);
         }
 
         // The button bar: "back" at the left, "continue" at the right.

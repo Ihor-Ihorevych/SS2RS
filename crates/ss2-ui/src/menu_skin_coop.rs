@@ -90,7 +90,15 @@ impl MenuSkin {
             Self::more_mark(out, verdana, "^", 320.0, 97.0, middle);
         }
         if view.more_below {
-            Self::more_mark(out, verdana, "v", 320.0, 384.0, middle);
+            // T10-217: under the session's rows stand two lines about the address; the mark is beside the last row there.
+            let (x, y) = match view.rows.last() {
+                Some(row) if !view.hints.is_empty() => {
+                    let r = row.rect;
+                    ((r.x + r.w) / SX + 14.0, finger::mark_top(r, 10.0 * SY) / SY)
+                }
+                _ => (320.0, 384.0),
+            };
+            Self::more_mark(out, verdana, "v", x, y, middle);
         }
         let height = verdana.line_height() as f32 * small * SY;
         for (i, line) in view.hints.iter().enumerate() {
