@@ -985,7 +985,8 @@ fn lightmap_uv_id(vfs: &dyn Vfs, model: &ss2_world::scene::ModelData) -> Option<
 /// T04-047: every lit animated placement of the install gets its own lightmap (or a line saying why not, the same
 /// reasons a static placement would have), counted across every distinct world (58 levels; `SS2_LOAD_ALL=1` is not
 /// needed, unlike `every_level_is_lightmapped`, since this only sums the lightmap fields, not every other check).
-/// As measured: 2,059 lit animated placements, every one lightmapped (`unlit_animated` stays 0).
+/// As measured: 2,109 lit animated placements, every one lightmapped (`unlit_animated` stays 0); 50 of them are the
+/// bonsais of `3_4` and `3_5`, whose lightmap is read at the vertices' positions (T04-181).
 #[test]
 fn every_lit_animated_placement_gets_its_lightmap() {
     let dir = ss2_testkit::require_game_data!();
@@ -1018,7 +1019,7 @@ fn every_lit_animated_placement_gets_its_lightmap() {
     );
     assert!(failures.is_empty(), "{failures:#?}");
     assert_eq!(unlit_animated, 0);
-    assert_eq!(animated_lightmapped, 2_059);
+    assert_eq!(animated_lightmapped, 2_109);
 }
 
 /// Models with several unwraps: the one of the modifier's name is taken (`platform_03` UV id 5 in
