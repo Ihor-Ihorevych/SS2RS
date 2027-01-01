@@ -1,73 +1,40 @@
-//! Where the moving colliders were at a past tick of the host (T08-042, T08-144): what a guest's shot is judged against.
+//! Where the bodies were at a past tick of the host (T08-042, T08-144): what a guest's shot is judged against.
 
-use std::collections::BTreeSet;
+use ss2_physics::query::DynamicCollider;
 
-use ss2_physics::moving::{AssemblyKey, Moving};
-use ss2_physics::query::{ColliderId, DynamicCollider, QueryWorld};
+use crate::entities::{GameplayWorld, StandsOn};
 
-/// The moving colliders of one tick. The boxes of the lifts and of the scenery that is set apart are shared with the
-/// ticks before and after it, unless they have moved between them.
+/// The characters and the things lying about, of one tick. The doors and the lifts are not among them: a guest's machine
+/// shows those where they will be when the host plays its input, which is where the host has them when it judges the
+/// shot, and a body that stands on one is drawn on it there (T08-197).
 #[derive(Debug, Default)]
 pub struct Past {
-    loose: Vec<DynamicCollider>,
-    parts: Moving,
+    bodies: Vec<DynamicCollider>,
+    standing: Vec<StandsOn>,
 }
 
 impl Past {
-    /// Of `loose` colliders and the assemblies of `parts`.
-    #[must_use]
-    pub fn new(loose: Vec<DynamicCollider>, parts: &Moving) -> Self {
-        Self {
-            loose,
-            parts: parts.assemblies(),
+    /// Of the colliders of the `bodies`, and of which of them stand on something that moves.
+    pub(crate) const fn new(bodies: Vec<DynamicCollider>, standing: Vec<StandsOn>) -> Self {
+        Self { bodies, standing }
+    }
+
+    /// Where they were.
+    #[cfg(test)]
+    pub(crate) fn bodies(&self) -> &[DynamicCollider] {
+        &self.bodies
+    }
+
+    /// Where a guest saw them: who stood on a lift or a door has gone with it since.
+    pub(crate) fn seen(&self, world: &GameplayWorld) -> Vec<DynamicCollider> {
+        let mut seen = self.bodies.clone();
+        for body in &self.standing {
+            let by = world.carried_since(body);
+            if by != ss2_core::math::Vec3::ZERO {
+                let its = seen.iter_mut().filter(|c| c.id == body.collider());
+                its.for_each(|c| c.position += by);
+            }
         }
-    }
-
-    /// All of them.
-    pub fn colliders(&self) -> impl Iterator<Item = &DynamicCollider> {
-        self.loose.iter().chain(self.parts.iter())
-    }
-
-    /// Those that are not of an assembly.
-    pub(crate) fn loose(&self) -> &[DynamicCollider] {
-        &self.loose
-    }
-
-    /// The loose ones and the assemblies `loose` and `part` pick.
-    pub(crate) fn only(
-        &self,
-        loose: impl Fn(&DynamicCollider) -> bool,
-        part: impl Fn(&AssemblyKey) -> bool,
-    ) -> Self {
-        let mut parts = self.parts.assemblies();
-        parts.retain_assemblies(part);
-        Self {
-            loose: self.loose.iter().filter(|c| loose(c)).copied().collect(),
-            parts,
-        }
-    }
-
-    /// Them as the moving colliders of a world.
-    pub(crate) fn moving(&self) -> Moving {
-        let mut moving = self.parts.assemblies();
-        moving.set_loose(self.loose.clone());
-        moving
-    }
-
-    /// A world of those with one of `ids`, and of `others`.
-    pub(crate) fn world_of(
-        &self,
-        ids: &BTreeSet<ColliderId>,
-        others: impl Iterator<Item = DynamicCollider>,
-    ) -> QueryWorld {
-        let mut past = self.only(
-            |c| ids.contains(&c.id),
-            |part| part.id.is_some_and(|id| ids.contains(&id)),
-        );
-        past.loose.extend(others);
-        let mut world = QueryWorld::new();
-        *world.moving_mut() = past.parts;
-        world.moving_mut().set_loose(past.loose);
-        world
+        seen
     }
 }
