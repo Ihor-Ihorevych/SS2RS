@@ -420,7 +420,7 @@ impl ImportFlow {
             // The app's own folder holding a copy that was cut off is not an install to play from.
             Some(dir)
                 if same_folder(&dir, &self.dest_dir)
-                    && FsDest::new(&self.dest_dir).has_unfinished() =>
+                    && ss2_import::fs::copy_unfinished(&self.dest_dir) =>
             {
                 // The copy may have been one out of a ZIP file: then it goes on.
                 self.look_for_zip(UNFINISHED_MESSAGE);
@@ -709,8 +709,10 @@ impl ImportFlow {
                 self.verify();
             }
             Next::Accept => {
-                // The copy is whole and passed the check: it is no longer "not finished" (T03-141).
+                // The copy is whole and passed the check: it is no longer "not finished" (T03-141). Not after a look that found
+                // the older copy beside an import that was stopped (T03-164).
                 if !self.in_place
+                    && self.finished.is_some()
                     && let Err(e) = FsDest::new(&self.dest_dir).finish()
                 {
                     tracing::warn!("the mark of an unfinished copy could not be removed: {e}");
