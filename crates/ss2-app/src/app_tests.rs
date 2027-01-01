@@ -2537,6 +2537,67 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
     assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
 }
 
+/// T10-222: the co-op settings and the touch controls are the profile's too: what is chosen after a switch is written into the
+/// folder of the profile in use, not of the one the game started with, and each has its own back.
+#[test]
+fn another_profile_has_its_own_coop_and_touch_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.coop_ux = super::coop_flow::CoopUx::load(a.settings_path.as_deref());
+    a.touch_path = Some(config.join("touch.toml"));
+    a.touch_prefs.enabled = true;
+    a.touch_prefs.settings.scale = 1.3;
+    a.save_touch_prefs();
+    a.coop_ux.prefs.character = Some("first".to_owned());
+    a.coop_ux.save_prefs();
+    a.coop_name = Some("Ann".to_owned());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let activate = UiInput::Nav(NavInput::Activate);
+
+    // A new profile, chosen.
+    a.dispatch(activate);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    a.dispatch(activate);
+    a.dispatch(activate);
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 1);
+    assert_eq!(a.coop_ux.prefs.character, None, "not the first one's");
+    assert_eq!(a.coop_name, None);
+    assert_eq!(a.touch_prefs.settings.scale, 1.3, "the buttons stay");
+    a.coop_ux.prefs.character = Some("second".to_owned());
+    a.coop_ux.save_prefs();
+    a.touch_prefs.settings.scale = 0.8;
+    a.save_touch_prefs();
+
+    let second = a.profiles.as_ref().unwrap().paths(1).settings;
+    let held = |settings: &std::path::Path| {
+        let text = std::fs::read_to_string(settings.with_file_name("touch.toml")).unwrap();
+        let touch = TouchPrefs::from(Some(&text), &|_| None, false);
+        let coop = super::coop_flow::CoopUx::load(Some(settings));
+        (
+            coop.prefs.character.unwrap_or_default(),
+            touch.settings.scale,
+        )
+    };
+    assert_eq!(held(&second), ("second".to_owned(), 0.8));
+    let first = config.join("settings.toml");
+    assert_eq!(held(&first), ("first".to_owned(), 1.3));
+
+    // Back to the first.
+    a.menu.open_main();
+    a.dispatch(activate);
+    a.dispatch(UiInput::Nav(NavInput::Up));
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
+    assert_eq!(a.coop_ux.prefs.character.as_deref(), Some("first"));
+    assert_eq!(a.touch_prefs.settings.scale, 1.3);
+}
+
 /// T09-855: a profile with another language is read in it at once; the sound device is the window's and stays.
 #[test]
 fn another_profile_brings_its_language_and_keeps_the_sound_device() {
