@@ -298,6 +298,8 @@ steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot
 30 = 500 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
+The doors and the lifts are not rewound (T08-197): a client shows them at the tick the host plays its input in, later than the bodies, and draws
+a body that stands on one on it there. So the host leaves them where they are and moves who stood on one by what it has gone since (`Past::seen`).
 
 **What is drawn and what is judged (T08-123).** The render time of a client (`NetClientLink::render_time_us`) runs evenly now
 (`RenderSlew`: it follows the time found afresh each frame by at most a quarter of the time that passed, and is taken at once when it is

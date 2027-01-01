@@ -3,14 +3,9 @@
 //! moving collider (the doors, the lifts) where it is now, which is where the shooter's own machine
 //! puts them: with its predicted player, not with the bodies it draws (T08-195).
 
-use std::collections::BTreeSet;
-
 use ss2_core::math::Vec3;
 use ss2_physics::geometry::Ray;
-use ss2_physics::moving::Moving;
-use ss2_physics::query::{
-    ColliderId, Hit, Overlap, QueryError, QueryFilter, QueryWorld, Shape, SpatialQuery,
-};
+use ss2_physics::query::{Hit, Overlap, QueryError, QueryFilter, QueryWorld, Shape, SpatialQuery};
 
 /// `live` for the static world, a world of the past for the targets, `rest` for what else moves; no other part of the
 /// live moving world is ever consulted.
@@ -20,24 +15,8 @@ pub(crate) struct LagView<'a> {
     rest: &'a QueryWorld,
 }
 
-/// Those of `moving` that are none of `targets`, in a world of their own.
-pub(crate) fn all_but(moving: &Moving, targets: &BTreeSet<ColliderId>) -> QueryWorld {
-    let mut others = moving.assemblies();
-    others.retain_assemblies(|part| part.id.is_none_or(|id| !targets.contains(&id)));
-    let loose = moving.loose().iter();
-    others.set_loose(
-        loose
-            .filter(|c| !targets.contains(&c.id))
-            .copied()
-            .collect(),
-    );
-    let mut world = QueryWorld::new();
-    *world.moving_mut() = others;
-    world
-}
-
 impl<'a> LagView<'a> {
-    /// `past`: a world of the targets alone; `rest`: [`all_but`] them.
+    /// `past`: a world of the targets alone; `rest`: one of everything else that moves.
     pub(crate) const fn new(
         live: &'a dyn SpatialQuery,
         past: QueryWorld,

@@ -205,7 +205,7 @@ fn a_remote_rocket_ages_with_the_picture_of_its_shooter() {
         for c in there.iter_mut().filter(|c| c.id == body) {
             c.position = ahead(if *tick == seen + 1 { 2.7 } else { -50.0 });
         }
-        *past = Past::new(there, s.physics.moving());
+        *past = Past::new(there, Vec::new());
     }
     let id = his_rocket(&mut s, seen, 2.0);
     s.step_seats(&[], DT);

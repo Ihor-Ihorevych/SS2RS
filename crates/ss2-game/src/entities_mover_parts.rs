@@ -144,6 +144,27 @@ pub(crate) fn mover_part_of_collider(id: ColliderId) -> Option<usize> {
     usize::try_from(offset / BOXES_PER_PART).ok()
 }
 
+/// A puppet that stood on something that moves, where it stood and where that was (T08-197).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StandsOn {
+    collider: ColliderId,
+    feet: Vec3,
+    on: On,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum On {
+    Part(Riding),
+    Door(super::DoorRiding),
+}
+
+impl StandsOn {
+    /// Its collider.
+    pub(crate) const fn collider(&self) -> ColliderId {
+        self.collider
+    }
+}
+
 /// A body standing on a mover's part (T07-061): which part, and where that part was when the body
 /// last stood on it. The part's motion since then is what carries the body.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -665,6 +686,38 @@ impl GameplayWorld {
                 puppet.riding = riding;
             }
         }
+    }
+
+    /// T08-197: the puppets that stand on a mover's part or a door's hull now.
+    pub(crate) fn standing_on_movers(&self) -> Vec<StandsOn> {
+        if !self.has_mover_parts() && self.doors.is_empty() {
+            return Vec::new();
+        }
+        let walking = (self.puppets.values()).filter(|p| p.present() && p.walks_on_ground());
+        walking
+            .filter_map(|p| {
+                let on = match (p.ground.platform(), p.ground.door()) {
+                    (Some(part), _) => On::Part(self.ride(part)?),
+                    (None, door) => {
+                        On::Door(self.door_rider_on(Some(ColliderId(door?)), p.position)?)
+                    }
+                };
+                Some(StandsOn {
+                    collider: p.collider_id,
+                    feet: p.position,
+                    on,
+                })
+            })
+            .collect()
+    }
+
+    /// How far what `body` stood on has carried it since; zero when that is gone.
+    pub(crate) fn carried_since(&self, body: &StandsOn) -> Vec3 {
+        let to = match body.on {
+            On::Part(riding) => self.carry_rider(riding, body.feet).map(|(to, _)| to),
+            On::Door(riding) => self.carry_door_rider(riding, body.feet).map(|(to, _)| to),
+        };
+        to.map_or(Vec3::ZERO, |to| to - body.feet)
     }
 
     /// T09-132: whether a door or a mover's part can come down on a puppet that stands still.

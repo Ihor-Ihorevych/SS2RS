@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: the shots of a player who has joined hit enemies on a moving lift where they are seen, and go through a door as soon as it is seen open.
 - Co-op: the rockets, grenades, plasma and flames of a player who has joined no longer fly through shut doors and lifts.
 - Co-op, for who joined: a rocket or grenade of their own that burst on an enemy near them no longer flies on behind the enemy for a moment on a slow connection.
 - Long subtitles in the largest sizes (extra large subtitles together with a large text size) no longer run off the screen, in movies and in the levels.

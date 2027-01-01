@@ -78,11 +78,14 @@
 //!   concern, out of scope here).
 //! - **Shot out of the air** (T09-785): [`crate::shot_down`].
 
+use std::collections::BTreeSet;
+
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::ignore_collider;
 use ss2_physics::geometry::Ray;
-use ss2_physics::moving::Moving;
-use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
+use ss2_physics::query::{
+    ColliderId, DynamicCollider, Hit, QueryFilter, QueryWorld, Shape, SpatialQuery,
+};
 
 use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
 use crate::damage::{Dealer, KillCredit};
@@ -2339,26 +2342,28 @@ impl ProjectileWorld {
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
     ) -> Vec<Explosion> {
-        self.step_lagged(dt, world, gravity, targets, &Moving::default(), &|_| None)
+        self.step_lagged(dt, world, gravity, targets, &|_| QueryWorld::new(), &|_| {
+            None
+        })
     }
 
     /// [`Self::step`], where a projectile launched with a lag ([`Self::set_launch_lag`]) meets
     /// the targets where `past(lag)` has them (that many ticks ago) instead of the live ones, while
     /// it is younger than [`LAG_FLIGHT_SECONDS`]; the static world is always `world`'s, and what
-    /// else moves (a door, a lift) is met where `moving`, the moving colliders of `world`, has it now
-    /// (T08-195). Colliders of targets that no longer exist are left out (a dead puppet is not
-    /// hit). The explosion and its damage are the live ones, as ever (T08-066).
-    pub fn step_lagged<'p>(
+    /// else moves (a door, a lift) is met where it is now: in `rest` of the targets' colliders, the
+    /// world of all others (T08-195). Colliders of targets that no longer exist are left out (a dead
+    /// puppet is not hit). The explosion and its damage are the live ones, as ever (T08-066).
+    pub fn step_lagged(
         &mut self,
         dt: f32,
         world: &dyn SpatialQuery,
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
-        moving: &Moving,
-        past: &dyn Fn(u8) -> Option<&'p crate::coop_past::Past>,
+        rest: &dyn Fn(&BTreeSet<ColliderId>) -> QueryWorld,
+        past: &dyn Fn(u8) -> Option<Vec<DynamicCollider>>,
     ) -> Vec<Explosion> {
         let mut explosions = Vec::new();
-        let rest = std::cell::OnceCell::new();
+        let others = std::cell::OnceCell::new();
         let mut views: Vec<(u8, Option<crate::projectile_lag::LagView<'_>>)> = Vec::new();
         let players = self.seek_players();
         let mut i = 0;
@@ -2366,11 +2371,13 @@ impl ProjectileWorld {
             let lag = self.live[i].lag_ticks;
             let lagged = lag > 0 && self.live[i].age < LAG_FLIGHT_SECONDS;
             if lagged && !views.iter().any(|(l, _)| *l == lag) {
-                let view = past(lag).map(|then| {
-                    let ids = targets.iter().map(|t| t.collider_id()).collect();
-                    let then = then.world_of(&ids, std::iter::empty());
-                    let rest = rest.get_or_init(|| crate::projectile_lag::all_but(moving, &ids));
-                    crate::projectile_lag::LagView::new(world, then, rest)
+                let view = past(lag).map(|mut then| {
+                    let ids: BTreeSet<_> = targets.iter().map(|t| t.collider_id()).collect();
+                    then.retain(|c| ids.contains(&c.id));
+                    let mut bodies = QueryWorld::new();
+                    bodies.set_dynamic(then);
+                    let others = others.get_or_init(|| rest(&ids));
+                    crate::projectile_lag::LagView::new(world, bodies, others)
                 });
                 views.push((lag, view));
             }

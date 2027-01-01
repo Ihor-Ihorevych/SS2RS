@@ -326,8 +326,8 @@ pub use macro_anim::{
     MacroAnimation, UNRESOLVED_ANIM_SECONDS,
 };
 pub use macro_glue::MAX_EVENT_ROUNDS;
-pub(crate) use mover_parts::mover_part_of_collider;
 pub use mover_parts::{Riding, mover_child_serials};
+pub(crate) use mover_parts::{StandsOn, mover_part_of_collider};
 pub use patrol_glue::PatrolCensus;
 pub use spawners::{
     CarrierLaunch, EffectEvent, HOP_SECONDS, SLOT_RETRY_SECONDS, SpawnEffect, SpawnFeatureCounts,
@@ -4844,16 +4844,16 @@ impl GameplayWorld {
         });
     }
 
-    /// [`Self::place_colliders`] of those alone whose id is among `wanted`, into a world of their own; what `placed`
-    /// holds already is not placed again. `others` are added.
+    /// Of the `loose` colliders and the parts set apart those alone whose id is among `wanted`, in a world of their own;
+    /// what `placed` holds already is not placed again. `others` are added.
     pub(crate) fn world_of(
         &self,
         wanted: &BTreeSet<ColliderId>,
         placed: &QueryWorld,
+        mut loose: Vec<DynamicCollider>,
         others: impl Iterator<Item = DynamicCollider>,
     ) -> QueryWorld {
         let mut world = QueryWorld::new();
-        let mut loose = self.loose_colliders();
         loose.retain(|c| wanted.contains(&c.id));
         loose.extend(others);
         let moving = world.moving_mut();
@@ -4866,6 +4866,38 @@ impl GameplayWorld {
             self.push_part_boxes(part, all);
         });
         world
+    }
+
+    /// All of [`Self::colliders`] but the bodies ([`Self::body_colliders`]) among `bodies`, in a world of their own; what
+    /// `placed` holds already is not placed again.
+    pub(crate) fn world_without(
+        &self,
+        bodies: &BTreeSet<ColliderId>,
+        placed: &QueryWorld,
+    ) -> QueryWorld {
+        let mut loose = self.body_colliders();
+        loose.retain(|c| !bodies.contains(&c.id));
+        loose.extend(self.mechanism_colliders());
+        let mut world = QueryWorld::new();
+        *world.moving_mut() = placed.moving().assemblies();
+        world.moving_mut().set_loose(loose);
+        world
+    }
+
+    /// Those of [`Self::loose_colliders`] that are a body of their own: the characters and the props.
+    pub(crate) fn body_colliders(&self) -> Vec<DynamicCollider> {
+        let mut all = Vec::with_capacity(self.puppets.len() * PUPPET_HULLS + self.props.len() * 2);
+        self.push_character_colliders(&mut all);
+        all.extend(self.prop_colliders());
+        all.extend(self.diamond_colliders());
+        all
+    }
+
+    /// The others of [`Self::loose_colliders`]: the doors and what a mover carries.
+    pub(crate) fn mechanism_colliders(&self) -> Vec<DynamicCollider> {
+        let mut all: Vec<_> = self.door_colliders().collect();
+        self.push_posed_part_colliders(&mut all);
+        all
     }
 
     /// Those of [`Self::colliders`] that are not boxes of a part set apart ([`Self::part_assemblies`]).

@@ -62,11 +62,11 @@ struct Shot {
 
 /// A past of loose colliders alone, and all that is in one.
 fn past_of(colliders: Vec<DynamicCollider>) -> Past {
-    Past::new(colliders, &Default::default())
+    Past::new(colliders, Vec::new())
 }
 
 fn all_of(past: &Past) -> Vec<DynamicCollider> {
-    past.colliders().copied().collect()
+    past.bodies().to_vec()
 }
 
 #[test]
@@ -338,13 +338,13 @@ mod missiles {
             for t in now.saturating_sub(LAG_HISTORY as u32 - 1)..=now {
                 lag.record(t.max(1), past_of(past[t as usize].clone()));
             }
-            let at = |l: u8| lag.at(now, now.saturating_sub(u32::from(l)));
+            let at = |l: u8| Some(all_of(lag.at(now, now.saturating_sub(u32::from(l)))?));
             let hits = world.step_lagged(
                 1.0 / TICK_HZ as f32,
                 &live,
                 Vec3::ZERO,
                 &[&puppet as &dyn DamageTarget],
-                live.moving(),
+                &|_| QueryWorld::new(),
                 &at,
             );
             if let Some(boom) = hits.first() {
