@@ -4866,7 +4866,10 @@ impl App {
                                 return None;
                             }
                             let name = playing.session.player_name(slot)?.to_owned();
-                            Some((name, info.feet, info.crouched, info.health))
+                            // Over the body as it is drawn, between two ticks of a host (T08-186).
+                            let feet = playing.session.as_seat(slot, |s| s.body_placement().0);
+                            let feet = feet.unwrap_or(info.feet);
+                            Some((name, feet, info.crouched, info.health))
                         })
                         .collect();
                     self.name_tags = crate::name_tags::name_tags(&camera, aspect, &others);

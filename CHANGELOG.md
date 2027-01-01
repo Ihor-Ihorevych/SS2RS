@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op host: on a fast screen, teammates no longer shake under their names, or in front of the camera when you watch them after dying.
 - A door that closes on you while you stand still moves you aside instead of going through you, and a quick tap on crouch no longer makes the view jump.
 - On a phone, a co-op game has a SCORE button that shows everyone's kills, deaths and ping. Lists also follow a quick flick at its full speed.
 - Co-op: games that could not be joined no longer push the recorded ones out of the list, a click while you write in the chat no longer shoots, and a server counts a vote again when somebody leaves.
