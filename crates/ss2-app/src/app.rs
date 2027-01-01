@@ -1050,6 +1050,8 @@ struct App {
     driver_watch: crate::driver_watch::DriverWatch,
     /// T03-168: how long a game that stands has not been touched.
     screen_rest: screen_rest::ScreenRest,
+    /// T03-169: what the log has said of the shots and the models.
+    fight_log: crate::fight_log::FightLog,
     /// The menus in the original's look (T10-047).
     menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
@@ -1635,6 +1637,7 @@ impl App {
             low_memory: Default::default(),
             driver_watch: Default::default(),
             screen_rest: Default::default(),
+            fight_log: Default::default(),
             menu_view: MenuView::default(),
             level_end: None,
             movie: None,
@@ -4757,7 +4760,11 @@ impl App {
                             // T08-175: a host's guests hear and see the shot when it is fired.
                             let me = playing.session.local_player();
                             playing.session.coop_note_shot(me, weapon);
-                            tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
+                            if self.fight_log.fired(hand == Hand::Left, weapon) {
+                                tracing::info!(weapon, count, fire_power, ?hand, "weapon fired");
+                            } else {
+                                tracing::debug!(weapon, count, fire_power, ?hand, "weapon fired");
+                            }
                             // T09-480: the shot's clip is stretched to its recoil duration.
                             let recoil = playing
                                 .weapon_cache
@@ -5510,11 +5517,24 @@ impl App {
                                             world.movers.resent();
                                         }
                                     }
-                                    tracing::info!(
-                                        total = puppet_report.total,
-                                        resolved = puppet_report.resolved,
-                                        "puppet models bound"
-                                    );
+                                    if playing.puppet_alive_at_build.is_none() {
+                                        self.fight_log.begin();
+                                    }
+                                    let missing = |total: usize, resolved: usize| {
+                                        total.saturating_sub(resolved)
+                                    };
+                                    if self.fight_log.bound(
+                                        missing(puppet_report.total, puppet_report.resolved),
+                                        missing(door_report.total, door_report.resolved),
+                                    ) {
+                                        tracing::info!(
+                                            puppets = puppet_report.total,
+                                            puppets_resolved = puppet_report.resolved,
+                                            doors = door_report.total,
+                                            doors_resolved = door_report.resolved,
+                                            "puppet and door models bound"
+                                        );
+                                    }
                                     // The living go on with their clips; T09-324: one that just died fades into its death clip.
                                     let mut puppet_draws = puppet_draws;
                                     puppet_draws.carry_over(
@@ -5523,11 +5543,6 @@ impl App {
                                         playing.animation_time as f32,
                                     );
                                     playing.puppet_draws = puppet_draws;
-                                    tracing::info!(
-                                        total = door_report.total,
-                                        resolved = door_report.resolved,
-                                        "door models bound"
-                                    );
                                     playing.door_batches = door_batches;
                                     playing.door_draws = door_draws;
                                     if !playing.door_built {

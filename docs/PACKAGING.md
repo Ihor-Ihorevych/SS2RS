@@ -65,7 +65,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 | Linux x64 | AppImage | PROPOSED, T03-011 (`P2`, open). See 2.1 |
 | Linux x64 | Flatpak | PROPOSED, T03-011 (open). See 2.1 |
 | macOS arm64 | tar.gz with the two binaries in a folder (`ss2rs-<ver>-aarch64-apple-darwin.tar.gz`) | IMPLEMENTED (workflow, tags and manual runs only). Not a `.app` |
-| macOS | `.app` bundle in a zip or dmg (dmg is PROPOSED) | OPEN: T03-010 (`P2`) |
+| macOS | `.app` bundle in a zip or dmg (dmg is PROPOSED) | OPEN: T03-010 (`P2`). The updater of every version so far looks for `ss2-app` in the archive's own folder, so the plain program has to stay in that place, or those versions can no longer update |
 | macOS | Intel (x86_64) archive | OPEN: `release.yml` builds only the runner's host triple; T03-010 asks for both |
 | macOS | codesign and notarisation | OPEN: needs an Apple Developer account, which the repository **does not have** |
 

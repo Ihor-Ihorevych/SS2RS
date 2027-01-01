@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A report sent after a crash says more about it: the log no longer has a line for every single shot.
 - On a phone, the screen goes dark again when the game is left in a menu or on pause for a few minutes, instead of staying on until the battery is empty.
 - Touch controls: a button under two fingers stays pressed until both are lifted.
 - On a phone whose graphics driver crashes the game at every start or every level, the game tries OpenGL by itself after the second crash.
