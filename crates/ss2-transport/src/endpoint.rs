@@ -1714,6 +1714,8 @@ pub enum ClientEvent {
     },
     /// A reliable event, once, in order.
     Event {
+        /// The host tick it happened on.
+        tick: u32,
         /// The game's bytes.
         bytes: Vec<u8>,
     },
@@ -2116,7 +2118,10 @@ impl<T: Transport> ClientEndpoint<T> {
                         // It was only to be confirmed (T08-188).
                         continue;
                     }
-                    self.pending.push(ClientEvent::Event { bytes: e.event });
+                    self.pending.push(ClientEvent::Event {
+                        tick: u32::try_from(e.tick).unwrap_or(u32::MAX),
+                        bytes: e.event,
+                    });
                 }
             }
             Wire::Pong {

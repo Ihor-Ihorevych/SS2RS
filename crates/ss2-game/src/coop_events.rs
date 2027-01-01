@@ -674,6 +674,13 @@ impl NetEvent {
         )
     }
 
+    /// Whether the event is worth nothing once it is over (T08-189): a sound, a spark, a flash. What somebody says is worth
+    /// hearing late, and a corpse sinks late rather than never.
+    #[must_use]
+    pub fn is_of_the_moment(&self) -> bool {
+        !self.is_key() && !matches!(self, Self::Voice { .. } | Self::CorpseSink { .. })
+    }
+
     /// The bytes of the event, at most [`MAX_EVENT_BYTES`].
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {

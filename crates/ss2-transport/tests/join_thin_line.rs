@@ -67,7 +67,9 @@ fn join(
                     newest = tick;
                     first.get_or_insert(step);
                 }
-                ClientEvent::Event { bytes } => assert_eq!(bytes, [7; 60], "the game's own only"),
+                ClientEvent::Event { bytes, .. } => {
+                    assert_eq!(bytes, [7; 60], "the game's own only")
+                }
                 _ => {}
             }
         }

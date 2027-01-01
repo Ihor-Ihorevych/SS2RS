@@ -551,7 +551,10 @@ fn an_absurd_event_number_does_not_end_the_events() {
     fake.send(to, &events(1, 1)).unwrap();
     let got = client.poll(2);
     assert!(
-        got.contains(&ClientEvent::Event { bytes: vec![5] }),
+        got.contains(&ClientEvent::Event {
+            tick: 1,
+            bytes: vec![5]
+        }),
         "{got:?}"
     );
 }

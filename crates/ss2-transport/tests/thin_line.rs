@@ -328,7 +328,7 @@ fn traffic(
         if now % (1_000_000 / client_hz) < 500 {
             for e in client.poll(now) {
                 match e {
-                    ClientEvent::Event { bytes } if now >= 5_000_000 => {
+                    ClientEvent::Event { bytes, .. } if now >= 5_000_000 => {
                         let sent = u64::from_le_bytes(bytes[..8].try_into().unwrap());
                         waits.push((now - sent) / 1000);
                     }

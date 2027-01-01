@@ -821,41 +821,47 @@ fn a_host_that_vanishes_is_given_up_after_the_idle_time_and_the_tries() {
     assert!(ss2_ui::coop_addr::lost_text(why).starts_with("Lost the host"));
 }
 
+/// A host, and Ann connected to it over a line that stands still while the cell says so.
+fn blackout_rig() -> (Rig<Blackout>, usize, std::rc::Rc<std::cell::Cell<bool>>) {
+    let mut rig: Rig<Blackout> = {
+        let t = UdpTransport::bind("127.0.0.1:0").unwrap();
+        let port2 = t.local_addr().unwrap().port();
+        let never = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut cfg = HostConfig::new(handshake());
+        cfg.max_players = MAX_PLAYERS;
+        cfg.tick_hz = TICK_HZ;
+        cfg.mod_hash = MOD_HASH;
+        let h = HostRuntime::new(NetHostLink::new(HostEndpoint::new(
+            Blackout {
+                inner: t,
+                down: never,
+            },
+            cfg,
+        )));
+        Rig::new(h, port2)
+    };
+    let down = std::rc::Rc::new(std::cell::Cell::new(false));
+    let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
+    let mut t = client_socket(remote).unwrap();
+    let server = t.connect_to(remote);
+    let rt = client_over(
+        Blackout {
+            inner: t,
+            down: down.clone(),
+        },
+        server,
+        "Ann",
+        rig.now,
+    );
+    let a = rig.push_client(rt);
+    assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+    (rig, a, down)
+}
+
 #[test]
 fn a_network_that_drops_for_a_while_comes_back_by_itself() {
     for seconds in [5_u64, 14] {
-        let mut rig: Rig<Blackout> = {
-            let t = UdpTransport::bind("127.0.0.1:0").unwrap();
-            let port2 = t.local_addr().unwrap().port();
-            let never = std::rc::Rc::new(std::cell::Cell::new(false));
-            let mut cfg = HostConfig::new(handshake());
-            cfg.max_players = MAX_PLAYERS;
-            cfg.tick_hz = TICK_HZ;
-            cfg.mod_hash = MOD_HASH;
-            let h = HostRuntime::new(NetHostLink::new(HostEndpoint::new(
-                Blackout {
-                    inner: t,
-                    down: never,
-                },
-                cfg,
-            )));
-            Rig::new(h, port2)
-        };
-        let down = std::rc::Rc::new(std::cell::Cell::new(false));
-        let remote: SocketAddr = format!("127.0.0.1:{}", rig.port).parse().unwrap();
-        let mut t = client_socket(remote).unwrap();
-        let server = t.connect_to(remote);
-        let rt = client_over(
-            Blackout {
-                inner: t,
-                down: down.clone(),
-            },
-            server,
-            "Ann",
-            rig.now,
-        );
-        let a = rig.push_client(rt);
-        assert!(rig.run_until(400, |r| r.connected(a) == Some(1)));
+        let (mut rig, a, down) = blackout_rig();
         rig.run(120);
         let before = rig.clients[a].g.snapshots.len();
         down.set(true);
@@ -876,6 +882,33 @@ fn a_network_that_drops_for_a_while_comes_back_by_itself() {
         );
         assert_eq!(rig.hg.added, 1, "the same seat, not a new player");
     }
+}
+
+/// T08-189: a line that stood still brings all events of the time at once. What is a mere sound or spark of then is not played.
+#[test]
+fn what_was_to_hear_while_the_line_stood_still_is_not_heard_all_at_once() {
+    let sound = |name: &str| {
+        NetEvent::Sound {
+            name: name.into(),
+            at: glam::Vec3::ZERO,
+        }
+        .encode()
+    };
+    let (mut rig, a, down) = blackout_rig();
+    rig.run(120);
+    down.set(true);
+    let word = NetEvent::Message("the gate is open".into()).encode();
+    rig.hg.events.extend([sound("old"), word.clone()]);
+    rig.run(240);
+    rig.hg.events.push(sound("new"));
+    down.set(false);
+    assert!(
+        rig.run_until(300, |r| r.clients[a].g.events.contains(&sound("new"))),
+        "what is to hear now is heard"
+    );
+    let heard = &rig.clients[a].g.events;
+    assert!(heard.contains(&word), "what matters comes late");
+    assert!(!heard.contains(&sound("old")), "four seconds later");
 }
 
 // ---- T08-013b: joining a running game --------------------------------------------------------------------------------

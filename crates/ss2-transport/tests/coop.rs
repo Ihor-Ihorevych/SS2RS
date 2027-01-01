@@ -110,7 +110,7 @@ fn join_inputs_snapshots_and_events() {
         .client_events
         .iter()
         .filter_map(|e| match e {
-            ClientEvent::Event { bytes } => Some(bytes.clone()),
+            ClientEvent::Event { bytes, .. } => Some(bytes.clone()),
             _ => None,
         })
         .collect();
@@ -157,7 +157,7 @@ fn lossy_link_still_delivers_events_once_in_order_and_inputs_by_redundancy() {
         .client_events
         .iter()
         .filter_map(|e| match e {
-            ClientEvent::Event { bytes } => Some(bytes[0]),
+            ClientEvent::Event { bytes, .. } => Some(bytes[0]),
             _ => None,
         })
         .collect();
