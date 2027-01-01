@@ -1852,14 +1852,9 @@ fn load_installed(dir: &Path, id: &str, findings: &mut Vec<ModFinding>) -> Optio
             return None;
         }
     };
-    let folder = dir.join("Content");
     let mut m = ModUnderTest::new(id);
     // The folder name as it is on disk (found without regard to case by `mod_archive_names`).
-    let on_disk = std::fs::read_dir(&folder).ok().and_then(|it| {
-        it.flatten()
-            .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(id) && e.path().is_dir())
-            .map(|e| e.path())
-    })?;
+    let on_disk = crate::mods::mod_folder(dir, id).ok()?;
     for name in names {
         match ArchiveVfs::from_file(on_disk.join(&name)) {
             Ok(archive) => {

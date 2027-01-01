@@ -975,6 +975,33 @@ mod tests {
         assert!(huge.message.contains("too large"), "{}", huge.message);
     }
 
+    /// T13-044: the id is the name with every letter in lower case, and the folder of it is found again.
+    #[test]
+    fn a_mod_whose_name_has_a_capital_outside_ascii_is_listed_and_mounted() {
+        let dir = install();
+        let content = dir.path().join("Content");
+        for (name, id) in [("Über", "über"), ("Зима", "зима")] {
+            std::fs::write(
+                content.join(format!("{name}.mod")),
+                "MODULES = Sam2Game <TOOLS>Sam2GameGui ;",
+            )
+            .unwrap();
+            let archive = format!("{name}.gro");
+            fixture::write_gro(&content.join(name), &archive, &[("Content/x.txt", id)]);
+            let found = scan_installed_mods(dir.path()).unwrap();
+            let listed = found.get(id).expect("listed");
+            assert_eq!(listed.archives, [archive]);
+            assert!(!found.without_files.iter().any(|m| m == id));
+            let plan = found.plan(&[id.to_string()]).unwrap();
+            let mounted = mount_mods(dir.path(), &found, &plan).unwrap();
+            let read = mounted.vfs.read(&p("content/x.txt")).unwrap();
+            assert_eq!(read, id.as_bytes());
+            let nfo = format!("THUMBNAIL = \"Content/{name}/Picture.tex\" ;");
+            let picture = crate::mod_thumbnail_path(nfo.as_bytes(), name);
+            assert_eq!(picture, Some(format!("content/{id}/picture.tex")));
+        }
+    }
+
     #[test]
     fn mounting_stacks_the_mods_in_plan_order_and_later_wins() {
         let dir = install();

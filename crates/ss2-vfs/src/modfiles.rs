@@ -70,7 +70,7 @@ pub fn mod_thumbnail_path(nfo: &[u8], id: &str) -> Option<String> {
     let rest = path
         .as_str()
         .strip_prefix("content/")?
-        .strip_prefix(&id.to_ascii_lowercase())?
+        .strip_prefix(&id.to_lowercase())?
         .strip_prefix('/')?;
     (!rest.is_empty() && !rest.contains('/') && path.extension() == Some("tex"))
         .then(|| path.as_str().to_owned())
