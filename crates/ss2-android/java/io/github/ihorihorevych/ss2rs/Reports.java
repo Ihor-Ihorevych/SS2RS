@@ -111,11 +111,13 @@ public final class Reports {
     }
 
     /**
-     * Ask the player with the phone's own dialog. "Send report" saves report as a file and lets the player pick the app that
+     * Ask the player with the phone's own dialog. words has its words in the player's language, a line each: the button that
+     * closes it, the one that sends, the one that opens the group, the heading of the list of apps, and the starts of "saved
+     * as" and "could not be sent". The button that sends saves report as a file and lets the player pick the app that
      * gets it; brief is what goes out as a message where no file can be handed over. With an address in group a button more opens
      * it. Does not wait: see showing.
      */
-    public static void show(final Activity activity, final String message, final String close, final String report,
+    public static void show(final Activity activity, final String message, final String words, final String report,
             final String brief, final String group) {
         open = true;
         try {
@@ -123,7 +125,7 @@ public final class Reports {
                 @Override
                 public void run() {
                     try {
-                        ask(activity, message, close, report, brief, group);
+                        ask(activity, message, words.split("\n"), report, brief, group);
                     } catch (Throwable t) {
                         Log.w(TAG, "the message could not be shown", t);
                         open = false;
@@ -141,8 +143,8 @@ public final class Reports {
         return open;
     }
 
-    private static void ask(final Activity activity, String message, String close, final String report, final String brief,
-            final String group) {
+    private static void ask(final Activity activity, String message, final String[] words, final String report,
+            final String brief, final String group) {
         if (activity.isFinishing() || activity.isDestroyed()) {
             open = false;
             return;
@@ -150,13 +152,13 @@ public final class Reports {
         AlertDialog.Builder builder = new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("SS2RS")
                 .setMessage(message)
-                .setPositiveButton("Send report", new DialogInterface.OnClickListener() {
+                .setPositiveButton(words[1], new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        send(activity, report, brief);
+                        send(activity, words, report, brief);
                     }
                 })
-                .setNegativeButton(close, null)
+                .setNegativeButton(words[0], null)
                 .setOnDismissListener(new DialogInterface.OnDismissListener() {
                     @Override
                     public void onDismiss(DialogInterface dialog) {
@@ -164,7 +166,7 @@ public final class Reports {
                     }
                 });
         if (!group.isEmpty()) {
-            builder.setNeutralButton("Open the group", new DialogInterface.OnClickListener() {
+            builder.setNeutralButton(words[2], new DialogInterface.OnClickListener() {
                 @Override
                 public void onClick(DialogInterface dialog, int which) {
                     try {
@@ -182,7 +184,7 @@ public final class Reports {
         dialog.show();
     }
 
-    private static void send(Activity activity, String report, String brief) {
+    private static void send(Activity activity, String[] words, String report, String brief) {
         try {
             Intent send = new Intent(Intent.ACTION_SEND);
             send.setType("text/plain");
@@ -194,16 +196,16 @@ public final class Reports {
                 // The grant follows the clip through the system's list of apps.
                 send.setClipData(ClipData.newRawUri(name, file));
                 send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                Toast.makeText(activity, "Saved as " + FOLDER + "/" + name, Toast.LENGTH_LONG).show();
+                Toast.makeText(activity, words[4] + " " + FOLDER + "/" + name, Toast.LENGTH_LONG).show();
             } else {
                 send.putExtra(Intent.EXTRA_TEXT, brief);
             }
-            Intent chooser = Intent.createChooser(send, "Send the SS2RS report");
+            Intent chooser = Intent.createChooser(send, words[3]);
             chooser.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             activity.startActivity(chooser);
         } catch (Throwable t) {
             Log.w(TAG, "the report could not be sent", t);
-            Toast.makeText(activity, "The report could not be sent: " + t, Toast.LENGTH_LONG).show();
+            Toast.makeText(activity, words[5] + " " + t, Toast.LENGTH_LONG).show();
         }
     }
 

@@ -9,10 +9,12 @@
 
 use std::io::{BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use ss2_render::RenderError;
+use ss2_ui::l10n::{StringTable, own_table};
+use ss2_ui::own_text::say;
 
 /// Set to anything but empty or `0` to not wait for Enter at the end.
 const NO_PAUSE_ENV: &str = "SS2_NO_PAUSE";
@@ -23,12 +25,33 @@ static LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
 /// Whether a player started this run and is there to read the text ([`a_player_is_there`]).
 static PLAYER: AtomicBool = AtomicBool::new(false);
 
-/// What the player was last told by [`tell_and_wait`], in the words for a phone.
-static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// The headline and the detail the player was last told by [`tell_and_wait`], in English.
+static SAID: Mutex<Option<(String, Option<String>)>> = Mutex::new(None);
 
-/// What [`tell_and_wait`] had to say, for the dialog a phone shows ([`crate::report`]): `None` when nothing went wrong.
-pub(crate) fn said() -> Option<String> {
+/// The language the game was in, once it is known ([`speak`]).
+static LANGUAGE: Mutex<Option<String>> = Mutex::new(None);
+
+/// What [`tell_and_wait`] had to say, its headline and its detail, for the dialog a phone shows ([`crate::report`]): `None` when
+/// nothing went wrong.
+pub(crate) fn said() -> Option<(String, Option<String>)> {
     SAID.lock().ok().and_then(|said| said.clone())
+}
+
+/// The game is in the language `locale` from now on, and so is what a player is told at its end (T10-214).
+pub(crate) fn speak(locale: &str) {
+    if let Ok(mut language) = LANGUAGE.lock() {
+        *language = Some(locale.to_owned());
+    }
+}
+
+/// Our own texts in the language the game was in, or before it had one in the system's. They need no install. English in the unit
+/// tests, which hand over the table they want: the language is the whole program's.
+pub(crate) fn words() -> StringTable {
+    if cfg!(test) {
+        return StringTable::new();
+    }
+    let known = LANGUAGE.lock().ok().and_then(|l| l.clone());
+    own_table(&known.unwrap_or_else(|| crate::strings::locale(None, "")))
 }
 
 /// Say whether a player started this run: a window with the game, and not a `dedicated` server.
@@ -41,25 +64,41 @@ pub(crate) fn remember_log_dir(dir: &Path) {
     let _ = LOG_DIR.set(dir.to_path_buf());
 }
 
-/// The text a player reads when the program ends in `headline`, with what went wrong (`detail`) and where the log is.
-pub(crate) fn closing_text(headline: &str, detail: Option<&str>, log_dir: Option<&Path>) -> String {
-    let mut text = format!("\n{headline}\n");
+/// The text a player reads when the program ends in `headline`, with what went wrong (`detail`) and where the log is, in the
+/// language of `words`.
+pub(crate) fn closing_text(
+    words: &StringTable,
+    headline: &str,
+    detail: Option<&str>,
+    log_dir: Option<&Path>,
+) -> String {
+    let mut text = format!("\n{}\n", say(words, headline));
     if let Some(detail) = detail {
-        text.push_str(&format!("\n{detail}\n"));
+        text.push_str(&format!("\n{}\n", say(words, detail)));
     }
-    text.push_str("\nWhat you can do:\n");
-    text.push_str("  - Start SS2RS again. If it stops again, report it at https://github.com/Ihor-Ihorevych/SS2RS/issues\n");
-    match log_dir {
-        Some(dir) => text.push_str(&format!(
-            "  - Attach the newest files from this folder to the report: {}\n    (ss2-app.log, and the crash-... files in its crashes folder)\n",
+    text.push_str(&format!("\n{}\n", say(words, "What you can do:")));
+    let mut point = |line: &str| text.push_str(&format!("  - {}\n", say(words, line)));
+    point(
+        "Start SS2RS again. If it stops again, report it at https://github.com/Ihor-Ihorevych/SS2RS/issues",
+    );
+    if let Some(dir) = log_dir {
+        let attach = format!(
+            "Attach the newest files from this folder to the report: {}",
             dir.display()
-        )),
-        None => text.push_str("  - Say in the report what you did just before it stopped.\n"),
+        );
+        let which = "(ss2-app.log, and the crash-... files in its crashes folder)";
+        point(&format!(
+            "{}\n    {}",
+            say(words, &attach),
+            say(words, which)
+        ));
+        point(
+            "A report is public. Your user name and network addresses can stand in these files: take out what nobody should see.",
+        );
+    } else {
+        point("Say in the report what you did just before it stopped.");
     }
-    if log_dir.is_some() {
-        text.push_str("  - A report is public. Your user name and network addresses can stand in these files: take out what nobody should see.\n");
-    }
-    text.push_str("  - Do not attach any file of the game itself.\n");
+    point("Do not attach any file of the game itself.");
     text
 }
 
@@ -87,12 +126,11 @@ pub(crate) fn needs_a_window(player: bool, stderr_is_terminal: bool, opted_out: 
 /// terminal show it in a window.
 pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
     if let Ok(mut said) = SAID.lock() {
-        *said = Some(detail.map_or_else(
-            || headline.to_owned(),
-            |detail| format!("{headline} {detail}"),
-        ));
+        *said = Some((headline.to_owned(), detail.map(str::to_owned)));
     }
-    let text = closing_text(headline, detail, LOG_DIR.get().map(PathBuf::as_path));
+    let words = words();
+    let log_dir = LOG_DIR.get().map(PathBuf::as_path);
+    let text = closing_text(&words, headline, detail, log_dir);
     eprint!("{text}");
     let opted_out = pause_is_off(std::env::var(NO_PAUSE_ENV).ok().as_deref());
     if needs_a_window(
@@ -108,7 +146,7 @@ pub(crate) fn tell_and_wait(headline: &str, detail: Option<&str>) {
         std::io::stdin().is_terminal(),
         opted_out,
     ) {
-        eprintln!("\nPress Enter to close this window.");
+        eprintln!("\n{}", say(&words, "Press Enter to close this window."));
         let _ = std::io::stdin().lock().read_line(&mut String::new());
     }
 }
@@ -169,21 +207,21 @@ pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>) -> String {
 /// [`graphics_stopped`], in the words for a `phone` or for a PC.
 fn graphics_stopped_on(error: &str, saved: Option<bool>, phone: bool) -> String {
     let saves = match saved {
-        Some(true) => " Your game was saved just now: start SS2RS again and choose Continue.",
+        Some(true) => "Your game was saved just now: start SS2RS again and choose Continue.",
         Some(false) => {
-            " The game could not be saved just now; the save before it is kept. Start SS2RS again and choose Continue."
+            "The game could not be saved just now; the save before it is kept. Start SS2RS again and choose Continue."
         }
-        None => " Start SS2RS again.",
+        None => "Start SS2RS again.",
     };
     if phone {
         return format!(
-            "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back.{saves} If it \
+            "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back. {saves} If it \
              happens again, lower the texture size and the render scale in the video options. ({error})"
         );
     }
     format!(
         "The graphics card stopped working while the game ran, and the picture could not be brought back. This happens after \
-         a driver update or reset.{saves} If it happens again, install the newest driver for your graphics card from its maker \
+         a driver update or reset. {saves} If it happens again, install the newest driver for your graphics card from its maker \
          (NVIDIA, AMD or Intel). ({error})"
     )
 }
@@ -206,6 +244,7 @@ mod tests {
     #[test]
     fn the_closing_text_says_what_to_do_and_where_the_log_is() {
         let text = closing_text(
+            &StringTable::new(),
             "SS2RS could not start.",
             Some("no window"),
             Some(Path::new("C:/logs")),
@@ -237,9 +276,52 @@ mod tests {
         assert!(!none.contains("saved"), "{none}");
     }
 
+    /// T10-214: every sentence of ours is in the player's language, what the driver said stays for the report.
+    #[test]
+    fn a_player_reads_it_in_their_language() {
+        let errors = [
+            RenderError::NoAdapter("no adapter. none".into()),
+            RenderError::Surface("x".into()),
+            RenderError::DeviceLost("x".into()),
+            RenderError::OutOfMemory("x".into()),
+        ];
+        for (language, start) in [("deu", "Starte SS2RS"), ("rus", "Запустите SS2RS")] {
+            let words = own_table(language);
+            let mut details = Vec::new();
+            for phone in [false, true] {
+                details.extend(errors.iter().map(|e| renderer_failure_on(e, phone)));
+                for saved in [Some(true), Some(false), None] {
+                    details.push(graphics_stopped_on("device lost", saved, phone));
+                }
+            }
+            for headline in [
+                "SS2RS could not run.",
+                "SS2RS has stopped because of an error.",
+            ] {
+                for dir in [None, Some(Path::new("C:/logs"))] {
+                    for detail in &details {
+                        let text = closing_text(&words, headline, Some(detail), dir);
+                        for english in ["the", "start", "and", "your", "report", "again"] {
+                            assert!(
+                                !text
+                                    .split(|c: char| !c.is_alphabetic())
+                                    .any(|w| w == english),
+                                "{language}: {english} in {text}"
+                            );
+                        }
+                        assert!(text.contains(start), "{text}");
+                    }
+                }
+            }
+            let text = say(&words, &renderer_failure_on(&errors[0], false)).into_owned();
+            assert!(text.contains("no adapter. none"), "{text}");
+            assert!(text.contains("NVIDIA"), "{text}");
+        }
+    }
+
     #[test]
     fn without_a_log_folder_it_still_says_what_to_do() {
-        let text = closing_text("SS2RS has stopped.", None, None);
+        let text = closing_text(&StringTable::new(), "SS2RS has stopped.", None, None);
         assert!(text.contains("report"), "{text}");
         assert!(!text.contains("folder:"), "{text}");
     }
