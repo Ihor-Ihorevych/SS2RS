@@ -85,6 +85,8 @@ impl Reporter {
             "(Landroid/content/Context;)Ljava/lang/String;",
             &[JValue::Object(activity)]
         )?;
+        // T03-167: a crash may be the graphics driver's.
+        ss2_app::driver_watch::note_end(answer.as_deref().unwrap_or_default());
         let Some(mut end) = answer.as_deref().and_then(LastEnd::parse) else {
             return Ok(None);
         };

@@ -9,6 +9,7 @@
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::RenderError;
@@ -329,6 +330,15 @@ pub fn set_pipeline_cache_dir(dir: Option<PathBuf>) {
         .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
 }
 
+/// Whether OpenGL is used where no graphics API was chosen ([`prefer_opengl`]).
+static OPENGL_PREFERRED: AtomicBool = AtomicBool::new(false);
+
+/// Make every renderer from now on with OpenGL, unless [`BACKEND_ENV`] chooses an API: for a phone whose Vulkan driver crashes
+/// (T03-167).
+pub fn prefer_opengl(on: bool) {
+    OPENGL_PREFERRED.store(on, Ordering::Relaxed);
+}
+
 impl GpuConfig {
     /// This configuration with the pipeline cache kept in `dir`.
     #[must_use]
@@ -398,6 +408,9 @@ impl GpuConfig {
             tracing::warn!("{warning}");
         }
         let mut config = parsed.config;
+        if config.backend == BackendChoice::Auto && OPENGL_PREFERRED.load(Ordering::Relaxed) {
+            config.backend = BackendChoice::Gl;
+        }
         config.pipeline_cache_dir = PIPELINE_CACHE_DIR
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

@@ -54,6 +54,7 @@ mod diamond_glow;
 mod display_ramp;
 mod door_render;
 mod door_sound;
+pub mod driver_watch;
 mod enemy_sound;
 mod failure;
 mod flicker;

@@ -1044,6 +1044,8 @@ struct App {
     loading_screen: LoadingScreen,
     /// T03-138: when the system last said memory is short, and what the answer gave back.
     low_memory: low_memory::LowMemory,
+    /// T03-167: whether the phone's graphics driver brings the game down.
+    driver_watch: crate::driver_watch::DriverWatch,
     /// The menus in the original's look (T10-047).
     menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
@@ -1479,6 +1481,15 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T05-008: where the renderer keeps its pipeline cache (Vulkan only), with the other rebuildable data. Set before
     // the window's renderer is made; a file there that cannot be used is ignored and written anew.
     ss2_render::gpu::set_pipeline_cache_dir(options.paths.map(|p| p.cache_dir.join("pipelines")));
+    if cfg!(target_os = "android")
+        && let Some(paths) = options.paths
+    {
+        app.driver_watch = crate::driver_watch::DriverWatch::begin(&paths.cache_dir);
+        if app.driver_watch.wants_opengl() {
+            tracing::warn!("the game died in use at its last starts: trying OpenGL");
+            ss2_render::gpu::prefer_opengl(true);
+        }
+    }
     app.profiles = profiles;
     app.refresh_continue();
     app.combo_weapons = options.combo_weapons;
@@ -1618,6 +1629,7 @@ impl App {
             scale_input: crate::gpu_scale::ScaleInput::default(),
             loading_screen: LoadingScreen::default(),
             low_memory: Default::default(),
+            driver_watch: Default::default(),
             menu_view: MenuView::default(),
             level_end: None,
             movie: None,
@@ -2695,6 +2707,7 @@ impl App {
         let focused = self.os_focused && !self.in_background;
         self.sound.set_focus(focused);
         self.window_focused = focused;
+        self.driver_watch.set_in_use(focused);
         // T03-155: these play on the interface's bus, which a lost focus leaves alone.
         self.movie_follows_focus();
         if !focused {
@@ -7220,6 +7233,9 @@ impl AppHandler for App {
             self.redraw();
         }
         self.end_stats_frame(was_playing, drawing.elapsed(), started.elapsed());
+        if was_playing && self.window_focused {
+            self.driver_watch.played(frame.delta.as_secs_f32());
+        }
         // T10-130: the options' maximum frame rate; T09-854: and 20 for a window without the focus.
         let keeps_rate = self.hosting_coop()
             || self.dedicated.is_some()
@@ -7264,6 +7280,8 @@ impl PlatformApp for App {
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
         // Frames without a window are not the screen's; and it is asked for its rate again.
         self.screen_rate = ScreenRate::default();
+        // T03-167: before the driver is asked for anything.
+        self.driver_watch.set_in_use(true);
         // T03-008: back from the background (Android makes a new window) the renderer is still here, with its device,
         // images and world: it only needs a surface on the new window.
         if let Some(renderer) = self.renderer.as_mut()
@@ -7280,7 +7298,10 @@ impl PlatformApp for App {
                 window.size(),
                 self.state.settings.vsync,
             )
-            .map_err(|e| crate::failure::renderer_failure(&e))?;
+            .map_err(|e| {
+                self.driver_watch.gave_up();
+                crate::failure::renderer_failure(&e)
+            })?;
             let mut renderer = renderer;
             renderer.hold_pictures(window.is_told_when_to_show());
             let report = renderer.report();
@@ -7332,6 +7353,7 @@ impl PlatformApp for App {
     }
 
     fn exiting(&mut self) {
+        self.driver_watch.set_in_use(false);
         // T10-193: a slider that was let go with the game ending still gets its value kept.
         self.write_waiting_files(true);
         // T08-022b: a save on its way ends with the process otherwise.
@@ -7340,6 +7362,7 @@ impl PlatformApp for App {
     }
 
     fn window_lost(&mut self) {
+        self.driver_watch.set_in_use(false);
         // T10-193: a phone that goes to the background may be ended there.
         self.write_waiting_files(true);
         // T03-008: the surface goes (it holds the window), the device and everything uploaded to it stay for the
