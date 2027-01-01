@@ -360,9 +360,9 @@ fn the_hud_s_score_follows_the_session_s_real_score() {
 
 #[test]
 fn scroll_switch_request_maps_up_to_next_down_to_previous_and_zero_to_nothing() {
-    assert_eq!(scroll_switch_request(1.0), Some(SwitchRequest::Next));
-    assert_eq!(scroll_switch_request(-1.0), Some(SwitchRequest::Previous));
-    assert_eq!(scroll_switch_request(0.0), None);
+    assert_eq!(scroll_switch_request(1), Some(SwitchRequest::Next));
+    assert_eq!(scroll_switch_request(-2), Some(SwitchRequest::Previous));
+    assert_eq!(scroll_switch_request(0), None);
 }
 
 /// T09-036: without game data (the test room) there is no weapon inventory (`Playing::weapons` is

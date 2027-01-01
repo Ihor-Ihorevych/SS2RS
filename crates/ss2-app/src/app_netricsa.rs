@@ -309,13 +309,7 @@ impl App {
                 }
             }
             InputEvent::Scroll { dy, .. } => {
-                let lines = if dy > 0.0 {
-                    -WHEEL_LINES
-                } else if dy < 0.0 {
-                    WHEEL_LINES
-                } else {
-                    0
-                };
+                let lines = -self.page_wheel.turn(dy * WHEEL_LINES as f32);
                 // The wheel has no second axis: it scrolls the description while that is what the left box shows.
                 if self.hud.netricsa_description() {
                     self.hud.scroll_netricsa_description(lines);
