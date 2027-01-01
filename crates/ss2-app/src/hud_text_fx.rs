@@ -159,7 +159,8 @@ mod tests {
         }
     }
 
-    /// Data-gated, and only with the Renovation mod in the install: its left weapon's line turns its letters (T10-219).
+    /// Data-gated, and only with the Renovation mod in the install: its left weapon's line is read, turning letters
+    /// and all (T10-219). The mod hides it: no size, and a place below the screen.
     #[test]
     fn the_renovation_mods_turning_letters_are_read() {
         let dir = ss2_testkit::require_game_data!();
@@ -176,7 +177,7 @@ mod tests {
         let choose = load(game.vfs()).choose_left.expect("changeleftweapon.tfx");
         let turns = |l: &LetterPart| matches!(l.kind, LetterKind::Turn([from, to]) if from != to);
         assert!(choose.letters.iter().any(turns), "{:?}", choose.letters);
-        eprintln!("timing {:?}, letters {:?}", choose.timing, choose.letters);
+        assert_eq!(choose.scale, 0.0);
     }
 
     /// Data-gated: the left weapon's line is read with its letters' effects.

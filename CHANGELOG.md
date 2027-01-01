@@ -12,7 +12,7 @@ mod author.
 
 ### Fixed
 
-- With the Renovation mod, and with a copy of the game without its patches, "Choose left weapon" and "Sprint always: ON" are written on the screen again, with letters that turn. The file of that effect was not understood and nothing was shown.
+- With a copy of the game that has none of its patches, "Choose left weapon" and "Sprint always: ON" are written on the screen again, with letters that turn. The file of that effect was not understood and nothing was shown.
 - On a phone, the screen goes dark again when the game is left in a menu or on pause for a few minutes, instead of staying on until the battery is empty.
 - Touch controls: a button under two fingers stays pressed until both are lifted.
 - On a phone whose graphics driver crashes the game at every start or every level, the game tries OpenGL by itself after the second crash.
