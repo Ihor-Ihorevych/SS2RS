@@ -1435,6 +1435,15 @@ pub(crate) fn mod_stores(paths: Option<&PlatformPaths>) -> (Option<PathBuf>, Opt
     (own, shared)
 }
 
+/// The scope of a player who holds it ends; one that is switched stays.
+fn let_go_of_scope(zoom: &mut Option<SniperZoom>, mode: ss2_ui::accessibility::HoldMode) {
+    if mode == ss2_ui::accessibility::HoldMode::Hold
+        && let Some(zoom) = zoom
+    {
+        zoom.deactivate();
+    }
+}
+
 /// Run the interactive app.
 pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
     // T10-094: the player's files are those of the profile that was in use last (the first one's are where they always were).
@@ -2721,6 +2730,7 @@ impl App {
         if !focused {
             self.stop_statistics_loop();
             self.controls.release_all();
+            self.drop_held_scope();
             self.release_touch();
             self.release_play_touch();
             // T09-855: the release that follows a lost focus clicks nothing: the press is taken back.
@@ -2776,13 +2786,10 @@ impl App {
     }
 
     /// T09-855: a player who holds the scope (T10-010b) loses it when the game is held: the button's release is not
-    /// heard under a menu, the console or Netricsa.
+    /// heard under a menu, the console or Netricsa, nor (T09-953) by a window without the focus, the chat's line or a movie.
     fn drop_held_scope(&mut self) {
-        if self.game.accessibility.scope == ss2_ui::accessibility::HoldMode::Hold
-            && let Some(Phase::Playing(playing)) = &mut self.phase
-            && let Some(zoom) = playing.sniper_zoom.as_mut()
-        {
-            zoom.deactivate();
+        if let Some(Phase::Playing(playing)) = &mut self.phase {
+            let_go_of_scope(&mut playing.sniper_zoom, self.game.accessibility.scope);
         }
     }
 
@@ -4375,7 +4382,7 @@ impl App {
                 );
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
-                // T08-185: nobody hears what the watcher of a recording says or marks.
+                // T08-185: nobody hears what the watcher of a recording says or marks, and the hands in it are not theirs (T08-193).
                 let watching = self.coop.as_ref().is_some_and(|c| c.is_recording());
                 let mark = self.controls.take_ping() && !watching;
                 // T10-014b: the chat: the key opens its line, what was typed goes out.
@@ -4386,6 +4393,7 @@ impl App {
                 } else if chat {
                     self.chat.open();
                     self.controls.release_all();
+                    let_go_of_scope(&mut playing.sniper_zoom, self.game.accessibility.scope);
                 }
                 if let Some(text) = self.chat.take_said()
                     && let Some(coop) = &mut self.coop
@@ -4395,6 +4403,7 @@ impl App {
                 }
                 // T09-892: the reload key; a client's host does it to his copy of these weapons as well.
                 if self.controls.take_reload()
+                    && !watching
                     && playing.session.vitals().is_alive()
                     && !playing.session.hands_busy()
                     && playing.session.gameplay().current_camera().is_none()
@@ -4412,7 +4421,7 @@ impl App {
                         coop.note_ping();
                     }
                     // T08-043: a client's grenade is thrown by the host: the press goes with the input.
-                    if coop.is_client() && self.controls.take_throw_grenade() {
+                    if coop.is_client() && self.controls.take_throw_grenade() && !watching {
                         // T08-070: the grenade leaves the hand at once; the host's replaces it.
                         let seq = if playing.session.gameplay().current_camera().is_none()
                             && let Some(vfs) = self.levels.vfs()

@@ -103,6 +103,24 @@ pub(crate) fn lines_at(
         .collect()
 }
 
+/// [`lines_at`] in letters of `size`, or as much smaller as it takes for all of them, each `gap` apart, to fit in `height` (T10-223: the
+/// largest of the player's sizes ran off the top of the screen). With the size they fit in.
+pub(crate) fn fitting(
+    cues: &[Cue],
+    clock: f64,
+    speech: &SpeechSettings,
+    mut size: f32,
+    (height, gap): (f32, f32),
+) -> (Vec<String>, f32) {
+    loop {
+        let lines = lines_at(cues, clock, speech, size);
+        if size <= 8.0 || lines.len() as f32 * (size + gap) <= height {
+            return (lines, size);
+        }
+        size *= 0.93;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +241,23 @@ mod tests {
                 assert!(width(line, size) + BAR_PAD <= MAX_WIDTH + 0.01);
             }
         }
+    }
+
+    /// T10-223: what does not fit above the foot of the screen is written smaller, and nothing else is.
+    #[test]
+    fn the_largest_lettering_does_not_leave_the_top_of_the_screen() {
+        let all = SpeechSettings::default();
+        let text = "word ".repeat(24);
+        let cues = [cue(0.0, 5.0, &text, None), cue(0.0, 5.0, &text, None)];
+        let largest = 22.0 * 3.4;
+        let room = (420.0, 2.0);
+        let plain = lines_at(&cues, 1.0, &all, largest);
+        assert!(plain.len() as f32 * (largest + 2.0) > 420.0);
+        let (lines, size) = fitting(&cues, 1.0, &all, largest, room);
+        assert!(size < largest && lines.len() as f32 * (size + 2.0) <= 420.0);
+        assert_eq!(lines, lines_at(&cues, 1.0, &all, size));
+        assert_eq!(fitting(&cues, 1.0, &all, 22.0, room).1, 22.0);
+        assert_eq!(fitting(&[], 1.0, &all, largest, room).1, largest);
     }
 
     /// T10-196: a long line of capitals, of Cyrillic and of wide letters is as wide as it is measured, and so a full line
