@@ -2568,6 +2568,76 @@ fn another_profile_brings_its_language_and_keeps_the_sound_device() {
     assert_eq!(a.game.output_device.as_deref(), Some("Headphones"));
 }
 
+/// T09-953: and so it does when the window loses the focus or a movie begins.
+#[test]
+fn a_held_scope_goes_where_its_release_is_not_heard() {
+    use ss2_game::sniper_zoom::ZoomParams;
+    use ss2_ui::accessibility::HoldMode;
+    let mut a = app();
+    a.start_level = Some(TEST_ROOM_ID.to_string());
+    until_playing(&mut a);
+    let unfocused = |a: &mut App| {
+        a.os_focused = false;
+        a.apply_focus();
+        a.os_focused = true;
+        a.apply_focus();
+    };
+    let movie = |a: &mut App| {
+        a.begin_movies(vec!["none".into()], movies::MovieAfter::Nothing);
+        a.movie = None;
+    };
+    let ways: [&dyn Fn(&mut App); 2] = [&unfocused, &movie];
+    for (at, way) in ways.iter().enumerate() {
+        for (mode, stays) in [(HoldMode::Toggle, true), (HoldMode::Hold, false)] {
+            a.game.accessibility.scope = mode;
+            let mut zoom = SniperZoom::new(ZoomParams {
+                min_factor: 2.0,
+                max_factor: 4.0,
+                full_zooming_time: 0.8,
+                damage: 1.0,
+                zoom_damage: 1.0,
+            });
+            zoom.toggle();
+            let Some(Phase::Playing(p)) = &mut a.phase else {
+                panic!("not playing")
+            };
+            p.sniper_zoom = Some(zoom);
+            way(&mut a);
+            let Some(Phase::Playing(p)) = &a.phase else {
+                panic!("not playing")
+            };
+            let zoomed = p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed);
+            assert_eq!(zoomed, stays, "{at} {mode:?}");
+        }
+    }
+}
+
+/// T09-953: nor is it heard while the chat's line is open.
+#[test]
+fn a_held_scope_goes_with_the_chats_line() {
+    use ss2_game::weapon_data::AmmoKind;
+    use ss2_ui::accessibility::HoldMode;
+    let _dir = ss2_testkit::require_game_data!();
+    let mut a = app_holding(13, Some((AmmoKind::SniperBullets, 5)));
+    let level = a.start_level.clone().unwrap_or_default();
+    a.coop = Some(crate::coop_app::CoopApp::start(&host_args(), &level).unwrap());
+    let zoomed = |a: &App| match &a.phase {
+        Some(Phase::Playing(p)) => p.sniper_zoom.as_ref().is_some_and(SniperZoom::is_zoomed),
+        _ => panic!("not playing"),
+    };
+    for (mode, stays) in [(HoldMode::Hold, false), (HoldMode::Toggle, true)] {
+        a.game.accessibility.scope = mode;
+        a.bound_input(Binding::Mouse(MouseButton::Right), true, false, false);
+        run_script(&mut a, [ScriptStep::Frame]);
+        assert!(zoomed(&a), "{mode:?}");
+        run_script(&mut a, [key(KeyCode::T, true), ScriptStep::Frame]);
+        assert!(a.chat.is_open());
+        assert_eq!(zoomed(&a), stays, "{mode:?}");
+        a.chat.close();
+        run_script(&mut a, [key(KeyCode::T, false), ScriptStep::Frame]);
+    }
+}
+
 /// T09-855: a held scope goes when the game is held, for the button's release is not heard there.
 #[test]
 fn a_held_scope_goes_with_the_pause_menu_and_a_toggled_one_stays() {

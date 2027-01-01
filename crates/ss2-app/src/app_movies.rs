@@ -74,6 +74,7 @@ impl App {
     pub(crate) fn begin_movies(&mut self, movies: Vec<String>, after: MovieAfter) {
         tracing::info!(?movies, ?after, "movies begin");
         self.controls.release_all();
+        self.drop_held_scope();
         self.capture_cursor(false);
         self.movie = Some(MovieScreen::new(movies));
         self.movie_after = after;

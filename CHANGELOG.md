@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- The sniper scope of a player who holds it ("Sniper scope: hold") no longer stays on after switching to another window, opening the chat or a movie, where the release of the button is not heard.
 - Linux: the keys and the crosshair of the original game's profile are taken over also from a copy of the game whose folder names are in small letters.
 - Co-op: a player whose copy of the game has other patches than the host's is told so when a level is not the same in both. They used to play on with things missing or in the wrong place.
 - A copy of the game without its patches, or with only the early ones, has its real menus, lettering, pictures and crosshair. It had a bare list of buttons for a menu.
