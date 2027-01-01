@@ -456,6 +456,52 @@ fn a_guests_menu_votes_on_a_server() {
     }
 }
 
+/// T08-192: whoever has loaded the level first does not decide for those who are still loading it.
+#[test]
+fn a_vote_waits_for_who_is_still_loading() {
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    drop(free);
+    let mut a = server_on(port);
+    let mut ann = guest_of(port, "Ann");
+    let until = Instant::now() + Duration::from_secs(60);
+    let step = |a: &mut App, guests: &mut [&mut App]| {
+        assert!(Instant::now() < until, "it never came to an end");
+        frames(a, FRAME.as_secs_f32());
+        for guest in guests {
+            frames(guest, FRAME.as_secs_f32());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    while !(ann.is_playing() && session(&mut ann).team().is_some()) {
+        step(&mut a, &mut [&mut ann]);
+    }
+    // Bob has his seat, and his game stands in the middle of the loading.
+    let mut bob = guest_of(port, "Bob");
+    while session(&mut a).seat_count() < 2 {
+        step(&mut a, &mut [&mut ann, &mut bob]);
+    }
+    assert_eq!(a.coop.as_ref().unwrap().loading().len(), 1);
+    ann.restart_chapter();
+    let mut time = session(&mut a).stats().time;
+    for _ in 0..60 {
+        step(&mut a, &mut [&mut ann]);
+        let now = session(&mut a).stats().time;
+        assert!(now >= time, "one of two started it again");
+        time = now;
+    }
+    assert_eq!(a.dedicated.as_ref().unwrap().votes.len(), 1);
+    // He is there now, and agrees.
+    while !(bob.is_playing() && session(&mut bob).team().is_some()) {
+        step(&mut a, &mut [&mut ann, &mut bob]);
+    }
+    assert_eq!(a.dedicated.as_ref().unwrap().votes.len(), 1, "it waited");
+    bob.restart_chapter();
+    while a.is_playing() && session(&mut a).stats().time >= time {
+        step(&mut a, &mut [&mut ann, &mut bob]);
+    }
+}
+
 /// T10-151: where the server lets its players choose the level, the pause menu of its guests has a page for the vote, and the
 /// vote for a level the server has not is answered in the chat.
 #[test]
