@@ -111,6 +111,84 @@ fn particles_of_the_sky_are_seen_from_its_viewer_behind_the_world() {
     assert!(close(px(&none, 4, 32), SKY_PX, 2));
 }
 
+/// T04-187: a placement of the sky is drawn from the sky's viewer at any distance and not where it stands; the world
+/// hides it however near the viewer it is, and a nearer one hides a farther one and the particles behind it.
+#[test]
+fn models_of_the_sky_are_seen_from_its_viewer_behind_the_world() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let viewer = Vec3::new(0.0, -40.0, -4.0);
+    let mesh = r.create_mesh(&square_mesh()).unwrap();
+    let batch = |tint: [f32; 4], place: Mat4| WorldBatch {
+        mesh,
+        texture: None,
+        tint,
+        alpha_cutoff: None,
+        instances: vec![place],
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+    };
+    // Two metres from the viewer and wider than the view; five metres away and farther still to the left.
+    let near = Mat4::from_translation(viewer + Vec3::new(1.5, 0.0, -2.0))
+        * Mat4::from_scale(Vec3::new(1.5, 4.0, 1.0));
+    let far = Mat4::from_translation(viewer - Vec3::Z * 5.0) * Mat4::from_scale(Vec3::splat(20.0));
+    let wall = Mat4::from_translation(Vec3::new(0.0, 2.0, -4.0));
+    // A camera straight above the sky's place: what stands there is in its view when it is part of the world.
+    let camera = Camera {
+        position: Vec3::ZERO,
+        ..Camera::default()
+    };
+    let (green, blue, red) = (
+        [0.0, 1.0, 0.0, 1.0],
+        [0.0, 0.0, 1.0, 1.0],
+        [1.0, 0.0, 0.0, 1.0],
+    );
+    let brightest = |p: [u8; 4]| (0..3).max_by_key(|&i| p[i]).unwrap();
+    r.set_sky_placements(viewer, &[near, far]);
+    // The far one is listed last: only its depth keeps it behind the near one.
+    let level = vec![batch(red, wall), batch(green, near), batch(blue, far)];
+    r.set_world(level.clone()).unwrap();
+    let img = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert_eq!(brightest(px(&img, 32, 14)), 0, "the wall");
+    assert_eq!(brightest(px(&img, 50, 40)), 1, "the near one");
+    assert_eq!(brightest(px(&img, 10, 40)), 2, "the far one");
+    // Particles of the sky behind the near one are hidden by it and seen beside it.
+    let mut frame = ParticleFrame::default();
+    quad(
+        &mut frame,
+        None,
+        ParticleBlend::Additive,
+        -3.0,
+        8.0,
+        [255, 255, 255, 255],
+    );
+    for v in &mut frame.vertices {
+        v.position[1] += viewer.y;
+        v.position[2] += viewer.z;
+    }
+    r.set_sky_particles(&frame, viewer).unwrap();
+    let with = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert_eq!(px(&with, 50, 40), px(&img, 50, 40));
+    assert_eq!(px(&with, 32, 14), px(&img, 32, 14));
+    assert!(px(&with, 10, 40)[0] > 250);
+    r.set_sky_particles(&ParticleFrame::default(), viewer)
+        .unwrap();
+    // Seen at their own place they are nowhere; as part of the world they are there.
+    let there = Camera {
+        position: viewer,
+        ..camera
+    };
+    r.set_sky_placements(viewer, &[]);
+    r.set_world(level).unwrap();
+    let world = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert!(close(px(&world, 10, 40), SKY_PX, 2));
+    let world = r.render_world_to_image(&there, None, SKY).unwrap();
+    assert_eq!(brightest(px(&world, 50, 40)), 1);
+}
+
 fn square_mesh() -> MeshData {
     let v = |x: f32, y: f32| MeshVertex {
         position: [x, y, 0.0],
