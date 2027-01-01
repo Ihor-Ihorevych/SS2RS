@@ -76,8 +76,8 @@ pub fn archive_load_order(names: impl IntoIterator<Item = String>) -> Vec<String
 /// [`LayeredVfs`], in [`archive_load_order`]. Sub-folders and other files are ignored, except the loose language files below
 /// `Content/SeriousSam2/` (below).
 ///
-/// Archive indexes are reused from `SS2RS/archive-index` under the user's OS cache directory
-/// when available. Missing, stale or unreadable indexes are rebuilt from the archives.
+/// Archive indexes are reused from the folder of [`set_archive_index_dir`](crate::set_archive_index_dir), when there is
+/// one. Missing, stale or unreadable indexes are rebuilt from the archives.
 ///
 /// The loose files of a language edition beside the archives (`Content/SeriousSam2/Locales/`, texts, fonts, voices and films;
 /// [`is_language_file`](crate::is_language_file) says which) are mounted over the archives as one soft layer, so a damaged one falls
@@ -130,6 +130,20 @@ mod tests {
     use crate::{EntryKind, Vfs, VfsPath};
     use ss2_core::Error;
     use ss2_testkit::fixtures::ZipBuilder;
+
+    /// T03-170: the indexes go where the app says, and nowhere before it has said so.
+    #[test]
+    fn the_indexes_are_kept_in_the_folder_the_app_names() {
+        assert_eq!(crate::ArchiveVfs::cache_dir(), None);
+        let (game, kept) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        write_gro(game.path(), "All_PC_01.gro", &[("a.txt", "a")]);
+        let folder = kept.path().join("archive-index");
+        crate::set_archive_index_dir(Some(folder.clone()));
+        let mounted = mount_install(game.path());
+        crate::set_archive_index_dir(None);
+        assert!(mounted.unwrap().exists(&p("a.txt")));
+        assert!(std::fs::read_dir(folder).unwrap().next().is_some());
+    }
 
     fn p(s: &str) -> VfsPath {
         VfsPath::new(s).unwrap()

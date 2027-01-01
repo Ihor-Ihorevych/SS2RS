@@ -13,6 +13,8 @@ mod author.
 ### Fixed
 - A single-player game, or one you host, after a co-op game you joined in the same run: an enemy you hit from behind turns on you again, and the level's scripts know that it was you who hit something.
 
+- Copying the game's files: after a copy that was stopped and then a whole one from another folder, the game no longer asks at every start to finish the copy, and the piece that was left no longer takes up space.
+- Android: the game remembers the list of the files in its archives between starts, as on a PC, instead of reading it anew each time.
 - Menus without a mouse: the Enter key of the number pad, held a little too long, no longer chooses on the next screen too; left and right in the lists of saved games and profiles stop at the ends instead of jumping about; and back from "Single Player" the main menu stands on that row again.
 - Co-op: the shots of a player who has joined hit enemies on a moving lift where they are seen, and go through a door as soon as it is seen open.
 - Co-op: the rockets, grenades, plasma and flames of a player who has joined no longer fly through shut doors and lifts.
