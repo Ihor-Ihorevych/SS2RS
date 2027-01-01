@@ -41,8 +41,8 @@
 //!
 //! A **failure** leaves the puppet standing (`CMCDontMove`, `MR_NAVIGATION_FAILED`) for a random
 //! **1 to 3 s**, then a new navigation mover plans again. The brain installs a navigation mover
-//! at the call after the request (0.01 s; here the next tick). A pending nothing, a lost foe or a
-//! puppet that stops being eligible drops the mover.
+//! at the call after the request (0.01 s; here the next tick). A pending nothing or a lost foe drops
+//! the mover; whether the puppet may navigate is asked only when it begins.
 //!
 //! ## Deviations, each labelled
 //!
@@ -762,18 +762,20 @@ impl Navigator {
 }
 
 /// The nodes the puppet reaches over the links its step limits allow, `None` past
-/// [`ISLAND_MAX_NODES`] (T09-304).
-fn island_of(i: &NavInput<'_>) -> Option<Vec<u32>> {
+/// [`ISLAND_MAX_NODES`] (T09-304); and for each node of the mesh whether it is one of them.
+fn island_of(i: &NavInput<'_>) -> Option<(Vec<u32>, Vec<bool>)> {
     let nodes = &i.graph.mesh().nodes;
     let start = i.graph.node_at(i.position)?;
     let mut island = vec![start as u32];
+    let mut on_it = vec![false; nodes.len()];
+    on_it[start] = true;
     let mut next = 0;
     while next < island.len() {
         let owner = island[next] as usize;
         next += 1;
         for link in &nodes[owner].links {
             let target = link.target;
-            if island.contains(&target) {
+            if on_it[target as usize] {
                 continue;
             }
             let (x, z) = (link.point.x, link.point.z);
@@ -785,9 +787,10 @@ fn island_of(i: &NavInput<'_>) -> Option<Vec<u32>> {
                 return None;
             }
             island.push(target);
+            on_it[target as usize] = true;
         }
     }
-    Some(island)
+    Some((island, on_it))
 }
 
 /// The nearest points of two intervals: the middle of their overlap, else the ends that face.
@@ -809,7 +812,7 @@ fn find_drop(i: &NavInput<'_>) -> Option<DropOff> {
     if i.fall <= 0.0 {
         return None;
     }
-    let island = island_of(i)?;
+    let (island, on_it) = island_of(i)?;
     let nodes = &i.graph.mesh().nodes;
     // (how far the puppet walks to the edge and across the gap, the goal)
     let mut found: Vec<(f32, Vec3)> = Vec::new();
@@ -817,10 +820,8 @@ fn find_drop(i: &NavInput<'_>) -> Option<DropOff> {
         let a = &nodes[owner as usize];
         let a_x = (a.x as f32, a.x as f32 + f32::from(a.width));
         let a_z = (a.z as f32, a.z as f32 + f32::from(a.depth));
-        for (index, b) in nodes.iter().enumerate() {
-            if island.contains(&(index as u32)) {
-                continue;
-            }
+        // T09-934: looked up, not searched for: every failed walker comes here every few seconds.
+        for (b, _) in nodes.iter().zip(&on_it).filter(|(_, on_it)| !**on_it) {
             let b_x = (b.x as f32, b.x as f32 + f32::from(b.width));
             let b_z = (b.z as f32, b.z as f32 + f32::from(b.depth));
             let (ax, bx) = nearest_span(a_x, b_x);
