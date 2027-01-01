@@ -113,6 +113,25 @@ fn static_wall_with(r: &mut Renderer, place: Mat4, cull: MeshCull) {
     .unwrap();
 }
 
+/// T04-187: the eye's distance is nothing to a model of the sky, which is seen from the sky's viewer.
+#[test]
+fn a_wall_of_the_sky_is_whole_at_every_distance() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    for z in [-10.0, -25.0, -40.0] {
+        r.set_sky_placements(Vec3::ZERO, &[]);
+        static_wall(&mut r, at(z));
+        let in_the_world = share(&mut r);
+        assert_eq!(in_the_world > 0.99, z > -20.0, "{z}: {in_the_world}");
+        r.set_sky_placements(Vec3::ZERO, &[at(z)]);
+        static_wall(&mut r, at(z));
+        let in_the_sky = share(&mut r);
+        assert!(in_the_sky > 0.99, "{z}: {in_the_sky}");
+    }
+}
+
 #[test]
 fn a_static_wall_is_whole_then_fades_then_is_gone() {
     let _gpu = gpu_test_guard();

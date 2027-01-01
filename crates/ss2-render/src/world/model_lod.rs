@@ -252,8 +252,12 @@ impl WorldGpu {
         if let Some(buffer) = &self.instances {
             for b in &mut self.batches {
                 let Some(lod) = &mut b.lod else { continue };
-                let first = b.instances.start;
+                let (first, in_sky) = (b.instances.start, &b.in_sky);
                 self.lod.update(lod, first, |instance, faded| {
+                    // A model of the sky is whole, however near its place the eye is: it is seen from the sky's viewer.
+                    if in_sky.contains(&instance) {
+                        return;
+                    }
                     let at = (u64::from(instance) * super::INSTANCE_FLOATS as u64
                         + super::FADE_SLOT as u64)
                         * 4;
