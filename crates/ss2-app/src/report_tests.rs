@@ -239,3 +239,39 @@ fn the_messages_are_short() {
         );
     }
 }
+
+/// T10-214: the dialog speaks the player's language, the report stays in ours; the Java side cuts the words at the line breaks.
+#[test]
+fn the_dialog_is_in_the_players_language_and_the_report_in_english() {
+    let dir = logs();
+    for (language, asks, sends) in [
+        ("deu", "Möchtest du einen Bericht senden", "Bericht senden"),
+        ("rus", "Отправить отчет, чтобы", "Отправить отчет"),
+    ] {
+        let words = ss2_ui::l10n::own_table(language);
+        for said in [
+            "SS2RS crashed the last time you played.",
+            "SS2RS stopped responding the last time you played.",
+            "The phone ran out of memory the last time you played, and Android closed SS2RS. A lower texture size in the video \
+             options helps.",
+            "Something went wrong in SS2RS the last time you played.",
+        ] {
+            let shown = say(&words, said);
+            assert_ne!(shown, said);
+            let told = trouble(said, &shown, &words, dir.path(), None, None, "Poco");
+            assert!(told.message.starts_with(&*shown), "{}", told.message);
+            assert!(told.message.contains(asks), "{}", told.message);
+            assert!(told.message.contains("t.me/fd_rep"), "{}", told.message);
+            assert!(told.report.contains(said), "{}", told.report);
+        }
+        let asked = on_request(dir.path(), "Poco").message;
+        assert_ne!(say(&words, &asked), asked);
+        for close in ["Not now", "Close", "Back"] {
+            let all = dialog_words_in(&words, close);
+            let all: Vec<&str> = all.split('\n').collect();
+            assert_eq!(all.len(), 6, "{all:?}");
+            assert!(all[0] != close && all[1] == sends, "{all:?}");
+        }
+    }
+    assert!(dialog_words("Close").starts_with("Close\nSend report\nOpen the group\n"));
+}
