@@ -23,12 +23,21 @@ use ss2_vfs::{Vfs, VfsPath};
 const HUD: &str = "content/serioussam2/textures/interface/hud";
 /// The frost over a freezing player's screen (`fhep_ptxTexture`, T10-161).
 const FROST_SPRITE: &str = "content/serioussam2/textures/effects/frost/frost_003.tex";
+const MENU: &str = "content/serioussam2/textures/menu";
 /// Netricsa's own pictures (T10-008).
 const NETRICSA: &str = "content/serioussam2/textures/interface/netricsa";
 const AMMO: &str = "content/serioussam2/textures/interface/ammoicons";
 const WEAPONS: &str = "content/serioussam2/textures/interface/weaponicons";
-const NUMBER_FONT: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
-const MESSAGE_FONT: &str = "content/serioussam2/fonts/seriousverdana_hd.fnt";
+pub(crate) const NUMBER_FONT: FontFile = FontFile {
+    path: "content/serioussam2/fonts/seriouszurich_hd.fnt",
+    older: "content/serioussam2/fonts/seriouszurich.fnt",
+    line: 100,
+};
+pub(crate) const MESSAGE_FONT: FontFile = FontFile {
+    path: "content/serioussam2/fonts/seriousverdana_hd.fnt",
+    older: "content/serioussam2/fonts/seriousverdana.fnt",
+    line: 102,
+};
 const AUTO_AIM_TARGET: &str = "content/serioussam2/textures/interface/crosshairs/autoaimtarget.tex";
 const WAY_POINT: &str = "content/serioussam2/textures/menu/sniper.tex";
 /// The sniper scope's pictures (T09-015m), by role; they live with the weapon's model.
@@ -41,6 +50,109 @@ const SNIPER_SCOPE: [(HudImage, &str); 5] = [
 ];
 const SNIPER_TEXTURES: &str = "content/serioussam2/models/weapons/sniper/textures";
 const CROSSHAIRS: &str = "content/serioussam2/databases/playercrosshairs.rsc";
+
+/// A font of the interface. The large ones came with patch 2.090; a game without it has the same letters in a smaller
+/// file, which then stands in for the large one (T10-220).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FontFile {
+    /// The font the layouts are made for.
+    pub(crate) path: &'static str,
+    /// The same letters in the game before the patch.
+    pub(crate) older: &'static str,
+    /// The height of a line of `path`, texels.
+    pub(crate) line: i32,
+}
+
+/// Whether the install has `path`.
+fn has_file(vfs: &dyn Vfs, path: &str) -> bool {
+    VfsPath::new(path).is_ok_and(|p| vfs.exists(&p))
+}
+
+/// Whether the interface's pictures and fonts are those from before patch 2.090, which made them larger.
+fn is_older(vfs: &dyn Vfs) -> bool {
+    !has_file(vfs, NUMBER_FONT.path) && has_file(vfs, NUMBER_FONT.older)
+}
+
+/// How many times as large, each way, patch 2.090 made the picture at `path`. The HUD draws a picture by its size in
+/// texels, so one from before the patch is given the size the patched one has.
+fn grown_by_the_patch(path: &str) -> u32 {
+    let Some((folder, file)) = path.rsplit_once('/') else {
+        return 1;
+    };
+    let name = file.strip_suffix(".tex").unwrap_or(file);
+    let hud_twice = [
+        "barcorner",
+        "barfillboxcorner",
+        "barfillcorner",
+        "barfilltile",
+        "barhighlight",
+        "barholder",
+        "barholdertile",
+        "bartile",
+        "scanner",
+        "scannerarrow",
+        "scannerdirection",
+        "scanneroutline",
+        "scannerpoint",
+        "weaponscreennoammo",
+    ];
+    let hud_four = [
+        "armor",
+        "clock",
+        "comboweapons",
+        "frost",
+        "grenade",
+        "health",
+        "netricsa",
+        "oxygen",
+        "sam_life",
+        "seriousdamage",
+        "seriousjump",
+        "seriousscore",
+        "seriousstrength",
+        "turret_machinegun",
+        "turret_piratecannon",
+        "turret_plasmacannon",
+        "vehicles_airfighter",
+        "vehicles_helicopter",
+        "vehicles_hoverfighter",
+        "vehicles_hoversaucer",
+        "vehicles_raptor",
+        "vehicles_rollerball",
+    ];
+    let netricsa_four = [
+        "backgroundring_netricsa",
+        "etricsa",
+        "leftrotation_ring",
+        "n_netricsa",
+        "netricsa_menu_corner",
+        "netricsa_menu_tile",
+        "rightrotation_glow",
+    ];
+    let menu_four = [
+        "a_button",
+        "b_button",
+        "x_button",
+        "y_button",
+        "arrow_selected",
+        "select_button_bar",
+        "serioussam2logo",
+    ];
+    match folder {
+        // The blades' and hand grenades' pictures are not of the HUD's ammunition element.
+        AMMO if !matches!(name, "blades" | "hand_grenades") => 4,
+        WEAPONS => 2,
+        HUD if hud_twice.contains(&name) => 2,
+        HUD if hud_four.contains(&name) => 4,
+        // The spaceship's and Ughzan's pictures are as large without the patch.
+        HUD if name.starts_with("boss_") && !matches!(name, "boss_spaceship" | "boss_ughzan") => 4,
+        NETRICSA if netricsa_four.contains(&name) => 4,
+        MENU if menu_four.contains(&name) => 4,
+        MENU if name == "pc_enter" => 2,
+        SNIPER_TEXTURES if name == "sniperwheel" => 2,
+        _ => 1,
+    }
+}
 
 /// The texture file of an ammunition icon (`AmmoIndex` caption, blanks as underscores).
 fn ammo_file(icon: AmmoIcon) -> &'static str {
@@ -175,6 +287,28 @@ pub(crate) fn load_font(
     Ok((bitmap, handle, size))
 }
 
+/// [`load_font`] of `font`, or of the older file with the same letters when the install has only that one.
+pub(crate) fn load_font_or_older(
+    renderer: &mut Renderer,
+    vfs: &dyn Vfs,
+    font: FontFile,
+    role: HudImage,
+) -> Result<(BitmapFont, ImageHandle, (u32, u32)), String> {
+    if has_file(vfs, font.path) || !has_file(vfs, font.older) {
+        return load_font(renderer, vfs, font.path, role);
+    }
+    tracing::info!("{} is not there: {} stands in", font.path, font.older);
+    load_font(renderer, vfs, font.older, role)
+        .map(|(f, handle, size)| (f.standing_in_for(font.line), handle, size))
+}
+
+/// The height of a line of the font file `path`, texels.
+pub(crate) fn font_line(vfs: &dyn Vfs, path: &str) -> Option<i32> {
+    let bytes = vfs.read(&VfsPath::new(path).ok()?).ok()?;
+    let line = Font::from_bytes(&bytes).ok()?.line_height;
+    (line > 0).then_some(line)
+}
+
 /// The power-up elements' pictures, [`HudImage::PowerUp`] by `PowerUpIndex`.
 pub(crate) const POWER_UP_FILES: [&str; 7] = [
     "seriousstrength",
@@ -263,6 +397,8 @@ pub(crate) struct HudAssets {
     pub(crate) messages: Option<BitmapFont>,
     /// Whether the fall back to the default crosshair was told (once, T10-196).
     crosshair_fallback_told: bool,
+    /// Whether the pictures are those from before patch 2.090 ([`grown_by_the_patch`]).
+    older: bool,
     /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order, and then the ride's sight.
     crosshair_files: Vec<String>,
     /// The sight of a ride (T10-218); its picture is the last of `crosshair_files`.
@@ -283,6 +419,10 @@ impl HudAssets {
     pub(crate) fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Self {
         let ride_sight = RideSight::load(vfs);
         let mut crosshair_files = crosshair_files(vfs);
+        // The player's own choice of a crosshair came with a patch. Before it, the sight of a ride was everybody's.
+        if let (true, Some(sight)) = (crosshair_files.is_empty(), &ride_sight) {
+            crosshair_files.push(sight.picture.clone());
+        }
         crosshair_files.resize(usize::from(RIDE_SIGHT), String::new());
         crosshair_files.push(
             ride_sight
@@ -294,6 +434,7 @@ impl HudAssets {
             numbers: None,
             messages: None,
             crosshair_fallback_told: false,
+            older: is_older(vfs),
             crosshair_files,
             ride_sight,
             text_effects: crate::hud_text_fx::load(vfs),
@@ -406,7 +547,10 @@ impl HudAssets {
             ),
         ] {
             match read_texture(vfs, &path) {
-                Ok(image) => assets.add_image(renderer, flat, &transpose(&image)),
+                Ok(image) => {
+                    assets.add_image(renderer, flat, &transpose(&image));
+                    assets.grow(flat, &path);
+                }
                 Err(e) => tracing::warn!("HUD picture {name} not loaded: {e}"),
             }
         }
@@ -456,11 +600,11 @@ impl HudAssets {
                 Err(e) => tracing::warn!("HUD picture not loaded: {e}"),
             }
         }
-        for (path, role, slot) in [
+        for (file, role, slot) in [
             (NUMBER_FONT, HudImage::NumberFont, true),
             (MESSAGE_FONT, HudImage::MessageFont, false),
         ] {
-            match load_font(renderer, vfs, path, role) {
+            match load_font_or_older(renderer, vfs, file, role) {
                 Ok((font, handle, size)) => {
                     assets.images.insert(role, (handle, size));
                     if slot {
@@ -484,8 +628,19 @@ impl HudAssets {
 
     fn add_texture(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs, role: HudImage, path: &str) {
         match read_texture(vfs, path) {
-            Ok(image) => self.add_image_named(renderer, role, &image, Some(&texture_name(path))),
+            Ok(image) => {
+                self.add_image_named(renderer, role, &image, Some(&texture_name(path)));
+                self.grow(role, path);
+            }
             Err(e) => tracing::warn!("HUD picture not loaded: {e}"),
+        }
+    }
+
+    /// Give the picture of `role`, made of the file `path`, the size the layouts are made for.
+    fn grow(&mut self, role: HudImage, path: &str) {
+        if let (true, Some((_, size))) = (self.older, self.images.get_mut(&role)) {
+            let times = grown_by_the_patch(path);
+            *size = (size.0 * times, size.1 * times);
         }
     }
 
@@ -663,5 +818,87 @@ mod vehicle_icon_tests {
         assert_eq!(ride_ammo_icon(Some(arrows)), Some(1));
         assert_eq!(ride_ammo_icon(Some("Textures/Other.tex")), None);
         assert_eq!(ride_ammo_icon(None), None);
+    }
+}
+
+#[cfg(test)]
+mod older_game_tests {
+    use super::*;
+    use crate::level_session::GameData;
+    use ss2_ui::hud::textfx::FxFont;
+
+    /// The install as it was before its patches: a folder with links to the first archives.
+    fn without_patches(dir: &std::path::Path) -> tempfile::TempDir {
+        let older = tempfile::tempdir().unwrap();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.to_ascii_lowercase().starts_with("all_pc_") {
+                let to = older.path().join(&name);
+                std::fs::hard_link(entry.path(), &to)
+                    .or_else(|_| std::fs::copy(entry.path(), &to).map(|_| ()))
+                    .unwrap();
+            }
+        }
+        older
+    }
+
+    /// Data-gated (T10-220): a game without its patches has fonts, a sight and every picture of the HUD in the size the
+    /// layouts are made for.
+    #[test]
+    fn a_game_without_patches_has_the_same_interface() {
+        let dir = ss2_testkit::require_game_data!();
+        let (full, folder) = (GameData::open(&dir).unwrap(), without_patches(&dir));
+        let older = GameData::open(folder.path()).unwrap();
+        assert!(is_older(older.vfs()) && !is_older(full.vfs()));
+
+        let mut renderer = match Renderer::new_offscreen((64, 64)) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("skipped: no adapter: {e}");
+                return;
+            }
+        };
+        let of_full = HudAssets::load(&mut renderer, full.vfs());
+        let mut of_older = HudAssets::load(&mut renderer, older.vfs());
+        for (a, b) in [
+            (&of_full.numbers, &of_older.numbers),
+            (&of_full.messages, &of_older.messages),
+        ] {
+            let (a, b) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+            assert_eq!(a.line_height(), b.line_height());
+            let (wide, narrow) = (a.width("New Game 0123"), b.width("New Game 0123"));
+            let share = narrow as f32 / wide as f32;
+            assert!((0.8..1.1).contains(&share), "{narrow} against {wide}");
+        }
+        let fonts = [HudImage::NumberFont, HudImage::MessageFont];
+        let (mut compared, mut wrong) = (0, Vec::new());
+        for (image, (_, size)) in &of_older.images {
+            // Of the heads and the highlight the patch changed the shape as well: their height counts.
+            if let Some(patched) = of_full
+                .image_size(*image)
+                .filter(|_| !fonts.contains(image))
+            {
+                compared += 1;
+                if size.1 != patched.1 {
+                    wrong.push((image, size, patched));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+        assert!(compared > 80, "{compared} pictures compared");
+        let sight = of_older.usable_crosshair(&mut renderer, older.vfs(), 7);
+        assert_eq!(sight, Some(0), "the one sight, whatever was chosen");
+    }
+
+    /// Data-gated (T10-220): the scale in a text effect's file is for the font the file names.
+    #[test]
+    fn a_line_is_as_large_as_its_own_font_makes_it() {
+        let dir = ss2_testkit::require_game_data!();
+        let folder = without_patches(&dir);
+        let older = GameData::open(folder.path()).unwrap();
+        let fx = crate::hud_text_fx::load(older.vfs()).choose_left.unwrap();
+        assert_eq!(fx.font, FxFont::Messages);
+        let height = fx.scale * MESSAGE_FONT.line as f32;
+        assert!((height - 16.0).abs() < 0.01, "half of 32 texels: {height}");
     }
 }

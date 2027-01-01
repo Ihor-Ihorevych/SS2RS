@@ -22,11 +22,14 @@ use ss2_ui::statistics_screen::{Medal, StatisticsScreen};
 use ss2_ui::{CANVAS_H, CANVAS_W, Canvas, Color, DrawList, Menu, ScreenId, UiInput, Vec2};
 use ss2_vfs::Vfs;
 
-use crate::hud_assets::{load_font, read_texture, texture_name};
+use crate::hud_assets::{FontFile, NUMBER_FONT, load_font_or_older, read_texture, texture_name};
 
 const TEXTURES: &str = "content/serioussam2/textures/menu";
-const ZURICH: &str = "content/serioussam2/fonts/seriouszurich_hd.fnt";
-const VERDANA: &str = "content/serioussam2/fonts/seriousverdana_menu.fnt";
+const VERDANA: FontFile = FontFile {
+    path: "content/serioussam2/fonts/seriousverdana_menu.fnt",
+    older: "content/serioussam2/fonts/seriousverdana.fnt",
+    line: 62,
+};
 
 const DIFFICULTIES: [&str; 5] = ["tourist", "easy", "normal", "hard", "serious"];
 
@@ -74,14 +77,14 @@ struct Assets {
 impl Assets {
     fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Result<Assets, String> {
         let mut images = HashMap::new();
-        let mut font = |renderer: &mut Renderer, path, role: MenuImage| {
+        let mut font = |renderer: &mut Renderer, file, role: MenuImage| {
             let role = HudImage::Menu(role);
-            load_font(renderer, vfs, path, role).map(|(font, handle, _)| {
+            load_font_or_older(renderer, vfs, file, role).map(|(font, handle, _)| {
                 images.insert(role, handle);
                 font
             })
         };
-        let zurich = font(renderer, ZURICH, MenuImage::ZurichFont)?;
+        let zurich = font(renderer, NUMBER_FONT, MenuImage::ZurichFont)?;
         let verdana = font(renderer, VERDANA, MenuImage::VerdanaFont)?;
         for (role, name) in pictures() {
             let path = format!("{TEXTURES}/{name}.tex");

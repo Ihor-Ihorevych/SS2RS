@@ -63,6 +63,8 @@ pub struct BitmapFont {
     glyphs: Vec<GlyphRect>,
     code_table: Vec<u32>,
     line_height: i32,
+    /// Texels of the font this one stands for per texel of its own; 1 for a font that stands for itself.
+    grain: f32,
 }
 
 impl BitmapFont {
@@ -85,7 +87,19 @@ impl BitmapFont {
             glyphs,
             code_table,
             line_height,
+            grain: 1.0,
         })
+    }
+
+    /// This font in the place of one whose lines are `line_height` texels high (T10-220): every size it gives and takes is
+    /// then in that font's texels, so what was laid out for the other one fits. Without a height it stays as it is.
+    #[must_use]
+    pub fn standing_in_for(mut self, line_height: i32) -> Self {
+        if self.line_height > 0 && line_height > 0 {
+            self.grain = line_height as f32 / self.line_height as f32;
+            self.line_height = line_height;
+        }
+        self
     }
 
     /// The height of a line, texels.
@@ -119,6 +133,11 @@ impl BitmapFont {
 
     /// The width of `text` in texels: the sum of its glyphs' advances.
     pub fn width(&self, text: &str) -> i32 {
+        (self.own_width(text) as f32 * self.grain).round() as i32
+    }
+
+    /// [`width`](Self::width) in the atlas's own texels.
+    fn own_width(&self, text: &str) -> i32 {
         text.chars()
             .filter(|&c| c != '\n' && c != '\r')
             .fold(0i32, |w, c| w.saturating_add(self.glyph(c).advance))
@@ -156,7 +175,12 @@ impl BitmapFont {
         tint: Color,
         letter: impl Fn(usize) -> LetterState,
     ) {
-        let width = self.width(text) as f32 * px.x;
+        // From here on in the atlas's own texels.
+        let px = Vec2 {
+            x: px.x * self.grain,
+            y: px.y * self.grain,
+        };
+        let width = self.own_width(text) as f32 * px.x;
         let left = match align {
             HAlign::Left => at.x,
             HAlign::Center => at.x - width / 2.0,
@@ -212,6 +236,7 @@ impl BitmapFont {
     /// Break `text` into lines no wider than `max_width` texels, at spaces (a word wider than the box stays on
     /// a line of its own); `\n` starts a line. Calls `line` once per line, in order.
     pub fn wrap<'t>(&self, text: &'t str, max_width: i32, mut line: impl FnMut(&'t str)) {
+        let max_width = (max_width as f32 / self.grain) as i32;
         for paragraph in text.split('\n') {
             let mut start = 0usize;
             let mut width = 0i32;
@@ -224,7 +249,7 @@ impl BitmapFont {
                     if let Some(at) = last_space.take().filter(|&s| s >= start) {
                         line(paragraph[start..at].trim_end());
                         start = at + 1;
-                        width = self.width(&paragraph[start..i]);
+                        width = self.own_width(&paragraph[start..i]);
                     } else {
                         line(&paragraph[start..i]);
                         start = i;

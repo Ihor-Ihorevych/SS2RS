@@ -2659,3 +2659,40 @@ fn a_letter_the_font_lacks_is_drawn_as_its_plain_letter_or_a_question_mark() {
     // A letter the font has is drawn as it is.
     assert_eq!(one("S"), [s]);
 }
+
+/// T10-220: the small font of a game without its patches, in the place of the large one the layouts are made for, is as
+/// large on the screen and breaks its lines at the same words.
+#[test]
+fn a_smaller_font_stands_in_for_a_larger_one() {
+    let font = |n: u32| {
+        let glyph = GlyphRect {
+            x: 0,
+            y: 0,
+            w: 6 * n,
+            h: 8 * n,
+            x_offset: n as i32,
+            advance: 8 * n as i32,
+        };
+        let (image, size) = (HudImage::MessageFont, (64 * n, 64 * n));
+        BitmapFont::new(image, size, vec![glyph], Vec::new(), 10 * n as i32).expect("a font")
+    };
+    let (large, small) = (font(4), font(1).standing_in_for(40));
+    assert_eq!(small.line_height(), large.line_height());
+    assert_eq!(small.width("abc"), large.width("abc"));
+    let lines = |f: &BitmapFont| {
+        let mut lines = Vec::new();
+        f.wrap("one two three four", 9 * 32, |l| lines.push(l.to_owned()));
+        lines
+    };
+    assert_eq!(lines(&small), lines(&large));
+    assert_eq!(lines(&small), ["one two", "three", "four"]);
+    let drawn = |f: &BitmapFont| {
+        let mut out = HudFrame::default();
+        let at = Vec2 { x: 100.0, y: 50.0 };
+        f.draw_line(&mut out, "abc", at, 0.5, HAlign::Right, WHITE);
+        out.cmds
+    };
+    assert_eq!(drawn(&small), drawn(&large));
+    // A font without a height stays itself.
+    assert_eq!(font(1).standing_in_for(0), font(1));
+}
