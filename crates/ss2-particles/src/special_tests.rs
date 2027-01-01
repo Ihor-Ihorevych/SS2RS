@@ -211,6 +211,81 @@ fn the_vector_of_a_clouds_effect_does_not_move_its_puffs() {
     assert_eq!(place([422.7, 967.6, 91.9]), still);
 }
 
+/// T04-186: light falls through the puffs that have it behind them, down to the ground under the effect, as strips that
+/// get wider on the way, in the effect's second texture; an effect without the flag has none.
+#[test]
+fn light_falls_through_the_clouds_in_shafts() {
+    let run = |lit: bool, puffs: bool| {
+        let mut effect = clouds(puffs);
+        effect.member_26 = lit;
+        effect.member_14 = [0.0, 60.0, 0.0];
+        effect.member_20 = 3;
+        effect.member_30 = -2.0;
+        effect.floats_2_to_10[2] = 40.0;
+        effect.floats_2_to_10[3] = 80.0;
+        effect.texture.texture = Some("Shaft.tex".to_string());
+        let mut sys = ParticleSystem::new(SystemConfig::default());
+        let h = sys.spawn(
+            special(ParticleKind::Clouds(Box::new(effect))),
+            owner_at(Vec3::new(5.0, 10.0, 0.0)),
+            1.0,
+            3,
+            true,
+            false,
+        );
+        sys.update(0.1, Vec3::ZERO);
+        let shafts = sys.instance(h).unwrap().emitters()[0].shafts.clone();
+        let mut frame = ss2_render_api::particles::ParticleFrame::default();
+        sys.build_frame(&ss2_render_api::Camera::default(), &mut frame);
+        (shafts, frame.batches.len(), sys.textures().to_vec())
+    };
+    let (shafts, batches, textures) = run(true, true);
+    assert_eq!(shafts.len(), 30, "three through each of the ten puffs");
+    assert_eq!(batches, 2, "the puffs, then the shafts");
+    assert!(textures.iter().any(|t| t == "Shaft.tex"));
+    for s in &shafts {
+        let [top, foot, other_foot, other_top] = s.corners;
+        assert!((foot.y - 8.0).abs() < 0.01 && (other_foot.y - 8.0).abs() < 0.01);
+        assert!(top.y > 12.0 && other_top.y > 12.0, "{s:?}");
+        assert!(foot.distance(other_foot) > top.distance(other_top));
+        assert!(s.color.iter().all(|c| (0.0..=1.0).contains(c)));
+        assert!(s.color[3] > 0.0);
+    }
+    assert_eq!(run(true, false).0, shafts, "without the puffs just as well");
+    assert_eq!(run(true, false).1, 1);
+    let (none, batches, textures) = run(false, true);
+    assert!(none.is_empty() && batches == 1 && textures.iter().all(|t| t != "Shaft.tex"));
+}
+
+/// T04-186: an effect of the sky's own scene is seen from there, however far away the camera is, and is in the sky's frame
+/// alone.
+#[test]
+fn an_effect_in_the_sky_is_seen_from_the_skys_viewer() {
+    let mut sys = ParticleSystem::new(SystemConfig::default());
+    let centre = Vec3::new(0.0, -5000.0, 0.0);
+    let h = sys.spawn(
+        special(ParticleKind::Clouds(Box::new(clouds(true)))),
+        owner_at(centre),
+        1.0,
+        3,
+        true,
+        false,
+    );
+    let camera = ss2_render_api::Camera::default();
+    let mut frame = ss2_render_api::particles::ParticleFrame::default();
+    assert_eq!(sys.update(0.1, Vec3::ZERO).stepped, 0, "too far to be seen");
+    sys.set_in_sky(h, centre);
+    assert_eq!(sys.update(0.1, Vec3::ZERO).stepped, 1);
+    sys.build_frame(&camera, &mut frame);
+    assert!(frame.batches.is_empty());
+    let there = ss2_render_api::Camera {
+        position: centre,
+        ..camera
+    };
+    sys.build_sky_frame(&there, &mut frame);
+    assert!(!frame.batches.is_empty());
+}
+
 #[test]
 fn a_hidden_effect_is_left_out_of_the_frame_and_goes_on() {
     let fx = special(ParticleKind::Atomic(Box::new(atomic(3, 4))));

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ss2_core::math::Mat4;
+use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::scene_data::{Bloom, Fog, MeshData, TexelFormat, TextureData};
 use ss2_render_api::skinning::SkinnedMeshData;
 use ss2_render_api::texture_sampling::WorldSampling;
@@ -2764,6 +2764,20 @@ impl Renderer {
         frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
     ) -> Result<(), RenderError> {
         self.world.set_particles(&self.device, &self.queue, frame)
+    }
+
+    /// Draw `frame`'s particles as part of the sky from the next frame on (RFC 0013 amendment 74: a level's moving
+    /// clouds): right after the sky and behind everything opaque, through the frame's camera moved to `viewer`, the place
+    /// the sky's own scene is seen from, and without fog. Nothing of it shows while the sky is drawn as the flat fog
+    /// colour ([`Renderer::set_sky_fog`]). Call it every frame (an empty frame draws none); they are dropped with the
+    /// world. Nothing changes if it returns an error (a stale or unknown texture).
+    pub fn set_sky_particles(
+        &mut self,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+        viewer: Vec3,
+    ) -> Result<(), RenderError> {
+        self.world
+            .set_sky_particles(&self.device, &self.queue, frame, viewer)
     }
 
     /// Draw `frame`'s particles in the viewmodel pass from the next frame on (roadmap T04-050: a weapon's muzzle

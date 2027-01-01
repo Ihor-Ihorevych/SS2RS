@@ -341,6 +341,14 @@ pub struct SkyBatch {
 /// nothing).
 const SKY_HALF_SIZE: f32 = 10.0;
 
+/// Which of the frame's three lists of particles.
+#[derive(Clone, Copy)]
+enum ParticleList {
+    World,
+    Sky,
+    Viewmodel,
+}
+
 struct GpuSky {
     /// One material per face, in [`CubeFace::ALL`] order; `None` is a face that is not drawn.
     faces: Vec<Option<wgpu::BindGroup>>,
@@ -770,6 +778,10 @@ pub(crate) struct WorldGpu {
     /// The particle pass (T04-013): drawn in this same render pass after the opaque geometry, depth-tested, no depth
     /// write.
     particles: ParticlesGpu,
+    /// The particles of the sky's own scene ([`WorldGpu::set_sky_particles`], RFC 0013 amendment 74), and where they are
+    /// seen from.
+    sky_particles: ParticlesGpu,
+    sky_viewer: Vec3,
     /// The level's lens flares and lamp glows (T04-089), drawn over the finished world.
     flares: FlaresGpu,
     /// The ground crumbs (RFC 0013 amendment 14, T04-064), drawn after the static batches.
@@ -1167,6 +1179,8 @@ impl WorldGpu {
             &material_layout,
             &palette_layout,
         );
+        let particles = ParticlesGpu::new(device, format, samples);
+        let viewmodel_particles = particles.another(device);
         Self {
             pipelines,
             pipeline,
@@ -1239,14 +1253,16 @@ impl WorldGpu {
             known_textures: HashMap::new(),
             placeholder: None,
             debug_lines: DebugLinesGpu::new(device, format, samples),
-            particles: ParticlesGpu::new(device, format, samples),
+            sky_particles: particles.another(device),
+            sky_viewer: Vec3::ZERO,
+            particles,
             flares: FlaresGpu::new(device, format, samples),
             crumbs,
             layered,
             water,
             refraction,
             outlines,
-            viewmodel_particles: ParticlesGpu::new(device, format, samples),
+            viewmodel_particles,
             lights: None,
             lights_generation: 0,
             pool: RefCell::default(),
@@ -1324,6 +1340,7 @@ impl WorldGpu {
         self.viewmodel_fov_near = None;
         self.viewmodel_draws.clear();
         self.particles.clear();
+        self.sky_particles.clear();
         self.flares.clear();
         self.viewmodel_particles.clear();
         self.crumbs.clear();
@@ -2784,7 +2801,21 @@ impl WorldGpu {
         queue: &wgpu::Queue,
         frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
     ) -> Result<(), RenderError> {
-        self.set_particle_frame(device, queue, frame, false)
+        self.set_particle_frame(device, queue, frame, ParticleList::World)
+    }
+
+    /// Replace the particles of the sky's own scene, seen from `viewer` (RFC 0013 amendment 74). Nothing changes if a
+    /// texture handle is stale or unknown.
+    pub(crate) fn set_sky_particles(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
+        viewer: Vec3,
+    ) -> Result<(), RenderError> {
+        self.set_particle_frame(device, queue, frame, ParticleList::Sky)?;
+        self.sky_viewer = viewer;
+        Ok(())
     }
 
     /// Replace the particles of the viewmodel pass (T04-050): positions in that pass's camera space. Nothing changes
@@ -2795,7 +2826,7 @@ impl WorldGpu {
         queue: &wgpu::Queue,
         frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
     ) -> Result<(), RenderError> {
-        self.set_particle_frame(device, queue, frame, true)
+        self.set_particle_frame(device, queue, frame, ParticleList::Viewmodel)
     }
 
     fn set_particle_frame(
@@ -2803,7 +2834,7 @@ impl WorldGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         frame: &ss2_render_api::particles::ParticleFrame<TextureHandle>,
-        viewmodel: bool,
+        list: ParticleList,
     ) -> Result<(), RenderError> {
         for h in frame.batches.iter().filter_map(|b| b.texture) {
             self.texture(h)?;
@@ -2822,10 +2853,10 @@ impl WorldGpu {
                 None => (None, &self.white, b.blend, b.tiled, b.vertices.clone()),
             })
             .collect();
-        let pass = if viewmodel {
-            &mut self.viewmodel_particles
-        } else {
-            &mut self.particles
+        let pass = match list {
+            ParticleList::World => &mut self.particles,
+            ParticleList::Sky => &mut self.sky_particles,
+            ParticleList::Viewmodel => &mut self.viewmodel_particles,
         };
         pass.set(device, queue, &frame.vertices, &batches);
         Ok(())
@@ -2970,6 +3001,14 @@ impl WorldGpu {
         let mut particle_fog = [0f32; 16];
         particle_fog.copy_from_slice(&uniform[16..32]);
         self.particles.update_camera(queue, clipped, &particle_fog);
+        // The sky's own scene through the same eye at its own place, flat on the far plane: what the world covers hides it,
+        // as it does the sky. No fog reaches it.
+        let from_there = Camera {
+            position: self.sky_viewer,
+            ..*camera
+        };
+        let flat = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.0)) * from_there.view_projection(aspect);
+        self.sky_particles.update_camera(queue, flat, &[0.0; 16]);
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -3038,6 +3077,11 @@ impl WorldGpu {
         }
         self.encode_opaque_skinned(&mut pass, &frustum, camera.position, false);
         self.encode_sky(&mut pass);
+        // A sky of the flat fog colour hides what stands before it.
+        if !(self.sky_fog && self.fog.is_some()) {
+            self.sky_particles.encode(&mut pass);
+            pass.set_bind_group(0, &self.camera_group, &[]);
+        }
         // Where their own depth is cut out, their later configs lie on the sky (T03-046).
         self.encode_opaque_static(&mut pass, &frustum, true);
         self.encode_opaque_skinned(&mut pass, &frustum, camera.position, true);

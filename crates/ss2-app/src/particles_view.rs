@@ -32,7 +32,7 @@ use ss2_render_api::particles::{ParticleBatch, ParticleFrame};
 use ss2_render_api::scene_data::{TexelFormat, TextureData};
 use ss2_sim::EntityId;
 use ss2_vfs::{Vfs, VfsPath};
-use ss2_world::scene::LevelScene;
+use ss2_world::scene::{LevelScene, SkyViewer};
 
 use crate::combat_particles::{CombatParticles, Fight, Play};
 use crate::item_particles::ItemParticles;
@@ -94,6 +94,9 @@ pub(crate) struct LevelParticles {
     bodies: Vec<GlowRun>,
     /// The blob shadows this frame (T05-100), drawn before the particles so that nothing is darkened through them.
     shadows: Vec<GlowRun>,
+    /// Where the level's sky is seen from ([`Self::see_sky`]), and what of this frame is drawn in it.
+    sky: Option<SkyViewer>,
+    sky_gpu: ParticleFrame<TextureHandle>,
     /// Seconds after which every effect entity's particles can be at their full count ([`Self::settle_time`]).
     settle: f32,
 }
@@ -192,6 +195,8 @@ impl LevelParticles {
             gpu: ParticleFrame::default(),
             bodies: Vec::new(),
             shadows: Vec::new(),
+            sky: None,
+            sky_gpu: ParticleFrame::default(),
             settle,
         }
     }
@@ -220,6 +225,7 @@ impl LevelParticles {
         gameplay: &GameplayWorld,
         vfs: &dyn Vfs,
     ) {
+        self.see_sky(scene, gameplay);
         let mut play = Play {
             system: &mut self.system,
             files: &mut self.files,
@@ -235,6 +241,20 @@ impl LevelParticles {
             crate::cold_breath::prepare(&mut self.files, vfs);
         }
         self.prepare_puppets(gameplay, vfs);
+    }
+
+    /// Draw the effects that stand in the sky's own scene, the clouds of a level, with the sky (T04-186). Call it before
+    /// the first step: seen from the level they are kilometres away.
+    pub(crate) fn see_sky(&mut self, scene: &LevelScene, gameplay: &GameplayWorld) {
+        self.sky = scene.sky_viewer;
+        let Some(viewer) = self.sky else { return };
+        for e in &mut self.entities {
+            if viewer.sees(owner_of(gameplay, e.entity).placement.position) {
+                self.system.set_in_sky(e.handle, viewer.position);
+                // In none of the level's vis groups, wherever the camera is.
+                e.serial = None;
+            }
+        }
     }
 
     /// Read what the animations of the level's puppets (T09-014) and static models (T09-905) play at their slots.
@@ -507,8 +527,37 @@ impl LevelParticles {
             renderer.vis_groups_drawn(camera, &mut drawn);
             self.items.hide(&mut self.system, item_groups, &drawn);
         }
-        self.system.build_frame(camera, &mut self.frame);
         self.textures.resize(self.system.textures().len(), None);
+        if let Some(viewer) = self.sky {
+            let there = Camera {
+                position: viewer.position,
+                ..*camera
+            };
+            self.system.build_sky_frame(&there, &mut self.frame);
+            self.sky_gpu.clear();
+            self.sky_gpu
+                .vertices
+                .extend_from_slice(&self.frame.vertices);
+            for b in &self.frame.batches {
+                let texture = b.texture.and_then(|k| {
+                    *self.textures[k as usize].get_or_insert_with(|| {
+                        let path = &self.system.textures()[k as usize];
+                        picture(&mut self.pictures, renderer, vfs, path)
+                    })
+                });
+                self.sky_gpu.batches.push(ParticleBatch {
+                    tiled: false,
+                    texture,
+                    blend: b.blend,
+                    vertices: b.vertices.clone(),
+                });
+            }
+            if let Err(e) = renderer.set_sky_particles(&self.sky_gpu, viewer.position) {
+                tracing::warn!(error = %e, "the sky's particles not drawn");
+                self.textures_for = None;
+            }
+        }
+        self.system.build_frame(camera, &mut self.frame);
         self.gpu.clear();
         for run in &self.shadows {
             let start = self.gpu.vertices.len() as u32;
@@ -732,7 +781,11 @@ pub(crate) fn picture_paths(files: &EffectFiles, items: &ItemParticles) -> BTree
         .flatten()
         .chain(items.effects())
         .flat_map(|effect| &effect.particle_effects)
-        .filter_map(|p| p.texture.texture.as_deref())
+        .flat_map(|p| {
+            let shafts = ss2_particles::system::shafts_of(p);
+            [Some(&p.texture), shafts.map(|c| &c.texture)]
+        })
+        .filter_map(|t| t?.texture.as_deref())
         .map(str::to_ascii_lowercase)
         .collect()
 }

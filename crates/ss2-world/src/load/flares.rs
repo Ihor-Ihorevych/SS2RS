@@ -10,21 +10,26 @@ use ss2_render_api::flares::{Flare, FlarePart as ScenePart};
 use ss2_vfs::VfsPath;
 
 use super::Loader;
+use crate::scene::SkyViewer;
 
 /// The sky viewer's reach per unit of the sky entity's size, for a sky that does not say (`environment.md`,
 /// "The cube's extent and the background view").
 const REACH_PER_SIZE: f32 = 0.87;
 
-/// The flares of a world; `sky` is the world's sky, whose viewer the background flares are seen from.
+/// Where the scene of `sky` is seen from.
+pub(super) fn sky_viewer(sky: &Sky) -> SkyViewer {
+    SkyViewer {
+        position: sky.translation + Vec3::Y * sky.viewer_y,
+        reach: sky.viewer_value.unwrap_or(sky.size * REACH_PER_SIZE),
+    }
+}
+
+/// The flares of a world; `viewer` is where its sky is seen from, and the background flares with it.
 pub(super) fn flares(
     loader: &mut Loader<'_>,
     flares: &[ss2_format_wld::Flare],
-    sky: Option<&Sky>,
+    viewer: Option<SkyViewer>,
 ) -> (Vec<Flare<u32>>, Vec<(usize, u32)>) {
-    let viewer = sky.map(|s| {
-        let reach = s.viewer_value.unwrap_or(s.size * REACH_PER_SIZE);
-        (s.translation + Vec3::Y * s.viewer_y, reach)
-    });
     let mut files: BTreeMap<String, Option<Vec<FlarePart>>> = BTreeMap::new();
     let mut out = Vec::with_capacity(flares.len());
     let mut parents = Vec::new();
@@ -84,10 +89,10 @@ pub(super) fn flares(
             .collect();
         // The entity keeps its far distance beyond its near one and its source at least a centimetre.
         let near = flare.near.max(0.0);
-        let background = viewer.filter(|(v, reach)| v.distance(flare.translation) <= *reach);
+        let background = viewer.filter(|v| v.sees(flare.translation));
         parents.extend(flare.parent.map(|parent| (out.len(), parent)));
         out.push(Flare {
-            position: background.map_or(flare.translation, |(v, _)| flare.translation - v),
+            position: background.map_or(flare.translation, |v| flare.translation - v.position),
             background: background.is_some(),
             color: flare.color,
             near,

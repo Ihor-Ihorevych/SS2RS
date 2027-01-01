@@ -722,6 +722,25 @@ impl SkyData {
     pub const UNPLACED_SIZE: f32 = 64.0;
 }
 
+/// Where the background is seen from (RFC 0013 amendment 74). A level keeps its sky's own little scene somewhere out of
+/// the way: the sky entity, its suns and clouds. The original draws what stands within `reach` of this point as a second
+/// view, turned as the player's is, behind the world (`docs/re/environment.md`, "The background view").
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyViewer {
+    /// The eye of that view: the sky entity's position raised by its viewer height.
+    pub position: Vec3,
+    /// How far it sees, metres.
+    pub reach: f32,
+}
+
+impl SkyViewer {
+    /// Whether what stands at `place` is part of the sky.
+    #[must_use]
+    pub fn sees(&self, place: Vec3) -> bool {
+        self.position.distance(place) <= self.reach
+    }
+}
+
 /// A whole level, ready to draw and collide with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LevelScene {
@@ -743,6 +762,8 @@ pub struct LevelScene {
     pub skipped: Vec<String>,
     /// The sky, if the level has one.
     pub sky: Option<SkyData>,
+    /// Where the sky's own scene is seen from, if the level has one (RFC 0013 amendment 74).
+    pub sky_viewer: Option<SkyViewer>,
     /// The haze volumes, in the file's list order (RFC 0013 amendment 4); see [`LevelScene::fog_at`].
     pub hazes: Vec<HazeVolume>,
     /// The bloom volumes, in the file's list order (RFC 0013 amendment 6); see [`LevelScene::blooms_at`].
@@ -1961,6 +1982,7 @@ impl LevelScene {
                 yaw: 0.0,
             }],
             skipped: Vec::new(),
+            sky_viewer: None,
             sky: Some(SkyData {
                 faces: [1, 2, 3, 4, 5, 6].map(Some),
                 tint: [1.0, 1.0, 1.0, 1.0],

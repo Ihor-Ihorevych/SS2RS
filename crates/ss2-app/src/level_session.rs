@@ -2549,10 +2549,10 @@ pub(crate) fn take_level_screenshot(
                     gameplay.sync_player(0, feet, true, 100.0);
                     let steps = (view.script * 60.0).round() as u32;
                     if !view.no_particles {
-                        particles = Some(crate::particles_view::LevelParticles::load(
-                            &gameplay,
-                            game.vfs(),
-                        ));
+                        let mut made =
+                            crate::particles_view::LevelParticles::load(&gameplay, game.vfs());
+                        made.see_sky(&scene, &gameplay);
+                        particles = Some(made);
                     }
                     let seen_from = view.eye.map_or(feet, Vec3::from_array);
                     if let (Some(eye), Some(at)) = (view.eye, view.shoot) {
@@ -2803,7 +2803,9 @@ pub(crate) fn take_level_screenshot(
     // shows the level as the player finds it a few seconds in; `--no-particles` leaves them out to compare.
     if !view.no_particles {
         let particles = particles.get_or_insert_with(|| {
-            crate::particles_view::LevelParticles::load(&gameplay, game.vfs())
+            let mut made = crate::particles_view::LevelParticles::load(&gameplay, game.vfs());
+            made.see_sky(&scene, &gameplay);
+            made
         });
         if let Some(quality) = &shot_quality {
             particles.set_density(quality.particle_density);

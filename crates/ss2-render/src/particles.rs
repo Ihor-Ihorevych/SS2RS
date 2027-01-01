@@ -90,10 +90,33 @@ pub(crate) type Run<'a> = (
     Range<u32>,
 );
 
+/// The camera uniform of a list of particles, and its bind group.
+fn camera_of(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+) -> (wgpu::Buffer, wgpu::BindGroup) {
+    let buffer = device.noted_buffer(&wgpu::BufferDescriptor {
+        label: Some("particles camera"),
+        size: (CAMERA_FLOATS * 4) as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("particles camera"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    (buffer, group)
+}
+
 /// The GPU side of the particle pass.
 pub(crate) struct ParticlesGpu {
     camera_buffer: wgpu::Buffer,
     camera_group: wgpu::BindGroup,
+    camera_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     /// Holds the edge outside 0 to 1, and repeats.
     samplers: [wgpu::Sampler; 2],
@@ -115,12 +138,6 @@ impl ParticlesGpu {
                 include_str!("particles.wgsl"),
             )),
         });
-        let camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
-            label: Some("particles camera"),
-            size: (CAMERA_FLOATS * 4) as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particles camera layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -134,14 +151,7 @@ impl ParticlesGpu {
                 count: None,
             }],
         });
-        let camera_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("particles camera"),
-            layout: &camera_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: camera_buffer.as_entire_binding(),
-            }],
-        });
+        let (camera_buffer, camera_group) = camera_of(device, &camera_layout);
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particles texture layout"),
             entries: &[
@@ -237,6 +247,7 @@ impl ParticlesGpu {
         Self {
             camera_buffer,
             camera_group,
+            camera_layout,
             texture_layout,
             samplers,
             pipelines,
@@ -244,6 +255,23 @@ impl ParticlesGpu {
             groups: BTreeMap::new(),
             draws: Vec::new(),
             srgb: format.is_srgb(),
+        }
+    }
+
+    /// Another list of particles seen by a camera of its own, drawn with the same pipelines.
+    pub(crate) fn another(&self, device: &wgpu::Device) -> Self {
+        let (camera_buffer, camera_group) = camera_of(device, &self.camera_layout);
+        Self {
+            camera_buffer,
+            camera_group,
+            camera_layout: self.camera_layout.clone(),
+            texture_layout: self.texture_layout.clone(),
+            samplers: self.samplers.clone(),
+            pipelines: self.pipelines.clone(),
+            vertices: None,
+            groups: BTreeMap::new(),
+            draws: Vec::new(),
+            srgb: self.srgb,
         }
     }
 

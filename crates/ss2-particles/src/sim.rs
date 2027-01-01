@@ -152,6 +152,15 @@ impl Particle {
     }
 }
 
+/// A shaft of light that falls through the puffs of a clouds effect.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shaft {
+    /// Its corners: at the cloud, below it on the ground, and back up on the other side.
+    pub corners: [Vec3; 4],
+    /// Its colour, `[r, g, b, a]` 0 to 1.
+    pub color: [f32; 4],
+}
+
 /// The state of one particle effect (emitter) of a running effect.
 #[derive(Clone, Debug, Default)]
 pub struct Emitter {
@@ -161,6 +170,8 @@ pub struct Emitter {
     emitted: u64,
     /// The live particles, in the emitter's list order.
     pub particles: Vec<Particle>,
+    /// The shafts of light through its particles (a clouds effect's; drawn after them, with its second texture).
+    pub shafts: Vec<Shaft>,
     /// Its placement's integrated velocity.
     drift: Vec3,
     /// Where the emitter was at the last step.
@@ -273,6 +284,7 @@ impl EffectInstance {
         self.drift = Vec3::ZERO;
         for (e, p) in self.emitters.iter_mut().zip(&self.effect.particle_effects) {
             e.particles.clear();
+            e.shafts.clear();
             e.next_emit = now + f64::from(p.member_8);
             e.emitted = 0;
             e.drift = Vec3::ZERO;
@@ -286,6 +298,7 @@ impl EffectInstance {
         self.emitting = false;
         for e in &mut self.emitters {
             e.particles.clear();
+            e.shafts.clear();
             e.stepped = false;
         }
     }
@@ -506,9 +519,11 @@ impl EffectInstance {
                             g_stretch,
                             self.seed,
                             &mut e.particles,
+                            &mut e.shafts,
                         );
                     } else {
                         e.particles.clear();
+                        e.shafts.clear();
                     }
                     continue;
                 }
