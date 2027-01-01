@@ -5,6 +5,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use ss2_core::replace::rename_patiently;
+
 use super::{Version, fetch};
 
 /// The folder beside the program in which an update is made ready.
@@ -119,6 +121,27 @@ pub(super) fn starts_as(program: &Path, version: Version) -> Result<(), String> 
     ))
 }
 
+/// How often a new file is tried that another program holds, and how long is waited between (chosen, 10 s in all): a virus scanner
+/// looks at a program for some seconds after its first start, which was a moment ago ([`starts_as`]).
+const TRIES: usize = 40;
+const BETWEEN: Duration = Duration::from_millis(250);
+
+/// Wait until nobody holds the new file `from`, and give it the name it is swapped from. That a file can be renamed shows only when
+/// it is; and this is the time to wait, for once the swap has begun the folder is without a program.
+fn ready(from: &Path) -> io::Result<PathBuf> {
+    let mut name = from.as_os_str().to_owned();
+    name.push(".ready");
+    let to = PathBuf::from(name);
+    for _ in 1..TRIES {
+        match std::fs::rename(from, &to) {
+            Ok(()) => return Ok(to),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(e),
+            Err(_) => std::thread::sleep(BETWEEN),
+        }
+    }
+    std::fs::rename(from, &to).map(|()| to)
+}
+
 /// Put the files of the folder `new` in the place of `program` and those beside it. When one cannot be replaced, all are put back.
 pub(super) fn swap(new: &Path, program: &Path) -> Result<(), String> {
     let folder = folder_of(program);
@@ -127,7 +150,12 @@ pub(super) fn swap(new: &Path, program: &Path) -> Result<(), String> {
         .iter()
         .map(|name| (new.join(name), folder.join(name)))
         .filter(|(from, to)| from.is_file() && to.is_file())
-        .chain([(new.join(app_name()), program.to_owned())]);
+        .chain([(new.join(app_name()), program.to_owned())])
+        .map(|(from, to)| match ready(&from) {
+            Ok(from) => Ok((from, to)),
+            Err(e) => Err(format!("{}: {e}", from.display())),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut done: Vec<PathBuf> = Vec::new();
     for (from, to) in files {
         if let Err(e) = replace(&from, &to) {
@@ -147,9 +175,9 @@ pub(super) fn swap(new: &Path, program: &Path) -> Result<(), String> {
 fn replace(from: &Path, to: &Path) -> io::Result<()> {
     let old = aside(to);
     remove(&old)?;
-    std::fs::rename(to, &old)?;
-    std::fs::rename(from, to).inspect_err(|_| {
-        if let Err(e) = std::fs::rename(&old, to) {
+    rename_patiently(to, &old)?;
+    rename_patiently(from, to).inspect_err(|_| {
+        if let Err(e) = rename_patiently(&old, to) {
             tracing::error!("{} could not be put back: {e}", to.display());
         }
     })
@@ -157,7 +185,7 @@ fn replace(from: &Path, to: &Path) -> io::Result<()> {
 
 fn put_back(to: &Path) -> io::Result<()> {
     remove(to)?;
-    std::fs::rename(aside(to), to)
+    rename_patiently(&aside(to), to)
 }
 
 /// Remove what an update left beside `program`: the files moved aside and a folder of a download that was cut off. Only names an update
@@ -237,13 +265,46 @@ mod tests {
     fn when_one_file_cannot_be_replaced_all_stay_as_they_were() {
         let (_tmp, program, new) = folders();
         let game = folder_of(&program);
-        // The new program is missing: the readme was replaced before that shows.
-        std::fs::remove_file(new.join(app_name())).expect("removed");
+        // The program went from its place: the readme was replaced before that shows.
+        std::fs::rename(&program, game.join("moved.exe")).expect("moved");
         let why = swap(&new, &program).expect_err("refused");
         assert!(why.contains("my game.exe"), "{why}");
+        assert_eq!(read(&game.join("README.md")), "old readme");
+        assert_eq!(names(game), ["README.md", "moved.exe", "notes.txt"]);
+    }
+
+    #[test]
+    fn nothing_is_touched_when_a_new_file_is_missing() {
+        let (_tmp, program, new) = folders();
+        let game = folder_of(&program);
+        std::fs::remove_file(new.join(app_name())).expect("removed");
+        let why = swap(&new, &program).expect_err("refused");
+        assert!(why.contains(app_name()), "{why}");
         assert_eq!(read(&program), "old program");
         assert_eq!(read(&game.join("README.md")), "old readme");
         assert_eq!(names(game), ["README.md", "my game.exe", "notes.txt"]);
+    }
+
+    /// T12-037: a virus scanner still looks at the program that was just started for the first time.
+    #[cfg(windows)]
+    #[test]
+    fn a_new_program_that_is_held_for_a_moment_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+
+        let (_tmp, program, new) = folders();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(new.join(app_name()))
+            .expect("open");
+        assert!(std::fs::rename(new.join(app_name()), new.join("x")).is_err());
+        let scanner = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            drop(held);
+        });
+        swap(&new, &program).expect("replaced");
+        scanner.join().expect("ended");
+        assert_eq!(read(&program), "new program");
     }
 
     #[test]

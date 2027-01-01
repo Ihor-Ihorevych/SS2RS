@@ -76,9 +76,11 @@ pub fn start(options: &LaunchOptions) -> Option<PlatformPaths> {
     if let Err(e) = init_logging_with_file(crate::log_level::filter(), diagnostics.log) {
         init_logging(crate::log_level::filter());
         tracing::warn!("cannot write the log file ({e}); logging to the terminal only");
+    } else {
+        // T12-037: only a folder with a log in it is named to the player.
+        crate::failure::remember_log_dir(&paths.log_dir);
     }
     install_panic_hook(diagnostics.crash);
-    crate::failure::remember_log_dir(&paths.log_dir);
     Some(paths)
 }
 
