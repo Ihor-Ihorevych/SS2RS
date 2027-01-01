@@ -3264,7 +3264,8 @@ pub struct GameplayWorld {
     /// The (spawner, kind) pairs a replica could find no template for and has said so (T08-110).
     #[serde(skip)]
     replica_unmade: BTreeSet<(u64, u32)>,
-    /// T08-077, replica: the puppets the host says burn, each with its number of flames; empty on a host.
+    /// T08-077, replica: the puppets the host says burn, each by the host's number for it (its body keeps that one, T08-194), with
+    /// its number of flames; empty on a host.
     #[serde(skip)]
     replica_burning: BTreeMap<EntityId, u8>,
     /// T09-103, replica: the puppets the host says look at a player, each with that player's slot; empty on a host.

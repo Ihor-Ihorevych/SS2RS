@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op, for who joined: a rocket or grenade of their own that burst on an enemy near them no longer flies on behind the enemy for a moment on a slow connection.
 - Long subtitles in the largest sizes (extra large subtitles together with a large text size) no longer run off the screen, in movies and in the levels.
 - The sniper scope of a player who holds it ("Sniper scope: hold") no longer stays on after switching to another window, opening the chat or a movie, where the release of the button is not heard.
 - The game's log goes on, and keeps its older files, when another program has it open at the moment a new file is begun. It stopped then, so a report sent after a crash lacked the last minutes.

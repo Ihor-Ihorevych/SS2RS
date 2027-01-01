@@ -230,7 +230,9 @@ impl GameplayWorld {
                 hidden: p.hidden,
                 intent: p.anim,
                 locomotion: p.locomotion.clone(),
-                burning: self.replica_burning.get(&id).map_or(0, |&f| f + 1),
+                burning: (self.replica_burning.iter())
+                    .find(|(host, _)| self.replica_resolve(host.to_u64()) == Some(id))
+                    .map_or(0, |(_, &f)| f + 1),
                 looks_at: self
                     .looked_at_slot(p)
                     .and_then(|slot| u8::try_from(slot).ok())
@@ -708,8 +710,8 @@ impl GameplayWorld {
             self.replica_keep_seated(local, n.spawner);
             self.tools_follow(local, &n.tools);
             match n.burning {
-                0 => self.replica_burning.remove(&local),
-                b => self.replica_burning.insert(local, b - 1),
+                0 => self.replica_burning.remove(&n.id),
+                b => self.replica_burning.insert(n.id, b - 1),
             };
             match n.looks_at {
                 0 => self.replica_looks.remove(&local),
@@ -989,9 +991,11 @@ impl GameplayWorld {
     pub fn replica_burning_puppets(&self) -> Vec<crate::combat_fx::BurningPuppet> {
         self.replica_burning
             .iter()
-            .filter_map(|(id, &flames)| {
-                let Some(puppet) = self.puppets.get(id).filter(|p| p.present()) else {
-                    return self.burning_body(*id, usize::from(flames));
+            .filter_map(|(host, &flames)| {
+                let local = self.replica_resolve(host.to_u64());
+                let puppet = local.and_then(|id| self.puppets.get(&id));
+                let Some(puppet) = puppet.filter(|p| p.present()) else {
+                    return self.burning_body(*host, usize::from(flames));
                 };
                 Some(crate::combat_fx::BurningPuppet {
                     entity: puppet.entity,
@@ -1008,9 +1012,13 @@ impl GameplayWorld {
     /// playing, so a body does not stand still for the 33 ms to the next snapshot.
     pub fn replica_advance(&mut self, dt: f32) {
         // T09-942: who died burning burns on as a body, and no longer than it lies there.
-        let (puppets, corpses) = (&self.puppets, &self.corpses);
-        self.replica_burning
-            .retain(|id, _| puppets.contains_key(id) || corpses.iter().any(|c| c.entity == *id));
+        let mut burning = std::mem::take(&mut self.replica_burning);
+        burning.retain(|host, _| {
+            let local = self.replica_resolve(host.to_u64());
+            local.is_some_and(|id| self.puppets.contains_key(&id))
+                || self.corpses.iter().any(|c| c.entity == *host)
+        });
+        self.replica_burning = burning;
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
             p.hear_copy(dt);
