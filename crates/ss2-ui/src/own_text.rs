@@ -688,7 +688,7 @@ fn one_of(
     for (name, value) in found {
         let value = if depth == 0 {
             Cow::Borrowed(value)
-        } else if name == "list" {
+        } else if name == "list" || name == "near" {
             Cow::Owned(list(strings, value))
         } else if name == "skipped" || name == "mods" {
             Cow::Owned(skipped_list(strings, value))
@@ -700,8 +700,13 @@ fn one_of(
     Some(said)
 }
 
-/// Addresses joined by " or ", the joining word in the language in force.
+/// Addresses joined by " or ", the joining word in the language in force, and after them the one for the internet.
 fn list(strings: &StringTable, text: &str) -> String {
+    if text.contains(", over the internet at ")
+        && let Some(said) = one(strings, text, 1)
+    {
+        return said;
+    }
     let mut parts = text.split(" or ");
     let mut said = parts.next().unwrap_or_default().to_owned();
     for next in parts {
@@ -842,6 +847,27 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains(" or "), "{said}");
+    }
+
+    /// T10-217: the players page says both addresses; the part about the internet stayed English.
+    #[test]
+    fn the_address_for_the_internet_is_said_after_the_list_too() {
+        let line = "Hosting. Others join at 10.0.0.2:25600 or 10.0.0.3:25600, over the internet at 203.0.113.2:25600";
+        for (folder, end) in [
+            (
+                "deu",
+                "10.0.0.2:25600 oder 10.0.0.3:25600, über das Internet unter 203.0.113.2:25600",
+            ),
+            (
+                "rus",
+                "10.0.0.2:25600 или 10.0.0.3:25600, через интернет: 203.0.113.2:25600",
+            ),
+        ] {
+            let table = crate::l10n::own_table(folder);
+            let said = say(&table, line);
+            assert!(said.ends_with(end), "{said}");
+        }
+        assert_eq!(say(&StringTable::new(), line), line);
     }
 
     #[test]
