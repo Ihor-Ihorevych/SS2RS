@@ -339,6 +339,8 @@ if [ "${api}" -ge 30 ]; then
   echo "== a graphics driver that crashes the game twice"
   # After two crashes with no minute of play between them the game tries OpenGL by itself (T03-167).
   adb shell "find /data/data/${package} -name graphics-start -delete"
+  # For an app that crashes twice in a short time Android has a message of its own, which then lies over our question.
+  adb shell settings put global hide_error_dialogs 1
   adb shell am force-stop "${package}"
   sleep 2
   adb logcat -c || true
