@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- An enemy that dies burning burns on as it falls and lies there; the fire used to go out at the moment of death.
 - The kills at the end of a level count every dead enemy, also one that another enemy, a trap or lava killed, so that all of them can be reached; the score is still only for the player's own.
 - Big enemy projectiles (a tank's rockets, cannon balls, thrown axes and rocks) hit a player whom they visibly touch; they used to fly past unless their very middle came close.
 - The red flash tells which side a rocket or another projectile that hit a player directly came from.

@@ -741,7 +741,6 @@ impl GameplayWorld {
         }
         for id in gone {
             self.puppets.remove(id);
-            self.replica_burning.remove(id);
             self.replica_looks.remove(id);
             self.replica_told.remove(id);
             // T08-112: the host drops this when the death is credited; nothing else would here.
@@ -991,7 +990,9 @@ impl GameplayWorld {
         self.replica_burning
             .iter()
             .filter_map(|(id, &flames)| {
-                let puppet = self.puppets.get(id).filter(|p| p.present())?;
+                let Some(puppet) = self.puppets.get(id).filter(|p| p.present()) else {
+                    return self.burning_body(*id, usize::from(flames));
+                };
                 Some(crate::combat_fx::BurningPuppet {
                     entity: puppet.entity,
                     params_path: puppet.model_params().map(str::to_owned),
@@ -1006,6 +1007,10 @@ impl GameplayWorld {
     /// The replica's own cosmetic step between two snapshots: the clips of the puppets go on
     /// playing, so a body does not stand still for the 33 ms to the next snapshot.
     pub fn replica_advance(&mut self, dt: f32) {
+        // T09-942: who died burning burns on as a body, and no longer than it lies there.
+        let (puppets, corpses) = (&self.puppets, &self.corpses);
+        self.replica_burning
+            .retain(|id, _| puppets.contains_key(id) || corpses.iter().any(|c| c.entity == *id));
         for p in self.puppets.values_mut() {
             p.locomotion.advance(dt);
             p.hear_copy(dt);

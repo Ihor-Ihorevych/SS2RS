@@ -3472,6 +3472,32 @@ fn a_flame_taking_hold_is_queued_and_the_puppet_burns_until_the_flame_is_out() {
     assert!(s.burning_puppets().is_empty(), "the entity is over");
 }
 
+/// T09-942: who dies burning burns on as it lies there, and no longer than it does.
+#[test]
+fn a_body_burns_on_until_it_is_gone() {
+    let mut s = session();
+    let cam = s.camera();
+    let id = spawn_test_puppet(&mut s, 30, cam.position + cam.forward() * 4.0);
+    let puppet = s.gameplay.puppet_mut(id).unwrap();
+    puppet.health = 1.0;
+    let (target, stood) = (puppet.target_id(), puppet.world_from_model().w_axis);
+    s.flames.ignite(target, Vec3::Y);
+    run(&mut s, &PlayInput::default(), 1.1);
+    assert!(s.gameplay.puppet(id).is_none(), "the fire killed it");
+    assert_eq!(s.stats().kills, 1);
+    let burning = s.burning_puppets();
+    assert_eq!(burning.len(), 1);
+    assert_eq!((burning[0].entity, burning[0].flames), (id, 1));
+    let off = burning[0].transform.w_axis - stood;
+    assert!(off.length() < 2.5, "under where it was put: {off}");
+    for _ in 0..600 {
+        s.update(&PlayInput::default(), DT);
+        s.gameplay.tick_corpses(DT);
+    }
+    assert!(s.burning_puppets().is_empty(), "the body is gone");
+    assert!(s.flames.is_empty());
+}
+
 #[test]
 fn taking_the_effects_or_not_leaves_the_game_the_same() {
     let play = |take: bool| {

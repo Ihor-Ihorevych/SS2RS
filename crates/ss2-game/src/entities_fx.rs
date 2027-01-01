@@ -2,6 +2,7 @@
 //! which exploded as they died, what a collider belongs to, and which burn. And what a model that broke leaves behind
 //! (T09-160): the note of it for the presentation and the damage around it.
 
+use super::target_of;
 use super::{EffectEvent, GameplayWorld, PuppetExplosion, PuppetRuntime};
 use crate::combat_fx::{BurningPuppet, CorpseSink, DeathBurst, MAX_QUEUED, Surface};
 use crate::debris::ModelBreak;
@@ -307,7 +308,25 @@ impl GameplayWorld {
             .map_or(0.0, |w| w.ratio)
     }
 
-    /// The living puppets among `burning` (each with its number of flames).
+    /// What the bodies that lie in the level were as targets when they lived.
+    #[must_use]
+    pub(crate) fn body_targets(&self) -> std::collections::BTreeSet<TargetId> {
+        self.corpses().map(|c| target_of(c.entity)).collect()
+    }
+
+    /// The fire on the body that `entity` left (T09-942); `None` when it left none.
+    pub(super) fn burning_body(&self, entity: EntityId, flames: usize) -> Option<BurningPuppet> {
+        let body = self.corpses().find(|c| c.entity == entity)?;
+        Some(BurningPuppet {
+            entity,
+            params_path: body.params_path.clone(),
+            transform: body.world_from_model(),
+            stretch: body.stretch,
+            flames,
+        })
+    }
+
+    /// The puppets among `burning` (each with its number of flames), and the bodies of the dead.
     #[must_use]
     pub fn burning_puppets(
         &self,
@@ -318,7 +337,11 @@ impl GameplayWorld {
                 let puppet = self
                     .puppets
                     .values()
-                    .find(|p| p.present() && DamageTarget::target_id(*p) == target)?;
+                    .find(|p| p.present() && DamageTarget::target_id(*p) == target);
+                let Some(puppet) = puppet else {
+                    let body = self.corpses().find(|c| target_of(c.entity) == target)?;
+                    return self.burning_body(body.entity, flames);
+                };
                 Some(BurningPuppet {
                     entity: puppet.entity,
                     params_path: puppet.model_params().map(str::to_owned),

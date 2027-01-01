@@ -110,6 +110,37 @@ fn a_death_the_host_tells_still_takes_the_copy_away() {
     assert_eq!(replica.gameplay().puppet_count(), 2);
 }
 
+/// T09-942: on a guest's screen too, who dies burning burns on as a body.
+#[test]
+fn a_guest_sees_the_body_burn_on() {
+    let (mut host, mut replica) = pair();
+    run(&mut host, 5);
+    let victim = ids(&host)[2];
+    let puppet = host.gameplay().puppet(victim).unwrap();
+    let (target, hit) = (puppet.target_id(), killing_hit(puppet));
+    host.flames.ignite(target, Vec3::Y);
+    send(&host, &mut replica, 5);
+    let burns = |s: &PlaySession| s.burning_puppets().iter().any(|b| b.entity == victim);
+    assert!(burns(&replica), "alive and burning");
+    host.gameplay_mut()
+        .puppet_mut(victim)
+        .unwrap()
+        .receive_damage(hit);
+    host.gameplay_mut().sync_deaths();
+    for tick in 6..10 {
+        run(&mut host, 1);
+        send(&host, &mut replica, tick);
+        replica.gameplay_mut().replica_advance(1.0 / 60.0);
+    }
+    assert!(replica.gameplay().puppet(victim).is_none());
+    assert!(burns(&host) && burns(&replica), "its body burns");
+    host.gameplay_mut().tick_corpses(60.0);
+    run(&mut host, 1);
+    send(&host, &mut replica, 10);
+    replica.gameplay_mut().replica_advance(1.0 / 60.0);
+    assert!(!burns(&host) && !burns(&replica), "gone");
+}
+
 /// What a script's `Disappear` and `Appear` do to the roster the draws are made from: a puppet that shows itself again must
 /// be drawn again (the draws are made again only when the roster changes).
 #[test]
