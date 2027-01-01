@@ -1357,16 +1357,15 @@ impl PlaySession {
                 // *before* `sync_deaths` destroys the puppet below — `kill_score_of` needs it still
                 // here to look up. T09-049: `Self::scored` applies "serious score" on top.
                 for (kill, &shooter) in self.last_kills.clone().iter().zip(&shooters) {
-                    // T09-868: an enemy blown up by its own or another enemy's shot is nobody's kill.
+                    // T09-868: an enemy blown up by its own or another enemy's shot earns nobody a score.
                     if kill.dealer != Dealer::Puppet(PLAYER_TARGET) {
                         continue;
                     }
                     let score = self.scored_by(shooter, self.gameplay.kill_score_of(kill.victim));
                     self.game_mode.add_score(score);
-                    self.kills += 1;
                     self.credit_seat(shooter, score);
                 }
-                if self.gameplay.sync_deaths() > 0 {
+                if self.settle_deaths() > 0 {
                     self.gameplay.place_colliders(&mut self.physics);
                 }
                 self.for_each_player(Self::hurt_player_with_explosions);
@@ -1425,10 +1424,9 @@ impl PlaySession {
                     // T09-855: his own Serious Score, as for a shot.
                     let score = self.scored_by(seat, self.gameplay.kill_score_of(*victim));
                     self.game_mode.add_score(score);
-                    self.kills += 1;
                     self.credit_seat(seat, score);
                 }
-                if self.gameplay.sync_deaths() > 0 {
+                if self.settle_deaths() > 0 {
                     self.gameplay.place_colliders(&mut self.physics);
                 }
             }
@@ -1518,7 +1516,7 @@ impl PlaySession {
                 // and its level script now, not at the next explosion or weapon shot, the only other
                 // places that settled deaths: a maintain-group spawner refilled, and a script
                 // counting `OneKilled`, only after the player happened to fire.
-                let _ = self.gameplay.sync_deaths();
+                let _ = self.settle_deaths();
                 // T09-115: a thrown puppet follows its arc, whatever its legs just did.
                 self.gameplay.step_flights(&self.physics, dt);
                 self.gameplay.place_colliders(&mut self.physics);
@@ -1742,6 +1740,14 @@ impl PlaySession {
         } else {
             self.mark_checkpoint();
         }
+    }
+
+    /// [`GameplayWorld::sync_deaths`], and every enemy that died is one of the level's kills,
+    /// whoever or whatever killed it (T09-941); the score and the seat's own kills are only his who did.
+    pub(super) fn settle_deaths(&mut self) -> usize {
+        let gone = self.gameplay.sync_deaths();
+        self.kills += self.gameplay.enemies_just_died();
+        gone
     }
 
     /// A puppet-owned projectile whose body touches this player's hits it (T09-048).
@@ -2064,7 +2070,7 @@ impl PlaySession {
             }
             drop(targets);
         }
-        if self.gameplay.sync_deaths() > 0 {
+        if self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
     }
@@ -2665,7 +2671,7 @@ impl PlaySession {
         for blow in self.gameplay.take_script_blows() {
             self.land_script_blow(&blow);
         }
-        if hits.puppets_killed > 0 && self.gameplay.sync_deaths() > 0 {
+        if hits.puppets_killed > 0 && self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
         let Some(hull) = player else {
@@ -2905,10 +2911,9 @@ impl PlaySession {
         for victim in &kills {
             let score = self.scored(self.gameplay.kill_score_of(*victim));
             self.game_mode.add_score(score);
-            self.kills += 1;
             self.credit_seat(self.active.0, score);
         }
-        if self.gameplay.sync_deaths() > 0 {
+        if self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
         kills.len()
@@ -4601,10 +4606,9 @@ impl PlaySession {
         for kill in &outcome.kills {
             let score = self.scored(self.gameplay.kill_score_of(kill.victim));
             self.game_mode.add_score(score);
-            self.kills += 1;
             self.credit_seat(self.active.0, score);
         }
-        if self.gameplay.sync_deaths() > 0 {
+        if self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
         // T08-023b: friendly fire on, a pellet that met another player's body hurts him.
