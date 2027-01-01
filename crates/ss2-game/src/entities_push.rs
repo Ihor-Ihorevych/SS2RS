@@ -14,7 +14,8 @@ use crate::free_body::{FreeBody, Surface, solid_filter};
 use crate::macros::{ActionOutcome, MacroValue};
 use crate::projectile::DamageTarget;
 use crate::prop_hulls::bounds_of;
-use crate::prop_push::{self, Obstacle};
+use crate::prop_push::{self, Obstacle, Pusher};
+use crate::solid_bodies::PLAYER_DRIVE;
 
 /// The time over which a hit's impulse loads a joint, seconds (T09-229, **stand-in**): the
 /// original's break test (`docs/re/bouncer-motor-joint-rules.md` 5.3) compares the break force
@@ -435,12 +436,53 @@ impl GameplayWorld {
         dt: f32,
         physics: &S,
     ) {
+        self.push_prop_by(id, way, (speed, 0.0), (PLAYER_DRIVE, 0.0), dt, physics);
+    }
+
+    /// The enemies that something stopped this tick push the free props beside them (T09-939): each with the way it
+    /// wanted to go and the way it came, metres per second.
+    pub(super) fn shove_props<S: SpatialQuery + ?Sized>(
+        &mut self,
+        shoves: &[(Vec3, Vec3, Pusher)],
+        dt: f32,
+        physics: &S,
+    ) {
+        if shoves.is_empty() {
+            return;
+        }
+        for (wish, came, by) in shoves {
+            let props = self.prop_obstacles(by.feet);
+            for (id, way, into) in prop_push::pushes_by(*wish, by, &props) {
+                self.push_prop_by(
+                    id,
+                    way,
+                    (into, came.dot(way)),
+                    (by.drive, by.mass),
+                    dt,
+                    physics,
+                );
+            }
+        }
+    }
+
+    /// [`Self::push_prop`] by legs of `drive` newtons under `weighs` kilograms that came at `came`.
+    fn push_prop_by<S: SpatialQuery + ?Sized>(
+        &mut self,
+        id: EntityId,
+        way: Vec3,
+        (speed, came): (f32, f32),
+        (drive, weighs): (f32, f32),
+        dt: f32,
+        physics: &S,
+    ) {
         let Some((mass, lift)) = self.props.get(&id).map(|p| (p.mass, self.prop_lift(p))) else {
             return;
         };
         let weight = mass * self.gravity * (1.0 - lift).max(0.0);
         let friction = self.floor_friction(id, physics);
-        if prop_push::push_kick(mass, weight, friction, 0.0, speed, dt) <= 0.0 {
+        if prop_push::push_kick_by(drive, mass, weight, friction, 0.0, speed, dt) <= 0.0
+            && prop_push::bump(weighs, mass, 0.0, came) <= 0.0
+        {
             // Too heavy for him: it stays asleep.
             return;
         }
@@ -448,7 +490,8 @@ impl GameplayWorld {
             return;
         };
         let along = body.velocity().dot(way);
-        let by = prop_push::push_kick(mass, weight, friction, along, speed, dt);
+        let by = prop_push::push_kick_by(drive, mass, weight, friction, along, speed, dt)
+            .max(prop_push::bump(weighs, mass, along, came));
         if by > 0.0 {
             body.kick(way * by);
             if let Some(prop) = self.props.get_mut(&id).filter(|p| p.is_round()) {

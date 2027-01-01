@@ -1,5 +1,5 @@
 //! What moves a placed prop (roadmap T07-068, a slice of T09-124): the hits that push it and the
-//! walking player who shoves it, so that a crate can be knocked or pushed into the water and float
+//! walking player or enemy who shoves it, so that a crate can be knocked or pushed into the water and float
 //! there (T07-064).
 //!
 //! **What the original does.** A prop whose mechanism has a body is a rigid body of the physics:
@@ -10,7 +10,8 @@
 //! `docs/re/projectile-classes.md`); the player is a body driven by a motion joint with the force of his
 //! mass times his acceleration ([`PLAYER_DRIVE`]), so walking into a prop pushes it when that force
 //! beats the prop's friction on the floor, and a prop too heavy for it stops him. A body in water
-//! floats or sinks ([`crate::fluids`]). A prop nobody has touched sleeps where the editor put it.
+//! floats or sinks ([`crate::fluids`]). The enemies are such bodies too, each with its own mass and
+//! acceleration (T09-939). A prop nobody has touched sleeps where the editor put it.
 //!
 //! **What this is.** A prop that is hit or pushed wakes as the [`crate::free_body::FreeBody`] a
 //! thrown prop already is (T09-158), swept as its own hulls (T09-814, `crate::prop_body`), with gravity, the surfaces' friction on
@@ -133,12 +134,75 @@ pub fn hit_impulse(hit: &DamageHit) -> Vec3 {
 /// body's own contact as it slides.
 #[must_use]
 pub fn push_kick(mass: f32, weight: f32, friction: f32, along: f32, wanted: f32, dt: f32) -> f32 {
+    push_kick_by(PLAYER_DRIVE, mass, weight, friction, along, wanted, dt)
+}
+
+/// [`push_kick`] of a body whose legs push with `drive` newtons (T09-939: an enemy's mass times its acceleration).
+#[must_use]
+pub fn push_kick_by(
+    drive: f32,
+    mass: f32,
+    weight: f32,
+    friction: f32,
+    along: f32,
+    wanted: f32,
+    dt: f32,
+) -> f32 {
     if !(mass > 0.0 && mass.is_finite() && dt > 0.0 && dt.is_finite() && wanted > along)
-        || friction * weight.max(0.0) >= PLAYER_DRIVE
+        || friction * weight.max(0.0) >= drive
     {
         return 0.0;
     }
-    (wanted - along).min(PLAYER_DRIVE / mass * dt)
+    (wanted - along).min(drive / mass * dt)
+}
+
+/// A bump that would make a prop less fast than this leaves it asleep, metres per second.
+const LEAST_BUMP: f32 = 0.3;
+
+/// How much faster a prop of `mass` kilograms that goes `along` becomes when a body of `by` kilograms runs into it at `speed`:
+/// the two go on at the speed their masses leave them (T09-939, **stand-in** for the solver's contact).
+#[must_use]
+pub fn bump(by: f32, mass: f32, along: f32, speed: f32) -> f32 {
+    let share = by / (by + mass);
+    let faster = share * (speed - along);
+    if share.is_finite() && by > 0.0 && mass > 0.0 && faster >= LEAST_BUMP {
+        faster
+    } else {
+        0.0
+    }
+}
+
+/// A body that walks into props.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pusher {
+    /// Its lowest point, on its axis.
+    pub feet: Vec3,
+    /// From there to its top, metres.
+    pub height: f32,
+    /// Its radius, metres.
+    pub radius: f32,
+    /// A prop whose top is less than this over its feet is stepped onto, not pushed, metres.
+    pub over: f32,
+    /// The force of its legs, newtons.
+    pub drive: f32,
+    /// Its mass, kilograms, as far as its run counts when it bumps into a prop ([`bump`]): none for the player, whose walk
+    /// into a prop is the push alone.
+    pub mass: f32,
+}
+
+impl Pusher {
+    /// The player.
+    #[must_use]
+    pub const fn player(feet: Vec3, height: f32) -> Self {
+        Self {
+            feet,
+            height,
+            radius: PLAYER_HULL_RADIUS,
+            over: PUSH_OVER,
+            drive: PLAYER_DRIVE,
+            mass: 0.0,
+        }
+    }
 }
 
 /// A movable prop beside the walking player.
@@ -157,7 +221,14 @@ impl Obstacle {
     /// way from the box to him; `None` when he is in it or over or under it (`height` tall).
     #[must_use]
     pub fn side(&self, feet: Vec3, height: f32) -> Option<(f32, Vec3)> {
-        if self.max.y <= feet.y + PUSH_OVER || self.min.y >= feet.y + height {
+        self.side_of(&Pusher::player(feet, height))
+    }
+
+    /// [`Self::side`] for any body.
+    #[must_use]
+    pub fn side_of(&self, by: &Pusher) -> Option<(f32, Vec3)> {
+        let feet = by.feet;
+        if self.max.y <= feet.y + by.over || self.min.y >= feet.y + by.height {
             return None;
         }
         let closest = Vec3::new(
@@ -167,7 +238,7 @@ impl Obstacle {
         );
         let away = feet - closest;
         let distance = away.length();
-        (distance > 1.0e-4).then(|| (distance - PLAYER_HULL_RADIUS, away / distance))
+        (distance > 1.0e-4).then(|| (distance - by.radius, away / distance))
     }
 }
 
@@ -204,11 +275,17 @@ pub fn pushes(
     height: f32,
     props: &[Obstacle],
 ) -> Vec<(EntityId, Vec3, f32)> {
+    pushes_by(wish, &Pusher::player(feet, height), props)
+}
+
+/// [`pushes`] for any body.
+#[must_use]
+pub fn pushes_by(wish: Vec3, by: &Pusher, props: &[Obstacle]) -> Vec<(EntityId, Vec3, f32)> {
     let wish = Vec3::new(wish.x, 0.0, wish.z);
     props
         .iter()
         .filter_map(|p| {
-            let (gap, out) = p.side(feet, height)?;
+            let (gap, out) = p.side_of(by)?;
             let into = -wish.dot(out);
             (gap <= TOUCH && into > 0.0).then_some((p.id, -out, into))
         })

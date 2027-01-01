@@ -161,3 +161,12 @@ fn a_hit_turns_a_box_over_when_it_takes_it_over_its_edge() {
     assert!(turns_over(cube, 100.0, Vec3::X * 20.0, nudge, 0.0).is_some());
     assert_eq!(turns_over(cube, 0.0, Vec3::X, Vec3::ZERO, PULL), None);
 }
+
+#[test]
+fn a_bump_shares_the_speed_by_the_masses_and_a_small_one_wakes_nothing() {
+    assert!((bump(100.0, 100.0, 0.0, 6.0) - 3.0).abs() < 1e-5);
+    assert!((bump(300.0, 100.0, 2.0, 6.0) - 3.0).abs() < 1e-5);
+    assert_eq!(bump(100.0, 100.0, 6.0, 6.0), 0.0, "it goes as fast already");
+    assert_eq!(bump(100.0, 9_900.0, 0.0, 6.0), 0.0, "too heavy to notice");
+    assert_eq!(bump(0.0, 100.0, 0.0, 6.0), 0.0, "the player's walk");
+}

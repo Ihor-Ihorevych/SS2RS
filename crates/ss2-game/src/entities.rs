@@ -6527,6 +6527,8 @@ impl GameplayWorld {
         // T09-740: the aircraft that flew into something that never breaks.
         let scenery = &self.scenery;
         let mut crashed: Vec<EntityId> = Vec::new();
+        // T09-939: the walkers that something stopped, and the way they wanted to go.
+        let mut shoves: Vec<(Vec3, Vec3, crate::prop_push::Pusher)> = Vec::new();
         let mut macro_events: Vec<(EntityId, String)> = Vec::new();
         let mut moment_swings: Vec<(EntityId, String)> = Vec::new();
         // T09-246: where a shot with no shots left clicked.
@@ -8038,6 +8040,18 @@ impl GameplayWorld {
                 // T09-064: a circling puppet that a wall stopped turns round (`OnWallHit`;
                 // stand-in: the wall the ground step met, `Ground::last_block`).
                 if puppet.ground.last_block().is_some() {
+                    if own_walk && let Some(env) = env {
+                        let mass = puppet.mass.unwrap_or(crate::solid_bodies::PLAYER_MASS);
+                        let by = crate::prop_push::Pusher {
+                            feet: landed + Vec3::Y * hull.bottom,
+                            height: hull.top - hull.bottom,
+                            radius: hull.radius,
+                            over: crate::hull::RIDE,
+                            drive: mass * env.acceleration,
+                            mass,
+                        };
+                        shoves.push((steered / dt, driven / dt, by));
+                    }
                     puppet.circle_wall_hit(now);
                 }
                 landed
@@ -8338,6 +8352,7 @@ impl GameplayWorld {
         }
         // T09-086: `CBAThrowMacroEvent`: the named event, with the puppet as its object.
         self.crash_aircraft(&crashed);
+        self.shove_props(&shoves, dt, physics);
         for (entity, name) in macro_events {
             self.send_event_after(
                 GameEvent::Named {
