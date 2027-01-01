@@ -234,6 +234,7 @@ SS2RSMsg.ModsDifferNone=Andere Mods: Du hast keinen Mod an, und der Gastgeber sp
 SS2RSMsg.ModsDiffer=Andere Mods: Du hast diese Mods an: {mods}, und der Gastgeber spielt mit anderen (ein anderer Mod, eine andere Version oder eine andere Reihenfolge). Frag ihn, welche Mods an sind, und wähle dieselben mit denselben Dateien auf der Seite MOD WÄHLEN im Hauptmenü. Spielt er ohne Mods, schalte deine aus
 SS2RSMsg.NewSave=NEUER SPIELSTAND
 SS2RSMsg.QuickSave=SCHNELLSPEICHERUNG
+SS2RSMsg.CoopQuickSave=KOOP-SCHNELLSPEICHERUNG
 SS2RSMsg.AutoSave=AUTOSPEICHERUNG
 SS2RSMsg.LeftOff=WO DU AUFGEHÖRT HAST
 SS2RSMsg.CoopAutoSave=KOOP-AUTOSPEICHERUNG

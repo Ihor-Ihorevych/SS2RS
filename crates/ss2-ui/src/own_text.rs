@@ -249,6 +249,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     // The lists of saves, demos, movies, mods, players.
     ("SS2RSMsg.NewSave", "NEW SAVE"),
     ("SS2RSMsg.QuickSave", "QUICK SAVE"),
+    ("SS2RSMsg.CoopQuickSave", "CO-OP QUICK SAVE"),
     ("SS2RSMsg.AutoSave", "AUTOSAVE"),
     ("SS2RSMsg.LeftOff", "WHERE YOU LEFT OFF"),
     ("SS2RSMsg.CoopAutoSave", "CO-OP AUTOSAVE"),

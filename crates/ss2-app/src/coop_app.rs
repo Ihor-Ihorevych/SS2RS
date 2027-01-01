@@ -714,6 +714,14 @@ impl CoopApp {
         }
     }
 
+    /// T08-192: the seats of this host whose games are still loading the level.
+    pub(crate) fn loading(&self) -> Vec<u8> {
+        match &self.live {
+            Live::Host { rt, .. } => rt.loading().collect(),
+            Live::Client { .. } => Vec::new(),
+        }
+    }
+
     /// T08-177: the players of this host voted the one in `slot` out. His name, `None` when nobody sits there.
     pub(crate) fn vote_out(&mut self, slot: u8) -> Option<String> {
         match &mut self.live {

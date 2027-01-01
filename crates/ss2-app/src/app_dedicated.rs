@@ -662,10 +662,13 @@ impl App {
                     let slots = playing.session.seated();
                     let away = slots.iter().filter(|s| playing.session.is_away(**s));
                     server.away = away.map(|s| s.0).collect();
+                    let somebody_hears = slots.len() > server.away.len();
+                    // T08-192: who is still loading the level comes in a moment: nothing is decided as if they were not there.
+                    let loading = self.coop.as_ref().map(|c| c.loading());
+                    let loading = loading.unwrap_or_default();
+                    server.away.retain(|slot| !loading.contains(slot));
                     let seated: Vec<_> = slots.into_iter().map(named).collect();
-                    if seated.len() > server.away.len()
-                        && let Some(line) = server.tell.take()
-                    {
+                    if somebody_hears && let Some(line) = server.tell.take() {
                         playing.session.chat(PlayerSlot::HOST, &line);
                     }
                     let levels = || {
