@@ -58,6 +58,7 @@ pub(crate) mod pool;
 pub(crate) mod refraction;
 mod shapes;
 mod shelf;
+pub(crate) mod sky_scene;
 mod texture_key;
 pub(crate) mod water;
 
@@ -584,6 +585,8 @@ struct GpuBatch {
     boxes: Vec<PlacedBox>,
     /// Each instance's box in the world: one outside the view is not drawn.
     placed: Vec<Aabb>,
+    /// The instances (indices into the instance buffer) that are part of the sky and not of the world.
+    in_sky: Vec<u32>,
     /// Which side of its faces is the front in every instance; `None` when that differs.
     side: Option<Side>,
     /// For a batch whose mesh is a level of a model: which instances are drawn at this level, by distance.
@@ -782,6 +785,8 @@ pub(crate) struct WorldGpu {
     /// seen from.
     sky_particles: ParticlesGpu,
     sky_viewer: Vec3,
+    /// The level's placements that are part of the sky (RFC 0013 amendment 75).
+    sky_scene: sky_scene::SkyScene,
     /// The level's lens flares and lamp glows (T04-089), drawn over the finished world.
     flares: FlaresGpu,
     /// The ground crumbs (RFC 0013 amendment 14, T04-064), drawn after the static batches.
@@ -875,6 +880,7 @@ impl WorldGpu {
                 resource: camera.as_entire_binding(),
             }],
         });
+        let sky_scene = sky_scene::SkyScene::new(device, &camera_layout);
         let viewmodel_camera_buffer = device.noted_buffer(&wgpu::BufferDescriptor {
             label: Some("viewmodel camera"),
             size: 128,
@@ -1255,6 +1261,7 @@ impl WorldGpu {
             debug_lines: DebugLinesGpu::new(device, format, samples),
             sky_particles: particles.another(device),
             sky_viewer: Vec3::ZERO,
+            sky_scene,
             particles,
             flares: FlaresGpu::new(device, format, samples),
             crumbs,
@@ -1341,6 +1348,7 @@ impl WorldGpu {
         self.viewmodel_draws.clear();
         self.particles.clear();
         self.sky_particles.clear();
+        self.sky_scene.clear();
         self.flares.clear();
         self.viewmodel_particles.clear();
         self.crumbs.clear();
@@ -1846,6 +1854,7 @@ impl WorldGpu {
                 instances: first..last,
                 boxes,
                 placed: b.instances.iter().map(|m| own.transformed(*m)).collect(),
+                in_sky: self.sky_scene.among(first, &b.instances),
                 side: Side::of_all(&b.instances),
                 lod: self.lod.batch_of(mesh, &b.instances),
             });
@@ -3001,14 +3010,15 @@ impl WorldGpu {
         let mut particle_fog = [0f32; 16];
         particle_fog.copy_from_slice(&uniform[16..32]);
         self.particles.update_camera(queue, clipped, &particle_fog);
-        // The sky's own scene through the same eye at its own place, flat on the far plane: what the world covers hides it,
-        // as it does the sky. No fog reaches it.
+        // The sky's own scene through the same eye at its own place, behind everything of the world. No fog reaches it.
         let from_there = Camera {
             position: self.sky_viewer,
             ..*camera
         };
-        let flat = Mat4::from_scale(Vec3::new(1.0, 1.0, 0.0)) * from_there.view_projection(aspect);
-        self.sky_particles.update_camera(queue, flat, &[0.0; 16]);
+        let behind = sky_scene::view_projection(&from_there, aspect);
+        self.sky_particles.update_camera(queue, behind, &[0.0; 16]);
+        self.sky_scene
+            .update_camera(queue, &from_there, behind, uniform[31]);
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -3079,6 +3089,7 @@ impl WorldGpu {
         self.encode_sky(&mut pass);
         // A sky of the flat fog colour hides what stands before it.
         if !(self.sky_fog && self.fog.is_some()) {
+            self.encode_sky_models(&mut pass);
             self.sky_particles.encode(&mut pass);
             pass.set_bind_group(0, &self.camera_group, &[]);
         }
