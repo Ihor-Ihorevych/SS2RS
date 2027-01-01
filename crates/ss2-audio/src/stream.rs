@@ -399,6 +399,11 @@ impl Drop for StreamReader {
 }
 
 impl StreamReader {
+    /// Whether the file starts over at its end, so that the voice has no end of its own (a level's music).
+    pub(crate) fn looped(&self) -> bool {
+        self.shared.looped
+    }
+
     /// `(rate, channels)`, once the worker has opened the file; `None` before (the voice waits).
     pub(crate) fn format(&self) -> Option<(u32, u8)> {
         if let Some(f) = self.format.get() {

@@ -20,7 +20,7 @@
 //!   back in: a pause menu, a lost focus or a phone in the background does not eat a line of speech. (The original takes its sounds
 //!   off the sound list in a pause, `docs/re/main-loop.md`.) A one-shot that is *started* while the output is held and has waited
 //!   [`STALE_HELD_MS`] without being heard is dropped, so that a game that goes on behind an unfocused window (co-op) does not
-//!   pile its sounds up; a loop waits as long as it takes.
+//!   pile its sounds up; a loop waits as long as it takes, a streamed one (the music) as well (T06-093).
 //! * **Environment reverb** (`set_environment`, T09-426): while the listener is in one of a level's environment boxes the effects and speech buses
 //!   (not the music or the interface) are also summed apart and fed to a small reverb (`crate::reverb`); the send level fades over half a second.
 //! * **Smooth**: gains change by a ramp across each block (and stops fade out), so nothing clicks.
@@ -322,6 +322,11 @@ struct Voice {
 /// Whether the voice stands still in this block: it was paused, or the output is held and the voice is not the interface's.
 fn holds(v: &Voice, output_held: bool) -> bool {
     v.paused || (output_held && v.params.bus != Bus::Ui)
+}
+
+/// Whether the voice goes on until it is stopped. A stream starts over by itself: its voice's parameters do not say so.
+fn goes_on(v: &Voice) -> bool {
+    v.params.looped || matches!(&v.source, Source::Stream(stream) if stream.looped())
 }
 
 impl Voice {
@@ -1014,7 +1019,7 @@ impl Mixer {
         for (id, v) in &mut self.voices {
             if holds(v, output_held) {
                 // Held: nothing is mixed and nothing moves; a stop still runs its course.
-                if !v.paused && v.fresh && !v.params.looped && v.stop.is_none() {
+                if !v.paused && v.fresh && !goes_on(v) && v.stop.is_none() {
                     // Started in the suspend and not heard: it is out of date after a while.
                     v.waited += frames as u64;
                     if v.waited > stale_frames {
