@@ -7275,7 +7275,7 @@ impl PlatformApp for App {
         }
         if self.renderer.is_none() {
             let renderer = Renderer::new_windowed(
-                Box::new(window.display_handle()),
+                window.display_handle(),
                 window.window().clone(),
                 window.size(),
                 self.state.settings.vsync,

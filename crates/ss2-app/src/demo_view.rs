@@ -320,7 +320,7 @@ impl PlatformApp for DemoViewApp {
     fn window_ready(&mut self, window: &PlatformWindow) -> Result<(), String> {
         if self.renderer.is_none() {
             let mut renderer = Renderer::new_windowed(
-                Box::new(window.display_handle()),
+                window.display_handle(),
                 window.window().clone(),
                 window.size(),
                 true,

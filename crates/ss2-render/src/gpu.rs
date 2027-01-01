@@ -963,6 +963,28 @@ fn window_backends(
     })
 }
 
+/// What `make` gives for `config`, and when it fails and no graphics API was chosen, what it gives with OpenGL (T03-166): a
+/// driver can list a device and then fail to open it, as old phones' Vulkan does. The first try is gone by then, with its hold
+/// on the window. When both fail the first error is the one to tell.
+pub(crate) fn or_with_opengl<T, E: std::fmt::Display>(
+    config: &GpuConfig,
+    mut make: impl FnMut(&GpuConfig) -> Result<T, E>,
+) -> Result<T, E> {
+    let first = match make(config) {
+        Err(e) if config.backend == BackendChoice::Auto => e,
+        done => return done,
+    };
+    tracing::warn!("the renderer did not start ({first}); trying OpenGL");
+    let gl = GpuConfig {
+        backend: BackendChoice::Gl,
+        ..config.clone()
+    };
+    make(&gl).map_err(|second| {
+        tracing::warn!("nor with OpenGL: {second}");
+        first
+    })
+}
+
 /// Whether there is a Vulkan device wgpu can use. Needs no window.
 fn has_vulkan() -> bool {
     let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
@@ -1380,6 +1402,32 @@ mod tests {
             down.check_limits(&adapter),
             "an adapter that offers `adapter` can give these limits"
         );
+    }
+
+    /// T03-166: OpenGL is tried once when the first choice fails, not when it works or was chosen; of two failures the first is told.
+    #[test]
+    fn opengl_is_tried_when_the_first_choice_does_not_start() {
+        let tries = |backend, works: &[BackendChoice]| {
+            let config = GpuConfig {
+                backend,
+                ..GpuConfig::default()
+            };
+            let mut asked = Vec::new();
+            let got = or_with_opengl(&config, |c| {
+                asked.push(c.backend);
+                if works.contains(&c.backend) {
+                    Ok(c.backend)
+                } else {
+                    Err(c.backend.name())
+                }
+            });
+            (asked, got)
+        };
+        use BackendChoice::{Auto, Gl, Vulkan};
+        assert_eq!(tries(Auto, &[Auto, Gl]), (vec![Auto], Ok(Auto)));
+        assert_eq!(tries(Auto, &[Gl]), (vec![Auto, Gl], Ok(Gl)));
+        assert_eq!(tries(Auto, &[]), (vec![Auto, Gl], Err(Auto.name())));
+        assert_eq!(tries(Vulkan, &[Gl]), (vec![Vulkan], Err(Vulkan.name())));
     }
 
     #[test]

@@ -323,15 +323,28 @@ impl Renderer {
     }
 
     /// Create a renderer drawing into a window. `display` is the window system's display handle
-    /// (for winit: `event_loop.owned_display_handle()`), `target` the window.
+    /// (for winit: `event_loop.owned_display_handle()`), `target` the window. When the graphics API of the first choice is
+    /// there but does not work, OpenGL is tried before this fails (T03-166).
     pub fn new_windowed(
-        display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
-        target: impl Into<wgpu::SurfaceTarget<'static>>,
+        display: impl wgpu::wgt::WgpuHasDisplayHandle + Clone,
+        target: impl Into<wgpu::SurfaceTarget<'static>> + Clone,
         size: (u32, u32),
         vsync: bool,
     ) -> Result<Renderer, RenderError> {
-        let gpu_config = GpuConfig::from_env();
-        let instance = gpu::make_instance(&gpu_config, Some(display));
+        gpu::or_with_opengl(&GpuConfig::from_env(), |config| {
+            let display = Box::new(display.clone());
+            Self::new_windowed_with(config, display, target.clone().into(), size, vsync)
+        })
+    }
+
+    fn new_windowed_with(
+        gpu_config: &GpuConfig,
+        display: Box<dyn wgpu::wgt::WgpuHasDisplayHandle>,
+        target: wgpu::SurfaceTarget<'static>,
+        size: (u32, u32),
+        vsync: bool,
+    ) -> Result<Renderer, RenderError> {
+        let instance = gpu::make_instance(gpu_config, Some(display));
         let surface = instance
             .create_surface(target)
             .map_err(|e| RenderError::Surface(e.to_string()))?;
@@ -339,7 +352,7 @@ impl Renderer {
             &instance,
             Some(&surface),
             None,
-            &gpu_config,
+            gpu_config,
         ))?;
         let config = wgpu::SurfaceConfiguration {
             usage: gpu.surface_usage,
