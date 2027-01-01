@@ -266,7 +266,9 @@ impl SeatWeapons {
             let thrown = session.with_rewound_world(input.view_tick, |world| {
                 world.set_launch_shot(input.fire_seq);
                 let thrown = world.as_seat(slot, |s| {
-                    s.throw_hand_grenade(weapons.ammo_mut(), false, vfs)
+                    s.with_aim_of(&input, |s| {
+                        s.throw_hand_grenade(weapons.ammo_mut(), false, vfs)
+                    })
                 });
                 world.set_launch_shot(0);
                 thrown
@@ -332,7 +334,10 @@ impl SeatWeapons {
             let shot = session.with_rewound_world(input.view_tick, |world| {
                 world.set_launch_shot(input.fire_seq);
                 let shot = world.as_seat(slot, |s| {
-                    s.fire_weapon_shot_from(weapon, fire_power, count, None, false, vfs, &mut [])
+                    s.with_aim_of(&input, |s| {
+                        let (power, parts) = (fire_power, &mut []);
+                        s.fire_weapon_shot_from(weapon, power, count, None, false, vfs, parts)
+                    })
                 });
                 world.set_launch_shot(0);
                 shot
@@ -496,6 +501,52 @@ mod tests {
         for _ in 0..2 {
             assert_eq!(s.take_weapon_input(slot).unwrap().buttons, fire.buttons);
         }
+    }
+
+    /// T08-196: such a shot goes where the tick it was pressed in aimed, and is judged by what that one saw.
+    #[test]
+    fn a_shot_goes_where_the_tick_of_its_press_aimed() {
+        let mut s = session();
+        let slot = PlayerSlot(1);
+        assert!(s.seat_player(slot, "Bob"));
+        let at = |tick: u32, buttons, pressed| NetInput {
+            buttons,
+            pressed,
+            yaw: tick as f32 * 0.1,
+            pitch: tick as f32 * -0.1,
+            view_tick: 100 + tick,
+            fire_seq: tick as u8,
+            ..NetInput::default()
+        };
+        let mut frame = |inputs: &[NetInput]| {
+            for input in inputs {
+                s.step_seats(&[(slot, *input)], 0.01);
+            }
+            let input = s.take_weapon_input(slot).unwrap();
+            let aim = s.as_seat(slot, |s| {
+                let turned = s.with_aim_of(&input, |s| s.camera().forward());
+                (turned, s.camera().forward())
+            });
+            let (turned, after) = aim.unwrap();
+            let last = inputs.last().unwrap();
+            let ahead = |i: &NetInput| {
+                let (up, flat) = (i.pitch.sin(), i.pitch.cos());
+                [-i.yaw.sin() * flat, up, -i.yaw.cos() * flat]
+            };
+            for (got, asked) in [(turned, &input), (after, last)] {
+                let off = ahead(asked).into_iter().zip(got.to_array());
+                assert!(off.into_iter().all(|(a, b)| (a - b).abs() < 1.0e-4));
+            }
+            (input.view_tick, input.fire_seq)
+        };
+        let idle = |tick| at(tick, 0, 0);
+        let fire = |tick| at(tick, held::FIRE, 0);
+        let throw = |tick| at(tick, 0, pressed::GRENADE);
+        assert_eq!(frame(&[idle(1), fire(2), idle(3)]), (102, 2), "a tap");
+        assert_eq!(frame(&[idle(1), throw(2), throw(3)]), (102, 2), "a throw");
+        assert_eq!(frame(&[idle(1), fire(2), fire(3)]), (102, 2), "a burst");
+        assert_eq!(frame(&[fire(4), fire(5)]), (105, 5), "held on");
+        assert_eq!(frame(&[idle(6), idle(7)]), (107, 7), "nothing");
     }
 
     /// T09-821: the host's copy of a seat's weapons goes down with its ride and comes back after it.

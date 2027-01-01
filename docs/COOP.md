@@ -176,7 +176,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
     down in it and in neither input on either side. The shot is taken from the view the input named. A new guest also labels his inputs
     3 to 8 ticks ahead of the host (by the jitter of his line, up at once and down a tick a second), and the taps of a tick he folds
     into the next one are carried on. Cost: on a rough line his shots and presses reach the host up to 83 ms later than before (the
-    host judges them up to 500 ms back, so this only matters on a very long link).
+    host judges them up to 750 ms back, so this only matters on a very long link).
   - *A hitch of the guest's machine.* The host goes on with the held keys for 12 ticks (0.2 s, it was 30) and then stops the body and lets
     go of fire, jump and sprint (crouch, the view and the scope stay); the guest's machine runs up to 16 ticks of a long frame (it dropped
     all beyond 5), and the snapshots that waited in his socket during the hitch are not read as arrived just now (that made his idea of the host's tick run behind and his next inputs late), so after a hitch the body is where the guest predicted it. Measured with the real host and guest over the in-memory
@@ -325,7 +325,7 @@ address kept (Enter joins again). Nothing waits longer than the times below. Che
   on the village at 117 ms the corrections fell from 565 to 89 in 27 s, the largest 0.24 m, no snap; the cause left is the
   host's walker being held by the hull of an enemy that hit it).
 - The host judges every shot of a remote player (bullets, saw, beam, missiles at their start, a ride's gun, the auto-aim) with
-  the moving things where he saw them, up to 500 ms back: about 400 ms of ping (T08-010b). Whoever is slower has to lead his target
+  the moving things where he saw them, up to 750 ms back: about 400 ms of ping on a line that jitters (T08-010b, T08-196). Whoever is slower has to lead his target
   by the rest; he is not warned.
 - A host that leaves, a level change and a level reset after a team wipe are covered by tests (T08-057, T08-058, T08-072) and one
   two-process smoke run (T08-078, no level change in it); they have had little play on real links. Hardening against hostile

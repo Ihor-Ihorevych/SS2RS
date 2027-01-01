@@ -646,7 +646,7 @@ impl<T: Transport> NetClientLink<T> {
     /// pressed, so the margin covers the jitter (twice and a half the mean spread, and two ticks); it rises at once and falls
     /// a tick a second. The host takes the shot of a late input from the view the client named, so a larger margin costs
     /// the guest nothing he can see (his own body is predicted), only that his shots and presses reach the host up to 83 ms
-    /// later than before, which counts against the host's rewind window of 30 ticks (`MAX_REWIND_TICKS` of the game's
+    /// later than before, which counts against the host's rewind window (`MAX_REWIND_TICKS` of the game's
     /// co-op prediction).
     #[must_use]
     pub fn lead_ticks(&self) -> u64 {
