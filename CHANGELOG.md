@@ -13,6 +13,8 @@ mod author.
 ### Fixed
 
 - A report sent after a crash says more about it: the log no longer has a line for every single shot.
+- A level that starts while the game's window is in the background has its music when the player comes back. Its music was given up after two seconds and the level stayed without.
+- On Windows, the sound comes back at once after headphones connect or leave. It could stay away for minutes.
 - On a phone, the screen goes dark again when the game is left in a menu or on pause for a few minutes, instead of staying on until the battery is empty.
 - Touch controls: a button under two fingers stays pressed until both are lifted.
 - On a phone whose graphics driver crashes the game at every start or every level, the game tries OpenGL by itself after the second crash.

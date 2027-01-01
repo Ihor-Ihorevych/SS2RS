@@ -1,7 +1,7 @@
 //! The real output device on top of `cpal` (WASAPI, CoreAudio, ALSA, ...), built with the `device` feature.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -17,9 +17,21 @@ use crate::speakers::read_frames;
 /// without saying so).
 const STALL: Duration = Duration::from_secs(3);
 
+/// How often a stream on the default device that was opened by its id looks whether another device is the default now.
+const LOOK_AT_DEFAULT: Duration = Duration::from_secs(1);
+
 struct CpalFlags {
     lost: AtomicBool,
     reason: Mutex<String>,
+}
+
+impl CpalFlags {
+    fn lose(&self, why: String) {
+        if let Ok(mut reason) = self.reason.lock() {
+            *reason = why;
+        }
+        self.lost.store(true, Ordering::Release);
+    }
 }
 
 /// An output device through `cpal` (WASAPI, CoreAudio, ALSA, ...), the default one or one asked for by name, opened at its own preferred rate and channel layout
@@ -31,6 +43,89 @@ pub struct CpalBackend {
     counters: Option<Arc<DeviceCounters>>,
     seen_callbacks: u64,
     seen_at: Option<Instant>,
+    /// Windows gave the default device's settings but not its stream: the next open asks for the device by its id.
+    by_id: bool,
+}
+
+/// The device to open and how it wants its sound.
+struct Chosen {
+    device: cpal::Device,
+    config: cpal::SupportedStreamConfig,
+    /// It is the default device, opened by its id: nobody tells its stream when the default changes.
+    default_by_id: Option<cpal::DeviceId>,
+}
+
+fn describe(what: &str, e: &cpal::Error) -> DeviceError {
+    DeviceError(format!("{what}: {e}"))
+}
+
+fn configured(
+    device: cpal::Device,
+    default_by_id: Option<cpal::DeviceId>,
+) -> Result<Chosen, DeviceError> {
+    let config = device
+        .default_output_config()
+        .map_err(|e| describe("cannot read the device's configuration", &e))?;
+    Ok(Chosen {
+        device,
+        config,
+        default_by_id,
+    })
+}
+
+/// The default output device. Windows opens "whatever is the default" on a worker thread of its own, and for minutes after a
+/// device came or went (headphones that connect or leave) it can refuse that ("cannot change thread mode"), with a working device
+/// there (T06-093). The same device asked for by its id does not go that way.
+fn default_device(host: &cpal::Host, by_id: bool) -> Result<Chosen, DeviceError> {
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?;
+    if !cfg!(windows) {
+        return configured(device, None);
+    }
+    let id = device.id();
+    let refused = if by_id {
+        None
+    } else {
+        match configured(device, None) {
+            Ok(chosen) => return Ok(chosen),
+            Err(e) => Some(e),
+        }
+    };
+    let found = id.ok().and_then(|id| Some((host.device_by_id(&id)?, id)));
+    match (found, refused) {
+        (Some((device, id)), refused) => {
+            if let Some(why) = refused {
+                tracing::debug!("audio device: {why}; asking for it by its id");
+            }
+            configured(device, Some(id))
+        }
+        (None, Some(why)) => Err(why),
+        (None, None) => Err(DeviceError("the default device is gone".to_owned())),
+    }
+}
+
+/// Look every `pause` whether the default device (`current`) is still the one that was `opened`, and call the stream lost when
+/// it is not. Ends with the stream.
+fn watch_default<T: PartialEq>(
+    flags: &Weak<CpalFlags>,
+    opened: &T,
+    current: impl Fn() -> Option<T>,
+    pause: Duration,
+) {
+    loop {
+        std::thread::sleep(pause);
+        if flags.strong_count() == 0 {
+            return;
+        }
+        // No default at all is not another one: the stream itself says when its device is gone.
+        if current().is_some_and(|now| now != *opened) {
+            if let Some(flags) = flags.upgrade() {
+                flags.lose("the default device changed".to_owned());
+            }
+            return;
+        }
+    }
 }
 
 impl CpalBackend {
@@ -134,10 +229,7 @@ where
                 tracing::debug!("audio device: {err}");
                 return;
             }
-            if let Ok(mut reason) = flags.reason.lock() {
-                *reason = err.to_string();
-            }
-            flags.lost.store(true, Ordering::Release);
+            flags.lose(err.to_string());
         },
         None,
     )
@@ -150,23 +242,25 @@ impl OutputBackend for CpalBackend {
         reader: RingReader,
     ) -> Result<OpenedDevice, DeviceError> {
         self.close();
-        let describe = |what: &str, e: cpal::Error| DeviceError(format!("{what}: {e}"));
+        let by_id = std::mem::take(&mut self.by_id);
         let host = cpal::default_host();
         // Only a stream on the default device is told by cpal when the default changes.
-        let device = match &request.device {
-            None => host
-                .default_output_device()
-                .ok_or_else(|| DeviceError("there is no audio output device".to_owned()))?,
-            Some(wanted) => host
-                .output_devices()
-                .map_err(|e| describe("cannot list the output devices", e))?
-                .find(|d| device_name(d).as_ref() == Some(wanted))
-                .ok_or_else(|| DeviceError(format!("there is no output device {wanted:?}")))?,
+        let Chosen {
+            device,
+            config: supported,
+            default_by_id,
+        } = match &request.device {
+            None => default_device(&host, by_id)?,
+            Some(wanted) => {
+                let device = host
+                    .output_devices()
+                    .map_err(|e| describe("cannot list the output devices", &e))?
+                    .find(|d| device_name(d).as_ref() == Some(wanted))
+                    .ok_or_else(|| DeviceError(format!("there is no output device {wanted:?}")))?;
+                configured(device, None)?
+            }
         };
         let name = device_name(&device).unwrap_or_else(|| "unnamed device".to_owned());
-        let supported = device
-            .default_output_config()
-            .map_err(|e| describe("cannot read the device's configuration", e))?;
         let format = supported.sample_format();
         let mut config = supported.config();
         let mut buffer_frames = None;
@@ -207,7 +301,24 @@ impl OutputBackend for CpalBackend {
                 )));
             }
         };
-        let stream = built.map_err(|e| describe("cannot open the output stream", e))?;
+        let stream = built.map_err(|e| {
+            // The same refusal can come here, where the reader is gone with the stream: the next try goes by the id.
+            self.by_id = request.device.is_none()
+                && default_by_id.is_none()
+                && e.kind() == cpal::ErrorKind::BackendError;
+            describe("cannot open the output stream", &e)
+        })?;
+        if let Some(opened) = default_by_id {
+            let flags = Arc::downgrade(&flags);
+            let current = || cpal::default_host().default_output_device()?.id().ok();
+            let watch = move || watch_default(&flags, &opened, current, LOOK_AT_DEFAULT);
+            if let Err(e) = std::thread::Builder::new()
+                .name("ss2-audio-default".to_owned())
+                .spawn(watch)
+            {
+                tracing::warn!("a change of the default output device will not be noticed: {e}");
+            }
+        }
         self.stream = Some(stream);
         self.flags = Some(flags);
         self.counters = Some(Arc::clone(&request.counters));
@@ -266,6 +377,8 @@ impl OutputBackend for CpalBackend {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
     use super::*;
     use crate::ring::frame_ring;
 
@@ -318,6 +431,59 @@ mod tests {
             [32768, 32768],
             "silence is the middle of an unsigned sample"
         );
+    }
+
+    /// T06-093: a stream that was opened by the default device's id is not told of another default, so it looks.
+    #[test]
+    fn a_stream_opened_by_id_is_lost_when_another_device_becomes_the_default() {
+        let flags = Arc::new(CpalFlags {
+            lost: AtomicBool::new(false),
+            reason: Mutex::new(String::new()),
+        });
+        let looks = AtomicUsize::new(0);
+        let current = || match looks.fetch_add(1, Ordering::Relaxed) {
+            0 => Some("speakers"),
+            1 => None,
+            _ => Some("headphones"),
+        };
+        let pause = Duration::from_millis(1);
+        watch_default(&Arc::downgrade(&flags), &"speakers", current, pause);
+        assert_eq!(
+            looks.load(Ordering::Relaxed),
+            3,
+            "neither the same nor none"
+        );
+        assert!(flags.lost.load(Ordering::Acquire));
+        assert_eq!(*flags.reason.lock().unwrap(), "the default device changed");
+        // A closed stream ends the watch.
+        let gone = Arc::downgrade(&flags);
+        drop(flags);
+        watch_default(&gone, &"speakers", || Some("speakers"), pause);
+    }
+
+    /// The way around a refusal on the machine's real default device; silent, and by hand (a build machine has no device).
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "opens the real output device"]
+    fn the_default_device_opens_by_its_id() {
+        let counters = Arc::new(DeviceCounters::default());
+        let mut backend = CpalBackend {
+            by_id: true,
+            ..CpalBackend::default()
+        };
+        let (_writer, reader) = frame_ring(8);
+        let request = DeviceRequest {
+            buffer_frames: 0,
+            device: None,
+            counters: Arc::clone(&counters),
+        };
+        let opened = backend.open(&request, reader).unwrap();
+        assert_eq!(Some(opened.name), CpalBackend::default_device_name());
+        backend.start().unwrap();
+        // Longer than the watch's first look: the same default is not a lost one.
+        std::thread::sleep(LOOK_AT_DEFAULT + Duration::from_millis(500));
+        assert!(matches!(backend.poll(), DeviceHealth::Running));
+        assert!(counters.callbacks.load(Ordering::Relaxed) > 20);
     }
 
     #[test]

@@ -128,6 +128,35 @@ fn a_looped_track_that_fails_is_tried_once_more_and_then_counted_as_lost() {
     assert!(rig.player.update(&rig.engine, &better).is_empty());
 }
 
+/// T06-093: a level that starts behind a window without the focus starts its music while the sound is held. The track was taken
+/// for a one-shot nobody heard in time and dropped after two seconds, twice, and the level had no music from then on.
+#[test]
+fn a_track_that_starts_while_the_sound_is_held_waits_for_as_long_as_it_takes() {
+    let mut rig = rig();
+    rig.engine.set_suspended(true);
+    rig.play(4_096);
+    let slots = [slot("music/a.ogg", 1, 1.0)];
+    rig.player.update(&rig.engine, &slots);
+    let voice = rig.player.voice(0);
+    rig.wait_stream(0, 4_096);
+    // Three seconds.
+    for _ in 0..30 {
+        rig.play(4_410);
+        rig.player.update(&rig.engine, &slots);
+    }
+    assert_eq!(rig.player.voice(0), voice, "the same voice waits");
+    assert_eq!(rig.player.stats().lost, 0);
+    let before = rig.device.captured_frames();
+    rig.engine.set_suspended(false);
+    rig.play(8_192);
+    assert!(
+        rig.device.captured()[before * 2..]
+            .iter()
+            .any(|s| s.abs() > 0.01),
+        "and it is heard when the sound is back"
+    );
+}
+
 fn first_sound(captured: &[f32]) -> usize {
     captured
         .chunks(2)
