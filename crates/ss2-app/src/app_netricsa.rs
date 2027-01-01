@@ -15,7 +15,7 @@
 
 use ss2_core::input::NavInput;
 use ss2_game::entities::{GameplayWorld, ObjectiveState};
-use ss2_platform_api::{Binding, GamepadButton, InputEvent, KeyCode, MouseButton};
+use ss2_platform_api::{Binding, GamepadAxis, GamepadButton, InputEvent, KeyCode, MouseButton};
 use ss2_ui::hud::{NetricsaLevel, ObjectiveLine, PadPicture, PadPrompts};
 use ss2_ui::l10n::StringTable;
 
@@ -175,7 +175,7 @@ impl App {
         self.hud.open_netricsa(lines, level);
         self.show_netricsa_buttons();
         // What was held (a walking key) must not stay held while the world stands.
-        self.controls.release_all();
+        self.controls.release_all_but_triggers();
         self.drop_held_scope();
     }
 
@@ -274,10 +274,40 @@ impl App {
                 button,
                 pressed: true,
             } => match button {
+                // T10-211: the button that opened the page closes it, as a key does.
+                _ if self
+                    .controls
+                    .is_bound(DISPLAY_NETRICSA, Binding::Mouse(button)) =>
+                {
+                    self.hud.close_netricsa();
+                }
                 MouseButton::Left => self.hud.toggle_netricsa_left(),
                 MouseButton::Right | MouseButton::Back => self.hud.close_netricsa(),
+                _ if self.controls.is_bound(USE, Binding::Mouse(button)) => {
+                    self.hud.toggle_netricsa_left();
+                }
                 _ => {}
             },
+            // The same for a trigger, which counts once for each pull.
+            InputEvent::GamepadAxis {
+                axis: axis @ (GamepadAxis::LeftTrigger | GamepadAxis::RightTrigger),
+                ..
+            } => {
+                let was = self.controls.trigger_down(axis);
+                self.controls.on_event(input);
+                if was || !self.controls.trigger_down(axis) {
+                    return;
+                }
+                let binding = Binding::GamepadAxis {
+                    axis,
+                    positive: true,
+                };
+                if self.controls.is_bound(DISPLAY_NETRICSA, binding) {
+                    self.hud.close_netricsa();
+                } else if self.controls.is_bound(USE, binding) {
+                    self.hud.toggle_netricsa_left();
+                }
+            }
             InputEvent::Scroll { dy, .. } => {
                 let lines = if dy > 0.0 {
                     -WHEEL_LINES

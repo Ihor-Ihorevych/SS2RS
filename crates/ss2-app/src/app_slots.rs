@@ -202,7 +202,15 @@ impl App {
         if let Some(Phase::Playing(playing)) = &self.phase {
             screen.set_default_name(&self.levels.shown_name(&playing.level_id));
         }
-        if mode == SlotMode::Save && !self.can_save_now() {
+        if self.is_coop_client() && matches!(mode, SlotMode::Save | SlotMode::Load) {
+            // T10-211: said before a name is typed or a save is chosen, not after it.
+            let what = if mode == SlotMode::Save {
+                "save"
+            } else {
+                "load"
+            };
+            screen.set_message(&format!("Cannot {what}: {}", super::saves::ONLY_THE_HOST));
+        } else if mode == SlotMode::Save && !self.can_save_now() {
             screen.set_message("The game cannot be saved now.");
         }
         self.slots = Some(screen);

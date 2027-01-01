@@ -352,10 +352,11 @@ impl Dedicated {
             *left > 0.0 && still && is_there(slot, None)
         });
         let asked = std::mem::take(&mut self.asked);
-        if asked.is_empty() {
-            return (Vec::new(), None);
-        }
-        let levels = levels();
+        let levels = if asked.is_empty() {
+            Vec::new()
+        } else {
+            levels()
+        };
         let mut said = Vec::new();
         for (by, word) in asked {
             if !seated.iter().any(|(slot, _)| *slot == by) {
@@ -372,15 +373,35 @@ impl Dedicated {
             if before.is_some_and(|(b, _)| b == wish) {
                 continue;
             }
-            let have = self.votes.values().filter(|(w, _)| *w == wish).count();
-            let need = wish.needs(seated, &self.away);
+            let (have, need) = self.state_of(&wish, seated);
             said.push(wish.told(have, need));
             if have >= need {
                 self.forget_votes();
                 return (said, Some(wish));
             }
         }
+        // T08-185: somebody left or went away, and those who want it are enough now.
+        let enough = self.votes.values().map(|(wish, _)| wish).find(|wish| {
+            let (have, need) = self.state_of(wish, seated);
+            have >= need
+        });
+        if let Some(wish) = enough.cloned() {
+            let (have, need) = self.state_of(&wish, seated);
+            said.push(wish.told(have, need));
+            self.forget_votes();
+            return (said, Some(wish));
+        }
         (said, None)
+    }
+
+    /// How many of the `seated` who are not away want `wish`, and how many it takes.
+    fn state_of(&self, wish: &Wish, seated: &[(u8, String)]) -> (usize, usize) {
+        let votes = self
+            .votes
+            .iter()
+            .filter(|(slot, _)| !self.away.contains(slot));
+        let have = votes.filter(|(_, (w, _))| w == wish).count();
+        (have, wish.needs(seated, &self.away))
     }
 
     fn forget_votes(&mut self) {

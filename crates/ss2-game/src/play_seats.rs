@@ -832,7 +832,13 @@ impl PlaySession {
             return false;
         }
         self.skip_votes = None;
-        self.gameplay.camera_user_break(camera)
+        let cut = self.gameplay.camera_user_break(camera);
+        if cut {
+            // T10-196: what the scene's people were still saying is not left to go on over the game. T10-211: for the whole team,
+            // whoever's vote decided.
+            self.gameplay.clear_conversation();
+        }
+        cut
     }
 
     /// One tick for every seat with `inputs` (a seat without an entry repeats its last input).

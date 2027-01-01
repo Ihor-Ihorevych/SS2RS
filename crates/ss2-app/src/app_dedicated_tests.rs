@@ -807,6 +807,35 @@ fn where_the_game_goes_after_a_level_that_failed() {
     assert_eq!(to(&server), None);
 }
 
+/// T08-185: two of four are not enough; when one of the others leaves or goes away they are, without a word more. Nobody who is away
+/// himself decides for the others.
+#[test]
+fn a_vote_is_counted_again_when_somebody_leaves() {
+    let all = team(&["Ann", "Bob", "Cid", "Dot"]);
+    let asked = || {
+        let mut server = Dedicated::default();
+        server.heard(PlayerSlot(1), RESTART_WORD);
+        server.heard(PlayerSlot(2), RESTART_WORD);
+        let (said, out) = server.count(0.1, &all, levels);
+        assert!(said[1].contains("2 of 3") && out.is_none(), "{said:?}");
+        assert_eq!(server.count(0.1, &all, levels), (Vec::new(), None));
+        server
+    };
+    let yes = (
+        vec!["The chapter starts again".to_owned()],
+        Some(Wish::Restart),
+    );
+    let mut server = asked();
+    assert_eq!(server.count(0.1, &all[..3], levels), yes);
+    assert_eq!(server.count(0.1, &all[..3], levels), (Vec::new(), None));
+    let mut server = asked();
+    server.away = vec![4];
+    assert_eq!(server.count(0.1, &all, levels), yes);
+    let mut server = asked();
+    server.away = vec![1, 2];
+    assert_eq!(server.count(0.1, &all, levels), (Vec::new(), None));
+}
+
 /// T08-183: whose line is dead cannot vote, so more than half of the others is enough; and a vote is not against a namesake.
 #[test]
 fn a_vote_does_not_wait_for_who_is_away() {

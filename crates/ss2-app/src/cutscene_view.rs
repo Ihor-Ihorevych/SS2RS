@@ -414,4 +414,4 @@ impl CutsceneView {
 
 #[cfg(test)]
 #[path = "cutscene_view_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -104,9 +104,21 @@ fn a_frame_draws_its_bars_and_fade_in_canvas_units_and_nothing_else() {
 /// A world with one camera that moves 10 m along +X in a second, turning nothing.
 fn world_with_camera() -> (GameplayWorld, ss2_sim::EntityId) {
     let mut world = GameplayWorld::new();
+    let id = add_camera(&mut world);
+    (world, id)
+}
+
+/// A scene begins in `world`: a camera of its own plays for a second.
+pub(crate) fn camera_that_plays(world: &mut GameplayWorld) -> ss2_sim::EntityId {
+    let id = add_camera(world);
+    assert!(world.play_camera(id, "Default"));
+    id
+}
+
+fn add_camera(world: &mut GameplayWorld) -> ss2_sim::EntityId {
     let record = Record {
         placement: Some(Transform::from_translation([0.0, 0.0, 0.0])),
-        ..Record::new(1, "SCameraEntity")
+        ..Record::new(9001, "SCameraEntity")
     }
     .member(
         "SCameraProperties",
@@ -132,7 +144,7 @@ fn world_with_camera() -> (GameplayWorld, ss2_sim::EntityId) {
         events: Vec::new(),
     };
     world.set_camera_animations(id, vec![anim]);
-    (world, id)
+    id
 }
 
 fn run(world: &mut GameplayWorld, seconds: f32) {

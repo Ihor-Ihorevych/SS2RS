@@ -665,6 +665,96 @@ fn play(device: Device) {
     assert!(p.a.is_playing(), "{device:?} plays on");
 }
 
+/// T10-211: whatever opens Netricsa's page closes it: a button of the mouse, and a trigger that is pulled a little further on the way.
+#[test]
+fn what_opens_netricsas_page_closes_it() {
+    let mut p = in_the_test_room();
+    let rows = p.a.controls.keys().clone().with_rows(|id| {
+        if id == controls::row_id(controls::DISPLAY_NETRICSA) {
+            Some("Mouse Button 3".to_owned())
+        } else if id == controls::pad_row_id(controls::DISPLAY_NETRICSA) {
+            Some("Left Trigger".to_owned())
+        } else {
+            None
+        }
+    });
+    p.a.controls.set_keys(rows);
+    for open in [true, false] {
+        for pressed in [true, false] {
+            p.send(InputEvent::MouseButton {
+                button: MouseButton::Middle,
+                pressed,
+            });
+        }
+        assert_eq!(p.a.netricsa_open(), open, "the wheel's button");
+    }
+    for open in [true, false, true, false] {
+        for value in [0.7, 0.9, 1.0, 0.8] {
+            p.send(stick(0, GamepadAxis::LeftTrigger, value));
+            assert_eq!(p.a.netricsa_open(), open, "pulled to {value}");
+        }
+        p.send(stick(0, GamepadAxis::LeftTrigger, 0.0));
+        assert_eq!(p.a.netricsa_open(), open, "let go");
+    }
+}
+
+/// T08-185: while a line is written a click or a turn of the wheel is nothing in the game; afterwards it is again.
+#[test]
+fn a_click_while_writing_is_no_shot() {
+    let mut p = in_the_test_room();
+    p.a.coop = Some(client());
+    p.a.chat.open();
+    let click = |pressed| InputEvent::MouseButton {
+        button: MouseButton::Left,
+        pressed,
+    };
+    p.send(click(true));
+    assert!(!p.a.controls.fire_held());
+    p.send(click(false));
+    p.a.chat.close();
+    p.send(click(true));
+    assert!(p.a.controls.fire_held());
+}
+
+/// T10-211: a guest who opens the list of saved games reads at once that only the host can use it.
+#[test]
+fn a_guest_is_told_at_once_that_only_the_host_saves() {
+    let mut p = in_the_test_room();
+    p.a.coop = Some(client());
+    for mode in [SlotMode::Save, SlotMode::Load] {
+        p.a.open_slots(mode);
+        let said = p.a.slots.as_ref().and_then(|s| s.message());
+        assert!(
+            said.is_some_and(|s| s.contains("only the host")),
+            "{said:?}"
+        );
+        p.a.close_slots();
+    }
+}
+
+/// T10-211: behind a menu of a co-op game the world goes on, and the picture's clock with it; a scene closes Netricsa's page.
+#[test]
+fn a_co_op_scene_goes_on_behind_a_menu_and_closes_netricsas_page() {
+    let mut p = in_the_test_room();
+    p.a.coop = Some(client());
+    let clock = |a: &App| match &a.phase {
+        Some(Phase::Playing(playing)) => playing.animation_time,
+        _ => panic!("playing"),
+    };
+    p.a.toggle_netricsa();
+    let before = clock(&p.a);
+    p.frame();
+    p.frame();
+    assert!(clock(&p.a) > before, "the clock goes on");
+    assert!(p.a.netricsa_open());
+    let Some(Phase::Playing(playing)) = &mut p.a.phase else {
+        panic!("playing");
+    };
+    crate::cutscene_view::tests::camera_that_plays(playing.session.gameplay_mut());
+    p.frame();
+    assert!(!p.a.netricsa_open(), "the scene is watched");
+}
+
 fn client() -> crate::coop_app::CoopApp {
     let args = crate::coop_runtime::CoopArgs {
         role: crate::coop_runtime::CoopRole::Client {

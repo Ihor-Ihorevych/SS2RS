@@ -2422,7 +2422,15 @@ fn a_skipped_scene_leaves_no_conversation_up() {
     let Some(Phase::Playing(playing)) = &mut a.phase else {
         panic!("playing");
     };
-    super::stop_the_conversation(&mut a.sound, &mut a.hud, playing);
+    let world = playing.session.gameplay_mut();
+    let camera = crate::cutscene_view::tests::camera_that_plays(world);
+    assert!(a.cutscene_is_view());
+    a.skip_cutscene();
+    assert!(!a.cutscene_is_view(), "{camera:?}");
+    a.advance(1.0 / 60.0);
+    let Some(Phase::Playing(playing)) = &a.phase else {
+        panic!("playing");
+    };
     assert!(!a.hud.has_a_line());
     assert!(!AppAudio::has_a_line(&playing.sounds));
 }
