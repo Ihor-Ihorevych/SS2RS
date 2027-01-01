@@ -136,6 +136,7 @@ impl GameplayWorld {
                 entity,
                 // The dealer is never hurt by its own blast: the model's later phase stands.
                 dealer: TargetId(entity.to_u64() + 1),
+                by_thing: true,
                 collider,
                 position: broke.position,
                 explosion: DeathExplosion {

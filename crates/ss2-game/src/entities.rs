@@ -1040,6 +1040,11 @@ pub struct PuppetExplosion {
     pub entity: EntityId,
     /// Its damage-target identity.
     pub dealer: TargetId,
+    /// It is a prop or a piece of scenery that broke, no character ([`projectile::THING_DEALER`]).
+    ///
+    /// [`projectile::THING_DEALER`]: crate::projectile::THING_DEALER
+    #[serde(default)]
+    pub by_thing: bool,
     /// Its physics collider (left out of the line-of-sight casts).
     pub collider: ColliderId,
     /// Where it died.
@@ -2039,10 +2044,16 @@ impl DamageTarget for PuppetRuntime {
         // (`docs/re/player-rules.md`), so an evil victim takes it six times over. Every other
         // dealer is the player or a character on another side (T09-171). A hit nobody dealt (a
         // script's `macInflictDamage`, whose dealer is a null handle in the original: T09-020c,
-        // the gong of `3_5` takes 5000 and not 30000) has no side.
+        // the gong of `3_5` takes 5000 and not 30000) has no side, and neither has the blast of a
+        // thing or what a puppet does to itself: lava, its own rocket (T09-946).
         let from_puppet =
             hit.dealer != crate::play::PLAYER_TARGET && !self.friends.contains(&hit.dealer);
-        let dealer_alignment = if hit.dealer == crate::projectile::NO_DEALER {
+        let sideless = [
+            crate::projectile::NO_DEALER,
+            crate::projectile::THING_DEALER,
+            self.target_id,
+        ];
+        let dealer_alignment = if sideless.contains(&hit.dealer) {
             None
         } else if from_puppet {
             Some(Alignment::Evil)
@@ -4722,6 +4733,7 @@ impl GameplayWorld {
                 self.pending_explosions.push(PuppetExplosion {
                     entity: puppet.entity,
                     dealer: puppet.target_id,
+                    by_thing: false,
                     collider: puppet.collider_id,
                     position: puppet.position,
                     explosion,

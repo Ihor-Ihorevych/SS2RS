@@ -334,6 +334,10 @@ pub struct TargetId(pub u64);
 /// ids are an entity id plus one and the player is `0`.
 pub const NO_DEALER: TargetId = TargetId(u64::MAX);
 
+/// The dealer of the blast of a thing that broke (a barrel): a dealer, but no character, so it has
+/// no side (T09-946). Never a real target either.
+pub const THING_DEALER: TargetId = TargetId(u64::MAX - 1);
+
 /// Identity of one live projectile, handed back by [`ProjectileWorld::spawn`].
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
