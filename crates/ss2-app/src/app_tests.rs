@@ -2537,6 +2537,67 @@ fn choosing_a_profile_puts_its_saves_and_settings_in_force() {
     assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
 }
 
+/// T10-222: the co-op settings and the touch controls are the profile's too: what is chosen after a switch is written into the
+/// folder of the profile in use, not of the one the game started with, and each has its own back.
+#[test]
+fn another_profile_has_its_own_coop_and_touch_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (config, saves) = (tmp.path().join("config"), tmp.path().join("saves"));
+    let mut a = app();
+    a.menu.set_original(true);
+    a.settings_path = Some(config.join("settings.toml"));
+    a.options_path = Some(config.join("options.toml"));
+    a.save_dir = Some(saves.clone());
+    a.coop_ux = super::coop_flow::CoopUx::load(a.settings_path.as_deref());
+    a.touch_path = Some(config.join("touch.toml"));
+    a.touch_prefs.enabled = true;
+    a.touch_prefs.settings.scale = 1.3;
+    a.save_touch_prefs();
+    a.coop_ux.prefs.character = Some("first".to_owned());
+    a.coop_ux.save_prefs();
+    a.coop_name = Some("Ann".to_owned());
+    a.profiles = Some(crate::profiles::ProfileStore::open(&config, &saves));
+    let activate = UiInput::Nav(NavInput::Activate);
+
+    // A new profile, chosen.
+    a.dispatch(activate);
+    a.dispatch(UiInput::Nav(NavInput::Down));
+    a.dispatch(activate);
+    a.dispatch(activate);
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 1);
+    assert_eq!(a.coop_ux.prefs.character, None, "not the first one's");
+    assert_eq!(a.coop_name, None);
+    assert_eq!(a.touch_prefs.settings.scale, 1.3, "the buttons stay");
+    a.coop_ux.prefs.character = Some("second".to_owned());
+    a.coop_ux.save_prefs();
+    a.touch_prefs.settings.scale = 0.8;
+    a.save_touch_prefs();
+
+    let second = a.profiles.as_ref().unwrap().paths(1).settings;
+    let held = |settings: &std::path::Path| {
+        let text = std::fs::read_to_string(settings.with_file_name("touch.toml")).unwrap();
+        let touch = TouchPrefs::from(Some(&text), &|_| None, false);
+        let coop = super::coop_flow::CoopUx::load(Some(settings));
+        (
+            coop.prefs.character.unwrap_or_default(),
+            touch.settings.scale,
+        )
+    };
+    assert_eq!(held(&second), ("second".to_owned(), 0.8));
+    let first = config.join("settings.toml");
+    assert_eq!(held(&first), ("first".to_owned(), 1.3));
+
+    // Back to the first.
+    a.menu.open_main();
+    a.dispatch(activate);
+    a.dispatch(UiInput::Nav(NavInput::Up));
+    a.dispatch(activate);
+    assert_eq!(a.profiles.as_ref().unwrap().active(), 0);
+    assert_eq!(a.coop_ux.prefs.character.as_deref(), Some("first"));
+    assert_eq!(a.touch_prefs.settings.scale, 1.3);
+}
+
 /// T09-855: a profile with another language is read in it at once; the sound device is the window's and stays.
 #[test]
 fn another_profile_brings_its_language_and_keeps_the_sound_device() {
@@ -4719,6 +4780,29 @@ fn a_hosted_game_has_automatic_saves_of_its_own() {
     drop_saves(&dir);
 }
 
+/// T09-952: F6 of a host does not take the single player's quick save, "Continue" does not offer it, and F9 finds it while he
+/// hosts; before there is one, F9 loads the shared one.
+#[test]
+fn a_host_has_a_quick_save_of_its_own() {
+    let (mut a, dir) = playing_with_saves("host-quick");
+    a.quick_save();
+    crate::save_writer::flush();
+    let single = dir.join(saves::QUICK_SAVE);
+    let before = std::fs::read(&single).unwrap();
+    a.coop = Some(crate::coop_app::CoopApp::start(&host_args(), TEST_ROOM_ID).unwrap());
+    assert_eq!(a.quick_loaded(), Some(single.clone()), "none of its own");
+    a.quick_save();
+    crate::save_writer::flush();
+    let hosted = dir.join(saves::COOP_QUICK_SAVE);
+    assert!(hosted.exists());
+    assert_eq!(std::fs::read(&single).unwrap(), before, "untouched");
+    assert!(a.continue_saves().all(|path| path != hosted));
+    assert_eq!(a.quick_loaded(), Some(hosted));
+    a.coop = None;
+    assert_eq!(a.quick_loaded(), Some(single), "played alone again");
+    drop_saves(&dir);
+}
+
 /// T09-912: closing the window in a game keeps where the player stood, and the write is done before the loop ends.
 #[test]
 fn closing_the_window_in_a_game_saves_where_the_player_left_off() {
@@ -4935,6 +5019,11 @@ fn the_end_of_a_custom_level_leaves_the_campaigns_save_and_continue_alone() {
     drop_saves(&dir);
 }
 
+/// The reload key and the hand grenade's go down.
+fn hand_keys() -> [ScriptStep; 2] {
+    [KeyCode::R, KeyCode::Period].map(|code| key(code, true))
+}
+
 /// T08-025b: a guest's game is recorded and then watched in a program that knows no host: the level loads, the recorded player walks
 /// where he walked whatever the watcher presses, and at the end the screen says so.
 #[test]
@@ -4978,6 +5067,18 @@ fn a_recorded_co_op_game_is_watched_again() {
         run_script(&mut guest, [ScriptStep::Frame]);
         walked.extend(feet(&guest));
         std::thread::sleep(Duration::from_millis(8));
+    }
+    // T08-193: what these keys do for who plays...
+    for pressed in hand_keys() {
+        run_script(&mut guest, [pressed, ScriptStep::Frame]);
+        assert!(guest.coop.as_ref().unwrap().holds_a_press());
+        for _ in 0..12 {
+            run_script(&mut host, [ScriptStep::Frame]);
+            run_script(&mut guest, [ScriptStep::Frame]);
+            walked.extend(feet(&guest));
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(!guest.coop.as_ref().unwrap().holds_a_press());
     }
     let (from, to) = (walked[0], *walked.last().unwrap());
     assert!(from.distance(to) > 2.0, "{from} to {to}");
@@ -5023,6 +5124,11 @@ fn a_recorded_co_op_game_is_watched_again() {
         assert!(Instant::now() < until, "it never began");
         run_script(&mut b, [ScriptStep::Frame]);
     }
+    // ... they do not do for who watches.
+    for pressed in hand_keys() {
+        run_script(&mut b, [pressed, ScriptStep::Frame]);
+        assert!(!b.coop.as_ref().unwrap().holds_a_press());
+    }
     let line = |a: &App| a.coop.as_ref().and_then(|c| c.watch_line());
     assert!(line(&b).unwrap().contains("Jump: play faster"));
     b.state.scene = Scene::Menu;
@@ -5051,7 +5157,7 @@ fn a_recorded_co_op_game_is_watched_again() {
         run_script(&mut b, [ScriptStep::Frame]);
         fast.extend(feet(&b));
     }
-    // 120 frames or so were recorded, and it was played in a third of them at most.
+    // 150 frames or so were recorded, and it was played in a third of them at most.
     assert!(fast.len() < 60, "{} frames", fast.len());
     b.coop_leave = Some(super::LEFT_COOP.to_owned());
     run_script(&mut b, [ScriptStep::Frame]);

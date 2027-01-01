@@ -39,7 +39,7 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
   pause menu. More than half of the others have to agree within a minute, and always two, so it takes three in the game. Who was voted out is
   kept out for 10 minutes, by the address, or by the name where all come from one address of the machine itself (a tunnel). A restart of the server forgets it.
 - **The players can choose the level** only with `--vote-level` (T08-177; `vote_level = true` in the settings file): *Change Level* in the pause menu (T10-151, guests newer than 0.1.6) or `!map 2_1` in the chat, with more than
-  half of all. Whoever is alone decides alone. They begin the level as `map` on the console does.
+  half of all. Whoever is alone decides alone. In every vote a player who is still loading the level counts (T08-192), one whose line is dead does not. They begin the level as `map` on the console does.
 - **A player who does nothing for 20 minutes gives his seat up** (T08-163): no key, no look around, no word in the chat. He reads why and can join
   again. A game hosted from the menu sends nobody away.
 - A level that cannot be loaded (T08-183; a broken mod, for example) does not end the server: the game goes on in the campaign's level after it, or
@@ -188,7 +188,7 @@ ends with status 2.
 | Key | Option | Meaning |
 |---|---|---|
 | `data_dir` | `--data` | the folder with your own Serious Sam 2 install; not needed where the game was played or is installed by Steam |
-| `name` | `--name` | the name players see, 1 to 64 characters |
+| `name` | `--name` | the name players see, 1 to 64 characters (the list of games on the local network shows the first 24) |
 | `port` | `--host` | the UDP port, 25600 |
 | `max_players` | `--max-players` | 1 to 7, 4 |
 | `password` | `--password` | 1 to 128 bytes; it is handed on as an option, so other accounts of the machine may see it in the list of processes |

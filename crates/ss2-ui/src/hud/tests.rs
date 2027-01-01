@@ -2168,6 +2168,62 @@ fn a_conversation_line_follows_the_players_subtitle_size_and_box() {
     );
 }
 
+/// T10-223: at the largest sizes a long conversation line has more lines than fit below its place: it moves up, and its letters
+/// are made smaller only when the whole screen is too low for it.
+#[test]
+fn a_long_conversation_line_in_the_largest_letters_stays_on_the_screen() {
+    use crate::accessibility::{AccessibilitySettings, SubtitleSize};
+    let messages = font(HudImage::MessageFont, 24, 48, 80);
+    let size = |_: HudImage| Some((64, 64));
+    let res = HudResources {
+        numbers: None,
+        messages: Some(&messages),
+        image_size: &size,
+    };
+    let drawn = |text: &str, subtitle_size, text_scale| {
+        let settings = AccessibilitySettings {
+            subtitle_size,
+            text_scale,
+            ..Default::default()
+        };
+        let mut hud = Hud::new();
+        hud.set_subtitle_style(settings.subtitle_style([1.0; 3]));
+        hud.messages.say(Talker::Netricsa, text, 4.0);
+        let state = HudState {
+            visible: false,
+            on_camera: true,
+            ..HudState::default()
+        };
+        hud.update(0.0, &state);
+        hud.update(1.0, &state);
+        let mut out = HudFrame::default();
+        hud.draw((1280, 720), &state, &res, &mut out);
+        let letters = out.cmds.iter().filter_map(|c| match c {
+            HudCmd::Image {
+                image: HudImage::MessageFont,
+                rect,
+                ..
+            } => Some(*rect),
+            _ => None,
+        });
+        letters.fold((f32::MAX, f32::MIN, 0.0), |(top, bottom, _), r| {
+            (r.y.min(top), (r.y + r.h).max(bottom), r.h)
+        })
+    };
+    let short = drawn("Watch out", SubtitleSize::ExtraLarge, 2.0);
+    let usual = drawn("Watch out", SubtitleSize::Medium, 1.0);
+    assert!(
+        (short.2 / usual.2 - 3.4).abs() < 0.02,
+        "{short:?} {usual:?}"
+    );
+    for words in [12, 60] {
+        let text = "word ".repeat(words);
+        let (top, bottom, height) = drawn(text.trim(), SubtitleSize::ExtraLarge, 2.0);
+        assert!(top >= 0.0 && bottom <= 720.0, "{words}: {top} to {bottom}");
+        assert_eq!(height < short.2, words == 60, "{words}: {height}");
+    }
+}
+
 #[test]
 fn the_conversation_box_keeps_the_files_own_unless_the_player_chose_otherwise() {
     let own = Some([0.0, 0.0, 0.0, 0.47]);
