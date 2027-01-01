@@ -3,7 +3,9 @@
 //! viewer and turned with the camera, behind everything of the world.
 //!
 //! They hide each other by their depth as anything does, in a thin slice at the far end of the depth buffer
-//! ([`SKY_DEPTH`]) that nothing of the world reaches.
+//! ([`SKY_DEPTH`]) that nothing of the world reaches. The viewport's depth range puts them there, not the projection: wgpu
+//! moves the depth of OpenGL's clip space from -1..1 to 0..1 after the projection, and what is that close to -1 is all
+//! the same number (T04-188).
 
 use std::collections::HashSet;
 
@@ -16,11 +18,6 @@ use crate::made::NotedDevice;
 
 /// The nearest depth of the sky's scene (depth is reverse-Z, far is 0): the world's at 50 km with a near plane of 5 cm.
 pub(crate) const SKY_DEPTH: f32 = 1e-6;
-
-/// What puts the sky's scene, seen by `camera` from its viewer, behind the world.
-pub(super) fn view_projection(camera: &Camera, aspect: f32) -> Mat4 {
-    Mat4::from_scale(Vec3::new(1.0, 1.0, SKY_DEPTH)) * camera.view_projection(aspect)
-}
 
 /// Which placements are part of the sky, and the camera they are seen with.
 pub(super) struct SkyScene {

@@ -51,8 +51,8 @@ use ss2_render_api::{DebugCategory, DebugColor, DebugDraw, Projection};
 use ss2_ui::data_wizard::WizardInput;
 use ss2_ui::devconsole::LineKind;
 use ss2_ui::hud::{
-    AmmoShown, CounterShown, CrosshairShown, HudState, ScopeShown, TimerShown, VehicleAmmoShown,
-    VehicleShown,
+    AmmoShown, CounterShown, CrosshairShown, DEFAULT_CROSSHAIR_SIZE, HudState, ScopeShown,
+    TimerShown, VehicleAmmoShown, VehicleShown,
 };
 use ss2_ui::level_select::{LevelPicker, PickerCommand};
 use ss2_ui::profile_screen::ProfileScreen;
@@ -62,7 +62,7 @@ use ss2_ui::{Canvas, Color, DrawList, Menu, MenuCommand, UiInput, Vec2, theme};
 use ss2_world::scene::LevelScene;
 
 use crate::controls::{self, InHand, KeyMap};
-use crate::crosshair::{CrosshairChoice, keep_unchosen};
+use crate::crosshair::{CrosshairChoice, RIDE_SIGHT, keep_unchosen};
 use crate::cutscene_view::CutsceneView;
 use crate::dev_console::{self, ConsoleRequest, DevConsole, Picture};
 use crate::door_render::{self, DoorDraws, DoorModelCache};
@@ -70,7 +70,7 @@ use crate::frame_limit::{self, FrameLimiter, ScreenRate, ScreenWait};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
-use crate::input::{WizardKeys, nav_for_button, nav_for_key};
+use crate::input::{WheelRest, WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::late_steps::{LateSteps, Numbers};
 use crate::level_end::LevelEnd;
@@ -636,7 +636,7 @@ fn start_at_chapter(session: &mut PlaySession, name: &str) {
 /// What the HUD shows of `playing` right now (T10-003): the player's health and armour, the ammunition of the
 /// weapon in hand (`WeaponData::ammo_kind`; a weapon with none, like the Colt, shows no ammunition), lives and
 /// score, and the crosshair. Nothing is shown while a cutscene camera is the view. The crosshair is the player's
-/// own choice of picture, size and colour (`crosshair`, T10-040), hidden while the player is dead, rides or carries a thing, while the
+/// own choice of picture, size and colour (`crosshair`, T10-040) or the ride's sight (T10-218), hidden while the player is dead or carries a thing, while the
 /// sniper is zoomed (`CPlayerPuppetEntity::ShouldShowCrosshair` and the sniper's own override) or when
 /// `hud_bShowCrosshair` is off.
 fn hud_state_of(
@@ -720,6 +720,8 @@ fn hud_state_of(
     });
     let mode = playing.session.game_mode();
     let frozen = mode.frozen_at().is_some();
+    // T09-191: an enemy under the crosshair gives it its health colour.
+    let under = aimed.map(|a| hud_view::health_color(a.health_ratio));
     HudState {
         visible: !cutscene,
         on_camera: cutscene,
@@ -753,13 +755,23 @@ fn hud_state_of(
         // T09-802: a player who went on without lives sees neither element, as in the original.
         lives: if frozen { None } else { mode.lives_left() },
         score: (!frozen).then(|| mode.score()),
-        // T09-892: nor with a thing in his hands.
-        crosshair: (crosshair.show && alive && !zoomed && !riding).then_some(CrosshairShown {
-            index: crosshair.index,
-            size: crosshair.size_share(),
-            // T09-191: an enemy under the crosshair gives it its health colour.
-            color: aimed.map_or(crosshair.color, |a| hud_view::health_color(a.health_ratio)),
-        }),
+        // T09-892: nor with a thing in his hands. T10-218: in a ride that puts his weapons down it is the ride's own sight, whose
+        // size the caller sets; none while he climbs.
+        crosshair: if !alive || zoomed || playing.session.hands_busy() {
+            None
+        } else if playing.session.weapons_put_down() {
+            playing.session.seated_ride().map(|_| CrosshairShown {
+                index: RIDE_SIGHT,
+                size: DEFAULT_CROSSHAIR_SIZE,
+                color: under.unwrap_or(Color([1.0; 4])),
+            })
+        } else {
+            crosshair.show.then_some(CrosshairShown {
+                index: crosshair.index,
+                size: crosshair.size_share(),
+                color: under.unwrap_or(crosshair.color),
+            })
+        },
         weapons: weapon_list,
         vehicle,
         vehicle_ammo,
@@ -1131,6 +1143,9 @@ struct App {
     dpad: StickNavigator,
     /// The mouse wheel's notches not yet spent moving a menu's focus.
     menu_wheel: f32,
+    /// The same of the weapons, and of the lines of Netricsa's page (T03-163).
+    weapon_wheel: WheelRest,
+    page_wheel: WheelRest,
     /// Whether the stick has been neutral since play last held it: a stick already pushed when a menu opens (strafing) steps nothing until it is let go once.
     stick_armed: bool,
     /// The keys whose fresh press came while a menu had the keyboard. A repeat of any other key was held down before (the strafe key of the moment the
@@ -1520,15 +1535,13 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
 }
 
 /// The mouse wheel while playing (T09-185), as the original binds it: up is the next weapon
-/// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for a literal `0.0`.
+/// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for no whole notch.
 /// `B` and `V` are the original's keys for the same two ([`crate::weapon_keys`]).
-fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
-    if dy > 0.0 {
-        Some(SwitchRequest::Next)
-    } else if dy < 0.0 {
-        Some(SwitchRequest::Previous)
-    } else {
-        None
+fn scroll_switch_request(notches: i32) -> Option<SwitchRequest> {
+    match notches.signum() {
+        1 => Some(SwitchRequest::Next),
+        -1 => Some(SwitchRequest::Previous),
+        _ => None,
     }
 }
 
@@ -1676,6 +1689,8 @@ impl App {
             dpad_xy: (0.0, 0.0),
             dpad: StickNavigator::new(),
             menu_wheel: 0.0,
+            weapon_wheel: WheelRest::default(),
+            page_wheel: WheelRest::default(),
             stick_armed: true,
             menu_keys: std::collections::HashSet::new(),
             clock: Duration::ZERO,
@@ -3675,7 +3690,7 @@ impl App {
                     // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
                     // `play_input` only runs while actually playing, so this is the one place it
                     // cycles weapons instead.
-                    if let Some(req) = scroll_switch_request(dy) {
+                    if let Some(req) = scroll_switch_request(self.weapon_wheel.turn(dy)) {
                         self.request_weapon_switch(req);
                     }
                 }
@@ -5040,6 +5055,12 @@ impl App {
                     vertical,
                     &self.crosshair,
                 );
+                // T10-218: the sight of a ride is as large as what it rests on is near (what a player rides has no body for the ray
+                // to meet, though the camera may hang behind it).
+                if let Some(sight) = state.crosshair.as_mut().filter(|c| c.index == RIDE_SIGHT) {
+                    let distance = playing.session.view_ray_distance(&camera);
+                    sight.size = self.hud.ride_sight_size(distance);
+                }
                 // T09-191's health colour of the crosshair, in the player's status colours (T10-010b).
                 if aimed.is_some()
                     && let Some(crosshair) = &mut state.crosshair

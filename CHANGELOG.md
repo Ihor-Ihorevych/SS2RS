@@ -12,12 +12,15 @@ mod author.
 
 ### Fixed
 
+- A swipe on a laptop's touchpad, or a wheel that turns without notches, no longer runs through all your weapons or to the end of Netricsa's page. The number pad's arrows work in the menus.
+- Turrets, mounted guns and vehicles have their sight, as in the original: a ring that grows with what is near and takes the colour of an enemy's health.
+- Enemies hop over rocks and other scenery that can be destroyed, also from an invisible ramp: in the hollow log of `2_5` the dogs and the bulls with rockets come down to you instead of pushing at the rocks or wandering off.
 - Co-op over a slow or crowded connection: joining a big level no longer hangs on "waiting for the host". The host sends the level's state as fast as the guest's connection takes it, and who needed more than ten seconds for it then sees the game go on.
 - Linux: "exclusive" fullscreen on a Wayland desktop fills the screen instead of leaving the game in its window, a link that no browser opens shows its address, and the first start lists the game of your Steam once, not twice.
 - When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.
 - On a phone, the arrow on the page that starts a co-op game no longer covers the line about playing over the internet.
 - German and Russian: on the screen at the end of a co-op level the players' numbers no longer run over the rest, and the movies page and the host's list of players are translated in full.
-- More of the sky is there: the horizon in `1_4`, the whirl of clouds over `4_2` to `4_4`, the haze in `6_5` and the city's skyline in `7_1` and `7_2`.
+- More of the sky is there: the horizon in `1_4`, the whirl of clouds over `4_2` to `4_4`, the haze in `6_5` and the city's skyline in `7_1` and `7_2`. Old devices that have only OpenGL show them too.
 - In German and Russian, the controls page and the on-screen hints name the keys, the mouse buttons and the controller's buttons in that language.
 - On a phone, the long lines of the German and Russian in-game menu no longer run into each other. The field of view no longer shows a question mark after its number, and an action without a key says so in both languages.
 - Clouds move across the sky in fourteen levels, as in the original; they were missing. Rays of light fall through them in Kwongo's arena, and lightning shows in the sky of `4_3`.

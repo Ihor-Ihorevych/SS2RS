@@ -359,6 +359,7 @@ SS2_ARRIVE_LEVEL=3_2_chifang_city \
 | `SS2_ARRIVE_SECONDS` | how long an enemy has | 40 |
 | `SS2_ARRIVE_FURTHER` | metres the player goes on along his way once a wave has begun | 0 |
 | `SS2_ARRIVE_MOST` | seconds of play from one start | 900 |
+| `SS2_ARRIVE_STAND` | `x,y,z`: where the player stays while enemies are about, whatever else the tool would do | none |
 | `SS2_ARRIVE_TRACE` | tell the way of the enemies whose file or spawner has this in its name, twice a second | none |
 | `SS2_ARRIVE_PART` | `i/n`: every n-th level from number `i` on, counted from 0, to run several processes at once | all of them |
 

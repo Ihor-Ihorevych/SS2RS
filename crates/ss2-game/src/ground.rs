@@ -439,7 +439,7 @@ pub enum Refusal {
 /// Why the auto-jump did not take a puppet over the face it walked into (diagnostics, T09-134).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NoClimb {
-    /// The face is not the level's static collision (a prop, a door, a field).
+    /// The face is a prop's or a body's.
     NotStatic,
     /// Something over the puppet is lower than the jump.
     Ceiling,
@@ -1127,6 +1127,17 @@ impl Ground {
         result
     }
 
+    /// A sloped barrier field holds the puppet at `at`, above the place the last resolve left it at (T09-898): it stands there as
+    /// on any floor, unless it is jumping off.
+    pub(crate) fn held_by_field(&mut self, at: Vec3) {
+        self.at = Some(at);
+        if !matches!(self.footing, Footing::Falling { speed, .. } if speed > 0.0) {
+            self.footing = Footing::Standing(Source::Collision);
+            self.carry = None;
+            self.sliding = None;
+        }
+    }
+
     /// Whether the hull's upper part at `at` stands in the level's static collision or in a prop
     /// or a door more than 2 cm ([`hull::overlaps`]).
     fn inside<S: SpatialQuery + ?Sized>(
@@ -1441,12 +1452,14 @@ impl Ground {
             && self.climb_wait <= 0.0
         {
             // The face touched: the lower band's, else the upper one's; the static level, a
-            // mover's part or a door (the original's auto-jump leaves props alone).
+            // mover's part, a door, or scenery that can break (T09-898: the rocks of `2_5`'s hollow log): the
+            // original's auto-jump leaves props alone, and nothing else.
             let touched = [lower, upper].into_iter().find(|s| s.blocked);
             let solid = |s: &hull::Slide| {
                 s.contact_solid
-                    || s.collider
-                        .is_some_and(|c| env.doors.binary_search(&c).is_ok())
+                    || s.collider.is_some_and(|c| {
+                        env.doors.binary_search(&c).is_ok() || env.part_of(ColliderId(c)).is_some()
+                    })
             };
             if touched.is_some_and(|s| !solid(&s)) {
                 self.no_climb = Some(NoClimb::NotStatic);

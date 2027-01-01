@@ -1392,6 +1392,44 @@ fn hulled(world: &mut GameplayWorld, id: ss2_sim::EntityId) {
     };
 }
 
+/// T09-898: whoever walks up a ramp of barrier field stands on it, and hops over a rock that lies on it as it does on the ground
+/// (the hollow log of `2_5_land_of_giants`).
+#[test]
+fn a_puppet_on_a_ramp_of_field_hops_over_what_lies_on_it() {
+    let mut level = Level::default();
+    level.floor(0.0, (-100.0, 100.0), (-100.0, 100.0));
+    // Across the ramp, whose height there is 3 m: 1 m over it.
+    level.block(Vec3::new(6.0, -1.0, -30.0), Vec3::new(8.0, 4.0, 30.0));
+    let physics = level.world();
+    let mut world = GameplayWorld::new();
+    let field = Record {
+        placement: Some(Transform::from_translation([0.0; 3])),
+        ..Record::new(2, "SBarrierFieldEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SBarrierFieldEntity", "en_bEnabled", RecordValue::Int(1));
+    let report =
+        world.spawn_records(&[sensing(puppet_record(1, Vec3::new(-3.0, 0.0, 0.0))), field]);
+    let id = report.entities[0].1.unwrap();
+    hulled(&mut world, id);
+    // Up from x 0 to 20, 10 m high at the end.
+    let (a, b) = (Vec3::new(0.0, 0.0, -30.0), Vec3::new(0.0, 0.0, 30.0));
+    let (c, d) = (Vec3::new(20.0, 10.0, 30.0), Vec3::new(20.0, 10.0, -30.0));
+    world.set_barrier_triangles(report.entities[1].1.unwrap(), vec![[a, b, c], [a, c, d]]);
+    let foe = Vec3::new(18.0, 9.0, 0.0);
+    let mut stood = 0;
+    for _ in 0..600 {
+        world.think_ai(&physics, &[foe], &AiProfile::default(), DT);
+        let p = world.puppet(id).unwrap();
+        let on_the_ramp = (1.0..5.0).contains(&p.position.x);
+        stood += u32::from(on_the_ramp && matches!(p.ground.footing(), Footing::Standing(_)));
+    }
+    let p = world.puppet(id).unwrap();
+    assert!(stood > 10, "it stood on the ramp: {stood}");
+    assert!(p.position.x > 9.0, "it got over the rock: {:?}", p.position);
+    assert!(p.ground.jumps() > 0);
+}
+
 #[test]
 fn a_puppet_chasing_a_foe_behind_a_wall_stops_at_the_wall_and_slides_along_it() {
     let mut level = Level::default();
@@ -2520,7 +2558,7 @@ fn a_corpse_thrown_under_water_is_slowed_by_it() {
 // is not.
 #[test]
 fn a_puppet_jumps_onto_a_mover_s_part_and_a_door_and_not_onto_a_prop() {
-    for (id, jumps) in [(1u64 << 62, 1), (901, 1), (900, 0)] {
+    for (id, jumps) in [(1u64 << 62, 1), (901, 1), (902, 1), (900, 0)] {
         let mut level = Level::default();
         level.floor(0.0, (-50.0, 50.0), (-50.0, 50.0));
         let mut world = level.world();
@@ -2539,7 +2577,8 @@ fn a_puppet_jumps_onto_a_mover_s_part_and_a_door_and_not_onto_a_prop() {
             gravity: DEFAULT_GRAVITY,
             platforms: true,
             doors: &[901],
-            owned: &[],
+            // T09-898: scenery that can break carries its entity's collider.
+            owned: &[(902, 0)],
         };
         let mut ground = Ground::default();
         let mut at = Vec3::ZERO;
