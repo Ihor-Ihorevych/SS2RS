@@ -15,6 +15,7 @@ pub mod high_contrast;
 pub mod hud;
 pub mod import_screen;
 pub mod import_texts;
+pub mod key_words;
 pub mod l10n;
 mod menu_strings;
 pub mod own_text;

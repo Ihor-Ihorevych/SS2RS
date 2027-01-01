@@ -6736,6 +6736,14 @@ impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
         // T03-106: the menus are laid out for the finger the display needs, before anything is pressed on them.
         self.sync_finger();
+        // T10-213: a press and the text that comes with it tell what is printed on the key, whoever takes them.
+        match &event {
+            PlatformEvent::Input(InputEvent::Text(text)) => ss2_ui::key_words::typed(text),
+            PlatformEvent::Input(InputEvent::Key {
+                key, pressed: true, ..
+            }) => ss2_ui::key_words::pressed(controls::name_of(Binding::Key(*key))),
+            _ => ss2_ui::key_words::pressed(None),
+        }
         // T10-037: a file or folder dropped on the window is the game's folder for the wizard; nothing else takes it.
         if let PlatformEvent::Input(InputEvent::FileDropped(path)) = &event {
             if let Some(wizard) = &mut self.wizard {

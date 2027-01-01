@@ -1231,7 +1231,12 @@ fn format_value(row: &RowSpec, text: &str) -> String {
             .map(crate::pad_words::shown)
             .collect::<Vec<_>>()
             .join(KEY_SEPARATOR),
-        RowKind::Key => text.to_owned(),
+        // And the keys by what is printed on them (T10-213).
+        RowKind::Key => text
+            .split(KEY_SEPARATOR)
+            .map(crate::key_words::shown)
+            .collect::<Vec<_>>()
+            .join(KEY_SEPARATOR),
         RowKind::Text { .. } if text.is_empty() => "Default".to_owned(),
         RowKind::Text { .. } => text.to_owned(),
     }
