@@ -1954,6 +1954,30 @@ fn a_multi_spawner_of_the_evil_limit_type_is_in_the_kills_total() {
     assert_eq!(world.kills_total(), 5);
 }
 
+/// T09-937: a death spawner counts with what carries it, one for each, and not by itself.
+#[test]
+fn the_kills_total_counts_a_death_spawner_once_for_each_that_carries_it() {
+    let carrying = |id: u32, spawner: u32| {
+        puppet(id).member(
+            "SPuppetEntity",
+            "en_henDeathSpawner",
+            RecordValue::Ref(Some(spawner)),
+        )
+    };
+    let made_by =
+        |r: Record, spawner: u32| r.member("SPuppetEntity", "30", RecordValue::Ref(Some(spawner)));
+    let mut world = GameplayWorld::new();
+    world.spawn_records(&[
+        // Five that each leave two behind, one that is placed and does too.
+        spawner(100, 200, &Spec::new(5, 1)),
+        made_by(carrying(200, 101), 100),
+        spawner(101, 201, &Spec::new(2, 2)),
+        made_by(puppet(201), 101),
+        carrying(300, 101),
+    ]);
+    assert_eq!(world.kills_total(), 5 + 5 + 1 + 1);
+}
+
 /// A markers formation (object 900) whose one marker is record 2, a child of the mover, record 1.
 fn marker_records() -> ([Record; 2], (u32, Record)) {
     let mover = Record {
