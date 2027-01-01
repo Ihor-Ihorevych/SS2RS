@@ -344,6 +344,7 @@ mod missiles {
                 &live,
                 Vec3::ZERO,
                 &[&puppet as &dyn DamageTarget],
+                live.moving(),
                 &at,
             );
             if let Some(boom) = hits.first() {

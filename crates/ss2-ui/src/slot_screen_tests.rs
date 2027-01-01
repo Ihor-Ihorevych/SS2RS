@@ -236,6 +236,30 @@ fn left_and_right_move_the_focused_mod_and_still_page_the_other_lists() {
     assert_eq!(load.handle(UiInput::Nav(NavInput::Left)), None);
 }
 
+/// T10-224: a page further ends at the last row and a page back at the first, in a list shorter than a page too.
+#[test]
+fn left_and_right_stop_at_the_ends_of_a_list() {
+    let entry = |n: usize| SlotEntry::new(&n.to_string(), "", "", "");
+    for len in [3, 30] {
+        let mut load = SlotScreen::new(SlotMode::Load, (0..len).map(entry).collect());
+        nav(&mut load, NavInput::Down);
+        for _ in 0..len {
+            let before = load.focus();
+            nav(&mut load, NavInput::Right);
+            assert!(
+                load.focus() >= before,
+                "{len}: {before} to {}",
+                load.focus()
+            );
+        }
+        assert_eq!(load.focus(), len - 1);
+        for _ in 0..len {
+            nav(&mut load, NavInput::Left);
+        }
+        assert_eq!(load.focus(), 0);
+    }
+}
+
 #[test]
 fn a_player_is_thrown_out_only_after_a_yes() {
     let player = |file: &str, name: &str| SlotEntry::new(file, name, "", "");

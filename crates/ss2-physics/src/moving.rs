@@ -167,6 +167,12 @@ impl Moving {
         }
     }
 
+    /// The loose ones.
+    #[must_use]
+    pub fn loose(&self) -> &[DynamicCollider] {
+        &self.loose.colliders
+    }
+
     /// Replace the loose ones by `colliders` and leave the assemblies.
     pub fn set_loose(&mut self, colliders: Vec<DynamicCollider>) {
         self.loose.hold(colliders);
