@@ -738,6 +738,56 @@ fn a_launch_pad_throws_the_client_without_a_correction() {
     assert_eq!((stats.corrections, stats.snaps), (0, 0), "{stats:?}");
 }
 
+/// T08-187: a power-up ends on the client's own screen in the step in which it ends on the host, not when a snapshot says so: until
+/// then he ran on at double speed and was pulled back.
+#[test]
+fn serious_speed_ends_for_the_client_as_it_does_on_the_host() {
+    let (mut host, mut replica) = pair();
+    let speed = crate::items::PowerUpIndex::Speed;
+    let mut left = [0; crate::items::POWERUP_COUNT];
+    left[speed.slot()] = 52;
+    host.as_player(PlayerSlot(1), |s| {
+        let now = s.play_time;
+        s.power_ups.set_centis_left(now, &left);
+    });
+    let now = replica.play_time;
+    replica.power_ups.set_centis_left(now, &left);
+    let mut snapshots = std::collections::VecDeque::new();
+    let (mut apart, mut fastest) = (0.0_f32, 0.0_f32);
+    for tick in 1..=60u32 {
+        let input = NetInput {
+            movement: [0, 0, 127],
+            ..NetInput::default()
+        };
+        tick_both(&mut host, &mut replica, tick, input);
+        let there = host.player_info(PlayerSlot(1)).unwrap();
+        apart = apart.max((there.feet - replica.feet()).length());
+        fastest = fastest.max(there.velocity.length());
+        snapshots.push_back((tick, encode_snapshot(&host, PlayerSlot(1))));
+        // A connection of 150 ms there and back.
+        if snapshots.len() > 9 {
+            let (acked, bytes) = snapshots.pop_front().unwrap();
+            apply_snapshot(&mut replica, acked, acked, &bytes);
+        }
+    }
+    assert!(!replica.is_power_up_active(speed));
+    let slow = host.player_info(PlayerSlot(1)).unwrap().velocity.length();
+    assert!(fastest > slow * 1.5, "{fastest} {slow}");
+    // The time left is told in hundredths: a step of it may be taken for the other one.
+    assert!(apart < 0.3, "{apart} m apart");
+}
+
+/// T08-187: the swim wobble and the saw's shake run on between two snapshots, and when none comes.
+#[test]
+fn the_clock_of_a_clients_view_runs_with_his_steps() {
+    let (_, mut replica) = pair();
+    let before = replica.view_time();
+    for tick in 1..=30 {
+        replica.predict(tick, &NetInput::default(), DT);
+    }
+    assert!((replica.view_time() - before - 0.5).abs() < 1e-3);
+}
+
 /// T08-111: the Use key of a client brings up the markers of the beacon and the objectives on its own screen, as it does on
 /// the host's. The use itself is the host's; the press is shown here at once, and the seconds since it run on.
 #[test]

@@ -3114,6 +3114,30 @@ fn others_are_told_of_each_shot_and_not_of_the_key() {
     // A gun that fires in every tick is told of twelve times a second.
     assert_eq!(second(&mut host, SHOTGUN, Some(1)), 12);
     assert_eq!(second(&mut host, SAW, Some(1)), by_key);
+    // T08-187: a fast gun in one hand does not swallow the shots of the one in the other.
+    const UZI: u16 = 4;
+    let _ = take_events(&mut host);
+    let mut shotguns = 0;
+    for tick in 0..60 {
+        host.step_seats(&[(slot, fire)], DT);
+        host.coop_note_shot(slot, UZI);
+        if tick % 20 == 3 {
+            host.coop_note_shot(slot, SHOTGUN);
+        }
+        shotguns += (take_events(&mut host).iter())
+            .filter_map(|b| NetEvent::decode(b))
+            .filter(|e| {
+                matches!(
+                    e,
+                    NetEvent::WeaponFired {
+                        weapon: SHOTGUN,
+                        ..
+                    }
+                )
+            })
+            .count();
+    }
+    assert_eq!(shotguns, 3);
 }
 
 /// T08-113: what the host tells once is kept for a player whose connection came back, also before his first snapshot

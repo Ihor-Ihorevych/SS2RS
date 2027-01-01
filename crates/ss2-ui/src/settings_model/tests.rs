@@ -1317,6 +1317,25 @@ fn a_text_row_takes_short_text_without_control_characters_and_never_steps() {
     );
 }
 
+/// T10-213: a key goes by what is printed on it; what is stored stays.
+#[test]
+fn a_key_row_shows_what_is_on_the_keys() {
+    let rows = vec![RowSpec::new(
+        "key_dual",
+        "Dual",
+        RowKind::Key,
+        "Z / Mouse Button 4",
+    )];
+    let screen = SettingsScreen::new(vec![TabSpec::new("Controls", rows)], 10.0).unwrap();
+    crate::key_words::pressed(Some("Z".to_owned()));
+    crate::key_words::typed("y");
+    assert_eq!(
+        screen.display_value("key_dual").unwrap(),
+        "Y / Mouse Button 4"
+    );
+    assert_eq!(screen.pending("key_dual"), Some("Z / Mouse Button 4"));
+}
+
 /// T10-207: the buttons of a PlayStation pad are shown by its names; what is stored stays.
 #[test]
 fn a_pad_row_shows_the_names_of_the_pad_in_use() {
