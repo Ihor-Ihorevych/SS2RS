@@ -2072,7 +2072,11 @@ impl PlaySession {
                         ),
                         amount,
                         damage_type: DamageType::Explosion,
-                        dealer: blast.dealer,
+                        dealer: if blast.by_thing {
+                            projectile::THING_DEALER
+                        } else {
+                            blast.dealer
+                        },
                         direction: (at - centre).try_normalize().unwrap_or(Vec3::ZERO),
                         point: centre,
                     });

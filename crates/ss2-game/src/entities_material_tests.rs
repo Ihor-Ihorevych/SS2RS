@@ -84,7 +84,8 @@ fn a_puppet_on_lava_is_hurt_and_one_on_a_players_only_material_is_not() {
         "players-only damage spares a puppet"
     );
     world.step_material_damage(&[], 0.1, &on(2));
-    assert!(health(&world) < before, "lava hurts it");
+    // T09-946: nobody's damage, not an enemy's, which would count six times.
+    assert_eq!(health(&world), before - 50.0, "lava hurts it");
 }
 
 #[test]

@@ -208,6 +208,7 @@ impl GameplayWorld {
             self.pending_explosions.push(PuppetExplosion {
                 entity: body.entity,
                 dealer: body.target_id,
+                by_thing: false,
                 collider: body.collider_id,
                 position: corpse.position,
                 explosion: body.death,

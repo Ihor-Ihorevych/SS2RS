@@ -1166,7 +1166,8 @@ fn a_barrel_s_blast_is_not_stopped_by_the_wreck_it_leaves() {
     let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
     // Clear of the floor, which would hide the lowest point of the puppet.
     puppet.position.y += 0.5;
-    let (at, health) = (puppet.position, puppet.health);
+    puppet.health = 1000.0;
+    let at = puppet.position;
     let world = s.gameplay_mut();
     let half = Vec3::new(0.4, 0.6, 0.4);
     let barrel = world.test_add_box_prop(900, at + Vec3::new(3.0, 0.0, 0.0), half, 10.0);
@@ -1186,12 +1187,9 @@ fn a_barrel_s_blast_is_not_stopped_by_the_wreck_it_leaves() {
     world.sync_deaths();
     s.physics.set_dynamic(s.gameplay.colliders());
     s.apply_death_explosions();
-    // Gone from the roster: it died of the blast.
-    let left = s.gameplay_mut().puppet_mut(id).map(|p| p.health);
-    assert!(
-        left.is_none_or(|left| left < health),
-        "{left:?} of {health}"
-    );
+    let lost = 1000.0 - s.gameplay_mut().puppet_mut(id).unwrap().health;
+    // T09-946: a barrel is no enemy, whose hits another enemy takes six times over.
+    assert!(lost > 0.0 && lost <= 60.0, "{lost}");
 }
 
 /// T09-855: a death explosion is range damage as a rocket's is, so a model that takes none (it is
