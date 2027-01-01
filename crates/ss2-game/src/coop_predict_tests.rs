@@ -46,6 +46,52 @@ fn tick_both(host: &mut PlaySession, replica: &mut PlaySession, tick: u32, input
     replica.predict(tick, &input, DT);
 }
 
+/// T09-951: what the host says of a guest's hits and death under water is heard as the underwater
+/// cries on that guest's machine, as on the host's.
+#[test]
+fn a_guest_under_water_cries_as_one_does_there() {
+    use crate::play::DeathCause;
+    use crate::play::coop_replication::NetEvent;
+    use crate::world_sounds::WorldSound;
+    let (mut host, mut replica) = pair();
+    for s in [&mut host, &mut replica] {
+        s.gameplay.insert_fluid(
+            ss2_sim::EntityId::new(9_000, 0),
+            crate::fluids::Fluid {
+                min: Vec3::new(-100.0, -5.0, -100.0),
+                max: Vec3::new(100.0, 4.0, 100.0),
+                density: 1000.0,
+                damping: 0.85,
+            },
+        );
+    }
+    for tick in 1..=60 {
+        tick_both(&mut host, &mut replica, tick, NetInput::default());
+        let bytes = encode_snapshot(&host, PlayerSlot(1));
+        apply_snapshot(&mut replica, tick, tick, &bytes);
+    }
+    assert!(replica.breath.is_under());
+    let mut heard = |event: NetEvent| {
+        replica.gameplay_mut().take_world_sounds();
+        replica.apply_event(&event.encode());
+        replica.gameplay_mut().take_world_sounds()
+    };
+    let slot = PlayerSlot(1);
+    let hurt = NetEvent::PlayerHurt {
+        slot,
+        amount: 10,
+        from: None,
+    };
+    let event = "WoundWater";
+    assert_eq!(heard(hurt), [WorldSound::Player { event }]);
+    let cause = DeathCause::Other;
+    let event = "DeathWater";
+    assert_eq!(
+        heard(NetEvent::PlayerDied { slot, cause }),
+        [WorldSound::Player { event }]
+    );
+}
+
 #[test]
 fn a_prediction_the_host_agrees_with_needs_no_correction() {
     let (mut host, mut replica) = pair();

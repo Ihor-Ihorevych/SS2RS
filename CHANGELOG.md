@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A co-op guest who is hurt or dies under water hears the underwater sound for it, as the host does, instead of the cry on land.
 - A part of a level that starts while the player lies dead, such as when their last rocket also killed the last enemy, is where they come back; they used to be sent back to the part before, with its enemies alive again.
 - With more enemies than the level has (the co-op option), each group arrives in its whole formation, as in the original.
 - On a fast ride, a stutter or a low frame rate could carry the player over the place that starts the next part of a level, which then never came. What is passed between two frames counts now.

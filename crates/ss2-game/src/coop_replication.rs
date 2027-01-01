@@ -1329,7 +1329,12 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
                 let last = replica.wound_at.get(&slot.0).copied();
                 if last.is_none_or(|l| now - l >= crate::world_sounds::WOUND_GAP || now < l) {
                     replica.wound_at.insert(slot.0, now);
-                    let event = crate::world_sounds::wound_event(f32::from(amount));
+                    // T09-951: under water it is the other cry, as on the host.
+                    let event = if mine && session.breath.is_under() {
+                        "WoundWater"
+                    } else {
+                        crate::world_sounds::wound_event(f32::from(amount))
+                    };
                     session
                         .gameplay
                         .inject_world_sound(voice_of(mine, slot, event, feet));
@@ -1343,9 +1348,14 @@ pub fn apply_event(session: &mut PlaySession, bytes: &[u8]) {
             }
             let mine = slot == local_slot(session);
             let feet = replica_feet(session, slot);
+            let event = if mine && session.breath.is_under() {
+                "DeathWater"
+            } else {
+                "Death"
+            };
             session
                 .gameplay
-                .inject_world_sound(voice_of(mine, slot, "Death", feet));
+                .inject_world_sound(voice_of(mine, slot, event, feet));
             keep_for_app(session, NetEvent::PlayerDied { slot, cause });
         }
         other => {
