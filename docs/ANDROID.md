@@ -161,7 +161,10 @@ read **in place** (no 3 GB copy):
    the app's folder). *Look for the folder again* looks again (after copying the folder while the app waits).
 
 The manifest declares `MANAGE_EXTERNAL_STORAGE` (a sideloaded app may; Google Play restricts it, which matters for a store
-release, T03-070) and, for Android 10 and older, `READ_EXTERNAL_STORAGE` (asked as a normal runtime permission). Testing
+release, T03-070) and, for Android 9 and older, `READ_EXTERNAL_STORAGE` (asked as a normal runtime permission). **Android 10
+has neither** (T03-165): an app that targets it or newer sees only pictures, music and films there, whatever it is allowed, unless
+its manifest asks for the old storage (`requestLegacyExternalStorage`), which `cargo apk` cannot write. The screen offers the
+folder picker alone on it, and the game's files are copied. Testing
 without the settings page: `adb shell appops set io.github.ihorihorevych.ss2rs MANAGE_EXTERNAL_STORAGE allow`.
 
 Code: `ss2_vfs` (`Os::Android`, `CandidateSource::SharedStorage`/`AppStorage`, `ANDROID_FOLDER_NAMES`; unit tests with the fake

@@ -473,6 +473,20 @@ public final class Importer {
     // All files access (T03-080)
 
     /**
+     * Whether this Android has a permission that lets the app read the folders of the main storage by their path. Android 10 has
+     * none for an app that does not ask for the old storage in its manifest (T03-165): the read permission is granted there and
+     * opens only pictures, music and films. An answer that cannot be had counts as "yes".
+     */
+    public static boolean hasAllFilesPermission() {
+        try {
+            return android.os.Build.VERSION.SDK_INT != 29 || android.os.Environment.isExternalStorageLegacy();
+        } catch (Throwable t) {
+            Log.w(TAG, "the kind of storage could not be read", t);
+            return true;
+        }
+    }
+
+    /**
      * Whether the app may read the folders of the main storage: Environment.isExternalStorageManager() on Android 11 and newer,
      * the read permission before that. Never throws; an answer that cannot be had counts as "no".
      */

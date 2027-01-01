@@ -36,6 +36,9 @@ A copy inside a CrossOver bottle is found too.
    your Serious Sam 2 folder into it, about 3 GB: with a USB cable, choose "File transfer" on the phone.
 3. Start the game, tap **Allow access to all files** and switch it on. The game finds the folder by itself.
 
+Android 10 has no such switch. There, tap **Choose game folder** in the game and pick the folder (or one that holds the ZIP
+described below): the game copies the files into the app, which needs about 3 GB more.
+
 Instead of steps 2 and 3 you can pack your Serious Sam 2 folder into one ZIP file (without a password) and copy that to the
 phone, for example into `Download`. After step 3's **Allow access to all files** the game finds the ZIP and unpacks it into the app.
 Without that access, put the ZIP into a folder of its own, tap **Choose game folder** and pick that folder. While it unpacks, both
