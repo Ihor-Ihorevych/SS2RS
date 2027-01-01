@@ -584,12 +584,7 @@ pub fn fire_weapon_aimed(
                 });
                 // A muzzle behind something: the projectile has hit it already.
                 if let Some(met) = behind_wall {
-                    match targets.iter().find(|t| crate::projectile::met(&***t, &met)) {
-                        // A piercing one is not ended by a puppet: it flies on and meets it.
-                        Some(t) if t.is_puppet() && projectiles.pierces_at_all(id) => {}
-                        Some(t) => projectiles.hit_at_once_on(id, t.target_id()),
-                        None => projectiles.hit_at_once(id),
-                    }
+                    projectiles.hit_from_the_start(id, &met, targets);
                 }
                 spawned.push(id);
             }

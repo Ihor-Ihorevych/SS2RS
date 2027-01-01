@@ -2379,6 +2379,26 @@ fn a_shot_leaves_from_its_attachment_taken_through_the_puppets_model() {
     assert!((spawned - eye).length() < 1e-4);
 }
 
+/// T09-945: a muzzle that sticks through the floor (or a wall) has the projectile burst there.
+#[test]
+fn an_enemy_s_projectile_made_behind_something_bursts_on_it_at_once() {
+    let left_after_a_step = |height: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let place = Placement::new(Vec3::new(0.0, height, -0.4), Quat::IDENTITY);
+        let aim = ShotAim {
+            origin: Some(place),
+            ..ShotAim::STAND_IN
+        };
+        s.fire_enemy_shot(who, EnemyShot::Projectile(flat_class(10.0), 1), aim);
+        assert_eq!(s.projectiles().len(), 1, "it leaves");
+        s.update(&PlayInput::default(), DT);
+        s.projectiles().len()
+    };
+    assert_eq!(left_after_a_step(1.7), 1, "a free muzzle");
+    assert_eq!(left_after_a_step(-0.5), 0, "under the floor");
+}
+
 #[test]
 fn a_projectile_is_aimed_at_the_player_and_leads_him_by_the_blasts_prediction() {
     let aim_for = |prediction: f32| {
