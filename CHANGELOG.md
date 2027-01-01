@@ -12,6 +12,8 @@ mod author.
 
 ### Fixed
 
+- Co-op: you see and hear a teammate's slower gun again while they fire a fast one in the other hand.
+- Co-op guests: you are no longer pulled back when Serious Speed or Serious Jump runs out, and the view sways smoothly under water.
 - On German, French and similar keyboards, the controls page and the on-screen hints now show the letter printed on a key once you have pressed it (Y instead of Z, for example).
 - Android: an accidental Back swipe no longer cancels a level while it loads, or throws you out of a co-op game.
 - The loading bar no longer jumps back shortly before the level starts.
