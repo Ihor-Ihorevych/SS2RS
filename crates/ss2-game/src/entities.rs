@@ -8439,8 +8439,11 @@ fn animate_movement(
     // doors on its crystal when frightened), chosen as it is drawn. Only a body with armour of
     // its own has them: the rest are hit at rest, as before.
     let chain = clips.moving_schemes();
-    let body = moving_anim::choose(chain, &wanted)
-        .filter(|_| puppet.tools.has_armour())
+    let body = puppet
+        .tools
+        .has_armour()
+        .then(|| moving_anim::choose(chain, &wanted))
+        .flatten()
         .and_then(|all| moving_anim::choose_body(chain, &wanted, all))
         .map(|b| b.animation.as_str());
     let target = body.filter(|clip| !clips.moved_parts(clip).is_empty());

@@ -1279,7 +1279,12 @@ impl PlaySession {
                     bodies.extend(body.flatten());
                 }
                 self.projectiles.set_player_bodies(bodies);
-                let targets = self.gameplay.damage_target_refs();
+                // Everything that can be hurt, which is asked for only where something flies (T09-935).
+                let targets = if self.projectiles.is_empty() {
+                    Vec::new()
+                } else {
+                    self.gameplay.damage_target_refs()
+                };
                 // T09-015: a homing projectile of a puppet finds the player, one of the player's does not.
                 self.projectiles.set_player(Some(projectile::SeekPoint {
                     id: PLAYER_TARGET,
@@ -2290,21 +2295,14 @@ impl PlaySession {
         let ring = aim.spec.ring_at(aim.ratio);
         // T09-116: what stands between the eye and the muzzle is hit; nothing is shot through it.
         let body = PlayerBody::of(&self.hit_hull());
-        let mut bodies = QueryWorld::new();
-        bodies.set_dynamic(
-            self.gameplay
-                .character_colliders()
-                .into_iter()
-                .filter(|c| !skip.contains(&c.id))
-                .collect(),
-        );
-        let ctx = RayContext {
+        let nobody = QueryWorld::new();
+        let mut ctx = RayContext {
             world: &self.physics,
             owner,
             owner_collider: Some(owner_collider),
             // "Invisibility" only hides the player from the AI's eyes: a bullet still hits.
             player: Some(body),
-            bodies: &bodies,
+            bodies: &nobody,
             skip: &skip,
         };
         let wall = enemy_bullets::muzzle_wall(&ctx, eye, origin);
@@ -2365,6 +2363,19 @@ impl PlaySession {
             }
             // A physical bullet whose muzzle is behind a wall hits it as a ray does.
             EnemyShot::Bullets(b) => {
+                // Only a bullet that hits at once asks where the characters are, and not behind a wall: most enemies shoot what
+                // flies, and a world of all characters was made for each of their shots (T09-935).
+                let mut bodies = QueryWorld::new();
+                if wall.is_none() {
+                    bodies.set_dynamic(
+                        self.gameplay
+                            .character_colliders()
+                            .into_iter()
+                            .filter(|c| !skip.contains(&c.id))
+                            .collect(),
+                    );
+                }
+                ctx.bodies = &bodies;
                 let mut targets = self.gameplay.damage_targets_mut();
                 let rays = enemy_bullets::fire_rays(
                     &b,
