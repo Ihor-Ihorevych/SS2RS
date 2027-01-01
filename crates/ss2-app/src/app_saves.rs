@@ -341,7 +341,11 @@ impl App {
 
     /// F6 and "Save Game".
     pub(super) fn quick_save(&mut self) {
-        if self.level_end.is_some() || !matches!(self.phase, Some(Phase::Playing(_))) {
+        // T10-212: nor behind the loading screen: the level's first moment took the place of the save the player had.
+        if self.level_end.is_some()
+            || self.entering()
+            || !matches!(self.phase, Some(Phase::Playing(_)))
+        {
             return;
         }
         // T03-098: packed and written by the save thread, as the automatic one is: on the frame a save of a few
