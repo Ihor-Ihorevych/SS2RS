@@ -48,7 +48,7 @@ pub trait Backend: Send + Sync {
     fn free_space(&self, dir: &Path) -> Option<u64>;
 
     /// Whether the app may read the folders of the main storage ("all files access" on Android, T03-080): `None` where
-    /// there is no such permission to ask for (a PC), `Some(false)` before the player allowed it.
+    /// there is no such permission to ask for (a PC, Android 10), `Some(false)` before the player allowed it.
     fn all_files_access(&self) -> Option<bool> {
         None
     }

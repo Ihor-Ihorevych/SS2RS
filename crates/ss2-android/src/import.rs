@@ -463,6 +463,13 @@ impl Backend for AndroidBackend {
     fn all_files_access(&self) -> Option<bool> {
         // A helper that cannot load answers "not allowed": the screen then offers the picker as before.
         let shared = self.shared().ok()?;
+        // T03-165: nothing to ask for on Android 10, so the screen offers the picker alone.
+        let to_ask_for = shared
+            .call(|env, _, class| helper!(env, class, "hasAllFilesPermission", "()Z", &[])?.z())
+            .unwrap_or(true);
+        if !to_ask_for {
+            return None;
+        }
         shared
             .call(|env, activity, class| {
                 helper!(
