@@ -9,6 +9,8 @@ use ss2_ui::hud::textfx::{
 };
 use ss2_vfs::{Vfs, VfsPath};
 
+use crate::hud_assets::{MESSAGE_FONT, NUMBER_FONT, font_line};
+
 const DIR: &str = "content/serioussam2/misc/texteffects";
 
 /// Read the effect files of the pickup line, the extra life message, the left weapon's choice and the three conversation lines.
@@ -31,12 +33,33 @@ fn read_file(vfs: &dyn Vfs, path: &str) -> Option<TextFx> {
         return None;
     };
     match TextEffectConfiguration::from_bytes(&bytes) {
-        Ok(cfg) => Some(convert(&cfg)),
+        Ok(cfg) => {
+            let mut fx = convert(&cfg);
+            fx.scale *= font_share(vfs, cfg.font.font.as_deref(), fx.font);
+            Some(fx)
+        }
         Err(e) => {
             tracing::warn!("text effect {path} not read: {e}");
             None
         }
     }
+}
+
+/// How large the letters of the font file a configuration names are against those the HUD writes it with. The file's scale
+/// is for its own font, and a game without its patches, or a mod, names another one (T10-220).
+fn font_share(vfs: &dyn Vfs, named: Option<&str>, font: FxFont) -> f32 {
+    let drawn = match font {
+        FxFont::Numbers => NUMBER_FONT,
+        FxFont::Messages => MESSAGE_FONT,
+    };
+    let named = named.unwrap_or("").replace('\\', "/");
+    if named.is_empty() || named.eq_ignore_ascii_case(drawn.path) {
+        return 1.0;
+    }
+    let Some(line) = font_line(vfs, &named) else {
+        return 1.0;
+    };
+    line as f32 / font_line(vfs, drawn.path).unwrap_or(drawn.line) as f32
 }
 
 fn rgba(c: u32) -> [f32; 4] {

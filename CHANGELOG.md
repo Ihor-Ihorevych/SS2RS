@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A copy of the game without its patches, or with only the early ones, has its real menus, lettering, pictures and crosshair. It had a bare list of buttons for a menu.
 - A report sent after a crash says more about it: the log no longer has a line for every single shot.
 - A level that starts while the game's window is in the background has its music when the player comes back. Its music was given up after two seconds and the level stayed without.
 - On Windows, the sound comes back at once after headphones connect or leave. It could stay away for minutes.
