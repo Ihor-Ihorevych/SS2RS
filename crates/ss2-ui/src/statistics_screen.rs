@@ -130,6 +130,25 @@ pub struct StatisticsLine {
     size: f32,
 }
 
+impl StatisticsLine {
+    /// The widest the line may be, page units (T10-217): the players' block ends before the captions, the cheat notice at
+    /// the page's edge. The other lines have room for every language.
+    #[must_use]
+    pub(crate) fn room(&self) -> f32 {
+        const GAP: f32 = 8.0;
+        match (self.font, self.align) {
+            (StatisticsFont::VerdanaLarge | StatisticsFont::VerdanaSmall, TextAlign::Left) => {
+                TEAM_CAPTION_X - GAP - self.x
+            }
+            (StatisticsFont::ZurichSmall, TextAlign::Left) => 640.0 - GAP - self.x,
+            _ => 640.0,
+        }
+    }
+}
+
+/// Where the captions of a co-op level's statistics start, page units: the players' block is left of them.
+const TEAM_CAPTION_X: f32 = 200.0;
+
 /// The medal's picture on the page: left, top, width, height.
 pub const MEDAL: [f32; 4] = [495.0, 330.0, 64.0, 64.0];
 
@@ -392,7 +411,7 @@ impl StatisticsScreen {
         // A co-op level keeps the arrangement T10-077 made room for its list of players in (everything further right), which is not the original's.
         let team = !self.players.is_empty();
         let (title, caption_x, value_x, total_x) = if team {
-            ((232.0, 82.5), 200.0, 506.0, 505.0)
+            ((232.0, 82.5), TEAM_CAPTION_X, 506.0, 505.0)
         } else {
             ((54.5, 70.5), 72.0, 378.0, 377.0)
         };

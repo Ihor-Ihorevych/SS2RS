@@ -559,6 +559,108 @@ fn a_4_3_window_is_covered_to_its_top_and_bottom_though_its_width_rounds_a_hair_
     assert_eq!(black, Some(area));
 }
 
+/// T10-217: on a phone the session page's mark that more rows follow lay on the line about the internet under them.
+#[test]
+fn the_mark_under_the_session_s_rows_is_not_on_the_lines_about_the_address() {
+    use crate::coop_menu::{CoopView, SettingView};
+    let r = |y: f32| Rect {
+        x: 54.0 * SX,
+        y: y * SY,
+        w: 420.0 * SX,
+        h: 30.0 * SY,
+    };
+    crate::finger::with_press(Some(117.0), || {
+        let drawn = |more_below: bool| {
+            let view = CoopView {
+                rows: vec![SettingView {
+                    rect: r(320.0),
+                    label: "PASSWORD",
+                    value: "NONE".into(),
+                    can_decrease: false,
+                    can_increase: false,
+                    focused: false,
+                }],
+                hints_y: 366.0,
+                hints: vec!["near".into(), "far".into()],
+                more_below,
+                ..CoopView::default()
+            };
+            let mut frame = HudFrame::default();
+            skin().draw_coop(&view, 0.0, &mut frame);
+            frame.cmds
+        };
+        let (without, with) = (drawn(false), drawn(true));
+        let marks: Vec<Rect> = (with.iter())
+            .filter(|c| !without.contains(c))
+            .filter_map(|c| match c {
+                HudCmd::Image { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert!(!marks.is_empty());
+        for m in marks {
+            assert!(m.y + m.h <= 366.0 * SY, "{m:?} is on the lines");
+            assert!(m.x >= 474.0 * SX && m.x + m.w <= CANVAS_W, "{m:?}");
+        }
+    });
+}
+
+/// T10-217: the numbers of a team ran over the captions beside them, and the notice about cheats off the page.
+#[test]
+fn the_end_screen_of_a_team_keeps_its_columns_apart_in_every_language() {
+    use crate::statistics_screen::{Statistics, StatisticsPlayer, StatisticsScreen};
+    let stats = Statistics {
+        score: 98_765,
+        difficulty: "SERIOUS",
+        kills: 999,
+        kills_total: 1000,
+        secrets: 10,
+        secrets_total: 12,
+        lives: Some(3),
+        playing_seconds: 4000,
+        par_seconds: 3000,
+        bonuses: [5000; 5],
+        medal: None,
+        cheated: true,
+    };
+    let player = StatisticsPlayer {
+        name: "W".repeat(24),
+        score: 98_765,
+        kills: 1234,
+        deaths: 100,
+        local: true,
+    };
+    for folder in ["eng", "deu", "rus"] {
+        let (zurich, verdana) = (
+            font_with(MenuImage::ZurichFont, 72),
+            font_with(MenuImage::VerdanaFont, 50),
+        );
+        let mut skin = MenuSkin::new(zurich, verdana);
+        skin.set_strings(crate::l10n::own_table(folder));
+        let screen = StatisticsScreen::new(stats.clone()).with_players(vec![player.clone()]);
+        let mut frame = HudFrame::default();
+        skin.draw_statistics(&screen, &mut frame);
+        let captions = 200.0 * SX;
+        for c in &frame.cmds {
+            let HudCmd::Image { image, rect, .. } = c else {
+                continue;
+            };
+            let letter = [MenuImage::ZurichFont, MenuImage::VerdanaFont]
+                .iter()
+                .any(|font| *image == HudImage::Menu(*font));
+            // The caption row and the button bar have the whole width.
+            if !letter || !(130.0 * SY..400.0 * SY).contains(&rect.y) {
+                continue;
+            }
+            assert!(rect.x + rect.w <= CANVAS_W, "{folder}: {rect:?}");
+            assert!(
+                rect.x + rect.w <= captions || rect.x >= captions,
+                "{folder}: {rect:?} runs into the captions"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_statistics_have_their_logo_medal_and_button_bar() {
     use crate::statistics_screen::{Medal, Statistics, StatisticsScreen};
@@ -626,7 +728,6 @@ fn a_finger_sees_a_plate_in_the_bar_and_no_keys() {
     assert_eq!(plates, 0);
 }
 
-/// Focus the last row of the main menu (Quit) and press it.
 /// T10-215: for a finger the in-game menu's lines stand in two columns; the long ones of German and Russian kept their size
 /// and ran into each other and out of the box.
 #[test]
@@ -700,6 +801,7 @@ fn a_shrunk_line_keeps_its_middle() {
     assert!((short.0 - long.0).abs() < 0.01, "{short:?} {long:?}");
 }
 
+/// Focus the last row of the main menu (Quit) and press it.
 fn press_quit(menu: &mut Menu) {
     nav(menu, NavInput::Up);
     assert!(nav(menu, NavInput::Activate).is_empty(), "asks first");

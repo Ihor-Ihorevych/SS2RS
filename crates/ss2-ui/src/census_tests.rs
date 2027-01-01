@@ -27,7 +27,12 @@ const STAY: [&str; 16] = [
 ];
 
 /// The lines that read the same in German as in English (names, and words the two languages share), by key.
-const SAME_GERMAN: [&str; 18] = [
+const SAME_GERMAN: [&str; 23] = [
+    "SS2RSMovies.Trailer",
+    "SS2RSMovies.Trailer2",
+    "SS2RSMovies.EpisodeCaps",
+    "SS2RSMovies.IntroCaps",
+    "SS2RSMovies.OutroCaps",
     "PlayerProfile.Difficulty.Tourist",
     "PlayerProfile.Difficulty.Normal",
     "PlayerProfile.Difficulty.Serious",
