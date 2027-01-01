@@ -125,6 +125,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     ("SS2RSMsg.Banned", "You are banned from this host"),
     ("SS2RSMsg.HostStopped", "The host stopped the game"),
+    (
+        "SS2RSMsg.OtherLevelVersion",
+        "This level is not the same in your copy of Serious Sam 2 and in the host's. You need the same patches of the game",
+    ),
     ("SS2RSMsg.RecordingOver", "The recording is over"),
     (
         "SS2RSMsg.HostSilent",
@@ -956,6 +960,7 @@ mod tests {
             "the host stopped answering",
             "banned",
             "left",
+            ANOTHER_VERSION_OF_THE_LEVEL,
             "kicked: afk",
             "kicked: you did nothing for 20 minutes",
             "kicked: the other players voted you out",

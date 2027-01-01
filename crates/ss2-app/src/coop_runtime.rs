@@ -632,6 +632,8 @@ pub struct LevelAnnounce {
     pub counter: u32,
     /// The level id.
     pub level: String,
+    /// What the host's file of the level holds (`GameplayWorld::level_mark`, T08-191); `None` from a host that does not say.
+    pub mark: Option<u64>,
 }
 
 impl LevelAnnounce {
@@ -644,6 +646,10 @@ impl LevelAnnounce {
         out.extend_from_slice(&self.counter.to_le_bytes());
         out.extend_from_slice(&(name.len() as u16).to_le_bytes());
         out.extend_from_slice(name);
+        // A build that does not know it reads no further than the name.
+        if let Some(mark) = self.mark {
+            out.extend_from_slice(&mark.to_le_bytes());
+        }
         out
     }
 
@@ -657,9 +663,16 @@ impl LevelAnnounce {
         let len = usize::from(u16::from_le_bytes([rest[4], rest[5]]));
         let name = rest.get(6..)?.get(..len)?;
         let level = String::from_utf8(name.to_vec()).ok()?;
+        let mark = (rest.get(6 + len..))
+            .and_then(|r| r.first_chunk())
+            .map(|m| u64::from_le_bytes(*m));
         // The client loads the level by this name from its own data: a hostile host must not be able to
         // point it anywhere else.
-        level_name_is_safe(&level).then_some(Self { counter, level })
+        level_name_is_safe(&level).then_some(Self {
+            counter,
+            level,
+            mark,
+        })
     }
 }
 
@@ -871,6 +884,8 @@ pub struct HostRuntime<L: HostLink> {
     kept_out: Vec<KeptOut>,
     /// The level being played (T08-049).
     level: Option<LevelAnnounce>,
+    /// What the file of the level about to begin holds ([`HostRuntime::set_level_mark`]).
+    mark: Option<u64>,
     /// Joins and leaves seen while the app was loading, handled by the next frame.
     deferred: Vec<HostLinkEvent>,
     /// The app clock at the last frame or idle call (T08-013b: when a joiner started loading).
@@ -915,7 +930,9 @@ impl<L: HostLink> HostRuntime<L> {
             level: Some(LevelAnnounce {
                 counter: 1,
                 level: String::new(),
+                mark: None,
             }),
+            mark: None,
             deferred: Vec::new(),
             now_us: 0,
             since: SinceTick::default(),
@@ -969,6 +986,11 @@ impl<L: HostLink> HostRuntime<L> {
         self.level.as_ref()
     }
 
+    /// What the file of the level that [`begin_level`](Self::begin_level) announces next holds; 0 is not told (T08-191).
+    pub fn set_level_mark(&mut self, mark: u64) {
+        self.mark = Some(mark).filter(|m| *m != 0);
+    }
+
     /// How many guests there are, those who are still loading included.
     pub fn guests(&self) -> usize {
         self.remotes.len()
@@ -988,6 +1010,7 @@ impl<L: HostLink> HostRuntime<L> {
         self.level = Some(LevelAnnounce {
             counter,
             level: level.to_owned(),
+            mark: self.mark,
         });
         let slots: Vec<u8> = self.remotes.keys().copied().collect();
         for slot in slots {
@@ -1619,6 +1642,28 @@ impl<L: ClientLink> ClientRuntime<L> {
         }
     }
 
+    /// T08-191: `own` is what our file of the level the game follows holds. Leaves a host who said that his holds something
+    /// else: the same numbers mean different things there, and the two would play different games.
+    pub fn leave_another_version(&mut self, own: u64) {
+        let theirs = (self.announced.as_ref())
+            .filter(|a| a.counter == self.session_counter)
+            .and_then(|a| a.mark);
+        if own == 0 || theirs.is_none_or(|t| t == own) || self.has_ended() {
+            return;
+        }
+        tracing::warn!(
+            ?theirs,
+            own,
+            "co-op: the host's file of this level is another version"
+        );
+        self.link.disconnect();
+        self.state = ConnState::Lost(ss2_ui::coop_addr::ANOTHER_VERSION_OF_THE_LEVEL.to_owned());
+    }
+
+    fn has_ended(&self) -> bool {
+        matches!(self.state, ConnState::Lost(_) | ConnState::Refused(_))
+    }
+
     /// `game` is a fresh session of the announced level: it becomes the replica of the seat again and follows the new
     /// level start. The connection, the seat and the input clock stay.
     pub fn rebind<G: CoopReplica>(&mut self, game: &mut G) {
@@ -1661,7 +1706,11 @@ impl<L: ClientLink> ClientRuntime<L> {
             }
             ClientLinkEvent::Disconnected { reason } => {
                 tracing::warn!(%reason, "co-op: connection lost");
-                self.state = ConnState::Lost(reason);
+                // The link's word for our own goodbye does not take the reason's place.
+                let own = ss2_ui::coop_addr::ANOTHER_VERSION_OF_THE_LEVEL;
+                if !matches!(&self.state, ConnState::Lost(why) if why == own) {
+                    self.state = ConnState::Lost(reason);
+                }
                 None
             }
             ClientLinkEvent::Snapshot {

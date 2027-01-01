@@ -196,6 +196,7 @@ SS2RSMsg.HostOlderPlain=Andere Version: Der Gastgeber ist älter. Der Gastgeber 
 SS2RSMsg.OtherSource=Andere Version: Die Builds stammen nicht aus derselben Quelle
 SS2RSMsg.Banned=Du bist bei diesem Gastgeber gesperrt
 SS2RSMsg.HostStopped=Der Gastgeber hat das Spiel beendet
+SS2RSMsg.OtherLevelVersion=Dieses Level ist in deiner Kopie von Serious Sam 2 anders als in der des Gastgebers. Ihr braucht dieselben Patches des Spiels
 SS2RSMsg.RecordingOver=Die Aufzeichnung ist zu Ende
 SS2RSMsg.HostSilent=Gastgeber verloren: seit einer Minute keine Antwort. Prüfe dein Netzwerk und tritt dann erneut bei
 SS2RSMsg.YouLeft=Du hast das Spiel verlassen

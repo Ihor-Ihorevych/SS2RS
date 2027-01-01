@@ -890,6 +890,27 @@ mod older_game_tests {
         assert_eq!(sight, Some(0), "the one sight, whatever was chosen");
     }
 
+    /// Data-gated (T08-191): the patches put a force field into `1_2` and only saved `1_1` again, so a guest without them can
+    /// play the one with a patched host and not the other.
+    #[test]
+    fn the_mark_of_a_level_tells_the_versions_apart() {
+        let dir = ss2_testkit::require_game_data!();
+        let folder = without_patches(&dir);
+        let mark = |dir: &std::path::Path, level: &str| {
+            let game = GameData::open(dir).unwrap();
+            let path = format!("content/serioussam2/levels/01_mdigbo/{level}/{level}.wld");
+            let bytes = game.vfs().read(&VfsPath::new(&path).unwrap()).unwrap();
+            let mut world = ss2_game::entities::GameplayWorld::new();
+            world.spawn_level(&bytes).unwrap();
+            world.level_mark()
+        };
+        let both = |level| (mark(&dir, level), mark(folder.path(), level));
+        let (full, older) = both("1_1_jungle");
+        assert_eq!(full, older);
+        let (full, older) = both("1_2_approachingvillage");
+        assert_ne!(full, older);
+    }
+
     /// Data-gated (T10-220): the scale in a text effect's file is for the font the file names.
     #[test]
     fn a_line_is_as_large_as_its_own_font_makes_it() {

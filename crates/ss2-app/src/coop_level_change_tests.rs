@@ -355,8 +355,34 @@ fn the_announcement_names_the_level_and_the_start() {
     let a = LevelAnnounce {
         counter: 2,
         level: "x".into(),
+        mark: None,
     };
-    assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a));
+    assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a.clone()));
+    // T08-191: what the file holds stands behind what an older build reads.
+    let marked = LevelAnnounce {
+        mark: Some(7),
+        ..a.clone()
+    };
+    let bytes = marked.encode();
+    assert!(bytes.starts_with(&a.encode()));
+    assert_eq!(LevelAnnounce::decode(&bytes), Some(marked));
+}
+
+/// T08-191: a guest whose file of the level holds other things leaves and says why; one with the same file, and one whose
+/// host does not say, play on.
+#[test]
+fn a_guest_with_another_version_of_the_level_leaves() {
+    for (hosts, own, stays) in [(7, 7, true), (7, 8, false), (0, 8, true), (7, 0, true)] {
+        let mut r = rig();
+        r.host.set_level_mark(hosts);
+        let mut a = session(&[1]);
+        let mut cs = Some(r.join(&mut a, "1_1_jungle", &[1]));
+        r.client.leave_another_version(own);
+        r.run(&mut a, &mut cs, 30);
+        let why = ConnState::Lost(ss2_ui::coop_addr::ANOTHER_VERSION_OF_THE_LEVEL.into());
+        assert_eq!(*r.client.state() != why, stays, "{hosts} {own}");
+        assert_eq!(r.host.guests() == 1, stays, "the seat, {hosts} {own}");
+    }
 }
 
 /// T08-076: a client that joins a game in progress is shown the secrets the host found and hears the music the host's

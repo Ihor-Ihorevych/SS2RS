@@ -196,6 +196,7 @@ SS2RSMsg.HostOlderPlain=Другая версия: у хоста более ст
 SS2RSMsg.OtherSource=Другая версия: сборки получены не из одного источника
 SS2RSMsg.Banned=Вы заблокированы на этом хосте
 SS2RSMsg.HostStopped=Хост остановил игру
+SS2RSMsg.OtherLevelVersion=Этот уровень в вашей копии Serious Sam 2 не такой, как у хоста. Нужны одинаковые патчи игры
 SS2RSMsg.RecordingOver=Запись закончилась
 SS2RSMsg.HostSilent=Связь с хостом потеряна: нет ответа уже минуту. Проверьте сеть и подключитесь снова
 SS2RSMsg.YouLeft=Вы вышли из игры
