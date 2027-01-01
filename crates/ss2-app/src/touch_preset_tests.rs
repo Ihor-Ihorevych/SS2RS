@@ -122,6 +122,7 @@ fn controls(settings: TouchSettings, (w, h, insets): (u32, u32, Insets4)) -> Tou
     c.set_screen(w, h, insets);
     // Every button there is: a co-op game with combo weapons and a second gun.
     c.set_team(true);
+    c.set_scores(true);
     c.set_combo(Some(true));
     c
 }
@@ -169,8 +170,8 @@ fn no_control_of_a_ready_made_layout_lies_over_the_health_the_ammunition_or_the_
                 c.set_layout(&layout);
                 let what = format!("{preset:?} {w}x{h} {insets:?} left-handed {left_handed}");
                 let shapes = c.overlay();
-                // All of them are there: 15 buttons, the stick's base and its thumb.
-                assert_eq!(shapes.len(), 17, "{what}");
+                // All of them are there: 16 buttons, the stick's base and its thumb.
+                assert_eq!(shapes.len(), 18, "{what}");
                 let (left, top, right, bottom) =
                     (insets.0, insets.1, w as f32 - insets.2, h as f32 - insets.3);
                 for (i, a) in shapes.iter().enumerate() {

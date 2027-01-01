@@ -50,6 +50,8 @@ pub enum TouchButton {
     Mark,
     /// Write to the team (only in a co-op game, T10-153).
     Chat,
+    /// Show the players' scores (a switch; only in a co-op game, [`TouchControls::set_scores`], T03-161).
+    Scores,
     /// Hold a weapon of one's own choice in each hand, or go back to one (a switch; only where the game allows combo
     /// weapons, [`TouchControls::set_combo`]).
     Combo,
@@ -59,7 +61,7 @@ pub enum TouchButton {
 
 impl TouchButton {
     /// Every button.
-    pub const ALL: [TouchButton; 15] = [
+    pub const ALL: [TouchButton; 16] = [
         TouchButton::Fire,
         TouchButton::AltFire,
         TouchButton::Jump,
@@ -73,6 +75,7 @@ impl TouchButton {
         TouchButton::Pause,
         TouchButton::Mark,
         TouchButton::Chat,
+        TouchButton::Scores,
         TouchButton::Combo,
         TouchButton::LeftHand,
     ];
@@ -93,6 +96,7 @@ impl TouchButton {
             TouchButton::Pause => "pause",
             TouchButton::Mark => "mark",
             TouchButton::Chat => "chat",
+            TouchButton::Scores => "scores",
             TouchButton::Combo => "combo",
             TouchButton::LeftHand => "left_hand",
         }
@@ -114,6 +118,7 @@ impl TouchButton {
             TouchButton::Pause => "II",
             TouchButton::Mark => "MARK",
             TouchButton::Chat => "CHAT",
+            TouchButton::Scores => "SCORE",
             TouchButton::Combo => "DUAL",
             TouchButton::LeftHand => "LEFT",
         }
@@ -125,10 +130,13 @@ impl TouchButton {
     }
 
     /// Whether the button is pressed by a tap alone: a finger that lands on it and lifts again without moving (T03-144). A
-    /// finger that lands on it and then drags is the stick's or the look pad's, as if it had landed beside it. These two
+    /// finger that lands on it and then drags is the stick's or the look pad's, as if it had landed beside it. These
     /// sit in the stick's half, where a thumb that is about to steer lands near them.
     fn taps(self) -> bool {
-        matches!(self, TouchButton::Mark | TouchButton::Chat)
+        matches!(
+            self,
+            TouchButton::Mark | TouchButton::Chat | TouchButton::Scores
+        )
     }
 }
 
@@ -439,7 +447,7 @@ const fn slot(button: TouchButton, corner: Corner, x: f32, y: f32, radius: f32) 
 
 /// The right-handed layout (the left-handed one is its mirror image). The thumb rests at the lower right: fire under it,
 /// the others in an arc around it.
-const SLOTS: [Slot; 15] = [
+const SLOTS: [Slot; 16] = [
     slot(TouchButton::Fire, Corner::BottomRight, 0.17, 0.27, 0.115),
     // Seldom there (a scope, a second gun), so not in the best place.
     slot(TouchButton::AltFire, Corner::BottomRight, 0.57, 0.12, 0.065),
@@ -450,6 +458,8 @@ const SLOTS: [Slot; 15] = [
     slot(TouchButton::Sprint, Corner::BottomRight, 0.37, 0.14, 0.075),
     slot(TouchButton::Mark, Corner::BottomLeft, 0.10, 0.66, 0.05),
     slot(TouchButton::Chat, Corner::BottomLeft, 0.25, 0.66, 0.05),
+    // At the edge, where the score table it shows does not reach.
+    slot(TouchButton::Scores, Corner::BottomLeft, 0.10, 0.53, 0.05),
     slot(
         TouchButton::PreviousWeapon,
         Corner::TopMiddle,
@@ -512,6 +522,8 @@ pub struct TouchControls {
     placed: TouchLayout,
     mode: TouchMode,
     team: bool,
+    /// There are scores to show.
+    scores: bool,
     /// Sprinting is allowed.
     sprint: bool,
     /// What the second fire button does, if anything.
@@ -541,6 +553,7 @@ impl TouchControls {
             placed: TouchLayout::default(),
             mode: TouchMode::Play,
             team: false,
+            scores: false,
             sprint: true,
             second_fire: Some(SecondFire::Gun),
             combo: None,
@@ -725,9 +738,14 @@ impl TouchControls {
         }
     }
 
-    /// Whether this is a co-op game: only then is there a button to mark a place with.
+    /// Whether the player is one of a team: only then are there buttons to mark a place and to write with.
     pub fn set_team(&mut self, team: bool) {
         self.team = team;
+    }
+
+    /// Whether there are scores of several players: only then is there a button that shows them.
+    pub fn set_scores(&mut self, scores: bool) {
+        self.scores = scores;
     }
 
     /// Whether the game allows sprinting: only then is there a button for it.
@@ -829,6 +847,7 @@ impl TouchControls {
         match self.mode {
             TouchMode::Play => match button {
                 TouchButton::Mark | TouchButton::Chat => self.team,
+                TouchButton::Scores => self.scores,
                 TouchButton::Sprint => self.sprint,
                 TouchButton::AltFire => self.second_fire.is_some(),
                 TouchButton::Combo => self.combo.is_some(),
@@ -1579,6 +1598,28 @@ mod tests {
             c.set_mode(TouchMode::NetricsaOpen);
             assert_ne!(c.button_at(at), Some(button));
         }
+    }
+
+    /// T03-161: a recording that is watched has scores, and nobody to write to.
+    #[test]
+    fn the_scores_button_is_there_without_the_team_buttons_and_is_pressed_by_a_tap() {
+        let mut c = controls();
+        let at = center_of(&c, TouchButton::Scores);
+        assert_ne!(c.button_at(at), Some(TouchButton::Scores));
+        c.set_scores(true);
+        assert_eq!(c.button_at(at), Some(TouchButton::Scores));
+        let chat = center_of(&c, TouchButton::Chat);
+        assert_ne!(c.button_at(chat), Some(TouchButton::Chat));
+        down(&mut c, 1, at);
+        assert!(c.take_outputs().is_empty(), "it may be the stick's");
+        up(&mut c, 1, at);
+        assert_eq!(
+            c.take_outputs(),
+            vec![
+                pressed(TouchButton::Scores, true),
+                pressed(TouchButton::Scores, false)
+            ]
+        );
     }
 
     #[test]

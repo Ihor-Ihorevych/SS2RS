@@ -117,7 +117,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 
 ## 4. In the game
 
-- **F2** (the right stick's click on a gamepad; held) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
+- **F2** (the right stick's click on a gamepad; held; on a touch screen a tap on the SCORE button, and another to take it away) shows the scoreboard: name, kills, deaths, ping, loss. Your own row says "(you)". A value that this machine
   does not know shows "-". The host sees ping and packet loss of every client; a client sees only its own. The host's loss
   figure is an estimate over the last few hundred snapshots (T08-069): the client confirms its newest snapshot together
   with a bitmap of the 64 before it, and a snapshot counts as lost only when its bit stays clear, so a client that

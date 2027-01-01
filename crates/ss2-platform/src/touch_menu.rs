@@ -87,6 +87,11 @@ struct Active {
     /// When the finger last moved, and how fast it was going down the screen (pixels a second, smoothed).
     moved_at: f32,
     velocity: f32,
+    /// The last stretch of time it moved in: how long, how far, and how fast it was going before. The reports of one frame
+    /// have one time, and all of them count for the stretch that ends there (T03-161).
+    stretch: f32,
+    went: f32,
+    before: f32,
 }
 
 /// A list that coasts after the finger left it.
@@ -214,6 +219,9 @@ impl MenuTouch {
                     mode,
                     moved_at: now,
                     velocity: 0.0,
+                    stretch: 0.0,
+                    went: 0.0,
+                    before: 0.0,
                 });
                 if mode == Mode::Pressed {
                     self.out(MenuAction::Cursor(at), &mut out);
@@ -270,9 +278,16 @@ impl MenuTouch {
                     Mode::Scrolling => {
                         let dt = now - finger.moved_at;
                         if dt > 0.0 {
-                            let instant = step / dt.max(1.0 / 240.0);
-                            finger.velocity = 0.6 * instant + 0.4 * finger.velocity;
+                            finger.stretch = dt.max(1.0 / 240.0);
+                            finger.went = 0.0;
+                            finger.before = finger.velocity;
                             finger.moved_at = now;
+                        }
+                        // (No stretch yet: still the frame in which it began to scroll.)
+                        if finger.stretch > 0.0 {
+                            finger.went += step;
+                            let instant = finger.went / finger.stretch;
+                            finger.velocity = 0.6 * instant + 0.4 * finger.before;
                         }
                         if step != 0.0 {
                             out.push(MenuAction::Scroll(step));
@@ -540,6 +555,40 @@ mod tests {
         assert!(!t.is_coasting(), "it stops by itself");
         assert!(total < -100.0, "it carried on up the screen: {total}");
         assert!(steps < 300, "and not for ever: {steps} frames");
+    }
+
+    /// T03-161: a screen that reports a finger more often than the game draws: the reports of a frame have one time, and the
+    /// flick is as fast as with one report a frame.
+    #[test]
+    fn a_flick_is_as_fast_with_several_reports_in_a_frame() {
+        let speed = |reports: usize| {
+            let mut t = MenuTouch::default();
+            t.event(1, TouchPhase::Started, p(400.0, 900.0), 0.0, LIST);
+            let mut y = 900.0;
+            for frame in 1..=8 {
+                for _ in 0..reports {
+                    y -= 40.0 / reports as f32;
+                    t.event(
+                        1,
+                        TouchPhase::Moved,
+                        p(400.0, y),
+                        frame as f32 * 0.016,
+                        LIST,
+                    );
+                }
+            }
+            t.event(1, TouchPhase::Ended, p(400.0, y), 0.13, LIST);
+            t.coast.expect("it coasts").velocity
+        };
+        let one = speed(1);
+        assert!(one < -2000.0, "{one}");
+        for reports in [2, 4] {
+            let many = speed(reports);
+            assert!(
+                (many / one - 1.0).abs() < 0.02,
+                "{reports}: {many}, not {one}"
+            );
+        }
     }
 
     #[test]

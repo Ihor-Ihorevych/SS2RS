@@ -1495,6 +1495,46 @@ fn a_tap_on_netricsas_page_switches_the_left_box() {
     assert!(!p.a.hud.netricsa_description(), "the first finger tapped");
 }
 
+/// T03-161: a player with a touch screen had no way to the score table. A tap shows it, another takes it away, and so does a menu.
+#[test]
+fn a_tap_on_the_scores_button_shows_the_score_table_until_the_next_one() {
+    use ss2_platform::touch_controls::{ShapeKind, TouchButton, TouchControls};
+    use ss2_platform_api::TouchPhase;
+    let mut p = in_the_test_room();
+    p.a.touch_prefs.enabled = true;
+    let mut controls = TouchControls::new(p.a.touch_prefs.settings, 1280, 720);
+    controls.set_scores(true);
+    p.a.touch_controls = Some(controls);
+    let tap = |p: &mut Player| {
+        let controls = p.a.touch_controls.as_mut().unwrap();
+        let at = controls
+            .overlay()
+            .iter()
+            .find(|s| {
+                matches!(
+                    s.kind,
+                    ShapeKind::Button {
+                        button: TouchButton::Scores,
+                        ..
+                    }
+                )
+            })
+            .unwrap()
+            .center;
+        controls.event(1, TouchPhase::Started, at, 0.0);
+        controls.event(1, TouchPhase::Ended, at, 0.1);
+        p.a.release_play_touch();
+    };
+    assert!(!p.a.controls.scoreboard_held());
+    tap(&mut p);
+    assert!(p.a.controls.scoreboard_held());
+    tap(&mut p);
+    assert!(!p.a.controls.scoreboard_held());
+    tap(&mut p);
+    p.a.controls.release_all();
+    assert!(!p.a.controls.scoreboard_held(), "a menu takes it away");
+}
+
 /// T03-105: a tap on the sprint button switches it, with no key held; without weapons the combo button does nothing.
 #[test]
 fn a_tap_on_the_sprint_button_switches_sprinting() {
