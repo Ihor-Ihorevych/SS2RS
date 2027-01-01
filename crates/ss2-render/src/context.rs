@@ -2544,6 +2544,19 @@ impl Renderer {
         self.world.vis_groups(camera, self.size, drawn);
     }
 
+    /// The placements that are part of the sky (RFC 0013 amendment 75), by their model-to-world matrix: a static instance
+    /// placed by exactly one of them is drawn right after the sky and behind everything of the world, through the frame's
+    /// camera moved to `viewer`, without fog and at every distance, and no longer where it stands. Nothing of them shows
+    /// while the sky is drawn as the flat fog colour. Replaces the earlier list, which also goes with the world; call it
+    /// before [`Renderer::set_world`]. Layered grounds, water and refracting surfaces stay in the world.
+    pub fn set_sky_placements(
+        &mut self,
+        viewer: ss2_core::math::Vec3,
+        placements: &[ss2_core::math::Mat4],
+    ) {
+        self.world.set_sky_placements(viewer, placements);
+    }
+
     /// The placements that carry a cull distance or a fade length of their own (RFC 0013 amendment 53), by their
     /// model-to-world matrix: a static instance placed by exactly that matrix takes the values, which can only shorten
     /// its mesh's distance. Replaces the earlier list; call it before [`Renderer::set_world`].
