@@ -548,8 +548,10 @@ impl SlotScreen {
                     .focused()
                     .map(|e| SlotCommand::Move(e.file.clone(), later));
             }
-            UiInput::Nav(NavInput::Right) => self.step(visible() as isize - 1),
-            UiInput::Nav(NavInput::Left) => self.step(1 - visible() as isize),
+            UiInput::Nav(NavInput::Right) => self.set_focus(self.focus + visible() - 1),
+            UiInput::Nav(NavInput::Left) => {
+                self.set_focus(self.focus.saturating_sub(visible() - 1));
+            }
             UiInput::PointerMoved(p) => {
                 if let Some(row) = self.row_at(p) {
                     self.focus = row;
