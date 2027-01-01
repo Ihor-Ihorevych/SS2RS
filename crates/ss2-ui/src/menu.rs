@@ -858,6 +858,9 @@ impl Menu {
     /// Show the single player screen (what "Single Player" opens once a profile is chosen, T10-094).
     pub fn open_single(&mut self) {
         self.pressed = None;
+        if self.screen() == ScreenId::Title {
+            self.main_focus = self.focus;
+        }
         let screen = self.single_screen();
         self.stack.push(screen);
         self.reset_focus();
@@ -1569,6 +1572,25 @@ mod tests {
         assert_eq!(m.screen(), ScreenId::SingleNew);
         nav(&mut m, NavInput::Back);
         assert_eq!(m.screen(), ScreenId::Title);
+    }
+
+    /// T10-224: the single player screen is opened by the app, once it knows the profile, and not by its row.
+    #[test]
+    fn back_from_single_player_is_on_its_row_after_a_visit_elsewhere() {
+        let mut m = Menu::new(Settings::default());
+        m.set_original(true);
+        for _ in 0..3 {
+            nav(&mut m, NavInput::Down);
+        }
+        nav(&mut m, NavInput::Activate);
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.focused(), Some(3), "the row it was left on");
+        for _ in 0..3 {
+            nav(&mut m, NavInput::Up);
+        }
+        m.open_single();
+        nav(&mut m, NavInput::Back);
+        assert_eq!(m.focused(), Some(0), "SINGLE PLAYER");
     }
 
     #[test]
