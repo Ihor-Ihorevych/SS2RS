@@ -11,7 +11,8 @@
 //! app gave the door its skeleton and open clip ([`GameplayWorld::set_door_rig`]), its hulls are
 //! posed at its openness, open doors included. A door without them (no animated model, or no hull
 //! on a moving bone) blocks at its closed placement until fully open. **Stand-in**: a leaf does
-//! not push a body; the walker steps out of one that moved into it.
+//! not push a body by its own force: the walker steps out of one that moved into it, and one who stands still is moved
+//! aside as far as there is room (T07-104).
 //!
 //! **Standing on a door** (T07-069). A walker whose ground is one of a door's hulls goes with that
 //! hull as it moves ([`DoorRiding`]): the hull's own move since the last tick, the same carry a

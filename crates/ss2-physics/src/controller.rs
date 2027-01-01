@@ -343,6 +343,11 @@ const LOW_EDGE: f32 = 0.25;
 const SKIN: f32 = 0.01;
 /// An overlap shallower than this (metres) is rounding at a resting contact, not penetration.
 const TOUCH: f32 = 1e-4;
+/// The deepest a moving part may be in a body that stands still to push it aside, metres: a part at 20 m/s comes 0.17 m in a
+/// substep.
+const ASIDE_MOST: f32 = 0.25;
+/// How much of its way out of such a part must be sideways (the cosine to the level).
+const ASIDE_LEAST: f32 = 0.5;
 /// Slide iterations per move.
 const MAX_SLIDES: usize = 4;
 /// How deep into a surface the swimmer's lying capsule may be pressed and still be stopped by it
@@ -814,15 +819,15 @@ impl Walker {
     /// [`Walker::crouched`], and the swim and dive heights in the water (T07-018), blended over
     /// [`EYE_BLEND`] after a change.
     pub fn eye(&self, cfg: &WalkConfig) -> Vec3 {
-        let target = self.pose_eye(cfg);
-        let h = match self.eye_to {
-            Some(to) if self.eye_blend < EYE_BLEND => {
-                let t = (self.eye_blend / EYE_BLEND).clamp(0.0, 1.0);
-                self.eye_from + (to - self.eye_from) * t
-            }
-            _ => target,
-        };
+        let h = self.blended_eye().unwrap_or_else(|| self.pose_eye(cfg));
         self.position + Vec3::Y * (h + self.eye_step)
+    }
+
+    /// The eye's height above the feet while it is on its way to the height of a new pose.
+    fn blended_eye(&self) -> Option<f32> {
+        let to = self.eye_to.filter(|_| self.eye_blend < EYE_BLEND)?;
+        let t = (self.eye_blend / EYE_BLEND).clamp(0.0, 1.0);
+        Some(self.eye_from + (to - self.eye_from) * t)
     }
 
     /// The eye's height above the feet in the current pose, unblended.
@@ -1125,7 +1130,8 @@ impl Walker {
         let target = self.pose_eye(cfg);
         match self.eye_to {
             Some(to) if to != target => {
-                self.eye_from = to;
+                // From where it is: a crouch let go at once had the view drop all the way first (T07-104).
+                self.eye_from = self.blended_eye().unwrap_or(to);
                 self.eye_to = Some(target);
                 self.eye_blend = 0.0;
             }
@@ -1350,6 +1356,10 @@ impl Walker {
             && let Some(n) = self.tilted_ground()
         {
             delta.y = -(n.x * delta.x + n.z * delta.z) / n.y;
+        }
+        // A move pushes the body out of what it is in ([`cast_upright`]); one that stands has none.
+        if self.grounded && delta.length() < 1e-6 {
+            self.step_aside(world, cfg, height);
         }
         let blocked = self.slide(world, cfg, delta, height, was_grounded && !jumped);
 
@@ -1632,6 +1642,66 @@ impl Walker {
         self.ground_collider = ground;
         self.ground_normal = Vec3::ZERO;
         self.footstep_phase = Default::default();
+    }
+
+    /// A door or a part of a mover came into the body that stands still: it is pushed aside by as much as it is in it, as
+    /// far as the level leaves room (T07-104). Only sideways: what it stands on carries it ([`Self::ride`]), and what comes
+    /// down on the head does not press the body into the floor. What it is in deeper than [`ASIDE_MOST`] did not
+    /// come a step at a time; the body walks out of that by itself.
+    fn step_aside(&mut self, world: &dyn SpatialQuery, cfg: &WalkConfig, height: f32) {
+        let (shape, middle) = body(cfg, height);
+        let moving = QueryFilter {
+            statics: false,
+            // What he stands on carries him, however it tilts (a swing).
+            exclude: self.ground_collider,
+            ..walk_filter()
+        };
+        let level = QueryFilter {
+            dynamics: false,
+            leaves: true,
+            ..walk_filter()
+        };
+        let centre = self.position + Vec3::Y * middle;
+        let inside = |at: Vec3| {
+            world
+                .shapecast(&shape, at, Vec3::Y * TOUCH, &moving)
+                .ok()
+                .flatten()
+                .filter(|hit| hit.started_overlapping)
+        };
+        let Some(hit) = inside(centre) else {
+            return;
+        };
+        let out = Vec3::new(hit.normal.x, 0.0, hit.normal.z);
+        if out.length() < ASIDE_LEAST {
+            return;
+        }
+        let out = out.normalize();
+        // How deep the part is in the body, the query does not say: the first place clear of it is looked for in steps that
+        // double, then between the last two.
+        let (mut within, mut clear) = (0.0, SKIN);
+        while inside(centre + out * clear).is_some() {
+            if clear >= ASIDE_MOST {
+                return;
+            }
+            within = clear;
+            clear = (2.0 * clear).min(ASIDE_MOST);
+        }
+        while clear - within > SKIN {
+            let half = (clear + within) * 0.5;
+            if inside(centre + out * half).is_some() {
+                within = half;
+            } else {
+                clear = half;
+            }
+        }
+        let push = out * clear;
+        let room = world
+            .shapecast(&shape, centre, push, &level)
+            .ok()
+            .flatten()
+            .map_or(push.length(), |wall| (wall.distance - SKIN).max(0.0));
+        self.position += push.clamp_length_max(room);
     }
 
     /// Move by `delta`, sliding along surfaces; `height` is this substep's effective body height
