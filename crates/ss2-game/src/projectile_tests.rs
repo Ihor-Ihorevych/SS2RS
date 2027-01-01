@@ -2388,3 +2388,33 @@ fn a_riders_shot_passes_its_mount_for_the_launcher_period_and_not_after() {
     let late = first_burst(-12.0, true);
     assert!((-13.0..-11.0).contains(&late), "{late}");
 }
+
+/// T09-940: a big body does not touch the player through a wall, nor does one that no body ends.
+#[test]
+fn a_big_shot_touches_the_player_only_in_the_open() {
+    let hull = crate::player_hull::PlayerHull::standing(Vec3::ZERO);
+    let wall = level(&[quad(Vec3::new(0.6, 1.0, 0.0), Vec3::Z * 5.0, Vec3::Y * 5.0)]);
+    let open = QueryWorld::new();
+    let touched = |world: &QueryWorld, ends: bool| {
+        let mut class = with_hull(rocket_class(20.0), ball_hull(0.9));
+        class.explodes_on_first_touch = ends;
+        class.explodes_on_puppets = ends;
+        let mut shots = ProjectileWorld::new();
+        shots.spawn(ProjectileSpawn {
+            class,
+            position: Vec3::new(1.2, 1.0, 0.0),
+            direction: Vec3::NEG_Z,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: TargetId(7),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        shots.detonate_on(&hull, None, world).is_some()
+    };
+    assert!(touched(&open, true));
+    assert!(!touched(&wall, true), "a wall stands between");
+    assert!(!touched(&open, false), "a spawner's egg rolls on");
+}

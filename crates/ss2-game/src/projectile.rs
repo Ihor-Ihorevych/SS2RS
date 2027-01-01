@@ -148,6 +148,60 @@ fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     (shape, facing * hull.centre)
 }
 
+/// Where between `low` and `high` a function with one low point is lowest.
+fn lowest(f: impl Fn(f32) -> f32, mut low: f32, mut high: f32) -> f32 {
+    for _ in 0..32 {
+        let third = (high - low) / 3.0;
+        if f(low + third) < f(high - third) {
+            high -= third;
+        } else {
+            low += third;
+        }
+    }
+    low
+}
+
+/// How far `p`'s body with its origin at `at` is from the player's, metres; negative where they
+/// overlap (T09-940). A small body counts as one that reaches
+/// [`ENEMY_SHOT_HIT_RADIUS`](crate::play::ENEMY_SHOT_HIT_RADIUS).
+fn off_player(p: &Projectile, at: Vec3, hull: &crate::player_hull::PlayerHull) -> f32 {
+    let (shape, offset) = body_shape(p);
+    let middle = at + offset;
+    let (away, radius) = match shape {
+        Shape::TurnedCapsule {
+            half_height,
+            radius,
+            rotation,
+        } => {
+            let arm = rotation * Vec3::Y * half_height;
+            let off = |t: f32| hull.axis_distance(middle + arm * t);
+            (off(lowest(off, -1.0, 1.0)), radius)
+        }
+        _ => (hull.axis_distance(middle), p.ball),
+    };
+    away - (crate::player_hull::PLAYER_HULL_RADIUS + radius).max(crate::play::ENEMY_SHOT_HIT_RADIUS)
+}
+
+/// Whether `p` ends on the player when its origin is at `at`: their bodies touch, no wall is
+/// between, and it is one that a touch of a body ends at all (a spawner's egg rolls on).
+fn touches_player(
+    p: &Projectile,
+    at: Vec3,
+    hull: &crate::player_hull::PlayerHull,
+    world: &dyn SpatialQuery,
+) -> bool {
+    if !(p.class.explodes_on_first_touch || p.class.explodes_on_puppets)
+        || off_player(p, at, hull) > 0.0
+    {
+        return false;
+    }
+    let (feet, head) = hull.axis();
+    let middle = at + body_shape(p).1;
+    [feet, (feet + head) * 0.5, head]
+        .into_iter()
+        .any(|to| blast_reaches(world, middle, to, None))
+}
+
 /// The first thing `p`'s body meets on its way of `delta`; the hit's distance is how far the
 /// projectile has then flown.
 ///
@@ -2290,9 +2344,9 @@ impl ProjectileWorld {
         explosions
     }
 
-    /// Where on its way from `from` to where it is now projectile `i` came nearest a player's
-    /// body it can hit, when that is near enough to hit him and no wall is between. It is left
-    /// there for the session to end it on him ([`Self::detonate_where`]).
+    /// Where on its way from `from` to where it is now projectile `i` first touches a player's body
+    /// it can hit, when no wall is between. It is left there for the session to end it on him
+    /// ([`Self::detonate_on`]).
     fn met_on_the_way(&self, i: usize, from: Vec3, world: &dyn SpatialQuery) -> Option<Vec3> {
         let p = &self.live[i];
         let way = p.position - from;
@@ -2301,25 +2355,27 @@ impl ProjectileWorld {
             if by_player && (!body.friends_too || body.slot == p.shooter) {
                 return None;
             }
-            // The distance to the body's axis has one low point along a straight way.
-            let off = |t: f32| body.hull.axis_distance(from + way * t);
-            let (mut low, mut high) = (0.0_f32, 1.0_f32);
-            for _ in 0..32 {
-                let third = (high - low) / 3.0;
-                if off(low + third) < off(high - third) {
-                    high -= third;
+            // A little deep, so that it still touches when the session looks.
+            let off = |t: f32| off_player(p, from + way * t, &body.hull) + 1e-3;
+            let (mut free, mut met) = (0.0, lowest(off, 0.0, 1.0));
+            if off(met) > 0.0 {
+                return None;
+            }
+            if off(0.0) <= 0.0 {
+                met = 0.0;
+            }
+            for _ in 0..16 {
+                let middle = (free + met) * 0.5;
+                if off(middle) <= 0.0 {
+                    met = middle;
                 } else {
-                    low += third;
+                    free = middle;
                 }
             }
-            let at = from + way * low;
-            let (feet, head) = body.hull.axis();
-            let middle = (feet + head) * 0.5;
-            (off(low) < crate::play::ENEMY_SHOT_HIT_RADIUS - 1e-3
-                && blast_reaches(world, at, middle, None))
-            .then_some((low, at))
+            let at = from + way * met;
+            touches_player(p, at, &body.hull, world).then_some((met, at))
         });
-        // Of two in line he stands first who is nearer where the step began.
+        // Of two in line he stands first whom it meets first.
         along.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)
     }
 
@@ -2423,90 +2479,27 @@ impl ProjectileWorld {
         before - self.live.len()
     }
 
-    /// Forcibly ends the first live projectile found within `radius` of `point` that is not
-    /// owned by `exclude_owner`, as if it had just struck something exactly at `point` (T09-048,
-    /// `crate::play` module docs: this engine's player has no registered
-    /// [`ss2_physics::query::DynamicCollider`], so a puppet's own shot can never be the kind of
-    /// swept touch [`ProjectileWorld::step`] already detects against a [`DamageTarget`] —
-    /// resolving that properly, by giving the player a real collider, is a follow-up, not this
-    /// task's scope). The returned [`Explosion`]'s own `position` is `point` (so
-    /// `area_damage_at(0.0, ..)` at the same point gives the full area-damage value too) and
-    /// `direct_hit` is always `None` (there is no [`DamageTarget`] here to name) — a caller that
-    /// wants the direct-hit amount reads `direct_damage` itself, exactly as it would combine both
-    /// for an ordinary touch at distance zero. Returns `None` when nothing matched (no projectile
-    /// that close, or the only one close enough is `exclude_owner`'s own).
-    pub fn detonate_near(
+    /// Ends the first live projectile that touches the player whose body is `hull`, as the touch
+    /// that it is: the explosion, and the way it flew. The player has no
+    /// [`ss2_physics::query::DynamicCollider`], so [`Self::step`] cannot end it on him itself
+    /// (T09-048). `friend_of` is `None` for the shots of the puppets, and the player's seat for
+    /// those of the other seats (T08-023b, friendly fire).
+    ///
+    /// The explosion's `direct_hit` is `None` (there is no [`DamageTarget`] to name): what was
+    /// touched takes `direct_damage` and the whole `area_damage`.
+    pub(crate) fn detonate_on(
         &mut self,
-        point: Vec3,
-        radius: f32,
-        exclude_owner: TargetId,
-    ) -> Option<Explosion> {
-        self.detonate_where(exclude_owner, |at| {
-            ((at - point).length() <= radius).then_some(point)
-        })
-    }
-
-    /// [`Self::detonate_where`] for a shot of another player's seat (T08-023b, friendly fire):
-    /// ends the first live projectile fired by a seat other than `slot` (and owned by
-    /// `player_owner`) whose position `touch` says is on the target.
-    pub fn detonate_seat_shot_where(
-        &mut self,
-        player_owner: TargetId,
-        slot: u8,
-        touch: impl Fn(Vec3) -> Option<Vec3>,
-    ) -> Option<Explosion> {
-        let index = self.live.iter().position(|p| {
-            p.owner == player_owner && p.shooter != slot && touch(p.position).is_some()
+        hull: &crate::player_hull::PlayerHull,
+        friend_of: Option<u8>,
+        world: &dyn SpatialQuery,
+    ) -> Option<(Explosion, Vec3)> {
+        let i = self.live.iter().position(|p| {
+            let by_player = p.owner == crate::play::PLAYER_TARGET;
+            let can = friend_of.map_or(!by_player, |slot| by_player && p.shooter != slot);
+            can && touches_player(p, p.position, hull, world)
         })?;
-        let at = touch(self.live[index].position)?;
-        let p = self.live.swap_remove(index);
-        self.note_burst(&p, at, None);
-        Some(Explosion {
-            push: p.class.push,
-            position: at,
-            owner: p.owner,
-            direct_hit: None,
-            direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
-            area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
-            damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
-            damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
-            damage_type: p.class.damage_type,
-            range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
-            direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
-            shooter: p.shooter,
-        })
-    }
-
-    /// [`Self::detonate_near`] for a target that is not a point: ends the first live projectile
-    /// not owned by `exclude_owner` for whose position `touch` answers with the place of the
-    /// touch, which becomes the [`Explosion`]'s `position`.
-    pub fn detonate_where(
-        &mut self,
-        exclude_owner: TargetId,
-        touch: impl Fn(Vec3) -> Option<Vec3>,
-    ) -> Option<Explosion> {
-        let (index, at) = self
-            .live
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.owner != exclude_owner)
-            .find_map(|(i, p)| Some((i, touch(p.position)?)))?;
-        let p = self.live.swap_remove(index);
-        self.note_burst(&p, at, None);
-        Some(Explosion {
-            push: p.class.push,
-            position: at,
-            owner: p.owner,
-            direct_hit: None,
-            direct_damage: p.class.direct_damage.lerp(p.fire_power) * p.damage_multiplier,
-            area_damage: p.class.area_damage.lerp(p.fire_power) * p.damage_multiplier,
-            damage_hotspot: p.class.damage_hotspot.lerp(p.fire_power),
-            damage_falloff: p.class.damage_falloff.lerp(p.fire_power),
-            damage_type: p.class.damage_type,
-            range_damage_owner_multiplier: p.class.range_damage_owner_multiplier,
-            direct_damage_owner_multiplier: p.class.direct_damage_owner_multiplier,
-            shooter: p.shooter,
-        })
+        let way = self.live[i].velocity;
+        Some((self.burst(i, None, None), way))
     }
 }
 

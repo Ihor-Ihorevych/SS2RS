@@ -1377,7 +1377,7 @@ fn a_ranged_enemy_launches_a_real_projectile_that_damages_the_player_on_arrival(
     );
 
     // Tick 2: `ProjectileWorld::step` moves it the full 3 m gap in one step and
-    // `PlaySession::update`'s own proximity check (`ProjectileWorld::detonate_near`) then finds
+    // `PlaySession::update`'s own proximity check (`ProjectileWorld::detonate_on`) then finds
     // it within `ENEMY_SHOT_HIT_RADIUS` of the player and applies its damage.
     s.update(&PlayInput::default(), DT);
     assert_eq!(
@@ -4275,6 +4275,43 @@ fn a_fast_shot_that_ends_behind_the_player_still_meets_him() {
     s.update(&PlayInput::default(), DT);
     assert_eq!(s.health() + s.armor(), before - 40.0);
     assert_eq!(s.projectiles().len(), 0);
+}
+
+/// T09-940: an enemy's cannon ball is as wide as it looks, and the hit tells where it came from.
+#[test]
+fn a_shot_meets_the_player_with_its_whole_body() {
+    let hit_by = |radius: f32| {
+        let mut s = session();
+        s.update(&PlayInput::default(), DT);
+        s.spawn_protection = 0.0;
+        let _ = s.take_player_hits();
+        let mut class = test_projectile(40.0, 30.0);
+        class.shot_down.hull.radius = radius;
+        s.projectiles.spawn(crate::projectile::ProjectileSpawn {
+            class,
+            // Its middle passes 1.2 m beside him.
+            position: s.feet() + Vec3::new(1.2, 1.0, -2.0),
+            direction: Vec3::Z,
+            launch_velocity: None,
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: crate::projectile::TargetId(99),
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 0,
+        });
+        let before = s.health() + s.armor();
+        for _ in 0..8 {
+            s.update(&PlayInput::default(), DT);
+        }
+        let hits = s.take_player_hits();
+        (before - s.health() - s.armor(), hits)
+    };
+    assert_eq!(hit_by(0.2).0, 0.0, "a small one flies past");
+    let (lost, hits) = hit_by(0.9);
+    assert_eq!(lost, 40.0);
+    let towards = hits[0].towards_source.expect("a direction");
+    assert!((towards + Vec3::Z).length() < 1e-3, "{towards}");
 }
 
 /// T09-855: the prompt is there for a player whose teammate has his hands full.
