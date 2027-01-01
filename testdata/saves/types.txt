@@ -1,4 +1,4 @@
-0.1.7
+0.1.8
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -1122,6 +1122,7 @@ GameplayWorld.pending_explosions: Vec<PuppetExplosion>
 GameplayWorld.picked_by: BTreeMap<EntityId, u32>
 GameplayWorld.picked_items: BTreeSet<EntityId>
 GameplayWorld.picks: Picks
+GameplayWorld.placed_deaths: Vec<(EntityId, bool)>
 GameplayWorld.placed_enemies: u32
 GameplayWorld.plate_feet: BTreeMap<EntityId, Vec3>
 GameplayWorld.player_hulls: BTreeMap<EntityId, PlayerHull>
