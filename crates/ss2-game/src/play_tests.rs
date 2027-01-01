@@ -2809,15 +2809,17 @@ fn a_character_looks_at_its_foe_while_its_body_is_turned_away() {
     assert_eq!(s.gameplay.puppet(who).unwrap().look, None);
 }
 
-/// T09-868: an enemy that its own shot kills is nobody's kill: no score, and none for one another enemy's shot killed.
+/// T09-868: an enemy that its own shot kills, or another enemy's, gives nobody a score. It is one of the level's kills
+/// all the same, and a dead friend is not (T09-941).
 #[test]
 fn an_enemy_killed_by_an_enemys_blast_gives_the_player_no_score() {
-    let score = |by_player: bool| {
+    let score = |by_player: bool, alignment| {
         let mut s = session();
         let who = shooter_facing_the_player(&mut s, 100);
         let puppet = s.gameplay.puppet_mut(who).unwrap();
         puppet.kill_score = 50;
         puppet.health = 10.0;
+        puppet.alignment = alignment;
         let (own, at) = (puppet.target_id(), puppet.position + Vec3::Y);
         s.projectiles.spawn(ProjectileSpawn {
             class: splash_class(400.0, 1.0, 0.03),
@@ -2835,10 +2837,11 @@ fn an_enemy_killed_by_an_enemys_blast_gives_the_player_no_score() {
             s.update(&PlayInput::default(), DT);
         }
         assert!(s.gameplay.puppet(who).is_none_or(|p| !p.alive), "killed");
-        s.game_mode().score()
+        (s.game_mode().score() > 0, s.stats().kills)
     };
-    assert!(score(true) > 0);
-    assert_eq!(score(false), 0);
+    assert_eq!(score(true, crate::entities::Alignment::Evil), (true, 1));
+    assert_eq!(score(false, crate::entities::Alignment::Evil), (false, 1));
+    assert_eq!(score(false, crate::entities::Alignment::Good).1, 0);
 }
 
 // ---- T09-015: weapons ----------------------------------------------------------------------

@@ -1110,10 +1110,9 @@ impl PlaySession {
         for victim in kicks.killed {
             let score = self.scored(self.gameplay.kill_score_of(victim));
             self.game_mode.add_score(score);
-            self.kills += 1;
             self.credit_seat(self.active.0, score);
         }
-        if self.gameplay.sync_deaths() > 0 {
+        if self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
     }
@@ -1503,7 +1502,6 @@ impl PlaySession {
         for victim in killed {
             let score = self.scored(self.gameplay.kill_score_of(victim));
             self.game_mode.add_score(score);
-            self.kills += 1;
             self.credit_seat(self.active.0, score);
         }
         for ray in &rays {
@@ -1511,7 +1509,7 @@ impl PlaySession {
         }
         // Their trails, and the same sparks, dust and blood as the player's own bullets make.
         crate::combat_fx::bullet_effects(bullets.kind, &rays, &self.gameplay, &mut self.fx);
-        if self.gameplay.sync_deaths() > 0 {
+        if self.settle_deaths() > 0 {
             self.gameplay.place_colliders(&mut self.physics);
         }
     }
@@ -1602,7 +1600,7 @@ impl PlaySession {
         if destroyed {
             // Out first: the wreck leaves the world with its seat.
             self.dismount();
-            let _ = self.gameplay.sync_deaths();
+            let _ = self.settle_deaths();
             self.gameplay.place_colliders(&mut self.physics);
             // T09-168: the rider of a seat that dies with its ride (`SF_RIDER_DIES_WITH_RIDE`, the
             // player's helicopter) dies with it.

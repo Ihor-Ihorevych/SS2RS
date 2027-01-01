@@ -3300,6 +3300,9 @@ pub struct GameplayWorld {
     /// How many placed puppets were left dormant because a spawner owns them as its template
     /// (`is_dormant_template`); see [`Self::dormant_puppet_templates`].
     dormant_puppet_templates: usize,
+    /// How many enemies the last [`Self::sync_deaths`] buried ([`Self::enemies_just_died`]).
+    #[serde(skip)]
+    enemies_just_died: u32,
     /// How many evil puppets the level placed live (the enemies of the kills total, [`Self::kills_total`]).
     placed_enemies: u32,
     /// The death spawners that what the level placed names, each with whether what it makes is in the kills total (a
@@ -3565,6 +3568,7 @@ impl GameplayWorld {
             .expect("1 player at the default difficulty, with no co-op scaling, is always valid"),
             spawners_unreferenced: 0,
             dormant_puppet_templates: 0,
+            enemies_just_died: 0,
             placed_enemies: 0,
             placed_deaths: Vec::new(),
             roster_serial: 0,
@@ -4537,6 +4541,13 @@ impl GameplayWorld {
             .collect()
     }
 
+    /// How many enemies (evil puppets, as [`Self::kills_total`] counts) the last
+    /// [`Self::sync_deaths`] buried, whatever killed them (T09-941).
+    #[must_use]
+    pub fn enemies_just_died(&self) -> u32 {
+        self.enemies_just_died
+    }
+
     /// Destroy (deferred, module docs) every puppet whose health has reached zero, and flush the
     /// entity model so the destroy actually happens now. Returns how many entities were removed
     /// (the puppet and any children it had). **Gameplay death stays immediate** (roadmap T09-004:
@@ -4559,6 +4570,10 @@ impl GameplayWorld {
             .filter(|(_, p)| !p.alive)
             .map(|(&id, _)| id)
             .collect();
+        let enemies = dead
+            .iter()
+            .filter(|&id| self.puppets[id].alignment == Alignment::Evil);
+        self.enemies_just_died = enemies.count() as u32;
         // T09-855: while the dead are still on the roster, so their spawners hear of it.
         self.lose_dead_spawn_sources();
         for id in &dead {
