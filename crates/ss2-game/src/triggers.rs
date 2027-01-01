@@ -76,6 +76,10 @@ use crate::player_hull::{PLAYER_HULL_RADIUS, PlayerHull};
 /// the volume (each takes a third off: 32 of them leave less than a millionth of its length).
 const NEAREST_STEPS: usize = 32;
 
+/// How far apart the places are at which a toucher's way since the last tick is tested, metres:
+/// less than any player's width, so that no area fits between two of them.
+const WAY_STEP: f32 = 0.5;
+
 /// One thing that may touch a trigger area this tick: everything within `radius` of the line
 /// between the two ends of `axis` (equal ends and no radius: a point).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -88,6 +92,8 @@ pub struct Toucher {
     pub radius: f32,
     /// Whether it is a player (a `players_only` area tests nothing else).
     pub is_player: bool,
+    /// The way it came since the last tick: what it passed on it was touched too.
+    pub came: Vec3,
 }
 
 impl Toucher {
@@ -99,6 +105,7 @@ impl Toucher {
             axis: (at, at),
             radius: 0.0,
             is_player,
+            came: Vec3::ZERO,
         }
     }
 
@@ -115,6 +122,7 @@ impl Toucher {
             ),
             radius: hull.radius.max(0.0),
             is_player: false,
+            came: Vec3::ZERO,
         }
     }
 
@@ -126,6 +134,7 @@ impl Toucher {
             axis: hull.axis(),
             radius: PLAYER_HULL_RADIUS,
             is_player: true,
+            came: Vec3::ZERO,
         }
     }
 }
@@ -358,10 +367,18 @@ impl TriggerArea {
         }
     }
 
-    /// Whether `toucher`'s capsule (a point: [`Self::contains`]) touches the volume.
+    /// Whether `toucher`'s capsule (a point: [`Self::contains`]) touches the volume, or did on its
+    /// way since the last tick (T09-948: many detectors are walls 1 m thick, and a fast ride
+    /// passes that in one slow frame).
     #[must_use]
     pub fn touches(&self, toucher: &Toucher) -> bool {
-        let (a, b) = toucher.axis;
+        let steps = (toucher.came.length() / WAY_STEP).ceil().max(1.0) as usize;
+        (0..steps).any(|i| self.touches_at(toucher, -toucher.came * (i as f32 / steps as f32)))
+    }
+
+    /// Whether `toucher`'s capsule, moved by `off`, touches the volume.
+    fn touches_at(&self, toucher: &Toucher, off: Vec3) -> bool {
+        let (a, b) = (toucher.axis.0 + off, toucher.axis.1 + off);
         if a == b && toucher.radius <= 0.0 {
             return self.contains(a);
         }

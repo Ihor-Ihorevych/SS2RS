@@ -124,6 +124,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "trodden",
+        "where the players were a tick ago: a loaded game starts without a way behind it",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "replica_burning",
         "co-op replica only",
     ),

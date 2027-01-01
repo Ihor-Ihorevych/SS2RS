@@ -1097,6 +1097,22 @@ fn detector_record(
     )
 }
 
+/// T09-948: a player who is carried over a thin detector between two ticks has touched it; one
+/// who is put on its other side has not.
+#[test]
+fn a_detector_passed_between_two_ticks_is_touched() {
+    let woken = |from: f32, to: f32| {
+        let mut world = GameplayWorld::new();
+        world.spawn_records(&[detector_record(1, [0.0, 1.0, 0.0], None, true, false, 0.3)]);
+        let at = |x: f32| Vec3::new(x, 0.0, 0.0);
+        assert_eq!(world.think_triggers(0.1, at(from)), 0);
+        world.think_triggers(0.1, at(to))
+    };
+    assert_eq!(woken(-2.0, 2.0), 1, "40 m/s in a frame of 0.1 s");
+    assert_eq!(woken(-2.0, -1.5), 0, "not there yet");
+    assert_eq!(woken(-20.0, 20.0), 0, "a teleport");
+}
+
 #[test]
 fn spawning_a_detector_record_builds_a_trigger_area_at_its_placement_and_recorded_radius() {
     let mut world = GameplayWorld::new();
