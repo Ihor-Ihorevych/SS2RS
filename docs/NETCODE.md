@@ -294,10 +294,12 @@ tick, plus the time since it arrived, minus the interpolation delay; the same ti
 snapshot tick. The host's ticks go on over a level change, while each level is a new `PlaySession`: the runtime tells the session the
 tick of every step (`CoopHost::set_host_tick`, T12-027), so that `view_tick` and the history are of one clock on every level. The host
 steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
-`PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (31 ticks kept, at most
-30 = 500 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
+`PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (46 ticks kept, at most
+45 = 750 ms back, T08-196; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
+The doors and the lifts are not rewound (T08-197): a client shows them at the tick the host plays its input in, later than the bodies, and draws
+a body that stands on one on it there. So the host leaves them where they are and moves who stood on one by what it has gone since (`Past::seen`).
 
 **What is drawn and what is judged (T08-123).** The render time of a client (`NetClientLink::render_time_us`) runs evenly now
 (`RenderSlew`: it follows the time found afresh each frame by at most a quarter of the time that passed, and is taken at once when it is
@@ -315,7 +317,7 @@ phone's link, and not on an even one.
 | Hitscan (Colt, shotguns incl. every pellet, minigun, sniper) | `fire_weapon_shot_from` rays against `shot_colliders()` | yes |
 | Circular saw (melee cut) | same call, `SawCut` volume against `shot_colliders()` | yes |
 | Beam gun (one damage tick per shot) | same call, beam against `shot_colliders()` | yes |
-| Projectile weapons (rocket, grenade launcher, plasma, zap, cannon, flamer) | launched by the same call at the seat's live eye; the missile carries the lag of the shot (`ProjectileWorld::set_launch_lag`, set by `with_rewound_world`) and for its first second its touch test meets the targets as of `now - lag` (`step_lagged`, `LagView`: live statics, rewound movers); the explosion and all damage are live | the touch, for 1 s of flight |
+| Projectile weapons (rocket, grenade launcher, plasma, zap, cannon, flamer) | launched by the same call at the seat's live eye; the missile carries the lag of the shot (`ProjectileWorld::set_launch_lag`, set by `with_rewound_world`) and for its first second its touch test meets the targets as of `now - lag` (`step_lagged`, `LagView`: live statics, the targets rewound, the doors and lifts where they are now, which is where the shooter's machine puts them (T08-195)); the explosion and all damage are live | the touch, for 1 s of flight |
 | Hand grenade | `throw_hand_grenade` inside `with_rewound_world`: same lag as a launcher's missile | the touch, for 1 s of flight |
 | Serious Bomb | blast on the host at the fuse's end, hits what lives now | live (no aim) |
 | Pickups, use key | live | live |
@@ -328,7 +330,7 @@ meets the targets of tick `view_tick + a`, which is exactly the picture the shoo
 catching the missile up by whole ticks at launch (needs the missile's flight simulated several times in one tick and its
 events replayed) and over judging only the first N frames (the offset does not shrink, so a late frame would miss again): the
 lag is one byte on the host's missile, not replicated, not saved, so snapshots do not grow. The limits stay: the lag is the
-`view_tick` distance clamped to `MAX_REWIND_TICKS` (a hostile value gains at most 250 ms), static geometry and the damage are
+`view_tick` distance clamped to `MAX_REWIND_TICKS` (a hostile value gains at most 750 ms), static geometry and the damage are
 live, a collider of a target that no longer exists is not met, single player has no lag (`0`). After 1 s the missile is a live
 one, so a grenade that bounces for seconds is not rewound. The Serious Bomb has no aim and stays live. Cost, debug build:
 a rocket's whole flight (about 40 ticks, 1 puppet, history copy included) 0.45 ms with the lag against 0.18 ms without, an upper
@@ -379,7 +381,7 @@ Not done: a predicted grenade flies straight with gravity and ends at a wall; it
 `coop_hit_fairness_tests.rs` (ss2-game, no game data) models the whole chain with the real `LagHistory` and `RemoteInterpolator`
 over `NetSim` links of 100 ms round trip and 1 % loss each way: a scripted client aims at what its interpolation shows of a puppet
 at 5 m/s; the host registers 200 of 200 shots (100 %), against 0 % when judged in the live world, and none (0 %) of
-those aimed 1 m behind. A hostile `view_tick` (`0`, `u32::MAX`, `1`, the future) gains at most the 250 ms limit. Cost: 1000
+those aimed 1 m behind. A hostile `view_tick` (`0`, `u32::MAX`, `1`, the future) gains at most the limit. Cost: 1000
 rewound casts with 4 seats and 100 puppets took 0.33 s in a debug build (0.33 ms per cast, copy of 100 colliders included; measured, not a release number).
 
 ## 7. What the player sees when something goes wrong

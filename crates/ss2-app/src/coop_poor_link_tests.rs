@@ -19,6 +19,10 @@ struct ToyHost {
     x: f32,
     /// What the guest's seat was given on every tick.
     seat: Vec<NetInput>,
+    /// The host's tick now.
+    tick: u32,
+    /// How many ticks before it the guest's picture was, for every tick that knows.
+    behind: Vec<u32>,
 }
 
 impl CoopHost for ToyHost {
@@ -26,8 +30,14 @@ impl CoopHost for ToyHost {
         true
     }
     fn remove_player(&mut self, _slot: PlayerSlot) {}
+    fn set_host_tick(&mut self, tick: u32) {
+        self.tick = tick;
+    }
     fn step(&mut self, inputs: &[(PlayerSlot, NetInput)], dt: f32) {
         if let Some((_, i)) = inputs.iter().find(|(s, _)| s.0 == 1) {
+            if i.view_tick != 0 {
+                self.behind.push(self.tick.saturating_sub(i.view_tick));
+            }
             self.seat.push(*i);
             self.x += f32::from(i.movement[1]) / 127.0 * SPEED * dt;
         }
@@ -207,6 +217,36 @@ fn what_a_guest_presses_reaches_the_host_on_a_line_that_jitters() {
         "{got_taps} of {taps} taps came"
     );
     assert!(got_taps <= taps, "a tap is done once: {got_taps} of {taps}");
+}
+
+/// T08-196: a shot is judged by what its shooter saw, which is further back than the round trip: the picture is drawn with a
+/// margin against jitter and the inputs are sent with another.
+#[test]
+fn the_view_of_a_slow_player_is_within_the_hosts_memory() {
+    for (latency_us, jitter_us) in [
+        (50_000, 10_000),
+        (100_000, 40_000),
+        (150_000, 40_000),
+        (200_000, 40_000),
+    ] {
+        let mut rig = Rig::new(line(latency_us, jitter_us), line(latency_us, jitter_us), 11);
+        rig.run(300, &idle());
+        rig.hg.behind.clear();
+        for _ in 0..1200 {
+            let mut local = idle();
+            if let Some(t) = rig.client.link().render_time_us() {
+                local.view_tick = ss2_game::play::coop_predict::tick_at_us(t);
+            }
+            rig.frame(&local);
+        }
+        let mut behind = std::mem::take(&mut rig.hg.behind);
+        behind.sort_unstable();
+        let most = behind[behind.len() * 95 / 100];
+        assert!(
+            most <= ss2_game::play::coop_predict::MAX_REWIND_TICKS,
+            "{latency_us} us each way: {most} ticks back"
+        );
+    }
 }
 
 /// The error of the guest's own prediction, metres, after a walk, a stall of the guest's machine of `seconds`, and a walk on.

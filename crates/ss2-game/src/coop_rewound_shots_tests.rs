@@ -114,10 +114,10 @@ fn an_enemy_that_is_gone_does_not_stop_a_shot_at_where_it_was() {
     assert_eq!(there, None);
 }
 
-/// T08-144: the boxes of a lift are kept once for as long as it stands still. What the host remembers of every tick,
-/// what a shot of that tick meets, and what is there afterwards is still all of it.
+/// T08-197: a guest shows the lifts where they are when the host plays its input. A shot of any tick meets them where they
+/// are now, and the bodies where they were.
 #[test]
-fn a_shot_meets_a_lift_where_its_shooter_saw_it() {
+fn a_shot_meets_a_lift_where_it_is_now() {
     for hit_as_its_entity in [false, true] {
         a_lift_is_where_it_was(hit_as_its_entity);
     }
@@ -140,8 +140,8 @@ fn a_lift_is_where_it_was(hit_as_its_entity: bool) {
     let (rider, body) = (rider.entity, rider.collider_id());
     let lift = s.gameplay.static_model_by_serial(LIFT).unwrap();
     let mut seen = Vec::new();
-    for tick in 0..40 {
-        if tick == 20 {
+    for tick in 0..MAX_REWIND_TICKS + 10 {
+        if tick == 30 {
             s.gameplay.mover_play(mover, 4.0);
         }
         s.gameplay.think_mechanisms(DT);
@@ -153,6 +153,11 @@ fn a_lift_is_where_it_was(hit_as_its_entity: bool) {
     assert!(seen[0].1 == seen[1].1 && seen[27].1 != seen[28].1);
     let all = &seen[0].1;
     let boxes: Vec<_> = all.iter().filter(|c| c.id != body).collect();
+    let in_world = |then: &[DynamicCollider], now: &[DynamicCollider]| {
+        let bodies = then.iter().filter(|c| c.id == body).copied();
+        let lifts = now.iter().filter(|c| c.id != body).copied();
+        sorted(&mut bodies.chain(lifts))
+    };
     let as_one = boxes.iter().all(|c| c.id == boxes[0].id);
     assert!(boxes.len() > 1 && as_one == hit_as_its_entity);
     // What a shot may hit: what has an entity.
@@ -173,9 +178,8 @@ fn a_lift_is_where_it_was(hit_as_its_entity: bool) {
         assert_eq!(now.len(), left, "step {step}");
         for (tick, then) in seen {
             let kept = s.rewound_puppet_positions(*tick).unwrap();
-            let kept = sorted(&mut kept.into_iter());
-            assert_eq!(&kept, then, "step {step}, tick {tick}");
-            let mut still = then.clone();
+            assert!(kept.iter().eq(then.iter().filter(|c| c.id == body)));
+            let mut still = in_world(then, &now);
             still.retain(|c| now.iter().any(|n| n.id == c.id));
             let (met, hit) = s.with_rewound_world(*tick, |s| {
                 let hit = s.shot_world(&targets, std::iter::empty());

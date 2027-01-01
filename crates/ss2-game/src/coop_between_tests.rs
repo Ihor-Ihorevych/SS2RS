@@ -11,6 +11,7 @@ use ss2_world::scene::LevelScene;
 use super::*;
 use crate::coop::{CoopHost, CoopReplica};
 use crate::play::coop_replication::{apply_snapshot, encode_snapshot};
+use crate::projectile::DamageTarget as _;
 
 const DT: f32 = 1.0 / 60.0;
 /// The platform's serial in the level and the scene.
@@ -177,6 +178,19 @@ fn a_client_rides_a_lift_without_corrections_and_who_else_is_on_it_stands_on_it(
             );
             let drawn = puppet.model_transform.w_axis.y;
             assert!((drawn - puppet.position.y).abs() < 1.0e-3, "and its model");
+            // T08-197: and a shot the guest fires now is judged by that on the host, with the lift.
+            let target = host.gameplay().alive_puppets().next().unwrap();
+            let (collider, feet) = (target.collider_id(), target.position);
+            let middle = |s: &PlaySession| s.physics.dynamic_position(collider).unwrap();
+            let above = middle(&host) - feet;
+            let drawn = puppet.position;
+            let (judged, lift) =
+                host.with_rewound_world(tick - 12, |s| (middle(s) - above, top(s)));
+            assert!(
+                (judged - drawn).length() < 0.05,
+                "tick {tick}: shown at {drawn}, judged at {judged}"
+            );
+            assert!((lift - height).abs() < 2.0e-3);
         }
         last = top(&replica);
     }
