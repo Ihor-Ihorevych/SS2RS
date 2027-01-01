@@ -947,7 +947,9 @@ fn reboot_player(
     playing.session.set_third_person(third_person);
     playing.muzzle.clear();
     playing.left_muzzle.clear();
-    playing.player_body.beam_switched(false, 0.0);
+    for left in [false, true] {
+        playing.player_body.beam_switched(left, false, 0.0);
+    }
     sound.drop_weapon_loops(&mut playing.sounds);
     let before = carry_from_playing(playing);
     let (Some(vfs), Some(start)) = (vfs, playing.session.boot_inventory(boot, &before)) else {
@@ -4674,11 +4676,19 @@ impl App {
                             InventoryEvent::Weapon {
                                 event: WeaponEvent::BeamStarted,
                                 ..
-                            } => playing.player_body.beam_switched(true, time),
+                            } => playing.player_body.beam_switched(false, true, time),
                             InventoryEvent::Weapon {
                                 event: WeaponEvent::BeamStopped { .. },
                                 ..
-                            } => playing.player_body.beam_switched(false, time),
+                            } => playing.player_body.beam_switched(false, false, time),
+                            InventoryEvent::Left {
+                                event: WeaponEvent::BeamStarted,
+                                ..
+                            } => playing.player_body.beam_switched(true, true, time),
+                            InventoryEvent::Left {
+                                event: WeaponEvent::BeamStopped { .. },
+                                ..
+                            } => playing.player_body.beam_switched(true, false, time),
                             _ => {}
                         }
                         // T09-156: the beam gun's beam on screen starts and stops with the beam.

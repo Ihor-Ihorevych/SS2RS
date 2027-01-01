@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- With a beam gun in one hand and another weapon in the other, the beam no longer flickers on your teammates' screens, and the third-person view shows it from the left hand too.
 - Co-op host: on a fast screen, teammates no longer shake under their names, or in front of the camera when you watch them after dying.
 - A door that closes on you while you stand still moves you aside instead of going through you, and a quick tap on crouch no longer makes the view jump.
 - On a phone, a co-op game has a SCORE button that shows everyone's kills, deaths and ping. Lists also follow a quick flick at its full speed.
