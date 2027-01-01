@@ -7,12 +7,18 @@
 //!
 //! **How the original draws it** (`CPlayerPuppetEntity::RenderView`): a square picture at the centre of the view, tinted with the chosen colour, or with
 //! the health colour of the living puppet under it; the square's half side is the size times 30 pixels, at least 10, in the pixels of the view (so it is
-//! the same few pixels at any resolution). It is not drawn while the player is dead or riding, while the weapon hides it (the zoomed sniper) or when
-//! `hud_bShowCrosshair` is off. **Chosen:** the pixels are those of a 768 pixel high view, scaled to the window's height, so a large window does not get
+//! the same few pixels at any resolution). It is not drawn while the player is dead or carries a thing, while the weapon hides it (the zoomed sniper) or
+//! when `hud_bShowCrosshair` is off. **In a ride** (T10-218, `CPuppetEntity::RenderView`) the ride draws a sight of its own ([`RideSight`]), whatever the
+//! player chose for his. **Chosen:** the pixels are those of a 768 pixel high view, scaled to the window's height, so a large window does not get
 //! a crosshair a few pixels wide.
 
+use ss2_format_ep::ParamValue;
+use ss2_format_rsc::ResourceDatabase;
+use ss2_game::auto_aim::AutoAimAngle;
+use ss2_game::difficulty::GLOBAL_PARAMS_PATH;
 use ss2_game::settings::{CROSSHAIR_PICTURES, CROSSHAIR_SIZE_RANGE, CrosshairSettings};
 use ss2_ui::Color;
+use ss2_vfs::{Vfs, VfsPath};
 
 use crate::controls::Imported;
 
@@ -38,6 +44,56 @@ const COLORS: [[f32; 3]; 8] = [
     [1.0, 0.0, 1.0],
     [0.0, 0.0, 0.0],
 ];
+
+/// The number of the ride's sight among the crosshair pictures: after those of the player's choice.
+pub(crate) const RIDE_SIGHT: u8 = PICTURES;
+/// The distance the size is read at when nothing is under the sight, metres.
+const NOTHING_AHEAD: f32 = 10_000.0;
+
+/// The sight of a ride (T10-218): `ggp_ptxCrosshair` and `ggp_ghCrosshairSize` of `GlobalGameParameters.rsc`. Its side is the
+/// graph's value at the distance of what is under it, in the same pixels as the player's crosshair, and its colour is white or
+/// the health colour of the living puppet under it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RideSight {
+    /// The picture's file; empty when the parameters name none (the player's default picture is drawn then).
+    pub(crate) picture: String,
+    /// A number over distance, as the file's other graph holders are.
+    side: AutoAimAngle,
+}
+
+impl RideSight {
+    fn read(vfs: &dyn Vfs) -> Result<Self, String> {
+        let path = VfsPath::new(GLOBAL_PARAMS_PATH).map_err(|e| e.to_string())?;
+        let bytes = vfs.read(&path).map_err(|e| e.to_string())?;
+        let db = ResourceDatabase::from_bytes(&bytes).map_err(|e| e.to_string())?;
+        let side = db
+            .root
+            .find("ggp_ghCrosshairSize")
+            .and_then(ParamValue::as_object)
+            .and_then(AutoAimAngle::from_object)
+            .ok_or("no usable `ggp_ghCrosshairSize`")?;
+        let picture = db
+            .root
+            .find("ggp_ptxCrosshair")
+            .and_then(ParamValue::as_file)
+            .unwrap_or_default()
+            .to_owned();
+        Ok(Self { picture, side })
+    }
+
+    /// The sight of the game's (or a mod's) parameter file.
+    pub(crate) fn load(vfs: &dyn Vfs) -> Option<Self> {
+        Self::read(vfs)
+            .inspect_err(|e| tracing::warn!("the sight of a ride: {GLOBAL_PARAMS_PATH}: {e}"))
+            .ok()
+    }
+
+    /// The picture's side as a share of the window's height with something `distance` metres away under it.
+    pub(crate) fn size_share(&self, distance: Option<f32>) -> f32 {
+        let half = (self.side.degrees(distance.unwrap_or(NOTHING_AHEAD)) * 0.5) as i32;
+        2.0 * half as f32 / REFERENCE_HEIGHT
+    }
+}
 
 /// What the player chose for the crosshair.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -314,5 +370,31 @@ mod tests {
             assert!(choice.size_share() >= 20.0 / REFERENCE_HEIGHT);
             assert!(imported.show_crosshair.is_some());
         }
+    }
+
+    /// T10-218: the sight of a ride is the one the game's parameters name, and smaller the farther what is under it is.
+    #[test]
+    fn the_rides_sight_is_read_from_the_game() {
+        let dir = ss2_testkit::require_game_data!();
+        let game = crate::level_session::GameData::open(&dir).expect("the install mounts");
+        let sight = RideSight::load(game.vfs()).expect("the sight");
+        assert!(sight.picture.to_ascii_lowercase().ends_with(".tex"));
+        let sizes =
+            [Some(1.0), Some(10.0), Some(50.0), Some(200.0), None].map(|d| sight.size_share(d));
+        println!("{sight:?}: {sizes:?}");
+        assert!(sizes.is_sorted_by(|a, b| a >= b), "{sizes:?}");
+        assert!(sizes[4] > 0.0);
+    }
+
+    /// The side of the sight in the view's pixels, and what a file without a graph gives.
+    #[test]
+    fn the_rides_sight_is_half_the_graph_to_each_side() {
+        let sight = RideSight {
+            picture: String::new(),
+            side: AutoAimAngle::retail(),
+        };
+        // 5 pixels at the eye: two whole ones to each side.
+        assert_eq!(sight.size_share(Some(0.0)), 4.0 / REFERENCE_HEIGHT);
+        assert_eq!(sight.size_share(None), 0.0);
     }
 }

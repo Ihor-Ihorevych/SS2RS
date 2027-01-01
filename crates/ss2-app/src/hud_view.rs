@@ -23,10 +23,10 @@ use ss2_sim::EntityId;
 use ss2_ui::accessibility::{AccessibilitySettings, StatusPalette};
 use ss2_ui::high_contrast;
 use ss2_ui::hud::{
-    AmmoIcon, BossShown, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics, HudResources, HudState,
-    Insets, ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine, PowerUpShown, RadarDot,
-    RadarShown, ScopeShown, StackExtras, Talker, VERTICAL_ROWS, WeaponListShown, edge_for,
-    overlays, scope,
+    AmmoIcon, BossShown, DEFAULT_CROSSHAIR_SIZE, Edge, Hud, HudCmd, HudFrame, HudImage, HudMetrics,
+    HudResources, HudState, Insets, ListedWeapon, NetricsaLevel, NetricsaPage, ObjectiveLine,
+    PowerUpShown, RadarDot, RadarShown, ScopeShown, StackExtras, Talker, VERTICAL_ROWS,
+    WeaponListShown, edge_for, overlays, scope,
 };
 use ss2_ui::l10n::StringTable;
 use ss2_ui::{Color, Rect, Vec2};
@@ -742,6 +742,14 @@ impl HudView {
     pub(crate) fn preload(&mut self, renderer: &mut Renderer, vfs: &dyn Vfs) {
         self.assets
             .get_or_insert_with(|| HudAssets::load(renderer, vfs));
+    }
+
+    /// The side of a ride's sight, a share of the window's height, with something `distance` metres away under it (T10-218).
+    pub(crate) fn ride_sight_size(&self, distance: Option<f32>) -> f32 {
+        self.assets
+            .as_ref()
+            .and_then(|a| a.ride_sight.as_ref())
+            .map_or(DEFAULT_CROSSHAIR_SIZE, |s| s.size_share(distance))
     }
 
     /// Lay the HUD out for a window of `window` pixels and fill [`HudView::frame`]; `renderer` and `vfs` are what

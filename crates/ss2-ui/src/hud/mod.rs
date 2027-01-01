@@ -454,7 +454,7 @@ pub struct HudState {
     pub lives: Option<u32>,
     /// The score; `None` shows no score.
     pub score: Option<i64>,
-    /// The crosshair; `None` draws none (the player is dead, riding or zoomed, or turned it off).
+    /// The crosshair, or the sight of the ride; `None` draws none (the player is dead, carries a thing or zoomed, or turned it off).
     pub crosshair: Option<CrosshairShown>,
     /// The weapon list, while it is up.
     pub weapons: Option<WeaponListShown>,
