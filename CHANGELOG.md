@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: when a guest's connection stood still for some seconds, the sounds and sparks of that time no longer come all at once when it is back.
 - A swipe on a laptop's touchpad, or a wheel that turns without notches, no longer runs through all your weapons or to the end of Netricsa's page. The number pad's arrows work in the menus.
 - Turrets, mounted guns and vehicles have their sight, as in the original: a ring that grows with what is near and takes the colour of an enemy's health.
 - Enemies hop over rocks and other scenery that can be destroyed, also from an invisible ramp: in the hollow log of `2_5` the dogs and the bulls with rockets come down to you instead of pushing at the rocks or wandering off.

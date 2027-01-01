@@ -890,7 +890,7 @@ fn what_was_to_hear_while_the_line_stood_still_is_not_heard_all_at_once() {
     let sound = |name: &str| {
         NetEvent::Sound {
             name: name.into(),
-            at: glam::Vec3::ZERO,
+            at: ss2_core::math::Vec3::ZERO,
         }
         .encode()
     };
