@@ -57,6 +57,15 @@ impl Foe {
     pub fn is_player(self) -> bool {
         matches!(self, Self::Player(_))
     }
+
+    /// The player's index, if it is one.
+    #[must_use]
+    pub fn player(self) -> Option<usize> {
+        match self {
+            Self::Player(i) => Some(i),
+            Self::Puppet(_) => None,
+        }
+    }
 }
 
 /// `FoeHostility`: why a foe is fought.
