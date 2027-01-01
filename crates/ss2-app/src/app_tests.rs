@@ -4949,6 +4949,11 @@ fn the_end_of_a_custom_level_leaves_the_campaigns_save_and_continue_alone() {
     drop_saves(&dir);
 }
 
+/// The reload key and the hand grenade's go down.
+fn hand_keys() -> [ScriptStep; 2] {
+    [KeyCode::R, KeyCode::Period].map(|code| key(code, true))
+}
+
 /// T08-025b: a guest's game is recorded and then watched in a program that knows no host: the level loads, the recorded player walks
 /// where he walked whatever the watcher presses, and at the end the screen says so.
 #[test]
@@ -4992,6 +4997,18 @@ fn a_recorded_co_op_game_is_watched_again() {
         run_script(&mut guest, [ScriptStep::Frame]);
         walked.extend(feet(&guest));
         std::thread::sleep(Duration::from_millis(8));
+    }
+    // T08-193: what these keys do for who plays...
+    for pressed in hand_keys() {
+        run_script(&mut guest, [pressed, ScriptStep::Frame]);
+        assert!(guest.coop.as_ref().unwrap().holds_a_press());
+        for _ in 0..12 {
+            run_script(&mut host, [ScriptStep::Frame]);
+            run_script(&mut guest, [ScriptStep::Frame]);
+            walked.extend(feet(&guest));
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        assert!(!guest.coop.as_ref().unwrap().holds_a_press());
     }
     let (from, to) = (walked[0], *walked.last().unwrap());
     assert!(from.distance(to) > 2.0, "{from} to {to}");
@@ -5037,6 +5054,11 @@ fn a_recorded_co_op_game_is_watched_again() {
         assert!(Instant::now() < until, "it never began");
         run_script(&mut b, [ScriptStep::Frame]);
     }
+    // ... they do not do for who watches.
+    for pressed in hand_keys() {
+        run_script(&mut b, [pressed, ScriptStep::Frame]);
+        assert!(!b.coop.as_ref().unwrap().holds_a_press());
+    }
     let line = |a: &App| a.coop.as_ref().and_then(|c| c.watch_line());
     assert!(line(&b).unwrap().contains("Jump: play faster"));
     b.state.scene = Scene::Menu;
@@ -5065,7 +5087,7 @@ fn a_recorded_co_op_game_is_watched_again() {
         run_script(&mut b, [ScriptStep::Frame]);
         fast.extend(feet(&b));
     }
-    // 120 frames or so were recorded, and it was played in a third of them at most.
+    // 150 frames or so were recorded, and it was played in a third of them at most.
     assert!(fast.len() < 60, "{} frames", fast.len());
     b.coop_leave = Some(super::LEFT_COOP.to_owned());
     run_script(&mut b, [ScriptStep::Frame]);
