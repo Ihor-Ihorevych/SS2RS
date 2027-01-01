@@ -869,6 +869,10 @@ impl ApplicationHandler for Driver<'_> {
             self.resizes.reset(info.width, info.height);
             self.deliver(event_loop, vec![LifecycleEvent::SurfaceReady(info)]);
         }
+        // T03-168: a word that the focus is back, said before there was a window to say it of, went to nobody.
+        if cfg!(target_os = "android") && self.unfocused && window.window().has_focus() {
+            self.focus_changed(event_loop, true);
+        }
         window.window().request_redraw();
     }
 

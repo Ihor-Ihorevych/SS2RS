@@ -157,6 +157,10 @@ pub trait SystemUi: Send + Sync {
     /// nothing when the answer has not changed.
     fn keep_edge_swipes(&self, _on: bool, _width: u32, _height: u32) {}
 
+    /// Keep the screen from going dark while `on`, or let it (Android, T03-168). Called every frame, so an implementation does
+    /// nothing when the answer has not changed. On from the start and after every [`SystemUi::enter_immersive`].
+    fn keep_screen_on(&self, _on: bool) {}
+
     /// Take every touch and key that waits and answer it unseen ([`answer_input`]). Returns how many there were.
     fn answer_input(&self) -> usize {
         0
@@ -221,6 +225,14 @@ pub fn edge_swipe_strips(density: f32, wide: i32, high: i32) -> Vec<(i32, i32, i
 pub fn haptic_tick() {
     if let Some(ui) = system_ui() {
         ui.haptic_tick();
+    }
+}
+
+/// Whether the screen is kept from going dark ([`SystemUi::keep_screen_on`]); nothing on a PC, where
+/// [`crate::awake`] does it.
+pub fn keep_screen_on(on: bool) {
+    if let Some(ui) = system_ui() {
+        ui.keep_screen_on(on);
     }
 }
 

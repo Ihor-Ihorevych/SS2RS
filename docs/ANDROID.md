@@ -370,7 +370,9 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 
 An attached gamepad (Bluetooth or cable) works the menus and the game with the buttons of `docs/PLAYING.md`; how it is read is in
 [GAMEPADS.md](GAMEPADS.md). While it is used the touch controls are not shown; a finger brings them back. The screen no longer goes dark
-while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
+while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not, except over a menu, a paused level or its statistics that nobody has
+touched for two minutes (T03-168, `screen_rest.rs`): then the phone's own time for the screen counts. An import, a level that loads,
+a film and a co-op game keep it on.
 
 ### Typing (T10-153)
 

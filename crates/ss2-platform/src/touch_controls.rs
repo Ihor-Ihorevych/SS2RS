@@ -976,9 +976,11 @@ impl TouchControls {
         match event {
             FingerEvent::Down { id, owner, at } => match owner {
                 Owner::Button(button) => {
+                    let held_already = self.held.values().any(|b| *b == button);
                     self.held.insert(id, button);
-                    // A button of a tap waits for the lift: the landing may be the start of a drag.
-                    if !button.taps() {
+                    // A button of a tap waits for the lift: the landing may be the start of a drag. One that another finger
+                    // holds is down already (T03-168).
+                    if !button.taps() && !held_already {
                         self.out.push(TouchOutput::Button {
                             button,
                             pressed: true,
@@ -1021,7 +1023,7 @@ impl TouchControls {
                                     self.out.push(TouchOutput::Button { button, pressed });
                                 }
                             }
-                        } else {
+                        } else if !self.held.values().any(|b| *b == button) {
                             self.out.push(TouchOutput::Button {
                                 button,
                                 pressed: false,
@@ -1489,6 +1491,25 @@ mod tests {
         // A cancelled finger lets go as a lifted one does.
         c.event(2, TouchPhase::Cancelled, fire, 0.3);
         assert_eq!(c.take_outputs(), vec![pressed(TouchButton::Fire, false)]);
+    }
+
+    #[test]
+    fn a_button_under_two_fingers_is_let_go_by_the_last() {
+        let mut c = controls();
+        let at = center_of(&c, TouchButton::Fire);
+        let fire = |pressed| {
+            vec![TouchOutput::Button {
+                button: TouchButton::Fire,
+                pressed,
+            }]
+        };
+        c.event(1, TouchPhase::Started, at, 0.0);
+        assert_eq!(c.take_outputs(), fire(true));
+        c.event(2, TouchPhase::Started, at, 0.1);
+        c.event(1, TouchPhase::Ended, at, 0.2);
+        assert_eq!(c.take_outputs(), [], "the second finger holds it");
+        c.event(2, TouchPhase::Cancelled, at, 0.3);
+        assert_eq!(c.take_outputs(), fire(false));
     }
 
     #[test]

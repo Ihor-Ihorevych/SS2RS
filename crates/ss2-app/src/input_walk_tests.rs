@@ -854,6 +854,17 @@ fn a_wait_for_the_others_is_watched_and_a_level_that_stands_is_not() {
     assert!(!p.a.is_watched());
 }
 
+/// T03-168: a phone's screen may go dark over a paused level, and over no level that goes on or that others are in.
+#[test]
+fn a_paused_level_stands_and_one_in_play_or_waited_for_does_not() {
+    let mut p = in_the_test_room();
+    assert!(!p.a.stands());
+    p.a.pause_if_playing();
+    assert!(p.a.stands());
+    p.a.coop_wait = true;
+    assert!(!p.a.stands());
+}
+
 /// The pad in the player's hands is pulled out: the game waits, nothing stays held, and a pad put in later goes on. Another
 /// pad on the table says nothing, not even by leaving.
 #[test]
