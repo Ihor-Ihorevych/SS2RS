@@ -121,7 +121,11 @@ loses it now and then), the script says so and starts over, three times at most.
 `scripts/level_in_an_emulator.sh` goes in by the menu, turns the view with one finger and walks with another, and leaves the level: by the
 back button, the home screen, a dark screen, the notifications, a turn of the phone. Each time the game has to wait in its pause
 menu, and "Resume" has to show the picture from before (nothing moves in that room) without loading it anew. Then it closes the app from
-the home screen: "Continue" has to bring the player back to the same place.
+the home screen: "Continue" has to bring the player back to the same place. On Android 11 and newer it also waits on pause for more than
+two minutes: the window then has to stop asking for the screen, and to ask again when the level goes on (T03-168).
+
+**A graphics driver that crashes (T03-167).** On Android 11 and newer the script crashes the app twice from outside, as a driver would;
+the start after that has to come up with OpenGL.
 
 **A gamepad (T03-128).** On Android 12 and newer the script makes an Xbox pad with Android's own `uinput` tool, as one that is connected by
 Bluetooth describes itself, and goes through our first page with it: the cross, a tap of it that is shorter than a frame, the stick, and

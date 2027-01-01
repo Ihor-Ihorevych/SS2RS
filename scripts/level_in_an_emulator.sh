@@ -102,6 +102,25 @@ done
 within 20 in_front || fail "the app does not come back to a level after a turn"
 if within 10 as_before turned; then echo "a turn of the phone: it goes on as it was"; else go_on "a turn of the phone" turned; fi
 
+# Older versions do not say by name what a window asks for.
+if [ "${api}" -ge 30 ]; then
+  echo "== a level: the screen may go dark over a game that waits, and not over one that is played"
+  # kept_on: our window asks Android for the screen (T03-168). Android's own time for it is made long, so that only the wish is seen.
+  adb shell settings put system screen_off_timeout 1800000
+  kept_on() {
+    adb shell dumpsys window windows > "${out}/window-screen.txt"
+    grep -q "fl=.*KEEP_SCREEN_ON" "${out}/window-screen.txt"
+  }
+  let_go() { ! kept_on; }
+  kept_on || fail "the screen may go dark over a level in play"
+  adb shell input keyevent KEYCODE_BACK
+  sleep 100
+  kept_on || fail "the screen may go dark over a pause of less than two minutes"
+  within 60 let_go || fail "the screen stays on over a game that waits for more than two minutes"
+  go_on "two minutes of pause" rested
+  within 10 kept_on || fail "the screen may go dark over a level that goes on"
+fi
+
 echo "== a level: Android closes the app, and Continue goes on where it was left"
 adb logcat -c || true
 adb shell input keyevent KEYCODE_HOME
