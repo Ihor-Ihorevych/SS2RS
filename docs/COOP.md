@@ -167,7 +167,7 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
   After those 10 s the player lets go of what he carries or drives (an aircraft in the air he keeps), so that nobody waits for it (T08-114).
   Somebody whose game crashed and who starts it again under the same name gets the held seat too, also in a full game, once
   nothing has been heard of him for 4 s (T08-115; until then his name is still taken). If he comes back later than that, or had left, he joins as a new
-  player, with the weapons he had and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
+  player, with the weapons he had and at least what a new player gets there (T09-933) and, in the same level, his kills, score and deaths and at least a full set of lives (stand-in: the
   original remembers nobody).
 - **A guest on a poor link (T08-147).** No byte on the wire changed, so builds of 0.1.0, 0.1.1 and this one play together, and what is new
   works as far as the host or the guest is new:

@@ -969,6 +969,11 @@ impl<L: HostLink> HostRuntime<L> {
         self.level.as_ref()
     }
 
+    /// How many guests there are, those who are still loading included.
+    pub fn guests(&self) -> usize {
+        self.remotes.len()
+    }
+
     /// A level starts in `game` (the first one, a next one, a restart): the seats of the connected clients are taken
     /// again in the new game with their names, their stale inputs are dropped, the clients' snapshot baselines are
     /// forgotten and the level is announced. A client that is still loading it joins in progress with the first whole

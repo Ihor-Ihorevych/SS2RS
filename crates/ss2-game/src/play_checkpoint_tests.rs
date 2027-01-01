@@ -262,6 +262,54 @@ fn a_player_who_joins_gets_the_current_chapter_and_the_earlier_weapons() {
         1 << 2 | 1 << 4,
         "the chapter before and its Uzi"
     );
+    // T09-933: one who comes back has that too, and what he held; in the chapter he left, the same one in hand.
+    let held = PlayerCarry {
+        health: 5,
+        weapons: [("9".to_owned(), 1)].into(),
+        preferred_weapon: Some("9".into()),
+        ..PlayerCarry::default()
+    };
+    for left in [None, Some(second)] {
+        let back = s.return_inventory(&held, left).expect("a chapter");
+        assert_eq!(back.health, 70);
+        for weapon in ["2", "4", "6", "9"] {
+            assert!(back.weapons.contains_key(weapon), "{weapon}: {back:?}");
+        }
+        if left.is_some() {
+            assert_eq!(back.preferred_weapon.as_deref(), Some("9"));
+        }
+    }
+}
+
+/// T09-933: a chapter that takes the weapons takes them from who comes to it, not from who only was away for a while.
+#[test]
+fn a_chapter_takes_the_weapons_of_who_comes_back_once() {
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let at = s.scene().start().position;
+    let report = s.gameplay.spawn_records(&[
+        Record::new(1, "CWorldInfoEntity").member(
+            "CWorldInfoEntity",
+            "2",
+            RecordValue::Ref(Some(10)),
+        ),
+        record(10, "CChapterInfoEntity", at).member(
+            "CChapterInfoEntity",
+            "10",
+            RecordValue::Int(1),
+        ),
+    ]);
+    let chapter = report.entities[1].1.expect("spawned");
+    s.update(&PlayInput::default(), DT);
+    assert!(s.gameplay.current_chapter_start().unwrap().lose_weapons);
+    let held = carry("9");
+    let kept = |left| {
+        let back = s.return_inventory(&held, left).expect("a chapter");
+        back.weapons.contains_key("9")
+    };
+    assert!(!kept(None), "he comes from the level before");
+    assert!(kept(Some(chapter)), "he was here");
 }
 
 /// The two-chapter level with the second chapter current, its enemy dead, and that chapter's
