@@ -39,13 +39,13 @@
 //! of its own releases at that clip's events (T09-114, the `sources` module below); one without
 //! releases at once, with the attachment taken with the model at rest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
 use ss2_sim::{EntityId, MemberKey, Record, RecordValue, Transform, World};
 
-use super::{GameplayWorld, MAX_SPAWNS_PER_THINK};
+use super::{Alignment, GameplayWorld, MAX_SPAWNS_PER_THINK};
 
 #[path = "entities_spawn_sources.rs"]
 mod sources;
@@ -709,6 +709,28 @@ impl Default for SpawnSlots {
 /// `IsSpawningAllowed`'s limit when the lag-factor gate has nothing better (section 9).
 const DEFAULT_LAG_LIMIT: f32 = 30.0;
 
+/// Whether `setup` picks what it makes from a list of templates.
+fn is_multi(setup: &SpawnerSetup) -> bool {
+    setup
+        .template
+        .find(&MemberKey::named("SMultiSpawnerProperties", "2"))
+        .is_some()
+}
+
+/// Whether what `setup` makes are enemies, and whether a death spawner they carry counts in the kills total. A
+/// multi-spawner's template is no puppet: the original counts it by the spawner's own limit type (3, evil) instead of an
+/// alignment.
+fn made_of(setup: &SpawnerSetup) -> (bool, bool) {
+    if is_multi(setup) {
+        return (setup.limit_type == 3, false);
+    }
+    let alignment = setup
+        .template
+        .find(&MemberKey::named("SPuppetEntity", "en_baAlignment"));
+    let evil = matches!(alignment, Some(RecordValue::Int(1)));
+    (evil, evil || alignment.is_none())
+}
+
 impl GameplayWorld {
     /// Every recognised spawner, idle until [`Self::trigger_spawner_simple`] (T09-018's own
     /// diagnostic/test surface, and the data-gated "spawners per level" count).
@@ -728,30 +750,82 @@ impl GameplayWorld {
     /// every evil puppet placed live counts 1, and every spawner that makes evil puppets
     /// counts what it will make (its total scaled like a started spawner's, [`Effective::spawn_count`]).
     /// A multi-spawner of the evil limit type counts too (`1_1_jungle`'s dropship soldiers were
-    /// missing from the total). **Stand-in:** the puppets a dying puppet's death spawner makes
-    /// are not counted.
+    /// missing from the total).
+    ///
+    /// A death spawner does not count by itself but with each enemy, prop or static model that
+    /// carries it: 1 for each of them if it makes evil puppets (T09-937). That is the original's
+    /// rule, one that makes two enemies included; the totals are those its own recordings of four
+    /// levels name.
     #[must_use]
     pub fn kills_total(&self) -> u32 {
-        let spawned: u32 = self
+        let of_templates = self
             .spawner_setups
             .values()
-            .filter(|s| {
-                // A multi-spawner's template is no puppet: the original counts it by the
-                // spawner's own limit type (3, evil) instead of an alignment.
-                let multi = s
-                    .template
-                    .find(&MemberKey::named("SMultiSpawnerProperties", "2"))
-                    .is_some();
-                multi && s.limit_type == 3
-                    || matches!(
-                        s.template
-                            .find(&MemberKey::named("SPuppetEntity", "en_baAlignment")),
-                        Some(RecordValue::Int(1))
-                    )
-            })
-            .map(|s| self.spawner_total(s, self.multiplier_plan(s).as_ref(), &self.spawn_effective))
-            .sum();
-        self.placed_enemies.saturating_add(spawned)
+            .filter_map(|s| self.death_spawner_of(&s.template));
+        let on_death: BTreeSet<EntityId> = (self.placed_deaths.iter().map(|&(s, _)| s))
+            .chain(of_templates)
+            .collect();
+        let placed = self.placed_deaths.iter().filter(|(_, counts)| *counts);
+        let mut total = placed.fold(self.placed_enemies, |sum, &(s, _)| {
+            sum.saturating_add(self.made_by_deaths(s, 1, 0))
+        });
+        for (id, setup) in &self.spawner_setups {
+            if on_death.contains(id) {
+                continue;
+            }
+            let makes = self.total_of(setup);
+            let (enemies, carries_on) = made_of(setup);
+            if enemies {
+                total = total.saturating_add(makes);
+            }
+            if carries_on && let Some(next) = self.death_spawner_of(&setup.template) {
+                total = total.saturating_add(self.made_by_deaths(next, makes, 0));
+            }
+        }
+        total
+    }
+
+    /// How many `setup` makes in all in the running game.
+    fn total_of(&self, setup: &SpawnerSetup) -> u32 {
+        self.spawner_total(
+            setup,
+            self.multiplier_plan(setup).as_ref(),
+            &self.spawn_effective,
+        )
+    }
+
+    /// What the death spawner `id`, carried by `carriers`, adds to the kills total, what the ones
+    /// it makes carry included.
+    fn made_by_deaths(&self, id: EntityId, carriers: u32, depth: u32) -> u32 {
+        // A chain that goes round never ends by itself.
+        const DEEPEST: u32 = 8;
+        let Some(setup) = self.spawner_setups.get(&id) else {
+            return 0;
+        };
+        if is_multi(setup) || depth >= DEEPEST {
+            return 0;
+        }
+        let (enemies, carries_on) = made_of(setup);
+        let own = if enemies { carriers } else { 0 };
+        let next = match self.death_spawner_of(&setup.template) {
+            Some(next) if carries_on => self.made_by_deaths(next, self.total_of(setup), depth + 1),
+            _ => 0,
+        };
+        own.saturating_add(next)
+    }
+
+    /// Note which death spawners the level's own puppets, props and static models carry
+    /// ([`Self::kills_total`]): what breaks or dies forgets its own.
+    pub(super) fn collect_placed_deaths(&mut self) {
+        let carried = self.death_spawners.iter().map(|(id, &spawner)| {
+            let harmless = self
+                .puppets
+                .get(id)
+                .is_some_and(|p| p.alignment != Alignment::Evil);
+            (spawner, !harmless)
+        });
+        let scenery = self.scenery_death_spawners().map(|s| (s, true));
+        self.placed_deaths = carried.chain(scenery).collect();
     }
 
     /// One line per recognised spawner for diagnostics (`ss2-app --demo-compare`'s `spawners.csv`):
