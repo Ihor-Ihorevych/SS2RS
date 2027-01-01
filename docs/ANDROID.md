@@ -92,7 +92,10 @@ done it yet**: this is the recipe, and the first run may show what is wrong with
    first thing to report, with that log.
 
 The emulator's Vulkan is a translation layer over the host GPU; if the renderer does not start, the log shows the error
-`wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). Report it with the log.
+`wgpu` gave (the manifest makes Vulkan optional, so the OpenGL ES path is the fallback). OpenGL is used when there is no Vulkan
+device, when the one that is there cannot be opened (T03-166), and after the game died twice in front of the player with no minute
+of play between (T03-167: a driver that crashes; the small file `graphics-start` in the cache folder counts, each version of the
+game starts anew, and from Android 11 on only what the system records as a crash counts). Report it with the log.
 
 ## What GitHub tries before a release (T03-124)
 
