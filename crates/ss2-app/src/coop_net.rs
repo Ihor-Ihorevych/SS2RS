@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::Instant;
 
 use ss2_game::coop::{CoopHost, CoopReplica, NetInput, TICK_HZ};
-use ss2_game::play::coop_replication::{self, events as coop_events};
+use ss2_game::play::coop_replication::{self, NetEvent, events as coop_events};
 use ss2_net::protocol::{Handshake, ProtocolVersion, Schema};
 use ss2_net::session::PeerId;
 use ss2_net::snapshots::RenderSlew;
@@ -59,6 +59,8 @@ const CLOCK_WINDOW_US: u64 = 3_000_000;
 /// T08-150: a snapshot that shows the host's clock this much behind the best of the window, five times in a row, is a host
 /// whose clock stepped back, not a line that jitters: the window starts again.
 const CLOCK_STEP_US: i64 = 100_000;
+/// A sound or a spark from longer ago than this is not played any more (T08-189): a second, far more than a bad line's way.
+const OLD_TICKS: u64 = TICK_HZ as u64;
 /// The most local input ticks remembered before the first snapshot.
 const MAX_UNSENT: usize = 1024;
 /// Input ticks this far ahead of the host are counted anew: it takes none further ahead (`InputConfig::max_ahead_ticks`).
@@ -681,6 +683,14 @@ impl<T: Transport> NetClientLink<T> {
         Some(u64::try_from(host_us).unwrap_or(0) * u64::from(TICK_HZ) / 1_000_000)
     }
 
+    /// Whether an event of host tick `tick` is a sound or a spark of more than [`OLD_TICKS`] ago (T08-189). Events wait for a
+    /// line that stands still and come all at once when it is back: a fight of some seconds would be heard in one moment.
+    fn is_over(&self, tick: u32, bytes: &[u8]) -> bool {
+        self.expected_host_tick()
+            .is_some_and(|now| u64::from(tick) + OLD_TICKS < now)
+            && NetEvent::decode(bytes).is_some_and(|e| e.is_of_the_moment())
+    }
+
     /// Note that the snapshot of host tick `tick` was read here at `at_us` ([`Self::expected_host_tick`]).
     fn note_offset(&mut self, tick: u32, at_us: u64) {
         let offset = ss2_game::play::coop_predict::tick_time_us(tick) as i64 - at_us as i64;
@@ -806,7 +816,12 @@ impl<T: Transport> ClientLink for NetClientLink<T> {
                     reason: refusal(reason, self.ep.host_mods()),
                 },
                 ClientEvent::Disconnected { reason } => ClientLinkEvent::Disconnected { reason },
-                ClientEvent::Event { bytes } => ClientLinkEvent::Event { bytes },
+                ClientEvent::Event { tick, bytes } => {
+                    if self.is_over(tick, &bytes) {
+                        continue;
+                    }
+                    ClientLinkEvent::Event { bytes }
+                }
                 ClientEvent::Snapshot {
                     tick,
                     acked_input_tick,

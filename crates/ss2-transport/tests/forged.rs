@@ -171,7 +171,7 @@ fn an_honest_newcomer_is_let_in_over_a_bad_line() {
             for event in client.poll(now) {
                 match event {
                     ClientEvent::Connected { .. } => connected = Some(tick),
-                    ClientEvent::Event { bytes } => heard.push(bytes),
+                    ClientEvent::Event { bytes, .. } => heard.push(bytes),
                     ClientEvent::Snapshot { .. } => {
                         there.get_or_insert(tick);
                     }

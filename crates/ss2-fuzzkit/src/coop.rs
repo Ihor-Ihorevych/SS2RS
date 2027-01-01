@@ -430,7 +430,7 @@ pub fn coop_client(data: &[u8]) {
                 ClientEvent::Snapshot { bytes, .. } => {
                     assert!(bytes.len() <= ss2_transport::delta::MAX_BLOB);
                 }
-                ClientEvent::Event { bytes } => assert!(bytes.len() <= MAX_EVENT_BYTES),
+                ClientEvent::Event { bytes, .. } => assert!(bytes.len() <= MAX_EVENT_BYTES),
                 _ => {}
             }
         }

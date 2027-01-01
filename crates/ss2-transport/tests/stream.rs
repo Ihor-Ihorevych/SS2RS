@@ -479,7 +479,7 @@ fn a_busy_fights_events_all_arrive_and_soon() {
         host.set_tick(step);
         let _ = host.poll(now);
         for e in client.poll(now) {
-            if let ClientEvent::Event { bytes } = e {
+            if let ClientEvent::Event { bytes, .. } = e {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap());
                 late.push(step - (60 + n / EACH));
                 seen.push(n);
@@ -583,7 +583,7 @@ fn events_of_a_fight(link: LinkConfig, each: u32, seed: u64) -> (u64, [u32; 3]) 
         host.set_tick(step);
         let _ = host.poll(now);
         for e in client.poll(now) {
-            if let ClientEvent::Event { bytes } = e {
+            if let ClientEvent::Event { bytes, .. } = e {
                 let n = u32::from_le_bytes(bytes[..4].try_into().unwrap());
                 if n == u32::MAX {
                     continue;
