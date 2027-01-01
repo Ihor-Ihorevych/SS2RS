@@ -81,7 +81,7 @@ pub(super) struct SavedSeat {
 }
 
 /// Upper and lower case are the same, as for who may join.
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 

@@ -2233,6 +2233,11 @@ impl App {
         let mut team = std::mem::take(&mut self.pending_team);
         // T09-809: the ammunition a chapter gives follows the enemy multiplier, so the rules first.
         self.set_session_rules(&mut session);
+        // T09-933: and the players who come along, who take their seats only below.
+        let guests = self.coop.as_ref().map_or(0, |coop| coop.guests());
+        if guests > 0 {
+            session.set_player_count(u8::try_from(guests + 1).unwrap_or(1));
+        }
         let multiplier = session.enemy_multiplier();
         let chapter = session.gameplay().chapter_start();
         let mut start = chapter
@@ -2309,6 +2314,11 @@ impl App {
                 }
             }
         }
+        let seat_weapons = if resumed {
+            crate::seat_weapons::SeatWeapons::of_a_save(team, session.gameplay().current_chapter())
+        } else {
+            crate::seat_weapons::SeatWeapons::with_team(team)
+        };
         // T10-012b: the Game page's rules (lives, rocket jumping, enemy multipliers, ...).
         self.set_session_rules(&mut session);
         // T10-151: a session is made with the lives of the default rules; a new game has those of these.
@@ -2417,7 +2427,7 @@ impl App {
             animation_time: 0.0,
             weapons,
             weapon_cache,
-            seat_weapons: crate::seat_weapons::SeatWeapons::with_team(team),
+            seat_weapons,
             ammo_quiet: 1.0,
             viewmodel: None,
             viewmodel_loaded_for: None,

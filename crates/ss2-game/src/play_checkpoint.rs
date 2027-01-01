@@ -31,6 +31,7 @@ use ss2_physics::query::QueryFilter;
 use ss2_sim::EntityId;
 
 use super::PlaySession;
+use super::save::same_name;
 use crate::campaign::PlayerCarry;
 use crate::chapter_start::PlayerBoot;
 use crate::coop::PlayerSlot;
@@ -132,7 +133,7 @@ impl PlaySession {
         {
             checkpoint
                 .seat_carry
-                .retain(|(name, _)| team.iter().all(|(n, _)| n != name));
+                .retain(|(name, _)| team.iter().all(|(n, _)| !same_name(n, name)));
             checkpoint.seat_carry.extend(team);
         }
     }
@@ -141,7 +142,7 @@ impl PlaySession {
     /// joiner): kept as what he began it with, unless something of his name is kept already.
     pub fn add_checkpoint_seat(&mut self, name: &str, carry: PlayerCarry) {
         if let Some(checkpoint) = &mut self.checkpoint
-            && checkpoint.seat_carry.iter().all(|(n, _)| n != name)
+            && (checkpoint.seat_carry.iter()).all(|(n, _)| !same_name(n, name))
         {
             checkpoint.seat_carry.push((name.to_owned(), carry));
         }
@@ -158,7 +159,7 @@ impl PlaySession {
         checkpoint
             .seat_carry
             .iter()
-            .find(|(n, _)| n == name)
+            .find(|(n, _)| same_name(n, name))
             .map(|(_, carry)| carry)
     }
 

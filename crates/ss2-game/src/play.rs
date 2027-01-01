@@ -4193,6 +4193,33 @@ impl PlaySession {
         Some(chapter.level_start(None))
     }
 
+    /// What a player who comes in with `carried` gets (T09-933): that, and at least what the **current** chapter and the ones
+    /// before it give, as one who joins with nothing does. `left` is the chapter in which he left this level: while that
+    /// lasts, it takes no weapon from him a second time, and he has the one in hand that he had. `None` for a level
+    /// without chapters.
+    #[must_use]
+    pub fn return_inventory(
+        &self,
+        carried: &PlayerCarry,
+        left: Option<ss2_sim::EntityId>,
+    ) -> Option<PlayerCarry> {
+        let mut chapter = self
+            .gameplay
+            .current_chapter_start()?
+            .clone()
+            .for_enemies(self.enemy_multiplier());
+        if !chapter.lose_weapons {
+            chapter.weapons |= self.gameplay.earlier_chapter_weapons();
+        }
+        let same = left.is_some() && left == self.gameplay.current_chapter();
+        chapter.lose_weapons &= !same;
+        let mut out = chapter.level_start(Some(carried));
+        if same && carried.preferred_weapon.is_some() {
+            out.preferred_weapon.clone_from(&carried.preferred_weapon);
+        }
+        Some(out)
+    }
+
     /// What `boot` gives a player who held `before`, from the current chapter
     /// ([`ChapterStart::reboot`](crate::chapter_start::ChapterStart::reboot)); `None` for a level
     /// without chapters, which leaves the inventory as it is.

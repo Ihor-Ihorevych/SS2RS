@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 
 use ss2_game::auto_aim;
 use ss2_game::campaign::PlayerCarry;
-use ss2_game::chapter_start;
+use ss2_game::chapter_start::{self, ChapterStart};
 use ss2_game::coop::{NetInput, PlayerSlot, held, pressed};
 use ss2_game::play::PlaySession;
 use ss2_game::play::coop_replication::{self, NetEvent};
@@ -23,6 +23,7 @@ use ss2_game::sniper_zoom::{self, SniperZoom, ZoomParams};
 use ss2_game::weapon_data::WeaponDataCache;
 use ss2_game::weapon_state::WeaponEvent;
 use ss2_game::weapon_switch::{AutoChangeWeapon, InventoryEvent, PlayerWeapons};
+use ss2_sim::EntityId;
 use ss2_vfs::Vfs;
 
 /// The weapon a seat starts with when its level names none (the Colt).
@@ -54,7 +55,7 @@ pub struct SeatWeapons {
     who: BTreeMap<PlayerSlot, Seated>,
     /// What players who are not here held, by name (T08-022c): brought from the level before or a saved game, or left
     /// behind by a player whose connection broke. Whoever sits down under the name gets it.
-    away: Vec<(String, PlayerCarry)>,
+    away: Vec<(String, PlayerCarry, Option<EntityId>)>,
 }
 
 /// Whether the fire key counts: held, alive and with free hands.
@@ -68,7 +69,16 @@ impl SeatWeapons {
     #[must_use]
     pub fn with_team(team: Vec<(String, PlayerCarry)>) -> Self {
         Self {
-            away: team,
+            away: team.into_iter().map(|(n, c)| (n, c, None)).collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The same for a saved game in `chapter`: each player comes back to it with what he held there.
+    #[must_use]
+    pub fn of_a_save(team: Vec<(String, PlayerCarry)>, chapter: Option<EntityId>) -> Self {
+        Self {
+            away: team.into_iter().map(|(n, c)| (n, c, chapter)).collect(),
             ..Self::default()
         }
     }
@@ -77,7 +87,7 @@ impl SeatWeapons {
     #[must_use]
     pub fn team(&self) -> Vec<(String, PlayerCarry)> {
         let mut team = self.here();
-        team.extend(self.away.iter().cloned());
+        team.extend(self.away.iter().map(|(n, c, _)| (n.clone(), c.clone())));
         team
     }
 
@@ -105,18 +115,22 @@ impl SeatWeapons {
             if let (Some(who), Some(weapons)) = (self.who.remove(&slot), self.by_slot.remove(&slot))
             {
                 let carry = chapter_start::carry_of(Some(&weapons), who.health, who.armor);
-                self.away.push((who.name, carry));
+                let chapter = session.gameplay().current_chapter();
+                self.away.push((who.name, carry, chapter));
             }
         }
         let over = self.away.len().saturating_sub(MAX_AWAY);
         self.away.drain(..over);
     }
 
-    /// What the player `name` left here, taken once.
-    fn take_away(&mut self, name: &str) -> Option<PlayerCarry> {
+    /// What the player `name` left here, and in which chapter, taken once. Upper and lower case are the same, as for his
+    /// lives and score.
+    fn take_away(&mut self, name: &str) -> Option<(PlayerCarry, Option<EntityId>)> {
+        let name = name.to_lowercase();
         // The newest: a player may have left more than once.
-        let at = self.away.iter().rposition(|(n, _)| n == name)?;
-        Some(self.away.remove(at).1)
+        let at = (self.away.iter()).rposition(|(n, ..)| n.to_lowercase() == name)?;
+        let (_, carry, chapter) = self.away.remove(at);
+        Some((carry, chapter))
     }
 
     /// Step every seated player but the local one by `dt`.
@@ -168,12 +182,14 @@ impl SeatWeapons {
         if !self.by_slot.contains_key(&slot) {
             let name = session.player_name(slot).unwrap_or_default().to_owned();
             let carried = self.take_away(&name);
-            let start = session.gameplay().chapter_start().cloned();
-            let start = start.unwrap_or_default();
-            let start = start.for_enemies(session.enemy_multiplier());
-            // T09-834: with nothing carried he joins at the chapter the team is in.
-            let joined = session.join_inventory().filter(|_| carried.is_none());
-            let mut start = joined.unwrap_or_else(|| start.level_start(carried.as_ref()));
+            // T09-834, T09-933: he joins at the chapter the team is in, with or without weapons of his own.
+            let joined = match &carried {
+                Some((carry, left)) => session.return_inventory(carry, *left),
+                None => session.join_inventory(),
+            };
+            let mut start = joined.unwrap_or_else(|| {
+                ChapterStart::default().level_start(carried.as_ref().map(|(carry, _)| carry))
+            });
             if start.preferred_weapon.is_none() {
                 start.preferred_weapon = Some(DEFAULT_WEAPON.to_string());
             }
@@ -416,6 +432,19 @@ mod tests {
         assert!(s.seat_player(PlayerSlot(1), "Ann"));
         seats.step(&mut s, &mut cache, &vfs, 0.01);
         assert_eq!(held_by(&seats), [both[1].clone(), both[0].clone()]);
+    }
+
+    /// T09-933: his weapons are his in whatever case he writes his name, as his score is.
+    #[test]
+    fn a_name_in_other_letters_gets_the_same_weapons() {
+        let carry = PlayerCarry {
+            health: 90,
+            ..PlayerCarry::default()
+        };
+        let mut seats = SeatWeapons::with_team(vec![("Ann".into(), carry.clone())]);
+        assert!(seats.take_away("Anna").is_none());
+        assert_eq!(seats.take_away("ANN"), Some((carry, None)));
+        assert!(seats.take_away("Ann").is_none(), "once");
     }
 
     /// T08-092: the view behind him and the scope reach the host's copy of the player.

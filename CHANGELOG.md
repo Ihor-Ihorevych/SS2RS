@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: whoever comes back in the middle of a level has at least the weapons and ammunition that a new player gets there, and the host starts the next level with as much ammunition as the guests.
 - What you carry comes with you through a co-op portal instead of flying after you through the walls, and you let go of it when the game puts you into a vehicle.
 - When a chapter starts again, the smoke, sparks and blasts its scripts start at once play again, for co-op guests too.
 - Co-op: a teammate's mark stands on its place on phones and wide monitors too, the score table shows who is dead, and on a phone the deaths are no longer written over the chat.

@@ -768,6 +768,14 @@ impl CoopApp {
         matches!(self.live, Live::Host { .. })
     }
 
+    /// How many guests a host has; none on a client.
+    pub(crate) fn guests(&self) -> usize {
+        match &self.live {
+            Live::Host { rt, .. } => rt.guests(),
+            Live::Client { .. } => 0,
+        }
+    }
+
     /// Whether this process is a client (the host owns its seat's weapons).
     pub(crate) fn is_client(&self) -> bool {
         matches!(self.live, Live::Client { .. })
