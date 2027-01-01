@@ -101,21 +101,22 @@ fn with_none_left_nothing_leaves() {
 }
 
 #[test]
-fn a_grenade_at_the_feet_bounces_then_bursts_and_hurts_the_thrower_a_fifth() {
+fn a_grenade_at_the_feet_bursts_on_the_thrower_and_hurts_him_a_fifth() {
     let (mut s, mut ammo) = armed(1);
     s.set_vitals(100.0, 0.0);
     let eye = s.camera().position;
     s.look_at(eye + Vec3::new(0.0, -1.0, -0.05));
     assert!(throw(&mut s, &mut ammo));
-    // Inside `bp_fDontExplodePeriod` it only bounces.
-    run(&mut s, 0.9);
+    // It bounces off the floor and ignores him for its first half second.
+    run(&mut s, 0.4);
     assert_eq!(s.projectiles().len(), 1);
     let at = s.projectiles().positions().next().unwrap();
     assert!(at.y > -0.1, "above the floor: {at}");
-    run(&mut s, 4.2);
-    assert!(s.projectiles().is_empty(), "the fuse is 5 s at the most");
+    // Then it touches him (T09-944), which no `bp_fDontExplodePeriod` holds back.
+    run(&mut s, 0.5);
+    assert!(s.projectiles().is_empty());
     let lost = 100.0 - s.health();
-    assert!(lost > 0.0 && lost <= 120.0 * 0.2 + 0.5, "{lost}");
+    assert!(lost > 0.0 && lost <= (20.0 + 120.0) * 0.2 + 0.5, "{lost}");
 }
 
 /// T09-855: a reset to the chapter ends the wait of a throw in every seat.

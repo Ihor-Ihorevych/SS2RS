@@ -2879,6 +2879,52 @@ fn the_blast_of_its_own_kind_hurts_an_enemy() {
     assert_eq!(lost(50.0, 50.0), lost(0.0, 50.0));
 }
 
+/// T09-944: a grenade that comes back bursts on the player who fired it, once it has flown for the
+/// half second in which it ignores him, and hurts who stands beside him.
+#[test]
+fn a_grenade_that_comes_back_bursts_on_its_owner() {
+    let burst_after = |ignored: f32| {
+        let mut s = session();
+        s.update(&PlayInput::default(), DT);
+        s.spawn_protection = 0.0;
+        let chest = s.feet() + Vec3::Y;
+        let other = spawn_test_puppet(&mut s, 30, chest + Vec3::X * 3.5);
+        s.gameplay.puppet_mut(other).unwrap().health = 1000.0;
+        s.projectiles.spawn(ProjectileSpawn {
+            class: ProjectileClass {
+                ignore_launcher_period: ignored,
+                explodes_on_first_touch: false,
+                explodes_on_puppets: true,
+                direct_damage: Pair::flat(50.0),
+                direct_damage_owner_multiplier: 0.2,
+                ..splash_class(100.0, 0.1, 5.0)
+            },
+            // Slowly back to him.
+            position: chest - Vec3::Z * 2.0,
+            direction: Vec3::Z,
+            launch_velocity: Some(5.0),
+            shooter_velocity: Vec3::ZERO,
+            fire_power: 0.0,
+            owner: PLAYER_TARGET,
+            damage_multiplier: 1.0,
+            homing_target: None,
+            max_bounces: 100,
+        });
+        let _ = s.take_player_hits();
+        for _ in 0..30 {
+            s.update(&PlayInput::default(), DT);
+        }
+        let hurt = s.gameplay.puppet(other).unwrap().health < 1000.0;
+        // What came from where the grenade did; the other one strikes back.
+        let hits = s.take_player_hits().into_iter();
+        let of_grenade = hits.filter(|h| h.towards_source.is_some_and(|d| d.z < -0.9));
+        (of_grenade.map(|h| h.amount).sum::<f32>(), hurt)
+    };
+    // 50 x 0.2 for the touch and 100 x 0.1 for the blast.
+    assert_eq!(burst_after(0.1), (20.0, true));
+    assert_eq!(burst_after(2.0), (0.0, false), "still ignored");
+}
+
 // ---- T09-015: weapons ----------------------------------------------------------------------
 
 /// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast

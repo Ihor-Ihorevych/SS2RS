@@ -91,6 +91,11 @@ impl DamageTarget for Corpse {
         false
     }
 
+    /// A body is still the character it was.
+    fn is_puppet(&self) -> bool {
+        true
+    }
+
     /// Never fatal (it is dead already): the hit only counts towards the burst.
     fn receive_damage(&mut self, hit: DamageHit) -> bool {
         if let Some(body) = &mut self.body {

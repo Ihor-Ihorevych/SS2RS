@@ -148,6 +148,19 @@ fn body_shape(p: &Projectile) -> (Shape, Vec3) {
     (shape, facing * hull.centre)
 }
 
+impl Projectile {
+    /// Whether this shot of a player ends on the player in `slot`: another's with friendly fire
+    /// on, and his own once [`ProjectileClass::ignore_launcher_period`] is over (T09-944): a
+    /// grenade that comes back bursts on him who fired it.
+    fn can_end_on_seat(&self, slot: u8, friends_too: bool) -> bool {
+        if self.shooter == slot {
+            self.age > self.class.ignore_launcher_period
+        } else {
+            friends_too
+        }
+    }
+}
+
 /// Where between `low` and `high` a function with one low point is lowest.
 fn lowest(f: impl Fn(f32) -> f32, mut low: f32, mut high: f32) -> f32 {
     for _ in 0..32 {
@@ -2197,9 +2210,9 @@ impl ProjectileWorld {
             if counts_down && p.explode_at.is_none() {
                 p.explode_at = Some(p.age + p.life_after_touch);
             }
-            // Scenery that breaks is part of the static world, not a puppet.
+            // A prop or scenery that breaks is no puppet: a grenade bounces off it (T09-944).
             let on_puppet =
-                touched.is_some() && h.collider.is_some() && p.class.explodes_on_puppets;
+                p.class.explodes_on_puppets && touched_target.is_some_and(|t| t.is_puppet());
             let bursts = !counts_down
                 && (p.class.explodes_on_first_touch || on_puppet || p.bounces_left == 0);
             // The period holds back a burst on the level, never one on a puppet.
@@ -2316,8 +2329,16 @@ impl ProjectileWorld {
             );
             // T09-855: a shot that passed a player's body on this way ends at him, not behind.
             let outcome = match self.met_on_the_way(i, from, world) {
-                Some(at) if matches!(outcome, StepOutcome::Fly | StepOutcome::Explode(..)) => {
+                Some((at, slot))
+                    if matches!(outcome, StepOutcome::Fly | StepOutcome::Explode(..)) =>
+                {
                     self.live[i].position = at;
+                    let p = &self.live[i];
+                    if p.owner == crate::play::PLAYER_TARGET && p.shooter == slot {
+                        // T09-944: his own, which bursts as on anything else.
+                        explosions.push(self.burst(i, Some(crate::play::PLAYER_TARGET), None));
+                        continue;
+                    }
                     i += 1;
                     continue;
                 }
@@ -2359,14 +2380,14 @@ impl ProjectileWorld {
     }
 
     /// Where on its way from `from` to where it is now projectile `i` first touches a player's body
-    /// it can hit, when no wall is between. It is left there for the session to end it on him
-    /// ([`Self::detonate_on`]).
-    fn met_on_the_way(&self, i: usize, from: Vec3, world: &dyn SpatialQuery) -> Option<Vec3> {
+    /// it can hit, when no wall is between, and the player's seat. It is left there for the
+    /// session to end it on him ([`Self::detonate_on`]), unless it is his own.
+    fn met_on_the_way(&self, i: usize, from: Vec3, world: &dyn SpatialQuery) -> Option<(Vec3, u8)> {
         let p = &self.live[i];
         let way = p.position - from;
         let by_player = p.owner == crate::play::PLAYER_TARGET;
         let along = self.bodies.iter().filter_map(|body| {
-            if by_player && (!body.friends_too || body.slot == p.shooter) {
+            if by_player && !p.can_end_on_seat(body.slot, body.friends_too) {
                 return None;
             }
             // A little deep, so that it still touches when the session looks.
@@ -2387,7 +2408,7 @@ impl ProjectileWorld {
                 }
             }
             let at = from + way * met;
-            touches_player(p, at, &body.hull, world).then_some((met, at))
+            touches_player(p, at, &body.hull, world).then_some((met, (at, body.slot)))
         });
         // Of two in line he stands first whom it meets first.
         along.min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, at)| at)

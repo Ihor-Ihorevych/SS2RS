@@ -2467,6 +2467,23 @@ impl PlaySession {
             let Some((distance, point)) = reached else {
                 continue;
             };
+            let away = (point - explosion.position)
+                .try_normalize()
+                .unwrap_or(Vec3::ZERO);
+            // T09-944: his own grenade came back to him.
+            let direct = explosion.direct_damage * explosion.direct_damage_owner_multiplier;
+            let touched = explosion
+                .direct_hit
+                .is_some_and(|hit| hit.target == PLAYER_TARGET);
+            if own && touched && direct > 0.0 {
+                self.apply_damage_to_player(Damage {
+                    amount: direct,
+                    damage_type: explosion.damage_type,
+                    dealer: Dealer::Puppet(explosion.owner),
+                    direction: away,
+                    point: explosion.position,
+                });
+            }
             let multiplier = if own {
                 explosion.range_damage_owner_multiplier
             } else {
@@ -2487,9 +2504,7 @@ impl PlaySession {
                     amount,
                     damage_type: DamageType::Explosion,
                     dealer: Dealer::Puppet(explosion.owner),
-                    direction: (point - explosion.position)
-                        .try_normalize()
-                        .unwrap_or(Vec3::ZERO),
+                    direction: away,
                     point: explosion.position,
                 };
                 let from = (!own).then_some(crate::coop::PlayerSlot(explosion.shooter));

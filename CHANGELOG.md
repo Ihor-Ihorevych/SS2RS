@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Grenades and cannon balls bounce off crates, barrels and other things, as in the original, and burst on characters only; one that comes back to the player who fired it bursts on them.
 - On Tourist and Easy the player's own rockets, grenades and cannon balls no longer hurt them, as in the original.
 - Enemies of one kind hurt each other with the blasts of their rockets, as in the original; only a direct hit among them does nothing.
 - An enemy that dies burning burns on as it falls and lies there; the fire used to go out at the moment of death.
