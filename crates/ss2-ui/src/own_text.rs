@@ -506,7 +506,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSMsg.UpdateFailed",
-        "The update did not work; the game is as it was.\nThe download page opens in your browser.",
+        "The update did not work; the game is as it was.\nThe new version is at github.com/Ihor-Ihorevych/SS2RS/releases",
     ),
     (
         "SS2RSMsg.UpdateWhere",

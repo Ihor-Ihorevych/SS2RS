@@ -56,6 +56,9 @@ pub(crate) fn closing_text(headline: &str, detail: Option<&str>, log_dir: Option
         )),
         None => text.push_str("  - Say in the report what you did just before it stopped.\n"),
     }
+    if log_dir.is_some() {
+        text.push_str("  - A report is public. Your user name and network addresses can stand in these files: take out what nobody should see.\n");
+    }
     text.push_str("  - Do not attach any file of the game itself.\n");
     text
 }
@@ -214,6 +217,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("issues"), "{text}");
+        assert!(text.contains("A report is public"), "{text}");
         assert!(
             text.contains("Do not attach any file of the game"),
             "{text}"

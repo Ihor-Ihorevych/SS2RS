@@ -185,7 +185,7 @@ impl App {
         } else if let Stage::Failed(version) = self.updates.stage {
             self.updates.stage = Stage::Idle;
             self.tell(
-                "The update did not work; the game is as it was.\nThe download page opens in your browser.",
+                "The update did not work; the game is as it was.\nThe new version is at github.com/Ihor-Ihorevych/SS2RS/releases",
             );
             open_link(&version.page());
         }
