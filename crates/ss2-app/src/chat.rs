@@ -13,12 +13,17 @@ const PC_BOTTOM: f32 = 800.0;
 /// Where the lines end on a phone, canvas units: above the team's buttons and the move stick.
 const TOUCH_BOTTOM: f32 = 300.0;
 
+/// The room under the lines on a phone, canvas units.
+const GAP: f32 = 12.0;
+
 /// Ticks a second of the box's times.
 const TICKS: f32 = 60.0;
 
 /// The chat of the co-op game.
 pub(crate) struct Chat {
     lines: ChatBox,
+    /// The touch controls are on ([`Self::set_touch`]).
+    touch: bool,
     /// What was typed and is not on its way yet.
     said: Option<String>,
     /// Time not yet made into a tick.
@@ -47,6 +52,7 @@ impl Default for Chat {
     fn default() -> Self {
         Self {
             lines: ChatBox::new(config(false)),
+            touch: false,
             said: None,
             owed: 0.0,
         }
@@ -56,7 +62,14 @@ impl Default for Chat {
 impl Chat {
     /// Whether the touch controls are on: the lines keep out of their way.
     pub(crate) fn set_touch(&mut self, touch: bool) {
+        self.touch = touch;
         self.lines.set_config(config(touch));
+    }
+
+    /// Where the death lines may begin, canvas units from the top (T10-210): under the chat on a phone, where it stands at the
+    /// top left as they do; anywhere on a PC.
+    pub(crate) fn clear_below(&self) -> f32 {
+        if self.touch { TOUCH_BOTTOM + GAP } else { 0.0 }
     }
 
     /// Open the line to type in.

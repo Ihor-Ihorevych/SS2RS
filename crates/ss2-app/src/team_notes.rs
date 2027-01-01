@@ -152,13 +152,15 @@ impl TeamNotes {
     /// Draws the lines over the picture, in `area`, the part of the window the system leaves clear (not under a phone's cut-out).
     /// **Stand-in:** the original's place is (20, 130) of a 640 by 480 screen, but there the power-up stack, which starts at
     /// (4, 100) and grows down, lies under the lines: they stand to the right of its bars and the "Saving..." text, at (176, 100).
-    pub(crate) fn draw(&self, list: &mut DrawList, area: Rect) {
+    /// Never above `top`, where the chat ends on a phone ([`crate::chat::Chat::clear_below`], T10-210).
+    pub(crate) fn draw(&self, list: &mut DrawList, area: Rect, top: f32) {
         const SIZE: f32 = 30.0;
+        let top = top.max(area.y + area.h * TOP / 480.0);
         for (i, (text, alpha)) in self.shown().enumerate() {
             list.texts.push(TextRun {
                 pos: Vec2 {
                     x: area.x + area.h * LEFT / 480.0,
-                    y: area.y + area.h * TOP / 480.0 + i as f32 * SIZE * 1.2,
+                    y: top + i as f32 * SIZE * 1.2,
                 },
                 text: text.to_owned().into(),
                 size: SIZE,
@@ -198,7 +200,7 @@ mod tests {
         notes.tell("Ann died".into());
         let draw = |area: Rect| {
             let mut list = DrawList::default();
-            notes.draw(&mut list, area);
+            notes.draw(&mut list, area, 0.0);
             list.texts[0].pos
         };
         let whole = Rect {

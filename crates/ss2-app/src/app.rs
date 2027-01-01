@@ -6545,9 +6545,11 @@ impl App {
             // T08-120: not under the score table, which says who is dead and is drawn over them.
             if self.scoreboard.is_empty() {
                 // T10-196: where the system leaves the screen clear (a phone's cut-out), clear of the power-up column.
-                playing
-                    .team_notes
-                    .draw(&mut self.draw_list, metrics.clear_area());
+                playing.team_notes.draw(
+                    &mut self.draw_list,
+                    metrics.clear_area(),
+                    self.chat.clear_below(),
+                );
             }
             self.draw_team_marks(metrics.visible_area());
             self.chat.draw(&mut self.draw_list);

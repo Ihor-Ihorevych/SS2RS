@@ -118,10 +118,12 @@ pub(crate) fn draw(list: &mut DrawList, area: Rect, rows: &[Row], strings: &Stri
         Color([0.8, 0.8, 0.8, 1.0]),
     );
     for (i, row) in rows.iter().enumerate() {
-        let color = if row.local {
-            Color([1.0, 0.95, 0.6, 1.0])
-        } else {
-            Color([1.0, 1.0, 1.0, 1.0])
+        // T10-210: the table is drawn in the place of the death lines, so it shows who is dead.
+        let color = match (row.alive, row.local) {
+            (true, true) => Color([1.0, 0.95, 0.6, 1.0]),
+            (true, false) => Color([1.0, 1.0, 1.0, 1.0]),
+            (false, true) => Color([1.0, 0.79, 0.52, 1.0]),
+            (false, false) => Color([1.0, 0.7, 0.68, 1.0]),
         };
         let mut texts = cells(row);
         texts[0] = if row.local {
@@ -183,6 +185,27 @@ mod tests {
         let slots: Vec<_> = rows.iter().map(|r| r.slot).collect();
         assert_eq!(slots, [0, 1, 2]);
         assert!(cells(&rows[2])[0].ends_with("(you)"));
+    }
+
+    /// T10-210: a dead player's row has a colour of its own, the player's own row too.
+    #[test]
+    fn the_dead_are_told_from_the_living() {
+        let color = |alive: bool, local: bool| {
+            let mut r = row("Sam", None, 0, local);
+            r.alive = alive;
+            let mut list = DrawList::default();
+            let area = Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            };
+            draw(&mut list, area, &[r], &StringTable::default());
+            list.texts.last().unwrap().color
+        };
+        for local in [false, true] {
+            assert_ne!(color(true, local), color(false, local));
+        }
     }
 
     #[test]

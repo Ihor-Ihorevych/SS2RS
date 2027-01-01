@@ -1169,6 +1169,14 @@ pub struct PingMarkers {
 
 const PING_SIZE: f32 = 32.0;
 
+/// The whole canvas: the picture of a 16:9 window.
+const CANVAS: Rect = Rect {
+    x: 0.0,
+    y: 0.0,
+    w: CANVAS_W,
+    h: CANVAS_H,
+};
+
 impl PingMarkers {
     /// No pings.
     pub fn new() -> Self {
@@ -1225,16 +1233,23 @@ impl PingMarkers {
     /// the projected position is mirrored, so the line is turned round: the arrow points the way to turn. A position that is not finite
     /// is not drawn.
     pub fn layout_into(&self, projections: &[PingProjection], out: &mut Vec<PingLayout>) {
+        self.layout_in(CANVAS, projections, out);
+    }
+
+    /// [`Self::layout_into`] for a picture that fills `area` (T10-210), which is more than the canvas in a window that is not 16:9:
+    /// the safe area is `area` less the margins that [`SAFE_AREA`] has.
+    pub fn layout_in(&self, area: Rect, projections: &[PingProjection], out: &mut Vec<PingLayout>) {
         out.clear();
+        let (left, top) = (SAFE_AREA.x + PING_SIZE / 2.0, SAFE_AREA.y + PING_SIZE / 2.0);
         let pin = Rect {
-            x: SAFE_AREA.x + PING_SIZE / 2.0,
-            y: SAFE_AREA.y + PING_SIZE / 2.0,
-            w: SAFE_AREA.w - PING_SIZE,
-            h: SAFE_AREA.h - PING_SIZE,
+            x: area.x + left,
+            y: area.y + top,
+            w: (area.w - 2.0 * left).max(0.0),
+            h: (area.h - 2.0 * top).max(0.0),
         };
         let centre = Vec2 {
-            x: CANVAS_W / 2.0,
-            y: CANVAS_H / 2.0,
+            x: area.x + area.w / 2.0,
+            y: area.y + area.h / 2.0,
         };
         for ping in &self.pings {
             let Some(proj) = projections.iter().find(|p| p.id == ping.id) else {
@@ -1293,8 +1308,13 @@ impl PingMarkers {
     /// Append the markers to `list`: a square in the kind's colour with its symbol (or the arrow when pinned), and under or over it
     /// (away from the nearer screen edge) the label and "owner, N m".
     pub fn draw_into(&self, projections: &[PingProjection], list: &mut DrawList) {
+        self.draw_in(CANVAS, projections, list);
+    }
+
+    /// [`Self::draw_into`] for a picture that fills `area` ([`Self::layout_in`]).
+    pub fn draw_in(&self, area: Rect, projections: &[PingProjection], list: &mut DrawList) {
         let mut layout = Vec::new();
-        self.layout_into(projections, &mut layout);
+        self.layout_in(area, projections, &mut layout);
         for l in &layout {
             let Some(ping) = self.pings.iter().find(|p| p.id == l.id) else {
                 continue;
@@ -1338,7 +1358,7 @@ impl PingMarkers {
                     lines.push((text, size, step));
                 }
             }
-            let below = c.y < CANVAS_H / 2.0;
+            let below = c.y < area.y + area.h / 2.0;
             let mut y = if below {
                 c.y + half + 4.0
             } else {
@@ -1346,7 +1366,7 @@ impl PingMarkers {
             };
             for (text, size, step) in lines {
                 let w = estimate_text_width(text.chars().count(), size);
-                let x = pin(c.x, w / 2.0 + 8.0, CANVAS_W - w / 2.0 - 8.0);
+                let x = pin(c.x, area.x + w / 2.0 + 8.0, area.x + area.w - w / 2.0 - 8.0);
                 if !below {
                     y -= step;
                 }

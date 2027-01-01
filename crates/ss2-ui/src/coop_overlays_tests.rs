@@ -1398,6 +1398,34 @@ fn a_ping_that_was_not_projected_is_not_drawn() {
     assert!(list.quads.is_empty() && list.texts.is_empty());
 }
 
+/// T10-210: in a wide window the picture is wider than the canvas, and so is the part a marker may stand in.
+#[test]
+fn a_ping_near_the_edge_of_a_wide_picture_sits_on_its_target() {
+    let (p, id) = one_ping(100);
+    let wide = Rect {
+        x: -240.0,
+        y: 0.0,
+        w: 2400.0,
+        h: 1080.0,
+    };
+    let at = |x: f32, y: f32| {
+        let mut out = Vec::new();
+        p.layout_in(wide, &[proj(id, x, y, 10.0, true)], &mut out);
+        out[0]
+    };
+    for x in [-100.0, 2000.0] {
+        assert!(at(x, 300.0).on_screen, "{x}");
+        assert_eq!(at(x, 300.0).center, Vec2 { x, y: 300.0 });
+    }
+    let right = at(2600.0, 540.0);
+    assert!(!right.on_screen && right.arrow == Some(Direction::East));
+    assert!(close(right.center.x, 2160.0 - 96.0 - 16.0) && close(right.center.y, 540.0));
+    // The words stay in the picture, beside the marker.
+    let mut list = DrawList::default();
+    p.draw_in(wide, &[proj(id, 2000.0, 300.0, 10.0, true)], &mut list);
+    assert!(list.texts.iter().all(|t| close(t.pos.x, 2000.0)));
+}
+
 #[test]
 fn a_ping_off_the_side_is_pinned_to_the_edge_of_the_safe_area_with_an_arrow() {
     let (p, id) = one_ping(100);
