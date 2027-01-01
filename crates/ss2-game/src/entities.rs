@@ -3319,6 +3319,9 @@ pub struct GameplayWorld {
     /// How many enemies the last [`Self::sync_deaths`] buried ([`Self::enemies_just_died`]).
     #[serde(skip)]
     enemies_just_died: u32,
+    /// Where each player was at the last [`Self::think_triggers`].
+    #[serde(skip)]
+    trodden: BTreeMap<EntityId, Vec3>,
     /// How many evil puppets the level placed live (the enemies of the kills total, [`Self::kills_total`]).
     placed_enemies: u32,
     /// The death spawners that what the level placed names, each with whether what it makes is in the kills total (a
@@ -3585,6 +3588,7 @@ impl GameplayWorld {
             spawners_unreferenced: 0,
             dormant_puppet_templates: 0,
             enemies_just_died: 0,
+            trodden: BTreeMap::new(),
             placed_enemies: 0,
             placed_deaths: Vec::new(),
             roster_serial: 0,
@@ -5011,6 +5015,16 @@ impl GameplayWorld {
                 let hull = PlayerHull::posed(record.position, self.player_crouched(id));
                 touchers.push(Toucher::player(id, &hull));
             }
+        }
+        // T09-948: what a player passed since the last tick is touched too, but not what lies
+        // between the two ends of a teleport.
+        let now = touchers.iter().map(|t| (t.entity, t.axis.0)).collect();
+        let before = std::mem::replace(&mut self.trodden, now);
+        for toucher in &mut touchers {
+            let came = before.get(&toucher.entity).map(|at| toucher.axis.0 - *at);
+            toucher.came = came
+                .filter(|way| way.length() <= MAX_TRACKED_SPEED * dt)
+                .unwrap_or_default();
         }
         touchers.extend(
             self.puppets

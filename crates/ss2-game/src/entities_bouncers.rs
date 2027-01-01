@@ -53,6 +53,7 @@ fn item_toucher(item: &super::ItemRuntime) -> Toucher {
         ),
         radius: item.hull.radius.max(0.0),
         is_player: false,
+        came: Vec3::ZERO,
     }
 }
 
