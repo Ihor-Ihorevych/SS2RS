@@ -233,11 +233,22 @@ impl FsDest {
         )
     }
 
-    /// The copy is whole and passed the install check: remove the markers. No marker is not an error.
+    /// The copy is whole and passed the install check: remove the markers, and the pieces of archives that are still there.
+    /// What this copy needed is whole and has its name, so a piece is of an earlier try from another source (T03-171): nobody
+    /// goes on with it, and it alone would make the folder an unfinished copy at every start. No marker is not an error.
     ///
     /// # Errors
-    /// The error of the removal, when a marker is there and cannot be removed.
+    /// The error of the removal, when a marker or a piece is there and cannot be removed.
     pub fn finish(&self) -> io::Result<()> {
+        for entry in fs::read_dir(&self.dir).into_iter().flatten().flatten() {
+            let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            let piece = name
+                .strip_suffix(PART_SUFFIX)
+                .is_some_and(|whole| whole.ends_with(".gro"));
+            if piece && entry.file_type().is_ok_and(|t| t.is_file()) {
+                fs::remove_file(entry.path())?;
+            }
+        }
         for marker in [UNFINISHED_MARKER, UPDATE_MARKER] {
             match fs::remove_file(self.dir.join(marker)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
@@ -803,8 +814,32 @@ mod tests {
         assert_eq!(dest.remove_damaged(&["All_PC_01.gro".into()]).len(), 1);
         assert!(copy_unfinished(to.path()));
         dest.finish().unwrap();
-        fs::remove_file(to.path().join("Patch_02_070.gro.part")).unwrap();
         assert!(!dest.has_unfinished(), "both marks are gone");
+    }
+
+    /// T03-171: a try that was stopped in the middle of an archive, and then a whole import of a folder without that archive.
+    #[test]
+    fn a_piece_of_another_source_does_not_outlive_a_whole_import() {
+        for had_a_game in [false, true] {
+            let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            if had_a_game {
+                write(to.path(), "All_PC_01.gro", b"whole");
+            }
+            let dest = FsDest::new(to.path());
+            drop(dest.create("Extra_PC_01.gro").unwrap());
+            write(to.path(), "notes.part", b"not ours");
+            assert_eq!(copy_unfinished(to.path()), !had_a_game);
+            write(from.path(), "All_PC_01.gro", b"whole");
+            let source = FsSource::new(from.path());
+            let p = plan(&source).unwrap();
+            copy_all(&source, &dest, &p, &Progress::new(), &Cancel::default()).unwrap();
+            dest.finish().unwrap();
+            assert!(!to.path().join("Extra_PC_01.gro.part").exists());
+            assert!(to.path().join("All_PC_01.gro").is_file());
+            // Nobody asked for that one to go.
+            fs::remove_file(to.path().join("notes.part")).unwrap();
+            assert!(!copy_unfinished(to.path()), "a game before: {had_a_game}");
+        }
     }
 
     #[test]
