@@ -2966,11 +2966,9 @@ impl App {
                 // T09-913: the campaign's next level is not given up for a list that has no way back to what the player carries.
                 // T03-146: with a finger the Back swipe is not a decision to leave (a thumb that drifts in from the edge): it does
                 // nothing here, the level is a few seconds from being read, and there is a way out when it asks for a tap. A
-                // PC's Escape is.
+                // PC's Escape is. T10-212: nor does it drop any other level, or take a guest out of the co-op game.
                 Some(Phase::Loading(_))
-                    if input == UiInput::Nav(NavInput::Back)
-                        && next_level_loads
-                        && self.touch_prefs.enabled => {}
+                    if input == UiInput::Nav(NavInput::Back) && self.touch_prefs.enabled => {}
                 Some(Phase::Loading(_))
                     if input == UiInput::Nav(NavInput::Back) && next_level_loads =>
                 {

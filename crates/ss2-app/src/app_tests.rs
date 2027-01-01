@@ -1415,6 +1415,16 @@ fn a_level_is_entered_in_steps_with_the_world_standing() {
     };
     assert_eq!(p.animation_time, before, "the level's clock stands");
     assert_eq!(p.session.feet(), feet);
+    // T10-212: the quick save key does nothing here: it put the level's first moment over the player's own save.
+    let dir = std::env::temp_dir().join(format!("ss2rs-test-entry-save-{}", std::process::id()));
+    a.save_dir = Some(dir.clone());
+    a.quick_save();
+    crate::save_writer::flush();
+    assert!(!dir.exists(), "saved behind the loading screen");
+    a.save_dir = None;
+    let Some(Phase::Playing(p)) = &a.phase else {
+        panic!("not playing")
+    };
     let share = p.entry.as_ref().unwrap().displayed();
     assert!((entry::READING_SHARE..=1.0).contains(&share), "{share}");
     until_playing(&mut a);
@@ -3746,6 +3756,35 @@ fn a_back_swipe_does_not_leave_the_loading_of_the_campaigns_next_level_for_a_fin
     a.touch_prefs.enabled = false;
     a.dispatch(UiInput::Nav(NavInput::Back));
     assert!(a.pending_carry.is_none() && a.state.scene == Scene::Menu);
+}
+
+/// T10-212: nor out of the loading of any other level, and a guest not out of the co-op game; Escape on a PC leaves both.
+#[test]
+fn a_back_swipe_leaves_no_loading_level_for_a_finger() {
+    for guest in [false, true] {
+        let mut a = app();
+        if guest {
+            let args = crate::coop_runtime::CoopArgs {
+                role: crate::coop_runtime::CoopRole::Client {
+                    addr: "127.0.0.1:9".into(),
+                },
+                name: "Ann".into(),
+                dedicated: false,
+                max_players: None,
+                password: String::new(),
+            };
+            a.coop = Some(crate::coop_app::CoopApp::start(&args, "").unwrap());
+        }
+        a.start_loading(TEST_ROOM_ID);
+        a.touch_prefs.enabled = true;
+        a.dispatch(UiInput::Nav(NavInput::Back));
+        assert!(matches!(a.phase, Some(Phase::Loading(_))), "{guest}");
+        assert!(a.coop_leave.is_none(), "{guest}");
+        a.touch_prefs.enabled = false;
+        a.dispatch(UiInput::Nav(NavInput::Back));
+        assert_eq!(a.coop_leave.is_some(), guest);
+        assert_eq!(matches!(a.phase, Some(Phase::Picking(_))), !guest);
+    }
 }
 
 /// T09-855: a joined player whose level cannot be read leaves the game.

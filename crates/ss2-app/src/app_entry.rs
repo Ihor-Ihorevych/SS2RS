@@ -73,6 +73,22 @@ fn is_press(input: &InputEvent) -> bool {
     }
 }
 
+/// How much of the steps' part of the bar the steps before the effects' pictures fill: how many pictures there are is known
+/// only once they are looked for.
+const BEFORE_PICTURES: f32 = 0.75;
+
+/// The steps' part of the bar, 0 to 1, after one more of them: it was at `bar`, and `left` are still to do. Each step takes
+/// its share of what is left of the bar, so that steps which come to light on the way slow it down and never take it back
+/// (T10-212).
+fn stepped_on(bar: f32, left: &VecDeque<Step>) -> f32 {
+    let (end, left) = if left.back() == Some(&Step::Pictures) {
+        (BEFORE_PICTURES, left.len() - 1)
+    } else {
+        (1.0, left.len())
+    };
+    bar + (end - bar).max(0.0) / (left + 1) as f32
+}
+
 /// One thing to read and upload.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
@@ -188,6 +204,8 @@ pub(super) struct Entry {
     /// The level is on the GPU as the game before left it: it is put back to how it begins, not uploaded (T02-049).
     again: bool,
     done: usize,
+    /// How much of the steps' part of the bar is full ([`stepped_on`]).
+    stepped: f32,
     /// Since when only the sounds are waited for.
     waiting: Option<Instant>,
     started: Instant,
@@ -240,6 +258,7 @@ impl Entry {
             read: Read::default(),
             again: false,
             done: 0,
+            stepped: 0.0,
             waiting: None,
             started: Instant::now(),
             frames: 0,
@@ -266,10 +285,7 @@ impl Entry {
     pub(super) fn displayed(&self) -> f32 {
         let own = match &self.upload {
             Some(upload) => upload.share() * TEXTURE_SHARE,
-            None => {
-                let all = (self.done + self.steps.len()).max(1);
-                TEXTURE_SHARE + (1.0 - TEXTURE_SHARE) * self.done as f32 / all as f32
-            }
+            None => TEXTURE_SHARE + (1.0 - TEXTURE_SHARE) * self.stepped,
         };
         READING_SHARE + (1.0 - READING_SHARE) * own
     }
@@ -287,6 +303,7 @@ impl Entry {
         self.frames += 1;
         while began.elapsed() < FRAME_BUDGET {
             let step = Instant::now();
+            let done = self.done;
             let what = if std::mem::take(&mut self.again) {
                 if !self.world_again(renderer, vfs, playing, bodies) {
                     return Ok(false);
@@ -338,6 +355,9 @@ impl Entry {
                 );
                 return Ok(true);
             };
+            if self.done > done {
+                self.stepped = stepped_on(self.stepped, &self.steps);
+            }
             self.longest = self.longest.max((step.elapsed(), what));
         }
         Ok(false)
@@ -859,6 +879,33 @@ impl super::App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// T10-212: the bar went from nearly full back to four fifths when the effects' pictures were looked for, and a little
+    /// with everything that was found to break.
+    #[test]
+    fn the_bar_never_goes_back_when_more_steps_come_to_light() {
+        let piece = |i: usize| Step::Piece(format!("{i}.mdl"));
+        let mut steps: VecDeque<Step> = (0..30).map(piece).collect();
+        steps.push_back(Step::Pictures);
+        let (mut bar, mut done) = (0.0, 0);
+        while let Some(step) = steps.pop_front() {
+            done += 1;
+            if done == 10 {
+                add_before_pictures(&mut steps, (30..50).map(piece).collect());
+            }
+            if step == Step::Pictures {
+                steps.extend((0..100).map(|i| Step::Picture(format!("{i}.tex"))));
+            }
+            let next = stepped_on(bar, &steps);
+            assert!(next > bar && next <= 1.0, "{done}: {bar} to {next}");
+            bar = next;
+        }
+        assert_eq!(done, 151);
+        assert!((bar - 1.0).abs() < 1e-4, "{bar}");
+        // Steps that are all known at the start fill it evenly.
+        let even = stepped_on(0.0, &(0..3).map(piece).collect());
+        assert!((even - 0.25).abs() < 1e-6, "{even}");
+    }
 
     /// T03-109: smoke, teeth and splinters of a piece were read from the archives in the frame it first broke, for the
     /// pictures had been looked for before the piece was read.

@@ -12,6 +12,9 @@ mod author.
 
 ### Fixed
 
+- Android: an accidental Back swipe no longer cancels a level while it loads, or throws you out of a co-op game.
+- The loading bar no longer jumps back shortly before the level starts.
+- Pressing the quick save key while a level loads no longer replaces your quick save with the start of that level.
 - With a beam gun in one hand and another weapon in the other, the beam no longer flickers on your teammates' screens, and the third-person view shows it from the left hand too.
 - Co-op host: on a fast screen, teammates no longer shake under their names, or in front of the camera when you watch them after dying.
 - A door that closes on you while you stand still moves you aside instead of going through you, and a quick tap on crouch no longer makes the view jump.
