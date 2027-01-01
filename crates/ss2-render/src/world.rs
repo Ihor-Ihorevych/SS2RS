@@ -3015,10 +3015,10 @@ impl WorldGpu {
             position: self.sky_viewer,
             ..*camera
         };
-        let behind = sky_scene::view_projection(&from_there, aspect);
-        self.sky_particles.update_camera(queue, behind, &[0.0; 16]);
+        let seen = from_there.view_projection(aspect);
+        self.sky_particles.update_camera(queue, seen, &[0.0; 16]);
         self.sky_scene
-            .update_camera(queue, &from_there, behind, uniform[31]);
+            .update_camera(queue, &from_there, seen, uniform[31]);
         if let Some(sky) = &self.sky {
             // Centred on the camera, except that the viewer sits `viewer_offset` above the cube's centre; turned by the
             // level's rotation; never closer whatever the camera does.
@@ -3039,7 +3039,7 @@ impl WorldGpu {
         if !self.ensure_msaa_colour(device, view, size) {
             return;
         }
-        let Some((depth, _)) = &self.depth else {
+        let Some((depth, size)) = &self.depth else {
             return;
         };
         let stamp = crate::gpu_timer::stamp("world");
@@ -3089,8 +3089,10 @@ impl WorldGpu {
         self.encode_sky(&mut pass);
         // A sky of the flat fog colour hides what stands before it.
         if !(self.sky_fog && self.fog.is_some()) {
+            pass.set_depth_range(*size, sky_scene::SKY_DEPTH);
             self.encode_sky_models(&mut pass);
             self.sky_particles.encode(&mut pass);
+            pass.set_depth_range(*size, 1.0);
             pass.set_bind_group(0, &self.camera_group, &[]);
         }
         // Where their own depth is cut out, their later configs lie on the sky (T03-046).

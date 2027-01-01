@@ -79,6 +79,13 @@ impl<'e> Drawing<'e> {
         }
     }
 
+    /// What is drawn from here on lies between the depths 0 and `nearest`; `size` is the target's.
+    pub(crate) fn set_depth_range(&mut self, size: (u32, u32), nearest: f32) {
+        self.tell();
+        self.pass
+            .set_viewport(0.0, 0.0, size.0 as f32, size.1 as f32, 0.0, nearest);
+    }
+
     pub(crate) fn set_vertex_buffer(&mut self, slot: u32, slice: wgpu::BufferSlice<'_>) {
         if !self.vertices[slot as usize]
             .as_ref()
