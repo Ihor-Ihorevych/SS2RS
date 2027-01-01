@@ -257,6 +257,8 @@ pub fn run(args: impl Iterator<Item = String>) -> ExitCode {
             None
         }
     };
+    // T03-170: with the other data that can be made again. A phone has no folder of its own for it.
+    ss2_vfs::set_archive_index_dir(paths.as_ref().map(|p| p.cache_dir.join("archive-index")));
     // T08-025b: recordings lie beside the log.
     coop_tape::set_folder(paths.as_ref().map(|p| p.log_dir.join("co-op")));
     // Only the modes that run frames can be profiled; the guard lives until `main` returns.

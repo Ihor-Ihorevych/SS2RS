@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Android: the game remembers the list of the files in its archives between starts, as on a PC, instead of reading it anew each time.
 - Menus without a mouse: the Enter key of the number pad, held a little too long, no longer chooses on the next screen too; left and right in the lists of saved games and profiles stop at the ends instead of jumping about; and back from "Single Player" the main menu stands on that row again.
 - Co-op, for who joined: a rocket or grenade of their own that burst on an enemy near them no longer flies on behind the enemy for a moment on a slow connection.
 - Long subtitles in the largest sizes (extra large subtitles together with a large text size) no longer run off the screen, in movies and in the levels.

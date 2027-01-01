@@ -3525,7 +3525,6 @@ name = "ss2-vfs"
 version = "0.1.8"
 dependencies = [
  "crc32fast",
- "directories",
  "flate2",
  "proptest",
  "serde",
