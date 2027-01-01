@@ -508,7 +508,7 @@ pub struct ProjectileClass {
     /// `bp_fDamageFalloff`/`Max`: distance beyond the hot spot over which the area damage falls to
     /// zero ([`area_damage_at`]).
     pub damage_falloff: Pair,
-    /// `bp_dtDirectDamageType`: shared by the direct hit and the area damage.
+    /// `bp_dtDirectDamageType`: the direct hit's. The area damage is [`DamageType::Explosion`].
     pub damage_type: DamageType,
     /// `bp_fRangeDamageOwnerMultiplier`: scales the area damage when the target hit is the
     /// projectile's own owner.
@@ -663,8 +663,8 @@ pub struct Explosion {
     pub damage_falloff: f32,
     /// [`ProjectileClass::push`].
     pub push: Option<Push>,
-    /// Shared by the direct hit and the area damage (`docs/re/weapon-runtime-behaviour.md` section
-    /// 3).
+    /// The direct hit's (`docs/re/weapon-runtime-behaviour.md` section 3); the area damage is
+    /// [`DamageType::Explosion`].
     pub damage_type: DamageType,
     /// [`ProjectileClass::range_damage_owner_multiplier`].
     pub range_damage_owner_multiplier: f32,
@@ -686,8 +686,7 @@ pub struct DamageHit {
     /// pre-[`crate::damage::receive_damage`]'s own co-op/difficulty/sniper multipliers, but
     /// already past this weapon's own fire-power/owner scaling).
     pub amount: f32,
-    /// Shared by the direct hit and area damage (`docs/re/weapon-runtime-behaviour.md` section
-    /// 3).
+    /// What kind of hit it is (`docs/re/weapon-runtime-behaviour.md` section 3).
     pub damage_type: DamageType,
     /// Who dealt it (the shooter's own [`TargetId`]; for kill credit).
     pub dealer: TargetId,
@@ -878,12 +877,11 @@ pub fn apply_explosion(
             });
         // What the projectile touched takes two hits (the original's `OnExplode`): its direct
         // damage, and the **whole** range damage with no fall-off or ray, each with its own
-        // owner multiplier. It is then left out of the area damage everyone else gets.
-        let mut share = 1.0;
-        let amount = if touched {
-            let own = |multiplier: f32| if is_owner { multiplier } else { 1.0 };
-            explosion.direct_damage * own(explosion.direct_damage_owner_multiplier)
-                + explosion.area_damage * own(explosion.range_damage_owner_multiplier)
+        // owner multiplier. It is then left out of the area damage everyone else gets. The range
+        // damage is an explosion's whatever the direct damage is (T09-943).
+        let own = |multiplier: f32| if is_owner { multiplier } else { 1.0 };
+        let (direct, area, share) = if touched {
+            (explosion.direct_damage, explosion.area_damage, 1.0)
         } else {
             let centre = explosion.position;
             // Nearest first, so that rays are cast only until one arrives.
@@ -907,38 +905,54 @@ pub fn apply_explosion(
                     explosion.area_damage,
                 )
             });
-            share = area / explosion.area_damage.max(f32::MIN_POSITIVE);
-            area * if is_owner {
-                explosion.range_damage_owner_multiplier
-            } else {
-                1.0
-            }
+            let share = area / explosion.area_damage.max(f32::MIN_POSITIVE);
+            (0.0, area, share)
         };
-        if amount != 0.0 {
-            let direction = (t.position() - explosion.position)
-                .try_normalize()
-                .unwrap_or(Vec3::ZERO);
+        let direction = (t.position() - explosion.position)
+            .try_normalize()
+            .unwrap_or(Vec3::ZERO);
+        let push = explosion.push;
+        let impact = push
+            .filter(|_| touched)
+            .map(|p| tilted_impulse(direction, p.impact_up, p.impact));
+        // Without direct damage its push comes with the blast.
+        let (with_direct, with_blast) = if direct == 0.0 {
+            (None, impact)
+        } else {
+            (impact, None)
+        };
+        let hits = [
+            (
+                direct * own(explosion.direct_damage_owner_multiplier),
+                explosion.damage_type,
+                with_direct,
+            ),
+            (
+                area * own(explosion.range_damage_owner_multiplier),
+                DamageType::Explosion,
+                push.map(|p| {
+                    tilted_impulse(direction, p.range_up, p.range) * share
+                        + with_blast.unwrap_or(Vec3::ZERO)
+                }),
+            ),
+        ];
+        for (amount, damage_type, impulse) in hits {
+            if amount == 0.0 {
+                continue;
+            }
             let hit = DamageHit {
                 amount,
-                damage_type: explosion.damage_type,
+                damage_type,
                 dealer: explosion.owner,
                 direction,
-                impulse: explosion.push.map(|push| {
-                    let range = tilted_impulse(direction, push.range_up, push.range);
-                    if touched {
-                        range + tilted_impulse(direction, push.impact_up, push.impact)
-                    } else {
-                        range * share
-                    }
-                }),
+                impulse,
                 point: explosion.position,
             };
-            let target_id = t.target_id();
             if t.receive_damage(hit) {
                 kills.push(KillCredit {
-                    victim: target_id,
+                    victim: t.target_id(),
                     dealer: Dealer::Puppet(explosion.owner),
-                    damage_type: explosion.damage_type,
+                    damage_type,
                 });
             }
         }

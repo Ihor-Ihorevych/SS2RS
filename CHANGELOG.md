@@ -12,6 +12,8 @@ mod author.
 
 ### Fixed
 
+- On Tourist and Easy the player's own rockets, grenades and cannon balls no longer hurt them, as in the original.
+- Enemies of one kind hurt each other with the blasts of their rockets, as in the original; only a direct hit among them does nothing.
 - An enemy that dies burning burns on as it falls and lies there; the fire used to go out at the moment of death.
 - The kills at the end of a level count every dead enemy, also one that another enemy, a trap or lava killed, so that all of them can be reached; the score is still only for the player's own.
 - Big enemy projectiles (a tank's rockets, cannon balls, thrown axes and rocks) hit a player whom they visibly touch; they used to fly past unless their very middle came close.
