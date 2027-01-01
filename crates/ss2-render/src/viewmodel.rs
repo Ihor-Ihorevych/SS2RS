@@ -60,7 +60,7 @@ pub struct ViewModel {
 /// vertical FOV.
 ///
 /// That product has no end: on a screen of 32:9 the widest weapon (1.228) came to more than half a turn, which no camera
-/// has, and was not drawn at all (T04-189). It stops at [`WIDEST_FOV_X`], where the main view stops.
+/// has, and was not drawn at all (T04-189). It stops at 135 degrees, where the main view stops.
 ///
 /// `None` for a non-finite input, a field of view at 4:3 of half a turn or more, or a non-finite result.
 #[must_use]
