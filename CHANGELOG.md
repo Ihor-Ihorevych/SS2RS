@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.
 - Clouds move across the sky in fourteen levels, as in the original; they were missing. Rays of light fall through them in Kwongo's arena, and lightning shows in the sky of `4_3`.
 - Co-op: you see and hear a teammate's slower gun again while they fire a fast one in the other hand.
 - Co-op guests: you are no longer pulled back when Serious Speed or Serious Jump runs out, and the view sways smoothly under water.
