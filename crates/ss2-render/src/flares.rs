@@ -303,7 +303,13 @@ impl FlaresGpu {
             let Some(v) = FlareView::new(flare, camera, width, height) else {
                 continue;
             };
-            let source = [v.ndc.x, v.ndc.y, v.depth, v.probe];
+            // A sun stands before the sky's own models and behind everything of the world.
+            let depth = if flare.background {
+                crate::world::sky_scene::SKY_DEPTH
+            } else {
+                v.depth
+            };
+            let source = [v.ndc.x, v.ndc.y, depth, v.probe];
             for part in &flare.parts {
                 let strength = v.fade(flare, part);
                 // Gone with distance: nothing that fades would show.

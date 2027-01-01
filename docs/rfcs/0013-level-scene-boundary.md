@@ -1590,6 +1590,21 @@ Of it only the suns were drawn, as background flares.
 Not covered: static models that stand in that scene (a handful of levels) and its scripts' changes of place. No wire or
 save format changes.
 
+### Amendment 75: models in the sky's own scene (T04-187)
+
+Some levels place models in the scene amendment 74 speaks of: a far skyline, a whirl of clouds, a dome of haze, light
+cones. They were drawn where they stand, where nobody sees them.
+
+- `Renderer::set_sky_placements(viewer, placements)`: the static instances placed by exactly these matrices are drawn
+  right after the sky, through the frame's camera moved to `viewer`, without fog and at every distance, and no longer in
+  the world. Call it before `set_world`. Layered grounds, water and refracting surfaces are not covered.
+- The sky's scene has a depth of its own: the whole of it, the particles of amendment 74 included, lies in the slice of
+  the depth buffer behind 1e-6 (reverse-Z), which nothing of the world reaches. Its solid models hide what is behind them
+  there, as in the original, whose background view has the far end of the depth range to itself. Background suns are
+  tested at the front of that slice, so the world hides them and the sky's models do not.
+
+No wire or save format changes.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
