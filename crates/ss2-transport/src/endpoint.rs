@@ -31,6 +31,7 @@ use ss2_net::timesync::{ClockSync, SyncConfig};
 
 use crate::counted::Counted;
 use crate::delta::{apply_delta, apply_moved, encode_delta, encode_moved};
+use crate::whole::{FIRST_FRAGMENTS, Step, Whole};
 use crate::wire::{
     self, CAN_MOVED, CAN_TOGETHER, FIRST_WIRE_TAG, FRAGMENT_PAYLOAD, MAX_EVENT_BYTES,
     MAX_FRAGMENTS, MAX_INPUT_BYTES, NO_BASELINE, Wire, WireEvent,
@@ -90,14 +91,8 @@ const STALL_US: u64 = 2_000_000;
 /// come back when that is longer (the client merges the fragments it lacks), up to `MAX_FULL_RESENDS` times.
 const FULL_RESEND_US: u64 = 80_000;
 const MAX_FULL_RESENDS: u8 = 4;
-/// A whole snapshot of more fragments than this is not sent in one burst (T08-013b): the first
-/// `WHOLE_BURST_FRAGMENTS` go at once, the rest follow with each `flush`, at about `DRIP_FRAGMENTS_PER_SEC`
-/// (a joiner's world must not flood the host's uplink and starve the other clients' live stream).
-const WHOLE_BURST_FRAGMENTS: usize = 32;
-/// The pace of the rest of a big whole snapshot: fragments per second (about 8 Mbit/s).
-const DRIP_FRAGMENTS_PER_SEC: u64 = 1000;
-/// The most fragments one `flush` sends of such a snapshot.
-const DRIP_MAX_PER_FLUSH: usize = 64;
+/// The same for one that goes out in parts ([`Whole`]): what the client has of it is worth more than a newer one.
+const MAX_WHOLE_RESENDS: u8 = 8;
 /// The host confirms inputs in every snapshot. When none went out for this long it does so by itself, this often.
 const INPUT_ACK_US: u64 = 100_000;
 /// A client says what it has got, and its inputs again, at most this often, however many frames its screen shows in a second
@@ -274,21 +269,10 @@ struct SnapshotHistory {
     pending_full: Option<u32>,
     resends: u8,
     last_progress_us: u64,
-    /// The rest of a big whole snapshot that is being sent at a pace (T08-013b).
-    drip: Option<Drip>,
+    /// A big whole snapshot that goes out as fast as the line takes it (T08-188).
+    whole: Option<Whole>,
     /// When inputs were last confirmed, in a snapshot or alone.
     input_ack_us: Option<u64>,
-}
-
-/// A whole snapshot whose fragments go out over several flushes.
-struct Drip {
-    tick: u32,
-    acked_input_tick: u32,
-    payload: Vec<u8>,
-    /// The next fragment to send.
-    next: usize,
-    /// When fragments were last sent (microseconds).
-    last_us: u64,
 }
 
 impl SnapshotHistory {
@@ -302,7 +286,7 @@ impl SnapshotHistory {
             pending_full: None,
             resends: 0,
             last_progress_us: now_us,
-            drip: None,
+            whole: None,
             input_ack_us: None,
         }
     }
@@ -325,6 +309,9 @@ struct Answer {
     /// was sent, the time would be too long on a line that loses packets, and the first snapshot there would come seconds late
     /// (`an_honest_newcomer_is_let_in_over_a_bad_line`).
     took_us: Option<u64>,
+    /// When it was sent first, and how long after that its confirmation came: the round trip and, on a bad line, more.
+    first_us: Option<u64>,
+    at_most_us: Option<u64>,
 }
 
 impl Answer {
@@ -335,6 +322,8 @@ impl Answer {
             sent_us: None,
             pause_us: FIRST_PAUSE_US,
             took_us: None,
+            first_us: None,
+            at_most_us: None,
         }
     }
 
@@ -346,6 +335,7 @@ impl Answer {
     fn give(&mut self, now_us: u64) {
         if !self.given {
             self.took_us = self.sent_us.map(|at| now_us.saturating_sub(at));
+            self.at_most_us = self.first_us.map(|at| now_us.saturating_sub(at));
         }
         self.given = true;
         self.ever = true;
@@ -361,6 +351,7 @@ impl Answer {
                 self.pause_us = self.pause_us.saturating_mul(2);
             }
             self.sent_us = Some(now_us);
+            self.first_us.get_or_insert(now_us);
         }
         due
     }
@@ -435,6 +426,12 @@ impl HostClient {
     /// when the confirmation is overdue. What is lost on a full line did not fit, and repeats fill it more (T08-142): there each
     /// goes out once until it is overdue.
     fn repeat(&self) -> Repeat {
+        let usual = self.usual_repeat();
+        let whole = self.snaps.whole.as_ref();
+        whole.map_or(usual, |whole| whole.repeat(usual))
+    }
+
+    fn usual_repeat(&self) -> Repeat {
         if let Some(late_us) = self.pace.late_us() {
             return Repeat {
                 copies: 1,
@@ -1084,6 +1081,7 @@ impl<T: Transport> HostEndpoint<T> {
                             s.acked_recent.pop_front();
                         }
                         s.pending_full = None;
+                        s.whole = s.whole.take().filter(|w| w.tick > tick);
                         s.last_progress_us = now_us;
                         while s.sent.front().is_some_and(|(t, _)| *t < tick) {
                             s.sent.pop_front();
@@ -1235,7 +1233,7 @@ impl<T: Transport> HostEndpoint<T> {
     /// The blob is sent as a delta (XOR and zero-run coding, [`crate::delta`]) against the newest snapshot
     /// the client has confirmed, when that is smaller; otherwise whole. With no usable baseline (a new
     /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
-    /// fragments it lacks) up to 4 times 80 ms apart; the calls in between send nothing new. A client that was not heard for a
+    /// fragments it lacks) up to 4 times 80 ms apart, a big one as its line takes it; the calls in between send nothing new. A client that was not heard for a
     /// second is sent one whole snapshot a second and no repeats (T08-135). A blob that would need more than 1024 fragments is dropped.
     /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130), nor to one whose line is full
     /// ([`takes_snapshot`](Self::takes_snapshot)).
@@ -1256,8 +1254,8 @@ impl<T: Transport> HostEndpoint<T> {
         let can_moved = c.can & CAN_MOVED != 0;
         let round_trip = c.quality.rtt_us().or(c.answer.took_us);
         let s = &mut c.snaps;
-        if s.drip.is_some() {
-            // The last whole snapshot is still going out at its pace; nothing newer is started until it is out.
+        if s.whole.is_some() {
+            // The last whole snapshot is still on its way; nothing newer is started until the client has it.
             return;
         }
         let resend_us = round_trip.map_or(FULL_RESEND_US, |rtt| {
@@ -1280,7 +1278,14 @@ impl<T: Transport> HostEndpoint<T> {
                     s.resends += 1;
                     s.last_full_us = Some(now);
                     let old = old.clone();
-                    start_whole(&mut self.transport, peer, s, ft, acked_input_tick, old, now);
+                    send_fragments(
+                        &mut self.transport,
+                        peer,
+                        ft,
+                        acked_input_tick,
+                        Coded::WHOLE,
+                        &old,
+                    );
                 } else if since >= resend_us {
                     s.pending_full = None;
                 }
@@ -1355,15 +1360,26 @@ impl<T: Transport> HostEndpoint<T> {
             s.sent.pop_front();
         }
         c.quality.note_sent(tick, now);
-        if coded == Coded::WHOLE {
-            start_whole(
-                &mut self.transport,
-                peer,
-                &mut c.snaps,
+        let count = payload.len().div_ceil(FRAGMENT_PAYLOAD);
+        if coded == Coded::WHOLE && count > FIRST_FRAGMENTS {
+            c.snaps.whole = Some(Whole::new(
                 tick,
                 acked_input_tick,
                 payload,
-                now,
+                count,
+                // Taken for shorter than it is, every confirmation would seem late.
+                c.quality.rtt_us().or(c.answer.at_most_us),
+                self.log.latest_seq(),
+            ));
+            pump_whole(&mut self.transport, peer, c, &mut self.log, self.tick, now);
+        } else if coded == Coded::WHOLE {
+            send_fragments(
+                &mut self.transport,
+                peer,
+                tick,
+                acked_input_tick,
+                coded,
+                &payload,
             );
         } else {
             c.snaps.input_ack_us = Some(now);
@@ -1459,7 +1475,16 @@ impl<T: Transport> HostEndpoint<T> {
             if c.word.is_some() && c.told.is_due(self.word, now_us) {
                 send_wire(&mut self.transport, *peer, &Wire::Word { word: self.word });
             }
-            pump_drip(&mut self.transport, *peer, &mut c.snaps, now_us);
+            if !c.is_unheard(now_us) {
+                pump_whole(
+                    &mut self.transport,
+                    *peer,
+                    c,
+                    &mut self.log,
+                    self.tick,
+                    now_us,
+                );
+            }
             if c.is_unheard(now_us) {
                 if now_us.saturating_sub(c.repeated_us) < UNHEARD_PAUSE_US {
                     continue;
@@ -1558,68 +1583,49 @@ fn send_fragment_range<T: Transport>(
     }
 }
 
-/// Starts sending a whole snapshot: all at once when it is small, else the first fragments now and the rest from
-/// [`pump_drip`] (T08-013b).
-fn start_whole<T: Transport>(
+/// Sends what the line has room for of the big whole snapshot that is on its way to this client, and sees to it that an event
+/// follows it ([`crate::whole`]).
+fn pump_whole<T: Transport>(
     t: &mut T,
     peer: PeerId,
-    s: &mut SnapshotHistory,
+    c: &mut HostClient,
+    log: &mut EventLog<Vec<u8>>,
     tick: u32,
-    acked_input_tick: u32,
-    payload: Vec<u8>,
     now_us: u64,
 ) {
-    let count = payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
-    if count <= WHOLE_BURST_FRAGMENTS {
-        send_fragments(t, peer, tick, acked_input_tick, Coded::WHOLE, &payload);
-        return;
+    let s = &mut c.snaps;
+    let Some(w) = &mut s.whole else { return };
+    if let Some(event) = c.cursor.first_sent_again() {
+        w.was_sent_again(event);
     }
-    send_fragment_range(
-        t,
-        peer,
-        tick,
-        acked_input_tick,
-        Coded::WHOLE,
-        &payload,
-        0..WHOLE_BURST_FRAGMENTS,
-    );
-    s.drip = Some(Drip {
-        tick,
-        acked_input_tick,
-        payload,
-        next: WHOLE_BURST_FRAGMENTS,
-        last_us: now_us,
-    });
-}
-
-/// Sends what the pace allows of the whole snapshot that is going out in parts.
-fn pump_drip<T: Transport>(t: &mut T, peer: PeerId, s: &mut SnapshotHistory, now_us: u64) {
-    let Some(d) = &mut s.drip else { return };
-    let elapsed = now_us.saturating_sub(d.last_us);
-    let allowed = usize::try_from(elapsed * DRIP_FRAGMENTS_PER_SEC / 1_000_000)
-        .unwrap_or(usize::MAX)
-        .min(DRIP_MAX_PER_FLUSH);
-    if allowed == 0 {
-        return;
+    match w.step(c.cursor.acked(), MAX_WHOLE_RESENDS, now_us) {
+        Step::Send(range, mark) => {
+            send_fragment_range(
+                t,
+                peer,
+                w.tick,
+                w.acked_input_tick,
+                Coded::WHOLE,
+                &w.payload,
+                range,
+            );
+            if mark {
+                if !w.is_marked_by(log.latest_seq()) {
+                    log.emit(u64::from(tick), Vec::new());
+                }
+                w.mark(log.latest_seq(), now_us);
+            }
+        }
+        Step::Wait => {}
+        Step::GiveUp => {
+            // The next snapshot is a new whole one.
+            s.whole = None;
+            s.pending_full = None;
+            return;
+        }
     }
-    let count = d.payload.len().div_ceil(FRAGMENT_PAYLOAD).max(1);
-    let end = (d.next + allowed).min(count);
-    send_fragment_range(
-        t,
-        peer,
-        d.tick,
-        d.acked_input_tick,
-        Coded::WHOLE,
-        &d.payload,
-        d.next..end,
-    );
-    d.next = end;
-    d.last_us = now_us;
-    if end >= count {
-        s.drip = None;
-        // The resend clock runs from the last fragment.
-        s.last_full_us = Some(now_us);
-    }
+    // The client's events are sent next.
+    w.note_events(log.latest_seq());
 }
 
 /// Sends one datagram of events: as many of `packet` as fit.
@@ -1794,6 +1800,8 @@ struct LateArrival {
 }
 
 struct Partial {
+    /// When its first fragment came.
+    since_us: u64,
     acked_input_tick: u32,
     coded: Coded,
     count: usize,
@@ -1834,7 +1842,8 @@ pub struct ClientEndpoint<T: Transport> {
     partial: BTreeMap<u32, Partial>,
     baselines: BTreeMap<u32, Vec<u8>>,
     last_snapshot: Option<u32>,
-    /// The first snapshot of this connection and when it arrived ([`SNAPSHOT_TICK_SLACK`]).
+    /// The first snapshot of this connection and when it began to arrive ([`SNAPSHOT_TICK_SLACK`]): a big one on a thin line
+    /// takes longer than the slack, and the host plays on meanwhile.
     anchor: Option<(u32, u64)>,
     /// The 64 snapshots before `last_snapshot` that were rebuilt, a bit each (T08-069, `Wire::SnapshotAck`).
     recent_snapshots: u64,
@@ -2111,6 +2120,10 @@ impl<T: Transport> ClientEndpoint<T> {
                 // Also for one it had already: the host has not heard that.
                 self.event_acks = 0;
                 for e in self.receiver.receive(&packet) {
+                    if e.event.is_empty() {
+                        // It was only to be confirmed (T08-188).
+                        continue;
+                    }
                     self.pending.push(ClientEvent::Event { bytes: e.event });
                 }
             }
@@ -2205,6 +2218,7 @@ impl<T: Transport> ClientEndpoint<T> {
         self.sender.ack(u64::from(acked_input_tick));
         let count = usize::from(count);
         let p = self.partial.entry(tick).or_insert_with(|| Partial {
+            since_us: now_us,
             acked_input_tick,
             coded,
             count,
@@ -2218,6 +2232,7 @@ impl<T: Transport> ClientEndpoint<T> {
         p.got += 1;
         if p.got == p.count {
             let p = self.partial.remove(&tick).expect("just seen");
+            let since_us = p.since_us;
             let payload: Vec<u8> = p.parts.into_iter().flatten().flatten().collect();
             // Older snapshots still incomplete will never be used.
             for _ in self.partial.range(..tick) {
@@ -2263,7 +2278,7 @@ impl<T: Transport> ClientEndpoint<T> {
                 None => 0,
             };
             self.last_snapshot = Some(tick);
-            self.anchor.get_or_insert((tick, now_us));
+            self.anchor.get_or_insert((tick, since_us));
             self.last_baseline = p.coded.baseline;
             self.baselines.insert(tick, bytes.clone());
             let mut held: usize = self.baselines.values().map(Vec::len).sum();

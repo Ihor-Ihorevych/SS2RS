@@ -101,6 +101,8 @@ struct Sent {
     copies: u32,
     round: u64,
     at_us: u64,
+    /// It was overdue once.
+    again: bool,
 }
 
 /// How far one client has acknowledged.
@@ -144,10 +146,12 @@ impl EventCursor {
                     copies: 1,
                     round,
                     at_us,
+                    again: false,
                 });
             }
             Entry::Occupied(mut e) => {
                 let s = e.get_mut();
+                s.again |= s.copies >= self.repeat.copies;
                 s.copies = if s.copies < self.repeat.copies {
                     s.copies + 1
                 } else {
@@ -187,6 +191,12 @@ impl EventCursor {
                 self.round > s.round && self.now_us.saturating_sub(s.at_us) >= self.repeat.pause_us
             }
         })
+    }
+
+    /// The oldest event without an acknowledgement that was overdue and sent again: how long the acknowledgement of this one and
+    /// of those after it takes says nothing of the line.
+    pub fn first_sent_again(&self) -> Option<u64> {
+        self.sent.iter().find(|(_, s)| s.again).map(|(seq, _)| *seq)
     }
 
     /// The highest acknowledged sequence number.

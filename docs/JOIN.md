@@ -47,9 +47,16 @@ holds" below), so a second chunk protocol would only send the same bytes twice. 
    snapshot of that level start arrives. The host takes the first matching one: the seat stops loading, the seat's relevancy
    state is reset (`CoopHost::resync_client`) and so is its transport baseline (`reset_snapshot_baseline`), so the next
    snapshot is a **whole** one. A `Ready` of another level start, from a seat that is not loading, or a repeat is ignored.
-4. **Pace.** A whole snapshot of more than 32 fragments (32 kB) goes out as 32 fragments at once and the rest at about
-   1000 fragments a second (at most 64 per flush); nothing newer is started for that client until it is out (the other
-   clients' streams are not touched). A level change does the same for every client (`begin_level` marks them loading).
+4. **Pace.** A whole snapshot of more than 16 fragments (16 kB) goes out as fast as the joiner's line takes it (T08-188,
+   `ss2-transport/src/whole.rs`): 16 fragments at once, then more as an event put behind them is confirmed, which says that
+   they have left the line. How many leave it in how long is its speed: they go out twice as fast at first, a little faster than
+   the speed while the confirmations are prompt and slower while they are late, at most 1000 fragments a second and 64 per
+   flush. What was lost is made good by sending the snapshot again, up to 8 times, from its end and from its beginning in turn;
+   slower when the line was seen to be full; when it only loses some, as fast and without waiting for the
+   confirmations in between. Meanwhile events are repeated only when their
+   confirmation is overdue for a line this busy. Nothing newer is started for that client until it
+   has it (the other clients' streams are not touched). A level change does the same for every client (`begin_level` marks
+   them loading).
 5. **Give up.** A seat that never says it is ready (another build) is streamed to anyway after 120 s.
 
 **What a whole snapshot holds** (`docs/NETCODE.md`): every player (vitals, position, weapon), puppets (alive or not, hidden,
