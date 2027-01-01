@@ -1002,17 +1002,25 @@ const MAX_PROFILES: usize = 64;
 
 /// The profile files of the install in `dir` as one memory layer (T10-040): the keys and the crosshair of the active
 /// profile are read from them. They lie loose beside the archives, so without this the profile was never seen.
-/// `None` when the install has no profiles.
+/// `None` when the install has no profiles. Found whatever the case of the names, as the options file is (T10-221).
 fn loose_profiles(dir: &Path) -> Option<ss2_vfs::MemoryVfs> {
     let mut layer = ss2_vfs::MemoryVfs::new();
     let mut any = false;
-    let folders = std::fs::read_dir(dir.join(PROFILES_DIR)).ok()?;
-    for folder in folders.flatten().take(MAX_PROFILES) {
+    let folders = PROFILES_DIR
+        .split('/')
+        .fold(vec![dir.to_path_buf()], |at, name| {
+            at.iter()
+                .flat_map(|dir| ss2_vfs::folders_ignoring_case(dir, name))
+                .collect()
+        });
+    let folders = (folders.iter()).filter_map(|dir| std::fs::read_dir(dir).ok());
+    for folder in folders.flatten().flatten().take(MAX_PROFILES) {
         let Some(name) = folder.file_name().to_str().map(str::to_owned) else {
             continue;
         };
         for file in ["Profile.txt", "Profile.dat"] {
-            if let Ok(bytes) = std::fs::read(folder.path().join(file)) {
+            let found = ss2_vfs::find_ignoring_case(&folder.path(), file);
+            if let Some(bytes) = found.and_then(|file| std::fs::read(file).ok()) {
                 any |= layer
                     .insert(&format!("{PROFILES_DIR}/{name}/{file}"), bytes)
                     .is_ok();
@@ -3154,6 +3162,32 @@ mod tests {
         std::fs::write(ini, "efx_fBloomBias = 1.2;\n").unwrap();
         let game = GameData::open(dir.path()).unwrap();
         assert_eq!(bloom_bias(game.vfs()), 1.2);
+    }
+
+    /// T10-221: the profiles of a copy whose names came out in small letters are served too, as its options file is. Only a file
+    /// system that tells the cases apart (Linux) can fail this.
+    #[test]
+    fn an_opened_install_serves_its_profiles_whatever_the_case_of_their_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let gro = ss2_testkit::fixtures::ZipBuilder::new()
+            .add("Content/a.txt", b"a".to_vec())
+            .finish()
+            .unwrap();
+        std::fs::write(dir.path().join("All_PC_01.gro"), gro).unwrap();
+        for (folder, file) in [
+            ("content/serioussam2/playerprofiles/one", "profile.txt"),
+            ("Content/SeriousSam2/PlayerProfiles/Two", "Profile.txt"),
+        ] {
+            let folder = dir.path().join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(file), file).unwrap();
+        }
+        let game = GameData::open(dir.path()).unwrap();
+        for name in ["one", "Two"] {
+            let path = format!("{PROFILES_DIR}/{name}/Profile.txt");
+            let path = ss2_vfs::VfsPath::new(&path).unwrap();
+            assert!(game.vfs().exists(&path), "{name}");
+        }
     }
 
     /// The glass stand-in is see-through, not a cutout that drops it altogether.
