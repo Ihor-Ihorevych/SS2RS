@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- While a recorded co-op game is watched, the reload key and the hand grenade key no longer do anything in the picture.
 - Co-op: a player whose copy of the game has other patches than the host's is told so when a level is not the same in both. They used to play on with things missing or in the wrong place.
 - A copy of the game without its patches, or with only the early ones, has its real menus, lettering, pictures and crosshair. It had a bare list of buttons for a menu.
 - A report sent after a crash says more about it: the log no longer has a line for every single shot.

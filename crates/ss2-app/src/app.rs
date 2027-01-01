@@ -4375,7 +4375,7 @@ impl App {
                 );
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
-                // T08-185: nobody hears what the watcher of a recording says or marks.
+                // T08-185: nobody hears what the watcher of a recording says or marks, and the hands in it are not theirs (T08-193).
                 let watching = self.coop.as_ref().is_some_and(|c| c.is_recording());
                 let mark = self.controls.take_ping() && !watching;
                 // T10-014b: the chat: the key opens its line, what was typed goes out.
@@ -4395,6 +4395,7 @@ impl App {
                 }
                 // T09-892: the reload key; a client's host does it to his copy of these weapons as well.
                 if self.controls.take_reload()
+                    && !watching
                     && playing.session.vitals().is_alive()
                     && !playing.session.hands_busy()
                     && playing.session.gameplay().current_camera().is_none()
@@ -4412,7 +4413,7 @@ impl App {
                         coop.note_ping();
                     }
                     // T08-043: a client's grenade is thrown by the host: the press goes with the input.
-                    if coop.is_client() && self.controls.take_throw_grenade() {
+                    if coop.is_client() && self.controls.take_throw_grenade() && !watching {
                         // T08-070: the grenade leaves the hand at once; the host's replaces it.
                         let seq = if playing.session.gameplay().current_camera().is_none()
                             && let Some(vfs) = self.levels.vfs()

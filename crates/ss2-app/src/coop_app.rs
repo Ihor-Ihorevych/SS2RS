@@ -960,6 +960,12 @@ impl CoopApp {
         }
     }
 
+    /// Whether a press of the grenade or the reload key waits to be told to the host.
+    #[cfg(test)]
+    pub(crate) fn holds_a_press(&self) -> bool {
+        self.keys.holds_a_press()
+    }
+
     /// T08-025b: what this client hears and does is recorded in `dir`.
     #[cfg(test)]
     pub(crate) fn record_for_test(&mut self, dir: &std::path::Path) {
