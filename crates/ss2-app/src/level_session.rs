@@ -1423,6 +1423,14 @@ pub(crate) fn upload_world(
         .filter(|(_, c)| c.is_set())
         .collect();
     renderer.set_placement_culls(&own_culls);
+    // T04-187: what stands by the sky entity is part of the sky.
+    if let Some(viewer) = scene.sky_viewer {
+        let in_sky: Vec<Mat4> = (scene.instances.iter())
+            .filter(|i| viewer.sees(i.transform.translation))
+            .map(|i| i.transform.matrix())
+            .collect();
+        renderer.set_sky_placements(viewer.position, &in_sky);
+    }
     set_vis_groups(renderer, scene);
     renderer.set_vis_effects(scene.vis_effects.iter().map(|(&e, &g)| (e, g)));
     for (b, breakable) in scene.breakables.iter().enumerate() {
