@@ -2844,6 +2844,41 @@ fn an_enemy_killed_by_an_enemys_blast_gives_the_player_no_score() {
     assert_eq!(score(false, crate::entities::Alignment::Good).1, 0);
 }
 
+/// T09-943: one of its own kind does not hurt an enemy with a hit, but with the blast around it.
+#[test]
+fn the_blast_of_its_own_kind_hurts_an_enemy() {
+    let lost = |direct: f32, area: f32| {
+        let mut s = session();
+        let who = shooter_facing_the_player(&mut s, 100);
+        let puppet = s.gameplay.puppet_mut(who).unwrap();
+        puppet.health = 1000.0;
+        let brother = crate::projectile::TargetId(500);
+        puppet.kin = std::sync::Arc::new([brother].into());
+        let (target, position) = (puppet.target_id(), puppet.position);
+        let explosion = Explosion {
+            push: None,
+            position,
+            owner: brother,
+            direct_hit: Some(crate::projectile::DirectHit { target }),
+            direct_damage: direct,
+            area_damage: area,
+            damage_hotspot: 4.0,
+            damage_falloff: 10.0,
+            damage_type: DamageType::Impact,
+            range_damage_owner_multiplier: 1.0,
+            direct_damage_owner_multiplier: 1.0,
+            shooter: 0,
+        };
+        let mut targets = s.gameplay.damage_targets_mut();
+        crate::projectile::apply_explosion(&explosion, &s.physics, &mut targets);
+        drop(targets);
+        1000.0 - s.gameplay.puppet(who).unwrap().health
+    };
+    assert_eq!(lost(50.0, 0.0), 0.0);
+    assert!(lost(0.0, 50.0) > 0.0);
+    assert_eq!(lost(50.0, 50.0), lost(0.0, 50.0));
+}
+
 // ---- T09-015: weapons ----------------------------------------------------------------------
 
 /// A player-owned shell that blows up where it is after `life` seconds: `area` splash at the blast

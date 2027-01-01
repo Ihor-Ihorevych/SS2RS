@@ -1774,11 +1774,16 @@ impl PlaySession {
         from: Option<crate::coop::PlayerSlot>,
     ) {
         self.impact_marks.record(explosion.position);
-        let amount = explosion.direct_damage + explosion.area_damage;
-        if amount > 0.0 {
+        for (amount, damage_type) in [
+            (explosion.direct_damage, explosion.damage_type),
+            (explosion.area_damage, DamageType::Explosion),
+        ] {
+            if amount <= 0.0 {
+                continue;
+            }
             let harm = Damage {
                 amount,
-                damage_type: explosion.damage_type,
+                damage_type,
                 dealer: Dealer::Puppet(explosion.owner),
                 direction: way.normalize_or_zero(),
                 point: explosion.position,
@@ -2480,7 +2485,7 @@ impl PlaySession {
             if amount > 0.0 {
                 let harm = Damage {
                     amount,
-                    damage_type: explosion.damage_type,
+                    damage_type: DamageType::Explosion,
                     dealer: Dealer::Puppet(explosion.owner),
                     direction: (point - explosion.position)
                         .try_normalize()

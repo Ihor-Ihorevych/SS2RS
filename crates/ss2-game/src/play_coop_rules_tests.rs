@@ -95,8 +95,9 @@ fn an_easy_game_waves_off_a_players_own_blast_and_not_a_teammates() {
     let mut hurt_by = |shooter: u8| {
         s.as_player(PlayerSlot(1), |s| {
             let before = s.health();
+            // A rocket's own damage is an impact; its blast is an explosion (T09-943).
             s.last_explosions = vec![Explosion {
-                damage_type: DamageType::Explosion,
+                damage_type: DamageType::Impact,
                 ..blast_at(s, shooter)
             }];
             s.hurt_player_with_explosions();
