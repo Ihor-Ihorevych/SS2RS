@@ -30,6 +30,8 @@ pub(crate) const LEFT_OFF_SAVE: &str = "left_off.ss2save";
 pub(crate) const COOP_AUTO_SAVE: &str = "coop_autosave.ss2save";
 /// What a co-op host's game writes where a single player's writes [`LEFT_OFF_SAVE`].
 pub(crate) const COOP_LEFT_OFF_SAVE: &str = "coop_left_off.ss2save";
+/// What F6 writes, and F9 reads first, in a game this machine hosts (T09-952).
+pub(crate) const COOP_QUICK_SAVE: &str = "coop_quicksave.ss2save";
 /// What a level of "Custom Level" writes where the campaign writes [`LEFT_OFF_SAVE`] (T09-920).
 pub(crate) const CUSTOM_LEFT_OFF_SAVE: &str = "custom_left_off.ss2save";
 /// Written when a campaign ends (T09-912): it holds the id of the level the end came in, and its date is the end's. A save
@@ -131,7 +133,7 @@ fn campaign_end(dir: &Path) -> Option<(SystemTime, String)> {
     Some((when, level.trim().to_string()))
 }
 
-/// The saves "Continue" may load, newest first (T09-912): not a co-op game's own automatic saves (a team's game is resumed
+/// The saves "Continue" may load, newest first (T09-912): not a co-op game's own automatic and quick saves (a team's game is resumed
 /// by hosting it again, not by "Continue"), and not a save of the level a finished campaign ended in that was made before
 /// its end. What a player saved himself is never removed, only not offered here; the load list still has it. With
 /// `readable` only those whose header reads (or whose backup's does), the ones "Continue" is offered for; without, the
@@ -147,7 +149,9 @@ fn offered_saves(dir: PathBuf, readable: bool) -> impl Iterator<Item = PathBuf> 
         .filter(|path| path.extension().is_some_and(|x| x == SAVE_EXTENSION))
         .filter(|path| {
             let name = path.file_name().and_then(|n| n.to_str());
-            name != Some(COOP_AUTO_SAVE) && name != Some(COOP_LEFT_OFF_SAVE)
+            ![COOP_AUTO_SAVE, COOP_LEFT_OFF_SAVE, COOP_QUICK_SAVE]
+                .map(Some)
+                .contains(&name)
         })
         .filter_map(|path| {
             let written = std::fs::metadata(&path).ok()?.modified().ok()?;
@@ -220,6 +224,15 @@ impl App {
             COOP_AUTO_SAVE
         } else {
             AUTO_SAVE
+        }
+    }
+
+    /// The file F6 writes, by the same rule (T09-952).
+    pub(super) fn quick_file(&self) -> &'static str {
+        if self.hosting_coop() {
+            COOP_QUICK_SAVE
+        } else {
+            QUICK_SAVE
         }
     }
 
@@ -350,7 +363,7 @@ impl App {
         }
         // T03-098: packed and written by the save thread, as the automatic one is: on the frame a save of a few
         // megabytes held it for tens of milliseconds.
-        match self.write_save_with(QUICK_SAVE, "", true) {
+        match self.write_save_with(self.quick_file(), "", true) {
             Ok(()) => {}
             Err(e) => self.note(&format!("Cannot save: {e}")),
         }
@@ -547,9 +560,18 @@ impl App {
         Ok(())
     }
 
+    /// The file F9 reads. A host's is the one of their co-op games, or the shared one while there is none (where builds before
+    /// T09-952 wrote it, and a game begun alone can be gone on with as a team).
+    pub(super) fn quick_loaded(&self) -> Option<PathBuf> {
+        crate::save_writer::flush();
+        self.save_path(self.quick_file())
+            .filter(|path| path.is_file())
+            .or_else(|| self.save_path(QUICK_SAVE))
+    }
+
     /// F9 and "Load Game": the quick save.
     pub(super) fn quick_load(&mut self) {
-        let path = self.save_path(QUICK_SAVE);
+        let path = self.quick_loaded();
         if let Err(e) = self.load_save(path) {
             self.note(&format!("Cannot load: {e}"));
             if self.is_playing() {
