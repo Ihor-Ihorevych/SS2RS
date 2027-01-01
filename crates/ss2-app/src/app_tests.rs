@@ -4710,6 +4710,29 @@ fn a_hosted_game_has_automatic_saves_of_its_own() {
     drop_saves(&dir);
 }
 
+/// T09-952: F6 of a host does not take the single player's quick save, "Continue" does not offer it, and F9 finds it while he
+/// hosts; before there is one, F9 loads the shared one.
+#[test]
+fn a_host_has_a_quick_save_of_its_own() {
+    let (mut a, dir) = playing_with_saves("host-quick");
+    a.quick_save();
+    crate::save_writer::flush();
+    let single = dir.join(saves::QUICK_SAVE);
+    let before = std::fs::read(&single).unwrap();
+    a.coop = Some(crate::coop_app::CoopApp::start(&host_args(), TEST_ROOM_ID).unwrap());
+    assert_eq!(a.quick_loaded(), Some(single.clone()), "none of its own");
+    a.quick_save();
+    crate::save_writer::flush();
+    let hosted = dir.join(saves::COOP_QUICK_SAVE);
+    assert!(hosted.exists());
+    assert_eq!(std::fs::read(&single).unwrap(), before, "untouched");
+    assert!(a.continue_saves().all(|path| path != hosted));
+    assert_eq!(a.quick_loaded(), Some(hosted));
+    a.coop = None;
+    assert_eq!(a.quick_loaded(), Some(single), "played alone again");
+    drop_saves(&dir);
+}
+
 /// T09-912: closing the window in a game keeps where the player stood, and the write is done before the loop ends.
 #[test]
 fn closing_the_window_in_a_game_saves_where_the_player_left_off() {

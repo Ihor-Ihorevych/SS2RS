@@ -203,13 +203,18 @@ fn renderer_failure_on(error: &RenderError, phone: bool) -> String {
 /// of memory) and the picture cannot be brought back (T03-101). `saved`: `Some(true)` when the game in play was saved as the program
 /// ended, `Some(false)` when it could not be (the player is dead, or the disk will not take it), `None` when no level was
 /// being played. `error` is what the renderer said, for the report.
-pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>) -> String {
-    graphics_stopped_on(error, saved, cfg!(target_os = "android"))
+pub(crate) fn graphics_stopped(error: &str, saved: Option<bool>, hosted: bool) -> String {
+    graphics_stopped_on(error, saved, hosted, cfg!(target_os = "android"))
 }
 
 /// [`graphics_stopped`], in the words for a `phone` or for a PC.
-fn graphics_stopped_on(error: &str, saved: Option<bool>, phone: bool) -> String {
+fn graphics_stopped_on(error: &str, saved: Option<bool>, hosted: bool, phone: bool) -> String {
     let saves = match saved {
+        // T09-952: "Continue" does not offer a team's game.
+        Some(true) if hosted => {
+            "Your game was saved just now: start SS2RS again, host a game and load CO-OP QUICK SAVE from the pause menu."
+        }
+        Some(false) if hosted => "The game could not be saved just now. Start SS2RS again.",
         Some(true) => "Your game was saved just now: start SS2RS again and choose Continue.",
         Some(false) => {
             "The game could not be saved just now; the save before it is kept. Start SS2RS again and choose Continue."
@@ -272,14 +277,14 @@ mod tests {
 
     #[test]
     fn a_stopped_graphics_card_says_what_happened_and_what_became_of_the_game() {
-        let saved = graphics_stopped("rendering failed: GPU device lost", Some(true));
+        let saved = graphics_stopped("rendering failed: GPU device lost", Some(true), false);
         assert!(saved.contains("graphics card stopped"), "{saved}");
         assert!(saved.contains("saved just now"), "{saved}");
         assert!(saved.contains("Continue"), "{saved}");
         assert!(saved.contains("GPU device lost"), "{saved}");
-        let not_saved = graphics_stopped("x", Some(false));
+        let not_saved = graphics_stopped("x", Some(false), false);
         assert!(not_saved.contains("could not be saved"), "{not_saved}");
-        let none = graphics_stopped("x", None);
+        let none = graphics_stopped("x", None, false);
         assert!(!none.contains("saved"), "{none}");
     }
 
@@ -298,7 +303,7 @@ mod tests {
             for phone in [false, true] {
                 details.extend(errors.iter().map(|e| renderer_failure_on(e, phone)));
                 for saved in [Some(true), Some(false), None] {
-                    details.push(graphics_stopped_on("device lost", saved, phone));
+                    details.push(graphics_stopped_on("device lost", saved, false, phone));
                 }
             }
             for headline in [
@@ -413,7 +418,7 @@ mod tests {
             assert!(phone.contains("phone"), "{phone}");
             assert!(!phone.contains("NVIDIA"), "{phone}");
         }
-        let phone = graphics_stopped_on("lost", Some(true), true);
+        let phone = graphics_stopped_on("lost", Some(true), false, true);
         assert!(phone.contains("Your game was saved"), "{phone}");
         assert!(!phone.contains("NVIDIA"), "{phone}");
     }
