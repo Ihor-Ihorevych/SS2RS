@@ -714,7 +714,10 @@ impl KeyMap {
             }
             .map(str::to_owned),
         };
-        button.unwrap_or_else(|| self.first_name(action, fallback))
+        // T10-213: a key by what is printed on it.
+        button.unwrap_or_else(|| {
+            ss2_ui::key_words::shown(&self.first_name(action, fallback)).into_owned()
+        })
     }
 
     /// Replace the keyboard and mouse bindings of `action` by `keys`; the gamepad buttons stay.

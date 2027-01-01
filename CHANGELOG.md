@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- On German, French and similar keyboards, the controls page and the on-screen hints now show the letter printed on a key once you have pressed it (Y instead of Z, for example).
 - Android: an accidental Back swipe no longer cancels a level while it loads, or throws you out of a co-op game.
 - The loading bar no longer jumps back shortly before the level starts.
 - Pressing the quick save key while a level loads no longer replaces your quick save with the start of that level.
