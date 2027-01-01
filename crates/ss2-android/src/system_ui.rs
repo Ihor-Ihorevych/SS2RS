@@ -39,7 +39,7 @@ const CUTOUT_API: i32 = 28;
 const GESTURE_EXCLUSION_API: i32 = 29;
 
 /// `WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON`: a film, a talk or a wait for the others is no reason to go dark,
-/// and nobody touches the screen who plays with a gamepad.
+/// and nobody touches the screen who plays with a gamepad. Taken back while the game stands untouched (T03-168).
 const KEEP_SCREEN_ON: i32 = 0x80;
 
 /// The `MotionEvent.AXIS_*` numbers a pad is asked about: X, Y, Z, RX, RY, RZ, the hat, throttle, rudder, wheel and the triggers
@@ -68,6 +68,8 @@ pub struct AndroidSystemUi {
     pads_warned: Mutex<Option<(String, Instant)>>,
     /// What the system was last told about its edge swipes (on, width, height), so that it is told again only when that changes.
     edge_swipes: Mutex<Option<(bool, u32, u32)>>,
+    /// The screen was last let go dark (T03-168); `enter_immersive` keeps it on again.
+    screen_let_go: Mutex<bool>,
     /// The system refused a tick: it was said once, and none is asked for again.
     tick_refused: Arc<AtomicBool>,
 }
@@ -81,6 +83,7 @@ impl AndroidSystemUi {
             pads: Mutex::default(),
             pads_warned: Mutex::new(None),
             edge_swipes: Mutex::new(None),
+            screen_let_go: Mutex::new(false),
             tick_refused: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -179,6 +182,25 @@ fn go_immersive(env: &mut Env, activity: &JObject) -> JniResult<()> {
         jni_sig!("(I)V"),
         &[JValue::Int(IMMERSIVE_FLAGS)],
     )?;
+    Ok(())
+}
+
+/// Keep the screen on while the window shows, or leave it to the phone's own time. On the UI thread.
+fn set_screen_on(env: &mut Env, activity: &JObject, on: bool) -> JniResult<()> {
+    let window = env
+        .call_method(
+            activity,
+            jni_str!("getWindow"),
+            jni_sig!("()Landroid/view/Window;"),
+            &[],
+        )?
+        .l()?;
+    let flag = [JValue::Int(KEEP_SCREEN_ON)];
+    if on {
+        env.call_method(&window, jni_str!("addFlags"), jni_sig!("(I)V"), &flag)?;
+    } else {
+        env.call_method(&window, jni_str!("clearFlags"), jni_sig!("(I)V"), &flag)?;
+    }
     Ok(())
 }
 
@@ -691,6 +713,30 @@ impl SystemUi for AndroidSystemUi {
         if let Ok(mut told) = self.edge_swipes.lock() {
             *told = None;
         }
+        if let Ok(mut let_go) = self.screen_let_go.lock() {
+            *let_go = false;
+        }
+    }
+
+    fn keep_screen_on(&self, on: bool) {
+        let Ok(mut let_go) = self.screen_let_go.lock() else {
+            return;
+        };
+        if *let_go != on {
+            return;
+        }
+        *let_go = !on;
+        let app = self.app.clone();
+        self.app.run_on_java_main_thread(Box::new({
+            let app = app.clone();
+            move || {
+                if let Err(error) =
+                    with_activity(&app, |env, activity| set_screen_on(env, activity, on))
+                {
+                    tracing::warn!("the screen's rest was not set: {error}");
+                }
+            }
+        }));
     }
 
     fn keep_edge_swipes(&self, on: bool, width: u32, height: u32) {

@@ -139,6 +139,8 @@ pub(crate) mod netricsa;
 mod profile_flow;
 #[path = "app_saves.rs"]
 mod saves;
+#[path = "screen_rest.rs"]
+mod screen_rest;
 #[path = "app_setup.rs"]
 mod setup_screen;
 #[path = "app_slots.rs"]
@@ -1046,6 +1048,8 @@ struct App {
     low_memory: low_memory::LowMemory,
     /// T03-167: whether the phone's graphics driver brings the game down.
     driver_watch: crate::driver_watch::DriverWatch,
+    /// T03-168: how long a game that stands has not been touched.
+    screen_rest: screen_rest::ScreenRest,
     /// The menus in the original's look (T10-047).
     menu_view: MenuView,
     /// T10-020b: the statistics of the level just ended, on screen until "Continue".
@@ -1630,6 +1634,7 @@ impl App {
             loading_screen: LoadingScreen::default(),
             low_memory: Default::default(),
             driver_watch: Default::default(),
+            screen_rest: Default::default(),
             menu_view: MenuView::default(),
             level_end: None,
             movie: None,
@@ -6768,6 +6773,9 @@ const MAX_WORLD_STEP: f32 = 0.1;
 
 impl AppHandler for App {
     fn event(&mut self, event: PlatformEvent) -> AppControl {
+        if matches!(event, PlatformEvent::Input(_)) {
+            self.screen_rest.touched();
+        }
         // T03-106: the menus are laid out for the finger the display needs, before anything is pressed on them.
         self.sync_finger();
         // T10-213: a press and the text that comes with it tell what is printed on the key, whoever takes them.
@@ -7135,6 +7143,7 @@ impl AppHandler for App {
             let dt = frame.delta.as_secs_f32();
             self.hot_reload.tick_shaders(dt, renderer);
         }
+        self.rest_the_screen(frame.delta.as_secs_f32());
         self.touch_tick();
         self.keyboard_tick(frame.delta.as_secs_f32());
         // T04-052: a changed window mode or resolution the player has not kept is put back when its time is up.

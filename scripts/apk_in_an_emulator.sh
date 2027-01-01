@@ -334,6 +334,37 @@ if logged "(Vulkan"; then
   adb exec-out screencap -p > "${out}/without-cache.png"
   if ! python3 "${here}/picture_has_colours.py" "${out}/without-cache.png" 12; then fail "the screen is empty without the cache"; fi
 fi
+# Where the system says how the app ended (Android 11 and newer), only a crash counts, not the ends this script makes.
+if [ "${api}" -ge 30 ]; then
+  echo "== a graphics driver that crashes the game twice"
+  # After two crashes with no minute of play between them the game tries OpenGL by itself (T03-167).
+  adb shell "find /data/data/${package} -name graphics-start -delete"
+  adb shell am force-stop "${package}"
+  sleep 2
+  adb logcat -c || true
+  start
+  for round in 1 2; do
+    within 60 logged "GPU: " || fail "no picture before crash ${round} of the driver"
+    sleep 5
+    # The question about the crash before lies over the game, which is not in use then.
+    if [ "${round}" -gt 1 ]; then
+      within 60 offered || fail "nobody offers a report after crash 1 of the driver"
+      within 20 tap "Not now" || fail "the question after the crash does not close"
+      sleep 3
+    fi
+    if logged "trying OpenGL"; then fail "OpenGL is tried before crash ${round}"; fi
+    adb shell kill -SEGV "$(pid)"
+    within 30 gone || fail "the app outlived crash ${round} of the driver"
+    sleep 3
+    adb logcat -c || true
+    start
+  done
+  within 60 logged "trying OpenGL" || fail "two crashes did not lead to OpenGL"
+  within 60 logged "GPU: .*(Gl" || fail "the game does not start with OpenGL"
+  sleep 5
+  running || fail "the app closed by itself with OpenGL"
+  adb logcat -d -s SS2RS:* | grep -E "trying OpenGL|GPU: " | cut -c1-200
+fi
 echo "== it starts on Android API ${api}"
 
 # shellcheck source=scripts/import_in_an_emulator.sh

@@ -121,7 +121,11 @@ loses it now and then), the script says so and starts over, three times at most.
 `scripts/level_in_an_emulator.sh` goes in by the menu, turns the view with one finger and walks with another, and leaves the level: by the
 back button, the home screen, a dark screen, the notifications, a turn of the phone. Each time the game has to wait in its pause
 menu, and "Resume" has to show the picture from before (nothing moves in that room) without loading it anew. Then it closes the app from
-the home screen: "Continue" has to bring the player back to the same place.
+the home screen: "Continue" has to bring the player back to the same place. On Android 11 and newer it also waits on pause for more than
+two minutes: the window then has to stop asking for the screen, and to ask again when the level goes on (T03-168).
+
+**A graphics driver that crashes (T03-167).** On Android 11 and newer the script crashes the app twice from outside, as a driver would;
+the start after that has to come up with OpenGL.
 
 **A gamepad (T03-128).** On Android 12 and newer the script makes an Xbox pad with Android's own `uinput` tool, as one that is connected by
 Bluetooth describes itself, and goes through our first page with it: the cross, a tap of it that is shorter than a frame, the stick, and
@@ -370,7 +374,9 @@ Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `to
 
 An attached gamepad (Bluetooth or cable) works the menus and the game with the buttons of `docs/PLAYING.md`; how it is read is in
 [GAMEPADS.md](GAMEPADS.md). While it is used the touch controls are not shown; a finger brings them back. The screen no longer goes dark
-while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not.
+while the game is in front (`FLAG_KEEP_SCREEN_ON`), pad or not, except over a menu, a paused level or its statistics that nobody has
+touched for two minutes (T03-168, `screen_rest.rs`): then the phone's own time for the screen counts. An import, a level that loads,
+a film and a co-op game keep it on.
 
 ### Typing (T10-153)
 
