@@ -733,3 +733,4 @@ SS2RSTrouble.SendFailed=Не удалось отправить отчет:
 SS2RSTrouble.ErrNoAdapter=подходящая видеокарта не найдена: {reason}
 SS2RSTrouble.ErrNoRoom=видеокарте не хватает места: {reason}
 SS2RSTrouble.ErrLost=связь с видеокартой потеряна: {reason}
+SS2RSTrouble.LinuxNoGraphics=Графика не запускается: {error}. SS2RS нужна видеокарта с поддержкой Vulkan. Установите драйвер Vulkan для своей видеокарты из пакетов системы (mesa-vulkan-drivers или vulkan-radeon для AMD и Intel, собственный драйвер NVIDIA для NVIDIA) и запустите SS2RS снова.

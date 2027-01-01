@@ -59,9 +59,12 @@ fn open(url: &str) -> bool {
         .spawn();
     match child {
         Ok(mut child) => {
+            // `xdg-open` and `open` start all the same where no browser is there, and say so with their exit code (T03-162): on a
+            // Steam Deck in game mode, say. It may also be the browser itself that runs on, so the wait is short.
+            let failed = !cfg!(windows) && failed_within(&mut child, FAILS_WITHIN);
             // The helper ends by itself; somebody has to take its exit code, or it stays in the process list.
             std::thread::spawn(move || child.wait());
-            true
+            !failed
         }
         Err(error) => {
             tracing::warn!("no program to open a link with: {error}");
@@ -70,9 +73,60 @@ fn open(url: &str) -> bool {
     }
 }
 
+/// How long the system's helper has to say that it found nothing to open a link with. The game stands still meanwhile.
+#[cfg(not(target_os = "android"))]
+const FAILS_WITHIN: std::time::Duration = std::time::Duration::from_millis(700);
+
+/// Whether `child` ends within `time`, and with an error.
+#[cfg(not(target_os = "android"))]
+fn failed_within(child: &mut std::process::Child, time: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + time;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return !status.success(),
+            Ok(None) if std::time::Instant::now() < until => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            _ => return false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_helper_that_finds_no_browser_is_noticed_and_one_that_runs_on_is_not_waited_for() {
+        use std::process::{Command, Stdio};
+        use std::time::{Duration, Instant};
+        let run = |windows: &str, other: &str| {
+            let mut command = if cfg!(windows) {
+                let mut command = Command::new("cmd");
+                command.args(["/d", "/c", windows]);
+                command
+            } else {
+                let mut command = Command::new("sh");
+                command.args(["-c", other]);
+                command
+            };
+            command
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap()
+        };
+        let long = Duration::from_secs(30);
+        assert!(failed_within(&mut run("exit 3", "exit 3"), long));
+        assert!(!failed_within(&mut run("exit 0", "exit 0"), long));
+        let mut browser = run("ping -n 20 127.0.0.1", "exec sleep 20");
+        let from = Instant::now();
+        assert!(!failed_within(&mut browser, Duration::from_millis(50)));
+        assert!(from.elapsed() < Duration::from_secs(10));
+        browser.kill().unwrap();
+        browser.wait().unwrap();
+    }
 
     #[test]
     fn only_plain_https_addresses_are_opened() {

@@ -107,6 +107,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSTrouble.AskGroup",
         "The Telegram group of SS2RS is the place for questions, reports and talk.\n\nDoes something look wrong, or does the game run badly? Send a report: it says which phone you have and what the game did. IP addresses are left out, and you choose where it goes.",
     ),
+    (
+        "SS2RSTrouble.LinuxNoGraphics",
+        "cannot start the renderer: {error}. SS2RS needs a graphics card that can draw with Vulkan. Install the Vulkan driver for your graphics card from the packages of your system (mesa-vulkan-drivers or vulkan-radeon for AMD and Intel, NVIDIA's own driver for NVIDIA) and start SS2RS again.",
+    ),
     // The renderer's own errors, which stand in the sentences above (`ss2_render::RenderError`).
     (
         "SS2RSTrouble.ErrNoAdapter",

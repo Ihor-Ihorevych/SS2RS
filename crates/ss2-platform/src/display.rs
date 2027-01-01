@@ -3,9 +3,10 @@
 //! The choosing itself is pure and tested in `ss2_platform_api::display`.
 
 use ss2_platform_api::{
-    DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, VideoMode, plan_display_on,
+    DisplayPlan, DisplayRequest, MonitorInfo, ResolvedMode, VideoMode, WindowMode, plan_display_on,
 };
 use winit::monitor::{MonitorHandle, VideoModeHandle};
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use winit::window::Fullscreen;
 
 use crate::translate;
@@ -55,6 +56,23 @@ fn snapshot(
         .collect()
 }
 
+/// Whether the desktop of `display` lets a program change a monitor's video mode. Wayland does not: `winit` lists the modes there
+/// and then ignores a wish for one, which left the game in its window (T03-162).
+pub(crate) fn may_switch_modes(display: &impl HasDisplayHandle) -> bool {
+    !display
+        .display_handle()
+        .is_ok_and(|display| matches!(display.as_raw(), RawDisplayHandle::Wayland(_)))
+}
+
+/// `request` without what the desktop cannot do: exclusive fullscreen is borderless where no mode can be switched to.
+fn possible(request: &DisplayRequest, may_switch: bool) -> DisplayRequest {
+    let mut request = request.clone();
+    if request.mode == WindowMode::Exclusive && !may_switch {
+        request.mode = WindowMode::Borderless;
+    }
+    request
+}
+
 /// The monitors as plain data (for the options screen: monitor names and resolution lists).
 pub fn list_monitors(
     monitors: impl IntoIterator<Item = MonitorHandle>,
@@ -75,13 +93,15 @@ pub fn position_of(
 }
 
 /// Plan `request` for the given monitors and return the `winit` fullscreen setting for the
-/// plan (`None` = a normal window) together with the plan itself (log its `notes`).
+/// plan (`None` = a normal window) together with the plan itself (log its `notes`). `may_switch`: whether the desktop lets a
+/// program change the monitor's video mode (Wayland does not).
 pub fn resolve_fullscreen(
     monitors: impl IntoIterator<Item = MonitorHandle>,
     primary: Option<&MonitorHandle>,
+    may_switch: bool,
     request: &DisplayRequest,
 ) -> (Option<Fullscreen>, DisplayPlan) {
-    resolve_fullscreen_on(monitors, primary, None, request)
+    resolve_fullscreen_on(monitors, primary, None, may_switch, request)
 }
 
 /// [`resolve_fullscreen`] for a window that is on the monitor `here`: a request that names no monitor stays there (`ss2_platform_api::plan_display_on`).
@@ -89,12 +109,17 @@ pub fn resolve_fullscreen_on(
     monitors: impl IntoIterator<Item = MonitorHandle>,
     primary: Option<&MonitorHandle>,
     here: Option<&MonitorHandle>,
+    may_switch: bool,
     request: &DisplayRequest,
 ) -> (Option<Fullscreen>, DisplayPlan) {
     let snapshots = snapshot(monitors, primary);
     let infos: Vec<MonitorInfo> = snapshots.iter().map(|s| s.info.clone()).collect();
     let here = here.and_then(|h| snapshots.iter().position(|s| &s.handle == h));
-    let plan = plan_display_on(request, &infos, here);
+    let mut plan = plan_display_on(&possible(request, may_switch), &infos, here);
+    if request.mode == WindowMode::Exclusive && !may_switch {
+        plan.notes
+            .push("this desktop (Wayland) has no exclusive fullscreen: borderless".to_owned());
+    }
     let chosen = plan.monitor.and_then(|i| snapshots.get(i));
     let borderless = || Fullscreen::Borderless(chosen.map(|s| s.handle.clone()));
     let fullscreen = match plan.mode {
@@ -139,7 +164,33 @@ pub(crate) fn fit_to_monitor(size: (u32, u32), scale: f32, monitor: (u32, u32)) 
 
 #[cfg(test)]
 mod tests {
-    use super::fit_to_monitor;
+    use super::{DisplayRequest, WindowMode, fit_to_monitor, possible};
+
+    /// T03-162: on Wayland a window that asks for exclusive fullscreen stays a window.
+    #[test]
+    fn exclusive_is_borderless_where_no_mode_can_be_switched_to() {
+        for mode in [
+            WindowMode::Windowed,
+            WindowMode::Borderless,
+            WindowMode::Exclusive,
+        ] {
+            let request = DisplayRequest {
+                mode,
+                resolution: Some((1280, 720)),
+                ..DisplayRequest::default()
+            };
+            assert_eq!(possible(&request, true), request);
+            let there = possible(&request, false);
+            assert_eq!(
+                there.mode,
+                match mode {
+                    WindowMode::Windowed => WindowMode::Windowed,
+                    _ => WindowMode::Borderless,
+                }
+            );
+            assert_eq!(there.resolution, request.resolution);
+        }
+    }
 
     #[test]
     fn a_window_that_fits_is_left_alone() {

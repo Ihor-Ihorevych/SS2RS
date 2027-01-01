@@ -733,3 +733,4 @@ SS2RSTrouble.SendFailed=Der Bericht konnte nicht gesendet werden:
 SS2RSTrouble.ErrNoAdapter=keine passende Grafikkarte gefunden: {reason}
 SS2RSTrouble.ErrNoRoom=die Grafikkarte hat keinen Platz: {reason}
 SS2RSTrouble.ErrLost=Verbindung zur Grafikkarte verloren: {reason}
+SS2RSTrouble.LinuxNoGraphics=Die Grafik startet nicht: {error}. SS2RS braucht eine Grafikkarte, die mit Vulkan zeichnen kann. Installiere den Vulkan-Treiber für deine Grafikkarte aus den Paketen deines Systems (mesa-vulkan-drivers oder vulkan-radeon für AMD und Intel, den eigenen Treiber von NVIDIA für NVIDIA) und starte SS2RS erneut.

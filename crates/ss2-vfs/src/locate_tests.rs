@@ -478,6 +478,35 @@ fn linux_steam_gog_and_wine_places_are_searched_under_the_home_folder() {
     );
 }
 
+/// T03-162: `~/.steam/steam` is a link to the folder Steam lives in; the game was listed once for each.
+#[test]
+fn a_game_that_is_reached_by_a_link_too_is_listed_once() {
+    let game = "steamapps/common/Serious Sam 2";
+    let mut env = linux().with_link(
+        format!("/home/ann/.steam/steam/{game}"),
+        format!("/home/ann/.local/share/Steam/{game}"),
+    );
+    for root in ["/home/ann/.steam/steam", "/home/ann/.local/share/Steam"] {
+        env = env
+            .with_dir(format!("{root}/steamapps/common"), &["Serious Sam 2"])
+            .with_dir(format!("{root}/{game}"), &["All_PC_01.gro"]);
+    }
+    let d = discover(&env, None);
+    assert_eq!(d.candidates.len(), 1, "{d:?}");
+    assert_eq!(d.candidates[0].sources, [CandidateSource::Steam]);
+    // A second copy, of another Steam, is one of its own.
+    let env = env
+        .with_dir(
+            "/home/ann/snap/steam/common/.local/share/Steam/steamapps/common",
+            &["Serious Sam 2"],
+        )
+        .with_dir(
+            format!("/home/ann/snap/steam/common/.local/share/Steam/{game}"),
+            &["All_PC_01.gro"],
+        );
+    assert_eq!(discover(&env, None).candidates.len(), 2);
+}
+
 /// A machine of this family where the game sits in `steamapps/common` of the Steam folder `root`.
 fn steam_at(mut env: FakeEnvironment, root: &str) -> Discovery {
     let common = format!("{root}/steamapps/common");

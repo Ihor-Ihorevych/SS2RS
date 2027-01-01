@@ -267,6 +267,7 @@ impl PlatformWindow {
             self.window.available_monitors(),
             self.window.primary_monitor().as_ref(),
             here.as_ref(),
+            display::may_switch_modes(&self.display),
             request,
         );
         for note in &plan.notes {
@@ -723,6 +724,7 @@ impl Driver<'_> {
         let (fullscreen, plan) = display::resolve_fullscreen(
             event_loop.available_monitors(),
             event_loop.primary_monitor().as_ref(),
+            display::may_switch_modes(&event_loop.owned_display_handle()),
             &self.config.display_request(),
         );
         for note in &plan.notes {
