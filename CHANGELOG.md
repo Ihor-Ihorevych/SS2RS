@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A swipe on a laptop's touchpad, or a wheel that turns without notches, no longer runs through all your weapons or to the end of Netricsa's page. The number pad's arrows work in the menus.
 - Turrets, mounted guns and vehicles have their sight, as in the original: a ring that grows with what is near and takes the colour of an enemy's health.
 - Linux: "exclusive" fullscreen on a Wayland desktop fills the screen instead of leaving the game in its window, a link that no browser opens shows its address, and the first start lists the game of your Steam once, not twice.
 - When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.

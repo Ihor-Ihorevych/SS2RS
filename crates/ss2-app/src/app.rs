@@ -70,7 +70,7 @@ use crate::frame_limit::{self, FrameLimiter, ScreenRate, ScreenWait};
 use crate::frame_stats::{self, FrameStats, Stage};
 use crate::game_sound::{AppAudio, LevelAudio};
 use crate::hud_view::{self, HudView};
-use crate::input::{WizardKeys, nav_for_button, nav_for_key};
+use crate::input::{WheelRest, WizardKeys, nav_for_button, nav_for_key};
 use crate::item_render::{self, ItemDraws, ItemModelCache};
 use crate::late_steps::{LateSteps, Numbers};
 use crate::level_end::LevelEnd;
@@ -1143,6 +1143,9 @@ struct App {
     dpad: StickNavigator,
     /// The mouse wheel's notches not yet spent moving a menu's focus.
     menu_wheel: f32,
+    /// The same of the weapons, and of the lines of Netricsa's page (T03-163).
+    weapon_wheel: WheelRest,
+    page_wheel: WheelRest,
     /// Whether the stick has been neutral since play last held it: a stick already pushed when a menu opens (strafing) steps nothing until it is let go once.
     stick_armed: bool,
     /// The keys whose fresh press came while a menu had the keyboard. A repeat of any other key was held down before (the strafe key of the moment the
@@ -1532,15 +1535,13 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
 }
 
 /// The mouse wheel while playing (T09-185), as the original binds it: up is the next weapon
-/// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for a literal `0.0`.
+/// ([`SwitchRequest::Next`]), down the previous one ([`SwitchRequest::Previous`]); `None` for no whole notch.
 /// `B` and `V` are the original's keys for the same two ([`crate::weapon_keys`]).
-fn scroll_switch_request(dy: f32) -> Option<SwitchRequest> {
-    if dy > 0.0 {
-        Some(SwitchRequest::Next)
-    } else if dy < 0.0 {
-        Some(SwitchRequest::Previous)
-    } else {
-        None
+fn scroll_switch_request(notches: i32) -> Option<SwitchRequest> {
+    match notches.signum() {
+        1 => Some(SwitchRequest::Next),
+        -1 => Some(SwitchRequest::Previous),
+        _ => None,
     }
 }
 
@@ -1688,6 +1689,8 @@ impl App {
             dpad_xy: (0.0, 0.0),
             dpad: StickNavigator::new(),
             menu_wheel: 0.0,
+            weapon_wheel: WheelRest::default(),
+            page_wheel: WheelRest::default(),
             stick_armed: true,
             menu_keys: std::collections::HashSet::new(),
             clock: Duration::ZERO,
@@ -3687,7 +3690,7 @@ impl App {
                     // T09-036: the wheel already scrolls the level picker (`AppHandler::event`); here,
                     // `play_input` only runs while actually playing, so this is the one place it
                     // cycles weapons instead.
-                    if let Some(req) = scroll_switch_request(dy) {
+                    if let Some(req) = scroll_switch_request(self.weapon_wheel.turn(dy)) {
                         self.request_weapon_switch(req);
                     }
                 }
