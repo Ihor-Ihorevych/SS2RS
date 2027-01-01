@@ -1856,6 +1856,23 @@ fn the_hosts_burst_ends_the_predicted_missile_at_once_and_only_the_one_that_burs
     assert!(client.take_bursts().is_empty());
 }
 
+/// T08-194: a missile that burst on an enemy the client does not stop it at is well past him when the word of it comes.
+#[test]
+fn the_hosts_burst_ends_the_predicted_missile_that_flew_on_through_it() {
+    // A quarter of a second at 40 m/s: 10 m ahead. Another was fired just now.
+    let mut client = client_with_predicted(1, 5, 15);
+    client.set_launch_predicted(Some((2, 20)));
+    client.spawn(basic_spawn(rocket_class(40.0), Vec3::ZERO, Vec3::NEG_Z));
+    client.set_launch_predicted(None);
+    let source = crate::combat_fx::ProjectileSource::NONE;
+    let beside = Vec3::new(5.0, 0.0, -3.0);
+    assert!(!client.end_predicted_at(source, beside), "another's");
+    assert!(client.end_predicted_at(source, Vec3::new(0.3, 0.0, -3.0)));
+    assert_eq!(client.predicted_len(), 1);
+    let left = client.views().next().unwrap().position;
+    assert!(left.z > -1.0, "the new one flies on: {left}");
+}
+
 #[test]
 fn the_hosts_burst_does_not_touch_replicated_missiles() {
     let host = host_with_rocket(1, 3, 1);

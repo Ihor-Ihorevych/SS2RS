@@ -5,7 +5,7 @@
 //! of the world, for good: the host's records of that enemy found nothing to apply to. The enemy was then invisible on
 //! the guest, yet it shot, could be hit and dropped its loot.
 
-use super::tests::{pair, run};
+use super::tests::{pair, puppet, run, session};
 use super::*;
 use crate::projectile::{DamageHit, DamageTarget as _, DamageType};
 
@@ -139,6 +139,74 @@ fn a_guest_sees_the_body_burn_on() {
     send(&host, &mut replica, 10);
     replica.gameplay_mut().replica_advance(1.0 / 60.0);
     assert!(!burns(&host) && !burns(&replica), "gone");
+}
+
+/// T08-194: and so does one a spawner made, which has another number on the guest than on the host.
+#[test]
+fn a_guest_sees_the_body_of_a_spawned_enemy_burn_on() {
+    use ss2_sim::{Record, RecordValue, Transform};
+    let float = |name: &'static str| ("SSpawnerEntity", name, RecordValue::Float(0.0));
+    let mut spawner = Record {
+        placement: Some(Transform::from_translation([6.0, 0.0, -9.0])),
+        ..Record::new(300, "SSpawnerEntity")
+    }
+    .member("CEntityProperties", "4", RecordValue::Text(String::new()))
+    .member("CEntity", "1", RecordValue::Int(300))
+    .member("SSpawnerEntity", "1", RecordValue::Int(1))
+    .member("SSpawnerEntity", "2", RecordValue::Int(100))
+    .member("SSpawnerEntity", "120", RecordValue::Ref(Some(301)))
+    .member("SSpawnerEntity", "200", RecordValue::Int(3));
+    for (class, name, value) in ["3", "4", "5", "23"].map(float) {
+        spawner = spawner.member(class, name, value);
+    }
+    let level = [spawner, puppet(301, [9.0, 0.0, -9.0])];
+    let (mut host, mut replica) = (session(), session());
+    host.gameplay_mut().spawn_records(&level);
+    replica.gameplay_mut().spawn_records(&level);
+    replica.become_replica(PlayerSlot(1));
+    let by = host.gameplay().spawner_ids().next().unwrap();
+    let spawn = |host: &mut PlaySession| {
+        let before = ids(host);
+        assert!(host.gameplay_mut().trigger_spawner_spawn_one(by).is_some());
+        run(host, 2);
+        let new = ids(host).into_iter().find(|id| !before.contains(id));
+        new.expect("one more")
+    };
+    let kill = |host: &mut PlaySession, id| {
+        let hit = killing_hit(host.gameplay().puppet(id).unwrap());
+        let puppet = host.gameplay_mut().puppet_mut(id).unwrap();
+        puppet.receive_damage(hit);
+        host.gameplay_mut().sync_deaths();
+    };
+    // The first comes and goes without the guest, so that the two count differently from here on.
+    let unseen = spawn(&mut host);
+    kill(&mut host, unseen);
+    host.gameplay_mut().tick_corpses(60.0);
+    let victim = spawn(&mut host);
+    let target = host.gameplay().puppet(victim).unwrap().target_id();
+    host.flames.ignite(target, Vec3::Y);
+    send(&host, &mut replica, 5);
+    let local = replica.gameplay().replica_local_id(victim.to_u64());
+    assert_ne!(local, victim, "another number here");
+    let burning = |s: &PlaySession| -> Vec<_> {
+        let all = s.burning_puppets();
+        all.iter().map(|b| b.entity).collect()
+    };
+    assert_eq!(burning(&replica), [local], "alive and burning");
+    kill(&mut host, victim);
+    for tick in 6..10 {
+        run(&mut host, 1);
+        send(&host, &mut replica, tick);
+        replica.gameplay_mut().replica_advance(1.0 / 60.0);
+    }
+    assert!(replica.gameplay().puppet(local).is_none());
+    assert_eq!(burning(&host), [victim]);
+    assert_eq!(burning(&replica), [victim], "its body burns");
+    host.gameplay_mut().tick_corpses(60.0);
+    run(&mut host, 1);
+    send(&host, &mut replica, 10);
+    replica.gameplay_mut().replica_advance(1.0 / 60.0);
+    assert!(burning(&replica).is_empty(), "gone");
 }
 
 /// What a script's `Disappear` and `Appear` do to the roster the draws are made from: a puppet that shows itself again must

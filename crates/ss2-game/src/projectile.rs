@@ -1154,6 +1154,9 @@ pub const MAX_COAST: f32 = 0.15;
 const FALLBACK_MATCH_AGE: f32 = 0.3;
 /// A predicted missile this close to the host's burst, metres, is the one that burst (T08-070).
 pub const BURST_MATCH_RADIUS: f32 = 4.0;
+/// How near the way it flew has to pass the burst, metres, and for how many seconds that is looked back (T08-194).
+const BURST_PASS_RADIUS: f32 = 2.0;
+const BURST_LOOK_BACK: f32 = 0.5;
 /// A blend longer than this, metres, is not worth showing: the missile is just drawn where the host has it.
 const MAX_BLEND: f32 = 12.0;
 
@@ -1305,15 +1308,25 @@ impl ProjectileWorld {
     /// The host's burst of a missile of `source` at `at` arrived as an event (T08-070): the predicted missile of that
     /// kind nearest to it, within [`BURST_MATCH_RADIUS`], ends at once, without a word (the burst is drawn from the
     /// host's event, so it never bursts twice). `true` when one ended.
+    ///
+    /// One that flew through the place of the burst comes first (T08-194): what it burst on here is not in its way, so by the
+    /// time the host's word arrives it is as far behind that as it flies in the line's delay.
     pub fn end_predicted_at(&mut self, source: ProjectileSource, at: Vec3) -> bool {
         let found = self
             .live
             .iter()
             .enumerate()
             .filter(|(_, p)| p.predicted.is_some() && p.class.source == source)
-            .map(|(i, p)| (i, (p.position - at).length()))
-            .filter(|(_, d)| *d <= BURST_MATCH_RADIUS)
-            .min_by(|a, b| a.1.total_cmp(&b.1));
+            .filter_map(|(i, p)| {
+                let flown = p.velocity * p.age.min(BURST_LOOK_BACK);
+                let along = (p.position - at).dot(flown) / flown.length_squared().max(1e-6);
+                let passed = (p.position - flown * along.clamp(0.0, 1.0) - at).length();
+                let away = (p.position - at).length();
+                let through = passed <= BURST_PASS_RADIUS;
+                (through || away <= BURST_MATCH_RADIUS)
+                    .then_some((i, (!through, if through { passed } else { away })))
+            })
+            .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         match found {
             Some((i, _)) => {
                 self.live.remove(i);

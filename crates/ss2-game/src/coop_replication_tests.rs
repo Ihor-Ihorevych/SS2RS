@@ -12,13 +12,13 @@ use crate::play::{DeathCause, PlayInput};
 
 const DT: f32 = 1.0 / 60.0;
 
-fn session() -> PlaySession {
+pub(super) fn session() -> PlaySession {
     let room = Arc::new(LevelScene::test_room());
     let physics = build_static(&room).unwrap();
     PlaySession::new(room, physics)
 }
 
-fn puppet(id: u32, at: [f32; 3]) -> Record {
+pub(super) fn puppet(id: u32, at: [f32; 3]) -> Record {
     Record {
         placement: Some(Transform::from_translation(at)),
         ..Record::new(id, "SLeggedCharacterEntity")
