@@ -1727,6 +1727,8 @@ impl PlaySession {
         if self.gameplay.take_chapter_reset() && self.restart_from_script() {
             return;
         }
+        // T09-950: first, so that a player who comes back in this very update comes back to it.
+        self.mark_checkpoint();
         if self.return_pending {
             self.return_to_chapter(ResetKind::Death);
             // The team starts the chapter again together.
@@ -1742,8 +1744,6 @@ impl PlaySession {
                     }
                 }
             }
-        } else {
-            self.mark_checkpoint();
         }
     }
 

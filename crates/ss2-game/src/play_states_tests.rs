@@ -437,18 +437,18 @@ fn a_wait_for_an_event_in_the_tick_of_the_save_wakes_once() {
     }
 }
 
-/// The chapter's door and a death in one tick: the dead man comes back to the chapter before.
+/// The chapter's door and a death in one tick: the dead man comes back to the chapter that began
+/// (T09-950; the original saves at every chapter start, dead or alive).
 #[test]
-fn a_death_in_the_tick_a_chapter_begins_goes_back_to_the_one_before() {
+fn a_death_in_the_tick_a_chapter_begins_goes_back_to_the_new_one() {
     let (mut s, ids) = level();
     let second = ids[2];
     run(&mut s, &still(), 0.5);
-    let first = s.gameplay.current_chapter();
     assert!(s.gameplay.activate_chapter(second));
     kill(&mut s);
     run(&mut s, &still(), 8.0);
     assert!(s.health() > 0.0);
-    assert_eq!(s.gameplay.current_chapter(), first);
+    assert_eq!(s.gameplay.current_chapter(), Some(second));
 }
 
 /// The boss's death and the player's own in one tick: the chapter comes back with the boss alive,
