@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- After a player chose another profile, the name and character for co-op, the other co-op settings and the places and sizes of the touch buttons went on being kept in the profile the game had started with. Each profile keeps its own now.
 - Co-op: a player whose copy of the game has other patches than the host's is told so when a level is not the same in both. They used to play on with things missing or in the wrong place.
 - A copy of the game without its patches, or with only the early ones, has its real menus, lettering, pictures and crosshair. It had a bare list of buttons for a menu.
 - A report sent after a crash says more about it: the log no longer has a line for every single shot.

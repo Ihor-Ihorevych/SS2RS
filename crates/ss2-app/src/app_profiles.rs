@@ -16,6 +16,7 @@ use ss2_ui::profile_hub::HubLink;
 use ss2_ui::profile_screen::{ProfileCommand, ProfileScreen};
 
 use super::{App, MenuCommand, controls, options};
+use crate::touch_overlay::TouchPrefs;
 
 /// The caption of the options page of the keyboard and mouse controls (and the controller's one row), and of the page of the profile's game options.
 const CONTROLS_PAGE: &str = "CONTROLS";
@@ -325,6 +326,10 @@ impl App {
         self.options_path = Some(options_path.clone());
         self.save_dir = Some(paths.saves);
         self.mods_page.store = dir.as_deref().map(crate::mod_choice::store_path);
+        self.coop_ux.turn_to(&paths.settings);
+        self.coop_name = None;
+        self.apply_net_prefs();
+        self.turn_touch_to(dir.map(|d| d.join("touch.toml")));
 
         let core = Settings::load_from(&paths.settings);
         let mut loaded = options::load(&core, Some(&options_path));
@@ -371,6 +376,28 @@ impl App {
             Err(e) => tracing::warn!("the profile's mods could not be mounted: {e}"),
         }
         self.refresh_continue();
+    }
+
+    /// The touch controls of the profile whose `touch.toml` is at `path` (T10-222). A profile that has none yet keeps the buttons as
+    /// they are on the screen now, as it keeps the window and the graphics, and has them written down.
+    fn turn_touch_to(&mut self, path: Option<std::path::PathBuf>) {
+        self.touch_path = path;
+        let file = self.touch_path.as_deref();
+        match file.and_then(|path| std::fs::read_to_string(path).ok()) {
+            Some(text) => {
+                let phone = cfg!(target_os = "android");
+                let env = |name: &str| std::env::var(name).ok();
+                let prefs = TouchPrefs::from(Some(&text), &env, phone);
+                self.touch_prefs.settings = prefs.settings;
+                self.touch_prefs.layout = prefs.layout;
+                self.touch_arranged = Default::default();
+                if let Some(controls) = &mut self.touch_controls {
+                    controls.set_settings(prefs.settings);
+                }
+            }
+            None if self.touch_prefs.enabled => self.save_touch_prefs(),
+            None => {}
+        }
     }
 }
 
