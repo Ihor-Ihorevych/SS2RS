@@ -636,8 +636,8 @@ impl SettingsScreen {
     }
 
     /// Every word row `id` can show with its English text, before any translation: the words of a choice row, `on` and
-    /// `off` of a toggle. Empty for any other row, and for one that shows somebody's name for a thing
-    /// ([`ValueFormat::Verbatim`]).
+    /// `off` of a toggle, and what stands for no key and for no text (the empty word). Empty for any other row, and for one
+    /// that shows somebody's name for a thing ([`ValueFormat::Verbatim`]).
     pub fn words_of(&self, id: &str) -> Vec<(String, String)> {
         let Ok(i) = self.index(id) else {
             return Vec::new();
@@ -646,6 +646,7 @@ impl SettingsScreen {
         let words = match &row.kind {
             RowKind::Toggle => vec!["on".to_owned(), "off".to_owned()],
             RowKind::Choice(words) if row.format != ValueFormat::Verbatim => words.clone(),
+            RowKind::Key | RowKind::Text { .. } => vec![String::new()],
             _ => Vec::new(),
         };
         words
@@ -861,7 +862,7 @@ impl SettingsScreen {
         })
     }
 
-    /// The text to show for a row's pending value: `On`, `85%`, `90°`, `Extra large`.
+    /// The text to show for a row's pending value: `On`, `85%`, `Extra large`.
     pub fn display_value(&self, id: &str) -> Option<String> {
         let i = self.index(id).ok()?;
         Some(self.shown(i))

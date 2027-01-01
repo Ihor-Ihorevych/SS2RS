@@ -688,7 +688,7 @@ fn rows_read_the_way_a_player_expects() {
     assert_eq!(show("window_mode"), "Windowed");
     assert_eq!(show("resolution"), "1920x1080");
     assert_eq!(show("vsync"), "On");
-    assert_eq!(show("fov"), "80°");
+    assert_eq!(show("fov"), "80");
     assert_eq!(show("aspect"), "Spread out");
     assert_eq!(show("ui_scale"), "100%");
     assert_eq!(show("shadows"), "Medium");
@@ -1012,7 +1012,7 @@ fn the_steps_of_the_graphics_rows_are_the_ones_documented() {
     for id in ["lod_bias", "max_decals", "shadows", "bloom"] {
         assert_eq!(screen.row(id).unwrap().format, ValueFormat::Plain, "{id}");
     }
-    assert_eq!(screen.row("fov").unwrap().format, ValueFormat::Suffix("°"));
+    assert_eq!(screen.row("fov").unwrap().format, ValueFormat::Plain);
     assert_eq!(
         screen.row("anisotropy").unwrap().format,
         ValueFormat::Suffix("x")

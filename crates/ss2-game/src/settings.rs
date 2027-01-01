@@ -1309,9 +1309,9 @@ fn video_rows(resolutions: &[(u32, u32)], current: (u32, u32)) -> Vec<RowSpec> {
                 max: FOV_RANGE.1,
                 step: 5.0,
             },
+            // In degrees, without the sign: the menu's font has none and drew a question mark (T10-215).
             &defaults.fov.to_string(),
-        )
-        .format(ValueFormat::Suffix("°")),
+        ),
         slider_row("gamma", "Gamma"),
         RowSpec::new(
             "aspect",
