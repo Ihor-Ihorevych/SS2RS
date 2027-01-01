@@ -53,6 +53,64 @@ fn quad(
     );
 }
 
+/// T04-186: the particles of the sky's own scene are seen from its viewer and not from where the camera is, lie behind
+/// everything opaque however near they are, and take no fog.
+#[test]
+fn particles_of_the_sky_are_seen_from_its_viewer_behind_the_world() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen((64, 64)) else {
+        return;
+    };
+    let viewer = Vec3::new(0.0, -4000.0, 0.0);
+    let mut frame = ParticleFrame::default();
+    quad(
+        &mut frame,
+        None,
+        ParticleBlend::Additive,
+        -2.0,
+        4.0,
+        [0, 255, 0, 255],
+    );
+    for v in &mut frame.vertices {
+        v.position[1] += viewer.y;
+    }
+    // A square 4 m ahead covers the middle of the view; the cloud is 2 m from its own viewer.
+    let mesh = r.create_mesh(&square_mesh()).unwrap();
+    r.set_world(vec![WorldBatch {
+        mesh,
+        texture: None,
+        tint: [1.0, 0.0, 0.0, 1.0],
+        alpha_cutoff: None,
+        instances: vec![Mat4::from_translation(Vec3::new(70.0, 0.0, -4.0))],
+        lightmap: None,
+        shade: None,
+        passes: Vec::new(),
+    }])
+    .unwrap();
+    r.set_fog(Some(Fog {
+        colour: [0.0; 3],
+        strength: 1.0,
+        near: 0.0,
+        far: 1.0,
+        clip: None,
+    }))
+    .unwrap();
+    let camera = Camera {
+        position: Vec3::new(70.0, 0.0, 0.0),
+        ..Camera::default()
+    };
+    let before = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert!(close(px(&before, 4, 32), SKY_PX, 2));
+    r.set_sky_particles(&frame, viewer).unwrap();
+    let after = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert_eq!(px(&after, 32, 32), px(&before, 32, 32), "the wall hides it");
+    assert!(px(&after, 4, 32)[1] > 250, "{:?}", px(&after, 4, 32));
+    r.set_sky_particles(&ParticleFrame::default(), viewer)
+        .unwrap();
+    let none = r.render_world_to_image(&camera, None, SKY).unwrap();
+    assert!(close(px(&none, 4, 32), SKY_PX, 2));
+}
+
 fn square_mesh() -> MeshData {
     let v = |x: f32, y: f32| MeshVertex {
         position: [x, y, 0.0],

@@ -1271,7 +1271,8 @@ fn scene_of_world(
     }
 
     // The flares' images are read with the other textures, too.
-    let (flares, flare_parents) = flares::flares(&mut loader, &world.flares, world.sky.as_ref());
+    let sky_viewer = world.sky.as_ref().map(flares::sky_viewer);
+    let (flares, flare_parents) = flares::flares(&mut loader, &world.flares, sky_viewer);
 
     // The sky's faces are read with the other textures; a face whose image needs turning gets
     // its own turned copy after them.
@@ -1473,6 +1474,7 @@ fn scene_of_world(
         spawns,
         skipped: loader.skipped,
         sky,
+        sky_viewer,
         skinned_models,
         skinned_instances,
         movable: crate::scene::MovablePlacements::default(),

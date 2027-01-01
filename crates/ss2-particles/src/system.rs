@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ss2_core::math::{Quat, Vec3};
-use ss2_format_fx::pfx::{Effect, ParticleKind, ParticleTexture};
+use ss2_format_fx::pfx::{CloudsEffect, Effect, ParticleEffect, ParticleKind, ParticleTexture};
 use ss2_render_api::particles::{ParticleBlend, ParticleFrame};
 use ss2_render_api::transparency::{BlendMode, DrawItem, sort_draws};
 use ss2_render_api::{Camera, RenderId};
@@ -43,12 +43,16 @@ struct Entry {
     owner: Owner,
     /// One texture key per particle effect ([`ParticleSystem::textures`]).
     textures: Vec<Option<u32>>,
+    /// The same for the second texture of a clouds effect, its shafts of light.
+    shaft_textures: Vec<Option<u32>>,
     /// Removed by itself once it is [`EffectInstance::finished`].
     auto_remove: bool,
     /// How opaque it is drawn, 1 as authored.
     opacity: f32,
     /// Left out of the frames built; it is stepped as ever.
     hidden: bool,
+    /// Where it is seen from in place of the camera, for one in the sky's own scene ([`ParticleSystem::set_in_sky`]).
+    sky_viewer: Option<Vec3>,
 }
 
 struct Slot {
@@ -185,6 +189,11 @@ impl ParticleSystem {
             .iter()
             .map(|p| self.texture_key(&p.texture))
             .collect();
+        let shaft_textures = effect
+            .particle_effects
+            .iter()
+            .map(|p| shafts_of(p).and_then(|c| self.texture_key(&c.texture)))
+            .collect();
         let mut instance = EffectInstance::new(effect, stretch, seed, self.config.per_emitter_cap);
         if start {
             instance.start(self.now);
@@ -193,9 +202,11 @@ impl ParticleSystem {
             instance,
             owner,
             textures,
+            shaft_textures,
             auto_remove,
             opacity: 1.0,
             hidden: false,
+            sky_viewer: None,
         };
         if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
@@ -251,6 +262,14 @@ impl ParticleSystem {
     pub fn set_hidden(&mut self, h: EffectHandle, hidden: bool) {
         if let Some(e) = self.entry_mut(h) {
             e.hidden = hidden;
+        }
+    }
+
+    /// Make `h` part of the sky, seen from `viewer` wherever the camera is: its distance counts from there, and it is in
+    /// [`Self::build_sky_frame`] and no longer in [`Self::build_frame`].
+    pub fn set_in_sky(&mut self, h: EffectHandle, viewer: Vec3) {
+        if let Some(e) = self.entry_mut(h) {
+            e.sky_viewer = Some(viewer);
         }
     }
 
@@ -328,9 +347,10 @@ impl ParticleSystem {
             let Some(entry) = &mut slot.entry else {
                 continue;
             };
+            let seen_from = entry.sky_viewer.unwrap_or(camera);
             if entry
                 .instance
-                .step_in(now, &entry.owner, camera, &mut budget, world)
+                .step_in(now, &entry.owner, seen_from, &mut budget, world)
             {
                 stats.stepped += 1;
             }
@@ -358,20 +378,30 @@ impl ParticleSystem {
     /// fire's flame and its smoke change places from one frame to the next wherever their middles were nearly as far
     /// from the camera as each other (the smoke covered the flame in one frame and lay behind it in the next).
     pub fn build_frame(&mut self, camera: &Camera, out: &mut ParticleFrame<u32>) {
+        self.build(camera, false, out);
+    }
+
+    /// [`Self::build_frame`] of the effects in the sky ([`Self::set_in_sky`]), as `camera` sees them, which stands where
+    /// the sky is seen from and looks where the player does.
+    pub fn build_sky_frame(&mut self, camera: &Camera, out: &mut ParticleFrame<u32>) {
+        self.build(camera, true, out);
+    }
+
+    fn build(&mut self, camera: &Camera, in_sky: bool, out: &mut ParticleFrame<u32>) {
         out.clear();
         self.draws.clear();
         self.draw_refs.clear();
         let forward = camera.forward();
         for (si, slot) in self.slots.iter().enumerate() {
             let Some(entry) = &slot.entry else { continue };
-            if entry.hidden {
+            if entry.hidden || entry.sky_viewer.is_some() != in_sky {
                 continue;
             }
             let drawn = entry
                 .instance
                 .emitters()
                 .iter()
-                .any(|em| em.stepped && !em.particles.is_empty());
+                .any(|em| em.stepped && !(em.particles.is_empty() && em.shafts.is_empty()));
             if !drawn {
                 continue;
             }
@@ -392,10 +422,15 @@ impl ParticleSystem {
                 continue;
             };
             for (ei, em) in entry.instance.emitters().iter().enumerate() {
-                if !em.stepped || em.particles.is_empty() {
+                if !em.stepped {
                     continue;
                 }
-                push_emitter(out, &mut self.order, &view, self.now, entry, ei);
+                if !em.particles.is_empty() {
+                    push_emitter(out, &mut self.order, &view, self.now, entry, ei);
+                }
+                if !em.shafts.is_empty() {
+                    push_shafts(out, entry, ei);
+                }
             }
         }
     }
@@ -545,6 +580,31 @@ fn push_emitter(
                 }
             }
         };
+        out.push_quad(texture, blend, corners, uv, color);
+    }
+}
+
+/// The clouds effect `pe` is, if light falls through it in shafts.
+pub fn shafts_of(pe: &ParticleEffect) -> Option<&CloudsEffect> {
+    match &pe.kind {
+        ParticleKind::Clouds(c) if c.member_26 => Some(c),
+        _ => None,
+    }
+}
+
+/// Add the shafts of light of emitter `ei` of `entry`.
+fn push_shafts(out: &mut ParticleFrame<u32>, entry: &Entry, ei: usize) {
+    let Some(c) = shafts_of(&entry.instance.effect().particle_effects[ei]) else {
+        return;
+    };
+    let em = &entry.instance.emitters()[ei];
+    let texture = entry.shaft_textures[ei].as_ref();
+    let blend = ParticleBlend::from_gfu(c.rendering.blend);
+    let uv = atlas_rect(&c.texture, 0);
+    let [r, g, b, a] = em.color_fade;
+    for s in &em.shafts {
+        let color = to_u8(s.color, [r, g, b, a * entry.opacity]);
+        let corners = s.corners.map(|p| p.to_array());
         out.push_quad(texture, blend, corners, uv, color);
     }
 }

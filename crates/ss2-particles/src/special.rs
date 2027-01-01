@@ -17,10 +17,18 @@
 //! `member_8`) and a pitch between `member_4` and `member_5` degrees, as big as `member_6 x (0.5 + member_7 x r)` with
 //! `r` its frame's number; a puff lives for `member_9` seconds and shows two cloud frames that cross-fade (the
 //! first fades out in the second half of its life, the next fades in during the first), coloured between `member_11`
-//! and `member_12`. Only effects with `member_13` set draw (the others are the sun glare stage, which is not
-//! read: `member_26`, `member_16` to `member_22`). Quads are square, their numbers hashed from the puff's number.
-//! `member_14` does not move the puffs: it is the point the shafts of light of the second stage come from (or the
-//! effect's relevant entity in its place, T01-177), and that stage is not drawn (T09-817).
+//! and `member_12`. Only effects with `member_13` set draw them. Quads are square, their numbers hashed from the
+//! puff's number.
+//!
+//! **Shafts of light** (T04-186) fall through the puffs of a clouds effect with `member_26` set (one campaign level's,
+//! `1_8_BossArena`), from the point `member_14` in the effect's own axes, which does not move the puffs (T09-817). A
+//! puff whose inner face looks within `member_16` hundredths of a right angle of the light's way has `member_20` of them,
+//! the brighter the straighter the light falls on it. Each is a strip across the light's way, through a place within
+//! `member_19` of the puff's size about its middle, `member_17 x (0.5 + member_18 x r)` wide there and wider the further
+//! from the source, down to the height of the effect plus `member_30`. Its colour lies between `member_28` and
+//! `member_29` and swells and fades by up to `member_21` in `member_22` seconds. They have the effect's second texture
+//! and blending. **Stand-ins:** the hashed numbers, as for the puffs, and the effect's relevant entity, which would take
+//! the place of `member_14`, is not read (T01-177).
 
 use std::f32::consts::TAU;
 
@@ -28,7 +36,7 @@ use ss2_core::math::{Quat, Vec3};
 use ss2_format_fx::pfx::{AtomicEffect, CloudsEffect, ParticleEffect};
 
 use crate::curve::{argb_to_rgba, gradient_color, hashed_unit, sample};
-use crate::sim::{Particle, Placement};
+use crate::sim::{Particle, Placement, Shaft};
 
 /// A particle with nothing but what a drawn quad needs.
 fn quad(position: Vec3, size: f32, angle: f32, color: [f32; 4], frame: u32) -> Particle {
@@ -118,8 +126,9 @@ fn mix(from: [f32; 4], to: [f32; 4], t: f32) -> [f32; 4] {
     std::array::from_fn(|c| from[c] + (to[c] - from[c]) * t)
 }
 
-/// The clouds effect `c` at `time` seconds, placed at `origin`, as particles in `out` (module documentation: a
-/// stand-in).
+/// The clouds effect `c` at `time` seconds, placed at `origin`, as particles in `out` and its shafts of
+/// light in `shafts` (module documentation: a stand-in).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn clouds(
     c: &CloudsEffect,
     pe: &ParticleEffect,
@@ -128,9 +137,11 @@ pub(crate) fn clouds(
     stretch: f32,
     seed: u32,
     out: &mut Vec<Particle>,
+    shafts: &mut Vec<Shaft>,
 ) {
     out.clear();
-    if !c.member_13 {
+    shafts.clear();
+    if !c.member_13 && !c.member_26 {
         return;
     }
     let puffs = c.member_1.clamp(0, 256) as u32;
@@ -157,7 +168,7 @@ pub(crate) fn clouds(
         let rate = if turn_period == 0.0 {
             0.0
         } else {
-            roll(seed, i, 1) * 2.0 / -turn_period
+            ((roll(seed, i, 1) - 0.5) * 1.75 + 1.0) / -turn_period
         };
         let heading = (time - turn_period) * rate + roll(seed, i, 2) * TAU;
         let pitch = (pitch_low + (pitch_high - pitch_low) * roll(seed, i, 3)).to_radians();
@@ -167,6 +178,20 @@ pub(crate) fn clouds(
         let at = centre + turned * (Vec3::NEG_Z * distance) - Vec3::Y * (push * stretch);
         let size_of = |frame: u32| ((roll(seed, frame, 5) * spread + 0.5) * scale).max(0.001);
         let size = (size_of(frame_a) + (size_of(frame_b) - size_of(frame_a)) * phase) * stretch;
+        if c.member_26 {
+            let puff = Puff {
+                number: i,
+                at,
+                turned,
+                size,
+                frames: (frame_a, frame_b),
+                phase,
+            };
+            shafts_through(c, origin, &puff, time, stretch, seed, shafts);
+        }
+        if !c.member_13 {
+            continue;
+        }
         let tint_of = |frame: u32| mix(from, to, roll(seed, frame, 6));
         let tint = mix(tint_of(frame_a), tint_of(frame_b), phase);
         let fade_out = if phase <= 0.5 {
@@ -185,6 +210,83 @@ pub(crate) fn clouds(
             particle.up = turned * Vec3::Y;
             out.push(particle);
         }
+    }
+}
+
+/// A puff of cloud as the light falls through it.
+struct Puff {
+    /// Which one.
+    number: u32,
+    /// Its middle.
+    at: Vec3,
+    /// How it is turned: it looks at the effect's centre along its own +Z.
+    turned: Quat,
+    /// How big it is.
+    size: f32,
+    /// The two frames it shows, and how far it is from the first to the second.
+    frames: (u32, u32),
+    /// 0 at the first frame, 1 at the second.
+    phase: f32,
+}
+
+/// The shafts of light through `puff` of the clouds effect `c` (module documentation), added to `out`.
+fn shafts_through(
+    c: &CloudsEffect,
+    origin: &Placement,
+    puff: &Puff,
+    time: f32,
+    stretch: f32,
+    seed: u32,
+    out: &mut Vec<Shaft>,
+) {
+    let [widest_angle, width, width_spread, scatter] = c.floats_16_to_19;
+    let [flicker, flicker_period] = c.floats_21_22;
+    let source = origin.position + origin.rotation * (Vec3::from_array(c.member_14) * stretch);
+    let light = (puff.at - source).normalize_or_zero();
+    let least = (widest_angle * std::f32::consts::PI / 200.0).cos();
+    let straight = light.dot(puff.turned * Vec3::Z);
+    if light == Vec3::ZERO || straight <= least || least >= 1.0 {
+        return;
+    }
+    let brightness = (straight - least) / (1.0 - least);
+    let across = light
+        .cross(puff.at - origin.position)
+        .normalize_or(puff.turned * Vec3::X);
+    let floor = origin.position.y + c.member_30 * stretch;
+    let [from, to] = c.colors_28_29.map(argb_to_rgba);
+    let between = |a: f32, b: f32| a + (b - a) * puff.phase;
+    for k in 0..c.member_20.clamp(0, 32) as u32 {
+        // Its own numbers, apart from the puffs'; those of its place and width go with the puff's two frames.
+        let own = 0x1_0000 + puff.number * 32 + k;
+        let of_frame = |frame: u32, n: u32| {
+            roll(
+                seed,
+                own.wrapping_add((frame + 1).wrapping_mul(0x1_0000)),
+                n,
+            )
+        };
+        let blended = |n: u32| between(of_frame(puff.frames.0, n), of_frame(puff.frames.1, n));
+        let wide = ((blended(0) * width_spread + 0.5) * width).max(0.001) * stretch;
+        let aside = Vec3::new(blended(1) - 0.5, blended(2) - 0.5, 0.0) * (puff.size * scatter);
+        let middle = puff.at + puff.turned * aside;
+        let swell = if flicker_period == 0.0 {
+            0.0
+        } else {
+            ((roll(seed, own, 0) - 0.5 + time) / flicker_period * TAU).sin()
+        };
+        let lit = brightness * (1.0 - (swell + 1.0) * 0.5 * flicker.clamp(0.0, 1.0));
+        let top = [
+            middle - across * (wide * 0.5),
+            middle + across * (wide * 0.5),
+        ];
+        let foot = top.map(|p| {
+            let fall = (source.y - p.y).abs().max(0.001);
+            source + (p - source) * ((source.y - floor) / fall)
+        });
+        out.push(Shaft {
+            corners: [top[0], foot[0], foot[1], top[1]],
+            color: mix(from, to, roll(seed, own, 1)).map(|v| v * lit),
+        });
     }
 }
 

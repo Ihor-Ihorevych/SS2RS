@@ -28,12 +28,12 @@
 //! sort, blended farthest first); the sign of a billboard's rotation; a random graph's table.
 //!
 //! **The special effects** (T04-055): the atomic effect (3 files) by the engine's rule and the clouds effect (22
-//! files) as a stand-in with chosen numbers (`special`'s documentation says which); both are worked out again from
+//! files), its shafts of light included (T04-186), with its own random numbers (`special`'s documentation); both are worked out again from
 //! the effect's time each frame. **Collision** (1 effect): a particle of an effect that asks for it casts a ray over
 //! its step through a [`Collider`] and bounces on the floor plane by the effect's restitution, as the engine does
 //! (it reflects the vertical part of the direction whatever the surface it hit).
 //!
-//! **Not simulated yet** (counted by the census test): the glare stage of the clouds effects, the distance-dependent
+//! **Not simulated yet** (counted by the census test): the distance-dependent
 //! level of detail bits beyond the fade, and soft particles (the original has none: its particle shader reads no scene depth, T04-016b).
 
 pub mod curve;
