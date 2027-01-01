@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op over a slow or crowded connection: joining a big level no longer hangs on "waiting for the host". The host sends the level's state as fast as the guest's connection takes it, and who needed more than ten seconds for it then sees the game go on.
 - Linux: "exclusive" fullscreen on a Wayland desktop fills the screen instead of leaving the game in its window, a link that no browser opens shows its address, and the first start lists the game of your Steam once, not twice.
 - When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.
 - On a phone, the arrow on the page that starts a co-op game no longer covers the line about playing over the internet.
