@@ -194,6 +194,76 @@ fn walking_into_a_crate_pushes_it_and_a_heavy_one_stays() {
     );
 }
 
+/// T09-939: an enemy of 100 kg that accelerates with 40 goes for a player behind a box of `model`: where the box is after 4 s, and
+/// where the enemy.
+fn walked_into(model: &str) -> (Vec3, Vec3) {
+    let beast = Record {
+        placement: Some(Transform::from_translation([-4.0, 0.0, 0.0])),
+        ..Record::new(2, "SPuppetEntity")
+    }
+    .member("CEntity", "1", RecordValue::Int(2))
+    .member("SPuppetEntity", "en_slHealth", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_slHealthMax", RecordValue::Int(100))
+    .member("SPuppetEntity", "en_baAlignment", RecordValue::Int(1));
+    let (mut world, mut physics, ids) = world(&[prop(1, [0.0, 0.5, 0.0], model), beast]);
+    // A passage 1.6 m wide: no way round the box.
+    let (mut points, mut faces) = (Vec::new(), Vec::new());
+    let mut quad = |corners: [[f32; 3]; 4]| {
+        let first = points.len() as u32;
+        points.extend(corners.map(Vec3::from_array));
+        faces.extend([0, 2, 1, 0, 3, 2].map(|i| first + i));
+    };
+    let far = 30.0;
+    quad([
+        [-far, 0.0, -far],
+        [far, 0.0, -far],
+        [far, 0.0, far],
+        [-far, 0.0, far],
+    ]);
+    quad([
+        [-far, 0.0, -0.8],
+        [-far, 4.0, -0.8],
+        [far, 4.0, -0.8],
+        [far, 0.0, -0.8],
+    ]);
+    quad([
+        [far, 0.0, 0.8],
+        [far, 4.0, 0.8],
+        [-far, 4.0, 0.8],
+        [-far, 0.0, 0.8],
+    ]);
+    let triangles = faces.len() / 3;
+    physics
+        .set_static(
+            TriMesh::new(&points, &faces).unwrap(),
+            vec![Default::default(); triangles],
+        )
+        .unwrap();
+    let puppet = world.puppet_mut(ids[1]).unwrap();
+    puppet.legged = true;
+    puppet.motion = Some(crate::motion::tests::walker());
+    puppet.hull = crate::hull::Hull {
+        radius: 0.4,
+        top: 1.8,
+        ..Default::default()
+    };
+    let profile = crate::ai::AiProfile::default();
+    for _ in 0..240 {
+        physics.set_dynamic(world.colliders());
+        world.think_ai(&physics, &[Vec3::new(20.0, 1.7, 0.0)], &profile, DT);
+        world.step_props(&physics, DT);
+    }
+    (at(&world, ids[0]), world.puppet(ids[1]).unwrap().position)
+}
+
+#[test]
+fn an_enemy_pushes_a_light_crate_out_of_its_way_and_a_heavy_one_stops_it() {
+    let (crate_at, enemy) = walked_into(BOX);
+    assert!(crate_at.x > 0.2, "{crate_at} by {enemy}");
+    let (crate_at, enemy) = walked_into(HEAVY);
+    assert!(crate_at.x.abs() < 0.1, "{crate_at} by {enemy}");
+}
+
 #[test]
 fn the_crate_on_a_crate_that_breaks_falls() {
     let (mut world, mut physics, ids) =
