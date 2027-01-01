@@ -260,12 +260,14 @@ pub enum HudCmd {
         /// Multiplied with every texel.
         tint: Color,
     },
-    /// A picture turned about the middle of `rect` (clockwise, radians).
+    /// Part of a picture turned about the middle of `rect` (clockwise, radians).
     RotatedImage {
         /// Which picture.
         image: HudImage,
         /// Where, before the turn.
         rect: Rect,
+        /// As in [`HudCmd::Image`].
+        uv: [f32; 4],
         /// The turn.
         angle: f32,
         /// Multiplied with every texel.
@@ -355,6 +357,7 @@ impl HudFrame {
         self.cmds.push(HudCmd::RotatedImage {
             image,
             rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
             angle,
             tint,
         });

@@ -100,6 +100,7 @@ pub(crate) fn convert(cfg: &TextEffectConfiguration) -> TextFx {
                         _ => Side::Random,
                     })
                 }
+                LetterEffectKind::Rotate { from, to } => LetterKind::Turn([*from, *to]),
             },
             curves: curves(&e.base.graphs),
         })
@@ -156,6 +157,26 @@ mod tests {
             assert_eq!(c.position, (320.0, 386.0));
             assert!(c.background[3] > 0.0);
         }
+    }
+
+    /// Data-gated, and only with the Renovation mod in the install: its left weapon's line turns its letters (T10-219).
+    #[test]
+    fn the_renovation_mods_turning_letters_are_read() {
+        let dir = ss2_testkit::require_game_data!();
+        let choice = crate::mod_choice::ModChoiceInput {
+            command_line: Some(vec!["Sam2Renovation".to_owned()]),
+            ..Default::default()
+        };
+        let game = crate::level_session::GameData::open_with_mods(&dir, &choice)
+            .expect("the install mounts");
+        if game.mods().active.is_empty() {
+            eprintln!("skipped: the install has no Renovation mod");
+            return;
+        }
+        let choose = load(game.vfs()).choose_left.expect("changeleftweapon.tfx");
+        let turns = |l: &LetterPart| matches!(l.kind, LetterKind::Turn([from, to]) if from != to);
+        assert!(choose.letters.iter().any(turns), "{:?}", choose.letters);
+        eprintln!("timing {:?}, letters {:?}", choose.timing, choose.letters);
     }
 
     /// Data-gated: the left weapon's line is read with its letters' effects.

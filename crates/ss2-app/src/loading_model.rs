@@ -229,17 +229,16 @@ struct Piece {
 }
 
 impl Piece {
-    fn load(vfs: &dyn Vfs, path: &str, place: Mat4, clip: &str) -> Option<Self> {
-        let path = VfsPath::new(path).ok()?;
+    fn load(vfs: &dyn Vfs, path: &str, place: Mat4, clip: &str) -> Result<Self, String> {
+        let path = VfsPath::new(path).map_err(|e| e.to_string())?;
         let built = load_standalone_model(vfs, &path, &LoadOptions::default())
-            .map_err(|e| tracing::warn!(model = path.as_str(), error = %e, "loading model"))
-            .ok()?;
+            .map_err(|e| e.to_string())?;
         let clip = built.skinned.as_ref().map_or(0, |s| {
             (s.animations.iter())
                 .position(|a| a.name.eq_ignore_ascii_case(clip))
                 .unwrap_or(s.default_animation as usize)
         });
-        Some(Self {
+        Ok(Self {
             textures: built.textures.iter().map(Texels::new).collect(),
             paints: built.materials.iter().map(Paint::new).collect(),
             built,
@@ -323,13 +322,22 @@ impl Figure {
     fn load(vfs: &dyn Vfs, info: &ModelInfo) -> Option<Self> {
         // A model with bones carries what it holds itself; a pickup is a wrapper without a mesh.
         let whole = Piece::load(vfs, &info.path, Mat4::IDENTITY, &info.clip)
+            .map_err(|error| tracing::debug!(model = info.path, error, "loading model"))
+            .ok()
             .filter(|p| p.built.skinned.is_some());
         let pieces: Vec<Piece> = match whole {
             Some(piece) => vec![piece],
             None => (resolve_prop_models(vfs, &info.path).into_iter())
-                .filter_map(|p| Piece::load(vfs, &p.path, p.local_offset, &info.clip))
+                .filter_map(|p| {
+                    Piece::load(vfs, &p.path, p.local_offset, &info.clip)
+                        .map_err(|error| tracing::warn!(model = p.path, error, "loading model"))
+                        .ok()
+                })
                 .collect(),
         };
+        if pieces.is_empty() {
+            tracing::warn!(model = info.path, "loading model: nothing to draw");
+        }
         let bounds = Aabb::from_points((pieces.iter().flat_map(|p| p.posed(0.0))).flat_map(|p| {
             let corners = p.corners;
             p.indices

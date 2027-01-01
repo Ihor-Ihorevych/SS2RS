@@ -32,6 +32,12 @@ pub fn push_hud_frame(
             h: b.y - a.y,
         }
     };
+    let to_uv = |uv: &[f32; 4]| UvRect {
+        u0: uv[0],
+        v0: uv[1],
+        u1: uv[2],
+        v1: uv[3],
+    };
     for cmd in &hud.cmds {
         match cmd {
             HudCmd::Quad { rect, color } => {
@@ -46,22 +52,12 @@ pub fn push_hud_frame(
                 let Some(handle) = image_of(*image) else {
                     continue;
                 };
-                out.image_ex(
-                    handle,
-                    to_rect(rect),
-                    UvRect {
-                        u0: uv[0],
-                        v0: uv[1],
-                        u1: uv[2],
-                        v1: uv[3],
-                    },
-                    *tint,
-                    Filter::Linear,
-                );
+                out.image_ex(handle, to_rect(rect), to_uv(uv), *tint, Filter::Linear);
             }
             HudCmd::RotatedImage {
                 image,
                 rect,
+                uv,
                 angle,
                 tint,
             } => {
@@ -71,7 +67,7 @@ pub fn push_hud_frame(
                 out.image_rotated(
                     handle,
                     to_rect(rect),
-                    UvRect::FULL,
+                    to_uv(uv),
                     *tint,
                     Filter::Linear,
                     *angle,

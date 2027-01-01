@@ -143,7 +143,7 @@ impl BitmapFont {
     }
 
     /// [`draw_line`](Self::draw_line) with its own pixels per texel across and down (`px`), and each character changed
-    /// by what `letter` says of its place in `text`: its size about its own centre, and its offset in window pixels.
+    /// by what `letter` says of its place in `text`: its size and turn about its own centre, and its offset in window pixels.
     /// The pen is not changed.
     #[allow(clippy::too_many_arguments)]
     pub fn draw_letters(
@@ -172,24 +172,37 @@ impl BitmapFont {
                 let l = letter(i);
                 let (w, h) = (g.w as f32 * px.x, g.h as f32 * px.y);
                 let (aw, ah) = (self.atlas.0 as f32, self.atlas.1 as f32);
-                out.cmds.push(HudCmd::Image {
-                    image: self.image,
-                    rect: Rect {
-                        x: left
-                            + (pen + g.x_offset) as f32 * px.x
-                            + w * (1.0 - l.scale[0]) / 2.0
-                            + l.offset[0],
-                        y: at.y + h * (1.0 - l.scale[1]) / 2.0 + l.offset[1],
-                        w: w * l.scale[0],
-                        h: h * l.scale[1],
-                    },
-                    uv: [
-                        g.x as f32 / aw,
-                        g.y as f32 / ah,
-                        (g.x + g.w) as f32 / aw,
-                        (g.y + g.h) as f32 / ah,
-                    ],
-                    tint,
+                let rect = Rect {
+                    x: left
+                        + (pen + g.x_offset) as f32 * px.x
+                        + w * (1.0 - l.scale[0]) / 2.0
+                        + l.offset[0],
+                    y: at.y + h * (1.0 - l.scale[1]) / 2.0 + l.offset[1],
+                    w: w * l.scale[0],
+                    h: h * l.scale[1],
+                };
+                let uv = [
+                    g.x as f32 / aw,
+                    g.y as f32 / ah,
+                    (g.x + g.w) as f32 / aw,
+                    (g.y + g.h) as f32 / ah,
+                ];
+                let image = self.image;
+                out.cmds.push(if l.turn == 0.0 {
+                    HudCmd::Image {
+                        image,
+                        rect,
+                        uv,
+                        tint,
+                    }
+                } else {
+                    HudCmd::RotatedImage {
+                        image,
+                        rect,
+                        uv,
+                        angle: l.turn,
+                        tint,
+                    }
                 });
             }
             pen = pen.saturating_add(g.advance);

@@ -18,7 +18,8 @@
 //! `t - i * delay`, where `i` is the letter's place in the whole text (spaces and newlines count). A letter whose time
 //! has not come is at the start of the appearing state. The whole-line graph is read at the line's progress less
 //! `i * delay / total`. A size effect scales the letter about its own centre; a screen offset effect draws it away
-//! from its place by what the power lacks to 1. The pickup line's ripple is such a size effect.
+//! from its place by what the power lacks to 1; a turn (`ChangeLeftWeapon.tfx` before the patches, and a mod's) adds the blend of two angles at the power, clockwise
+//! about the letter's centre, after its size. The pickup line's ripple is such a size effect.
 //!
 //! **Stand-ins**: the random place a letter flies in from is our own (the original seeds it anew each run), and a line
 //! is not kept for the letters' delays past its own end (its blend has made it transparent by then). This crate does
@@ -167,6 +168,8 @@ pub enum LetterKind {
     Size([f32; 4]),
     /// The letter drawn away from its place, towards the side, by what the power lacks to 1.
     Appear(Side),
+    /// The letter turned by the first to the second angle (degrees, clockwise), by the power.
+    Turn([f32; 2]),
 }
 
 /// One per-letter effect of a configuration.
@@ -188,6 +191,8 @@ pub struct LetterState {
     /// How far from its place it is drawn, in the units of whoever draws it (canvas units from
     /// [`TextFx::letter`]).
     pub offset: [f32; 2],
+    /// Its turn about its own centre, radians clockwise.
+    pub turn: f32,
 }
 
 impl LetterState {
@@ -195,6 +200,7 @@ impl LetterState {
     pub const PLAIN: Self = Self {
         scale: [1.0, 1.0],
         offset: [0.0, 0.0],
+        turn: 0.0,
     };
 }
 
@@ -371,6 +377,9 @@ impl TextFx {
                     let start = start_of(side, i);
                     out.offset[0] += start[0] * (1.0 - p);
                     out.offset[1] += start[1] * (1.0 - p);
+                }
+                LetterKind::Turn([from, to]) => {
+                    out.turn += (from + (to - from) * p).to_radians();
                 }
             }
         }
@@ -549,6 +558,20 @@ mod tests {
             assert!(x.abs() == 640.0 || y.abs() == 480.0, "a canvas away");
         }
         assert_ne!(f.letter(0, 0.0, false), f.letter(1, 0.0, false));
+    }
+
+    /// T10-219.
+    #[test]
+    fn a_letter_turns_between_its_two_angles_by_the_power() {
+        let mut f = fx(Vec::new());
+        let mut part = size(0.0);
+        part.kind = LetterKind::Turn([0.0, 360.0]);
+        f.letters = vec![part.clone(), part];
+        assert_eq!(f.letter(0, 0.0, false).turn, 0.0);
+        // Half way, and two effects add up.
+        let turn = f.letter(0, 0.5, false).turn;
+        assert!((turn - std::f32::consts::TAU).abs() < 1e-5, "{turn}");
+        assert_eq!(f.letter(0, 0.5, false).scale, [1.0, 1.0]);
     }
 
     #[test]
