@@ -7412,7 +7412,7 @@ fn acts_once(key: KeyCode) -> bool {
     use KeyCode as K;
     matches!(
         key,
-        K::Enter | K::Space | K::Escape | K::F1 | K::F2 | K::F3 | K::F4
+        K::Enter | K::NumpadEnter | K::Space | K::Escape | K::F1 | K::F2 | K::F3 | K::F4
     )
 }
 

@@ -4305,12 +4305,19 @@ fn a_held_enter_or_escape_acts_once_a_press() {
         run_script(&mut a, tap(KeyCode::ArrowDown));
     }
     let main = a.menu_place();
-    run_script(&mut a, [key(KeyCode::Enter, true)]);
-    let hub = a.menu_place();
-    assert_ne!(hub, main);
-    run_script(&mut a, [held(KeyCode::Enter), held(KeyCode::Enter)]);
-    assert_eq!(a.menu_place(), hub, "a held Enter went on choosing");
-    run_script(&mut a, [key(KeyCode::Enter, false)]);
+    let mut hub = main.clone();
+    for enter in [KeyCode::NumpadEnter, KeyCode::Enter] {
+        assert_eq!(a.menu_place(), main);
+        run_script(&mut a, [key(enter, true)]);
+        hub = a.menu_place();
+        assert_ne!(hub, main);
+        run_script(&mut a, [held(enter), held(enter)]);
+        assert_eq!(a.menu_place(), hub, "a held {enter:?} went on choosing");
+        run_script(&mut a, [key(enter, false)]);
+        if enter == KeyCode::NumpadEnter {
+            run_script(&mut a, tap(KeyCode::Escape));
+        }
+    }
     // Esc and Backspace that went down in the menu, still held.
     a.menu_keys.extend([KeyCode::Escape, KeyCode::Backspace]);
     run_script(&mut a, [held(KeyCode::Escape), held(KeyCode::Backspace)]);
