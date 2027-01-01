@@ -2,8 +2,8 @@
 //!
 //! A driver that crashes takes the process with it: nothing can be caught, and the next start would do the same. So a small
 //! file says whether the game is in front of the player; it is taken back when the player leaves it, when it ends and when it
-//! stops with an error of its own. A start that finds it set knows that the game died in use. After [`DEATHS`] of those with no
-//! [`HEALTHY_SECONDS`] of play between them, the renderer is made with OpenGL until the next version of the game.
+//! stops with an error of its own. A start that finds it set knows that the game died in use. After two of those with no
+//! minute of play between them, the renderer is made with OpenGL until the next version of the game.
 //!
 //! Where the system keeps a record of how an app ended (Android 11 and newer) only a crash counts, not a phone that ran short
 //! of memory ([`note_end`]). When the game dies with OpenGL as often, the usual choice has its turn again.
