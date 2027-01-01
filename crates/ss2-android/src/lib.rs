@@ -50,11 +50,7 @@ fn android_main(app: AndroidApp) {
     if let Some(files) = app.internal_data_path() {
         ss2_platform_api::set_android_dirs(ss2_platform_api::UserDirs::under_app_files(files));
     }
-    // T03-122: before the run begins a new log, look whether the last one ended in a fault.
     let reporter = report::Reporter::new(&app).map(std::sync::Arc::new);
-    if let Some(reporter) = &reporter {
-        reporter.offer_last();
-    }
     // The import (T03-007) copies the player's install into the game data folder; the picker is Android's.
     let folder = game_data_folder(&app);
     let args = client_args(folder.as_deref());
@@ -69,6 +65,11 @@ fn android_main(app: AndroidApp) {
         reporter.clone(),
     )));
     ss2_platform::android::set_app(app.clone());
+    // T03-122: before the run begins a new log, look whether the last one ended in a fault. After the system is there to ask: it
+    // knows the player's language (T10-214).
+    if let Some(reporter) = &reporter {
+        reporter.offer_last();
+    }
     // A panic has written its crash report; it must not leave this process behind either, in which the game could not be
     // opened again (see `end_process`).
     let ran = std::panic::catch_unwind(|| ss2_app::run(args.into_iter()));
