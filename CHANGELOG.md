@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Enemies that charge and kick, such as the Neanderthals, turn back at the player at once instead of standing idle for up to a second after each kick. Kleerofski charges at where the player stood, so that one can step aside.
 - Exploding barrels and other things, lava, and an enemy's own rockets hurt enemies as much as in the original; they did six times that.
 - An enemy whose gun sticks through a wall or a door hits that with its rocket, as in the original, instead of sending it on from there.
 - Grenades and cannon balls bounce off crates, barrels and other things, as in the original, and burst on characters only; one that comes back to the player who fired it bursts on them.

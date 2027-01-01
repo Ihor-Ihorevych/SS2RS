@@ -447,6 +447,7 @@ enum OverStage {
     },
     Approach,
     Over {
+        /// `None` only in an older save: after the foe.
         way: Option<Vec3>,
         elapsed: f32,
     },
@@ -546,7 +547,8 @@ impl RunOverRun {
                 // `look_pitch` is 0 for one that walks.
                 let ahead = ctx.forward * ctx.look_pitch.cos() + Vec3::Y * ctx.look_pitch.sin();
                 self.stage = OverStage::Over {
-                    way: (through >= 0.0).then_some(ahead),
+                    // Without a distance of its own, at where its foe is now and not after him.
+                    way: Some(if through >= 0.0 { ahead } else { way }),
                     elapsed: 0.0,
                 };
                 step
@@ -588,8 +590,13 @@ impl RunOverRun {
                     }
                 }
                 if elapsed >= self.time && self.kick.is_none() {
-                    self.stage = OverStage::Wait {
-                        left: self.record.post_wait,
+                    // Only a run that came to no kick stops and waits (T09-947).
+                    self.stage = if self.kicked {
+                        OverStage::TurnAfter { left: TURN_LIMIT }
+                    } else {
+                        OverStage::Wait {
+                            left: self.record.post_wait,
+                        }
                     };
                     self.charging = false;
                 }
@@ -611,7 +618,7 @@ impl RunOverRun {
                     return ChargeStep::over();
                 }
                 self.stage = OverStage::TurnAfter { left: left - dt };
-                ChargeStep::of(run_at_foe(ctx, way, ctx.nominal_speed, dt))
+                ChargeStep::of(run_at_foe(ctx, way, speed, dt))
             }
         }
     }

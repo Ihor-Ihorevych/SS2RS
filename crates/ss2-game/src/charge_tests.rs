@@ -301,7 +301,7 @@ fn a_run_over_approaches_fast_then_runs_on_for_its_time_and_kicks_once() {
     };
     assert!((by.z + 0.8).abs() < 1e-5, "twice the 4 m/s: {by}");
     assert!(run.charging());
-    // Close enough: it runs on, kicks, waits and ends.
+    // Close enough: it runs on, kicks and ends.
     at.horizontal_distance = Some(2.0);
     at.foe_distance = Some(0.0);
     let mut hits = 0;
@@ -314,9 +314,53 @@ fn a_run_over_approaches_fast_then_runs_on_for_its_time_and_kicks_once() {
         if step.done {
             break;
         }
+        // T09-947: after a kick it does not stand and wait.
+        assert!(!matches!(step.movement, Movement::Halt), "tick {ticks}");
     }
     assert_eq!(hits, 1);
-    assert!(ticks >= 8, "{ticks}");
+    assert!(ticks >= 5, "{ticks}");
+}
+
+/// T09-947: a run that came to no kick stops for the record's wait; without a run-through distance
+/// it goes at where its foe was when it began.
+#[test]
+fn a_run_over_without_a_kick_waits_and_one_without_a_distance_keeps_its_way() {
+    let record = RunOverRecord {
+        speed: 2.0,
+        time_min: 0.5,
+        time_max: 0.5,
+        run_through: -1.0,
+        kick_distance: 1.0,
+        post_wait: 0.3,
+        kick: MeleeSwing {
+            animation: "Kick".to_string(),
+            blasts: Vec::new(),
+        },
+    };
+    let mut at = ctx(10.0);
+    at.foe_distance = Some(10.0);
+    let mut run = RunOverRun::start(&record, 1, &at, &mut Half).unwrap();
+    run.advance(DT, &at, None, &mut Half);
+    run.advance(DT, &at, None, &mut Half);
+    // He steps aside.
+    at.foe_direction = Some(Vec3::X);
+    let (mut ran, mut stood) = (0, 0);
+    loop {
+        let step = run.advance(DT, &at, None, &mut Half);
+        if step.done {
+            break;
+        }
+        match step.movement {
+            Movement::Step { by, .. } => {
+                assert!(by.x.abs() < 1e-5 && by.z < 0.0, "{by}");
+                ran += 1;
+            }
+            Movement::Halt => stood += 1,
+            other => panic!("{other:?}"),
+        }
+        assert!(ran + stood < 30);
+    }
+    assert!(ran >= 4 && stood >= 3, "{ran} {stood}");
 }
 
 /// T09-841: the distances are 3-D ones, and the run-over ends turned to its foe again.
