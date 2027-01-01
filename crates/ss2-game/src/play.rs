@@ -3267,8 +3267,14 @@ impl PlaySession {
             self.dismount();
         }
         self.walker = Walker::new(feet);
+        let before = self.camera.position();
         self.camera
             .set_position(feet + Vec3::Y * self.walk.eye_height);
+        // T09-932: else what he carries would fly after him, through the walls between.
+        if self.replica.is_none() {
+            let by = self.camera.position() - before;
+            self.gameplay.bring_carried(self.active_slot(), by);
+        }
     }
 
     /// Turn the view so that it looks at `point` from where the eyes are now. The player of a co-op client is told

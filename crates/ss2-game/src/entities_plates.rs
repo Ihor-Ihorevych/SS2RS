@@ -389,6 +389,17 @@ impl GameplayWorld {
         }
     }
 
+    /// The player in `slot` was moved by `by` at once, and what he carries comes with him (T09-932).
+    pub(crate) fn bring_carried(&mut self, slot: u32, by: Vec3) {
+        if by.is_finite()
+            && let Some(id) = self.carried_by(slot)
+            && let Some(prop) = self.props.get_mut(&id)
+        {
+            prop.shift(by);
+            self.items_revision += 1;
+        }
+    }
+
     /// Everyone lets go.
     pub(crate) fn empty_all_hands(&mut self) {
         let mut slots: Vec<u32> = self.other_hands.keys().copied().collect();
@@ -588,6 +599,7 @@ impl GameplayWorld {
                     && !self.usage_enabled(p.entity)
                     && p.present()
                     && !p.carried
+                    && !p.held_elsewhere
                     && p.slider.is_none()
                     && p.swing().is_none()
                     && p.braces().is_none()

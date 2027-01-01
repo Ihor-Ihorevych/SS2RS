@@ -3151,3 +3151,26 @@ fn a_guest_who_got_off_walks_again() {
     }
     assert!(line.guest.feet().distance(from) > 0.3);
 }
+
+/// T09-932: what a player carries comes with him when he is moved at once, and is let go of when a script seats him.
+#[test]
+fn what_is_carried_follows_a_teleport_and_not_into_a_ride() {
+    let (mut s, ride) = session();
+    let ahead = s.feet() + Vec3::new(1.5, 1.5, 0.0);
+    let id = s
+        .gameplay
+        .test_add_box_prop(100, ahead, Vec3::splat(0.2), 10.0);
+    let slot = s.active_slot();
+    s.gameplay.set_carrier_slot(slot);
+    assert!(s.gameplay.take_prop(id));
+    let at = |s: &PlaySession| s.gameplay.prop(id).unwrap().position;
+    let (before, held) = (s.feet(), at(&s));
+    s.teleport(before + Vec3::new(0.0, 0.0, 40.0));
+    assert!((at(&s) - held).distance(s.feet() - before) < 1e-3);
+    assert_eq!(s.gameplay.carried_by(slot), Some(id));
+
+    assert!(s.gameplay.board(s.me(), ride, 0));
+    s.update(&PlayInput::default(), DT);
+    assert!(s.drive.is_some());
+    assert_eq!(s.gameplay.carried_by(slot), None, "he has let go");
+}

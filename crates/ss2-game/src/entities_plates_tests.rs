@@ -225,6 +225,16 @@ fn a_plate_cannot_be_taken_and_the_dead_drop_what_they_carry() {
     let (mut world, ids) = world();
     let above = Vec3::new(0.0, 1.0, 0.0);
     assert!(world.takeable_prop(above, Vec3::NEG_Y, 4.0).is_none());
+    // T09-932: nor, on a guest's screen, what a teammate holds.
+    let over_stone = Vec3::new(20.0, 1.0, 0.0);
+    assert!(
+        world
+            .takeable_prop(over_stone, Vec3::NEG_Y, 4.0)
+            .is_some_and(|(_, id)| id == ids[2])
+    );
+    world.props.get_mut(&ids[2]).unwrap().held_elsewhere = true;
+    assert!(world.takeable_prop(over_stone, Vec3::NEG_Y, 4.0).is_none());
+    world.props.get_mut(&ids[2]).unwrap().held_elsewhere = false;
     assert!(world.take_prop(ids[2]));
     world.sync_player(0, Vec3::ZERO, false, 0.0);
     world.drop_if_dead();

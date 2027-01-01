@@ -487,6 +487,8 @@ impl PlaySession {
     pub(super) fn take_the_wheel(&mut self, ride: EntityId) -> bool {
         // A client's replica takes the host's word for where the craft is.
         if self.replica.is_none() {
+            // T09-932: one whom a script seats may still carry something; who boards with the use key has let go.
+            self.gameplay.empty_hands(self.active_slot());
             self.make_room_for_a_fresh_craft(ride);
         }
         let Some(puppet) = self.gameplay.puppet(ride) else {
