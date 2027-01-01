@@ -1417,7 +1417,14 @@ impl Hud {
                 look.scale *= self.subtitle.size_factor;
                 look.background = conversation_box(look.background, &self.subtitle);
                 // The style's factor has the text size in it already.
-                paragraph(&m.with_text_scale(1.0), out, &shown.text, &look);
+                let m = m.with_text_scale(1.0);
+                // T10-223: the largest sizes need more lines than there is room for below the line's own place.
+                let (top, bottom) = (m.area.y, m.area.y + m.area.h);
+                let between = (
+                    top + m.len(CONVERSATION_EDGE),
+                    bottom - m.len(CONVERSATION_EDGE),
+                );
+                paragraph_between(&m, out, &shown.text, &look, Some(between));
             }
         }
     }
@@ -1663,6 +1670,18 @@ const MESSAGE_FALLBACK_PX: f32 = 18.0;
 /// Wrapped, centred text in a box of `look.width` canvas units centred horizontally at `look.center.0`, its block
 /// centred vertically at `look.center.1`, in the look's colour with a one-pixel shadow.
 fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
+    paragraph_between(m, out, text, look, None);
+}
+
+/// [`paragraph`] kept between the heights `between`, window pixels (T10-223): moved up when it would end below the lower one,
+/// and in smaller letters when it is taller than the room there is.
+fn paragraph_between(
+    m: &HudMetrics,
+    out: &mut HudFrame,
+    text: &str,
+    look: &Look<'_>,
+    between: Option<(f32, f32)>,
+) {
     let a = look.color[3].clamp(0.0, 1.0);
     let [sx, sy] = look.stretch;
     if a <= 0.0 || look.scale <= 0.0 || sx <= 0.0 || sy <= 0.0 {
@@ -1691,7 +1710,18 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         });
         return;
     };
-    let px = m.font_px(look.scale, font.line_height(), m.text);
+    let mut px = m.font_px(look.scale, font.line_height(), m.text);
+    let (highest, lowest) = between.unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
+    for _ in 0..FITTING_STEPS {
+        let mut lines = 0usize;
+        font.wrap(text, (m.len(look.width) / px).max(1.0) as i32, |_| {
+            lines += 1
+        });
+        if lines as f32 * font.line_height() as f32 * px * sy <= lowest - highest {
+            break;
+        }
+        px *= FITTING_SHRINK;
+    }
     let max_texels = (m.len(look.width) / px).max(1.0) as i32;
     // The lines are broken at the configuration's own scale; the effects then stretch the block about its place.
     let glyph = Vec2 {
@@ -1705,7 +1735,8 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
         lines += 1;
         widest = widest.max(font.width(line));
     });
-    let top = mid.y - lines as f32 * line_px / 2.0;
+    let height = lines as f32 * line_px;
+    let top = (mid.y - height / 2.0).min(lowest - height);
     if let Some(bg) = look.background {
         // The box behind the text, `CTextInQueue::Render`'s: the text's rectangle, wider by the margin on each side
         // and taller by it at the bottom only, in the file's own colour.
@@ -1766,6 +1797,12 @@ pub fn conversation_box(own: Option<[f32; 4]>, style: &SubtitleStyle) -> Option<
         own
     }
 }
+
+/// How far from the top and the bottom of the screen a conversation line stays, canvas units (**chosen**).
+const CONVERSATION_EDGE: f32 = 8.0;
+/// What the letters of a text that is too tall for its room are made smaller by at a time, and how often at most.
+const FITTING_SHRINK: f32 = 0.93;
+const FITTING_STEPS: usize = 32;
 
 /// How much wider on each side than its text the box behind a line is, canvas units.
 const BACKGROUND_SIDE: f32 = 5.0;

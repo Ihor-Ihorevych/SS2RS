@@ -783,7 +783,9 @@ impl Show {
         let unit = text.w / TEXT_W;
         let size = SUBTITLE_SIZE * style.size_factor;
         // T06-012b: only the speakers the player wants written, wrapped to the text screen.
-        let lines = movie_subtitles::lines_at(&self.subtitles, self.clock, speech, size);
+        let room = (SUBTITLE_BOTTOM, LINE_GAP);
+        let (lines, size) =
+            movie_subtitles::fitting(&self.subtitles, self.clock, speech, size, room);
         let step = size + LINE_GAP;
         let mut y = SUBTITLE_BOTTOM - step * lines.len() as f32;
         for line in lines {
