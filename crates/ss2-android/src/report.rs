@@ -13,7 +13,9 @@ use android_activity::AndroidApp;
 use jni::errors::Result as JniResult;
 use jni::objects::{Global, JByteArray, JClass, JObject};
 use jni::{Env, JValue, jni_sig, jni_str};
-use ss2_app::report::{LastEnd, Trouble, last_trouble, log_dir, on_request, this_trouble};
+use ss2_app::report::{
+    LastEnd, Trouble, dialog_words, last_trouble, log_dir, on_request, this_trouble,
+};
 
 use crate::import::{helper, helper_text, load_helper, string_of};
 use crate::system_ui::{is_destroyed, with_activity};
@@ -99,11 +101,12 @@ impl Reporter {
         Ok(Some(end))
     }
 
-    /// Show the dialog, with a button that opens the group when `group` has its address. Whether the call went through.
+    /// Show the dialog, with a button `close` and one that opens the group when `group` has its address. Whether the call went
+    /// through.
     fn show(&self, trouble: &Trouble, close: &str, group: Option<&str>) -> bool {
         let shown = with_activity(&self.app, |env, activity| {
             let message = env.new_string(&trouble.message)?;
-            let close = env.new_string(close)?;
+            let words = env.new_string(dialog_words(close))?;
             let report = env.new_string(&trouble.report)?;
             let brief = env.new_string(&trouble.brief)?;
             let group = env.new_string(group.unwrap_or_default())?;
@@ -115,7 +118,7 @@ impl Reporter {
                 &[
                     JValue::Object(activity),
                     JValue::Object(&message),
-                    JValue::Object(&close),
+                    JValue::Object(&words),
                     JValue::Object(&report),
                     JValue::Object(&brief),
                     JValue::Object(&group),

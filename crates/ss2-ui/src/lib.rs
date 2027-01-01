@@ -20,6 +20,7 @@ pub mod l10n;
 mod menu_strings;
 pub mod own_text;
 pub mod pad_words;
+pub mod trouble_texts;
 pub use menu_strings::menu_text as say_menu;
 
 pub use draw::*;

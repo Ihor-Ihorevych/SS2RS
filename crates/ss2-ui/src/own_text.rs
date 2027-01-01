@@ -608,9 +608,13 @@ pub fn say_finding(strings: &StringTable, line: &str) -> String {
     format!("{arrow}{}", say(strings, text))
 }
 
-/// Every template there is: the messages above and those of the game-data import (`crate::import_texts`, T10-195).
+/// Every template there is: the messages above, those of the game-data import (`crate::import_texts`, T10-195) and those of a game that
+/// stops (`crate::trouble_texts`, T10-214).
 fn catalog() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    MESSAGES.iter().chain(crate::import_texts::MESSAGES)
+    MESSAGES
+        .iter()
+        .chain(crate::import_texts::MESSAGES)
+        .chain(crate::trouble_texts::MESSAGES)
 }
 
 /// The parts of `template`: the text before the first hole, then the name of each hole with the text after it.
@@ -989,7 +993,9 @@ mod tests {
         let all: Vec<_> = catalog().collect();
         for (i, (key, english)) in all.iter().enumerate() {
             assert!(
-                key.starts_with("SS2RSMsg.") || key.starts_with("SS2RSImport."),
+                ["SS2RSMsg.", "SS2RSImport.", "SS2RSTrouble."]
+                    .iter()
+                    .any(|p| key.starts_with(p)),
                 "{key}"
             );
             assert!(
@@ -1067,7 +1073,7 @@ mod tests {
             names.dedup();
             names
         };
-        for (key, english) in catalog().chain([&OR]) {
+        for (key, english) in catalog().chain([&OR]).chain(crate::trouble_texts::WORDS) {
             let line = german
                 .lines()
                 .find_map(|l| l.strip_prefix(&format!("{key}=")))

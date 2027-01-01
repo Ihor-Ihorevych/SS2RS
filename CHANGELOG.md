@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- When the game cannot start, loses the graphics card or crashes, it says so in German or Russian too if you play in that language, and so does the phone's question about sending a report.
 - German and Russian: on the screen at the end of a co-op level the players' numbers no longer run over the rest, and the movies page and the host's list of players are translated in full.
 - More of the sky is there: the horizon in `1_4`, the whirl of clouds over `4_2` to `4_4`, the haze in `6_5` and the city's skyline in `7_1` and `7_2`.
 - In German and Russian, the controls page and the on-screen hints name the keys, the mouse buttons and the controller's buttons in that language.

@@ -13,6 +13,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ss2_ui::l10n::StringTable;
+use ss2_ui::own_text::say;
+use ss2_ui::trouble_texts::word;
+
 /// The time (ms since 1970) up to which faults have been told, in the log folder.
 const TOLD_FILE: &str = "report-told";
 /// How much of a log the report holds: its start names the phone's graphics chip and the game's files, its end what happened.
@@ -87,9 +91,9 @@ impl LastEnd {
 /// What to tell the player, and what they can send.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Trouble {
-    /// The words of the dialog.
+    /// The words of the dialog, in the player's language.
     pub message: String,
-    /// The report.
+    /// The report, in English.
     pub report: String,
     /// The report in the length of a message, for a phone that cannot hand over a file.
     pub brief: String,
@@ -121,6 +125,7 @@ pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option
     }
     // A fault that cannot be noted as told would be told at every start.
     set_told(log_dir)?;
+    let words = crate::failure::words();
     let said = match end.as_ref().map(|e| e.kind) {
         Some(EndKind::Crash) => "SS2RS crashed the last time you played.",
         Some(EndKind::NotResponding) => "SS2RS stopped responding the last time you played.",
@@ -132,6 +137,8 @@ pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option
     };
     Some(trouble(
         said,
+        &say(&words, said),
+        &words,
         log_dir,
         end.as_ref(),
         crash.as_deref(),
@@ -142,11 +149,23 @@ pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option
 /// What to say after a run that ended with an error or a panic: the run's own words, if it had some (`failure::said`).
 pub fn this_trouble(log_dir: &Path, phone: &str) -> Trouble {
     let crash = newest_crash(log_dir, told_until(log_dir).unwrap_or(0));
-    let said = crate::failure::said();
-    let said = said
-        .as_deref()
-        .unwrap_or("SS2RS has stopped because of an error.");
-    let trouble = trouble(said, log_dir, None, crash.as_deref(), phone);
+    let words = crate::failure::words();
+    let (headline, detail) = crate::failure::said()
+        .unwrap_or_else(|| ("SS2RS has stopped because of an error.".to_owned(), None));
+    let (mut said, mut shown) = (headline.clone(), say(&words, &headline).into_owned());
+    if let Some(detail) = detail {
+        said.push_str(&format!(" {detail}"));
+        shown.push_str(&format!(" {}", say(&words, &detail)));
+    }
+    let trouble = trouble(
+        &said,
+        &shown,
+        &words,
+        log_dir,
+        None,
+        crash.as_deref(),
+        phone,
+    );
     // It is told now, not again at the next start.
     let _ = set_told(log_dir);
     trouble
@@ -155,7 +174,16 @@ pub fn this_trouble(log_dir: &Path, phone: &str) -> Trouble {
 /// What to say to a player who wants to write to us, and a report of this run and the one before it (T03-123): a picture that is
 /// black or slow is no crash, and the log says what the phone has and how long a frame took.
 pub fn on_request(log_dir: &Path, phone: &str) -> Trouble {
-    let mut asked = trouble("(sent from the menu)", log_dir, None, None, phone);
+    let words = crate::failure::words();
+    let mut asked = trouble(
+        "(sent from the menu)",
+        "",
+        &words,
+        log_dir,
+        None,
+        None,
+        phone,
+    );
     let before = read(&log_dir.join("ss2-app.1.log"));
     if !before.trim().is_empty() {
         let before = without_addresses(&ends_of(&before, LOG_HEAD, LOG_TAIL));
@@ -163,15 +191,37 @@ pub fn on_request(log_dir: &Path, phone: &str) -> Trouble {
             .report
             .push_str(&format!("\n--- log before that ---\n{before}"));
     }
-    asked.message = "The Telegram group of SS2RS is the place for questions, reports and talk.\n\nDoes something look wrong, or \
+    let message = "The Telegram group of SS2RS is the place for questions, reports and talk.\n\nDoes something look wrong, or \
                      does the game run badly? Send a report: it says which phone you have and what the game did. IP addresses are \
-                     left out, and you choose where it goes."
-        .to_owned();
+                     left out, and you choose where it goes.";
+    asked.message = say(&words, message).into_owned();
     asked
 }
 
+/// The words of the phone's dialog in the player's language, a line each: the button that closes it (`close`), the one that sends, the one
+/// that opens the group, the heading over the list of apps, and what it says when the report was saved and when it could not be sent.
+pub fn dialog_words(close: &str) -> String {
+    dialog_words_in(&crate::failure::words(), close)
+}
+
+fn dialog_words_in(words: &StringTable, close: &str) -> String {
+    [
+        close,
+        "Send report",
+        "Open the group",
+        "Send the SS2RS report",
+        "Saved as",
+        "The report could not be sent:",
+    ]
+    .map(|english| word(words, english))
+    .join("\n")
+}
+
+/// The report says what happened in English (`said`), the dialog in the player's language (`shown`, `words`).
 fn trouble(
     said: &str,
+    shown: &str,
+    words: &StringTable,
     log_dir: &Path,
     end: Option<&LastEnd>,
     crash: Option<&Path>,
@@ -211,12 +261,13 @@ fn trouble(
     let log = read(&log_dir.join("ss2-app.log"));
     part("log", &ends_of(&log, LOG_HEAD, LOG_TAIL));
     let report = without_addresses(&report);
+    let send_it = format!(
+        "Do you want to send a report, so that it can be fixed? It says which phone you have and what the game did. IP addresses \
+         are left out. You choose where it goes, for example our Telegram group: {}",
+        crate::app::app_links::TELEGRAM_GROUP.trim_start_matches("https://")
+    );
     Trouble {
-        message: format!(
-            "{said}\n\nDo you want to send a report, so that it can be fixed? It says which phone you have and what the game did. IP \
-             addresses are left out. You choose where it goes, for example our Telegram group: {}",
-            crate::app::app_links::TELEGRAM_GROUP.trim_start_matches("https://")
-        ),
+        message: format!("{shown}\n\n{}", say(words, &send_it)),
         brief: ends_of(&report, BRIEF_HEAD, BRIEF_TAIL),
         report,
     }
