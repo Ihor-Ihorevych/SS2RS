@@ -81,6 +81,7 @@
 use ss2_core::math::{Quat, Vec3};
 use ss2_physics::ballistics::ignore_collider;
 use ss2_physics::geometry::Ray;
+use ss2_physics::moving::Moving;
 use ss2_physics::query::{ColliderId, Hit, QueryFilter, Shape, SpatialQuery};
 
 use crate::combat_fx::{ProjectileBurst, ProjectileContact, ProjectileSource, ProjectileView};
@@ -2338,13 +2339,14 @@ impl ProjectileWorld {
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
     ) -> Vec<Explosion> {
-        self.step_lagged(dt, world, gravity, targets, &|_| None)
+        self.step_lagged(dt, world, gravity, targets, &Moving::default(), &|_| None)
     }
 
     /// [`Self::step`], where a projectile launched with a lag ([`Self::set_launch_lag`]) meets
-    /// the *moving* colliders `past(lag)` gives (the targets of that many ticks ago) instead of
-    /// the live ones, while it is younger than [`LAG_FLIGHT_SECONDS`]; the static world is always
-    /// `world`'s. Colliders of targets that no longer exist are left out (a dead puppet is not
+    /// the targets where `past(lag)` has them (that many ticks ago) instead of the live ones, while
+    /// it is younger than [`LAG_FLIGHT_SECONDS`]; the static world is always `world`'s, and what
+    /// else moves (a door, a lift) is met where `moving`, the moving colliders of `world`, has it now
+    /// (T08-195). Colliders of targets that no longer exist are left out (a dead puppet is not
     /// hit). The explosion and its damage are the live ones, as ever (T08-066).
     pub fn step_lagged<'p>(
         &mut self,
@@ -2352,9 +2354,11 @@ impl ProjectileWorld {
         world: &dyn SpatialQuery,
         gravity: Vec3,
         targets: &[&dyn DamageTarget],
+        moving: &Moving,
         past: &dyn Fn(u8) -> Option<&'p crate::coop_past::Past>,
     ) -> Vec<Explosion> {
         let mut explosions = Vec::new();
+        let rest = std::cell::OnceCell::new();
         let mut views: Vec<(u8, Option<crate::projectile_lag::LagView<'_>>)> = Vec::new();
         let players = self.seek_players();
         let mut i = 0;
@@ -2365,7 +2369,8 @@ impl ProjectileWorld {
                 let view = past(lag).map(|then| {
                     let ids = targets.iter().map(|t| t.collider_id()).collect();
                     let then = then.world_of(&ids, std::iter::empty());
-                    crate::projectile_lag::LagView::new(world, then)
+                    let rest = rest.get_or_init(|| crate::projectile_lag::all_but(moving, &ids));
+                    crate::projectile_lag::LagView::new(world, then, rest)
                 });
                 views.push((lag, view));
             }

@@ -315,7 +315,7 @@ phone's link, and not on an even one.
 | Hitscan (Colt, shotguns incl. every pellet, minigun, sniper) | `fire_weapon_shot_from` rays against `shot_colliders()` | yes |
 | Circular saw (melee cut) | same call, `SawCut` volume against `shot_colliders()` | yes |
 | Beam gun (one damage tick per shot) | same call, beam against `shot_colliders()` | yes |
-| Projectile weapons (rocket, grenade launcher, plasma, zap, cannon, flamer) | launched by the same call at the seat's live eye; the missile carries the lag of the shot (`ProjectileWorld::set_launch_lag`, set by `with_rewound_world`) and for its first second its touch test meets the targets as of `now - lag` (`step_lagged`, `LagView`: live statics, rewound movers); the explosion and all damage are live | the touch, for 1 s of flight |
+| Projectile weapons (rocket, grenade launcher, plasma, zap, cannon, flamer) | launched by the same call at the seat's live eye; the missile carries the lag of the shot (`ProjectileWorld::set_launch_lag`, set by `with_rewound_world`) and for its first second its touch test meets the targets as of `now - lag` (`step_lagged`, `LagView`: live statics, the targets rewound, the doors and lifts where they are now, which is where the shooter's machine puts them (T08-195)); the explosion and all damage are live | the touch, for 1 s of flight |
 | Hand grenade | `throw_hand_grenade` inside `with_rewound_world`: same lag as a launcher's missile | the touch, for 1 s of flight |
 | Serious Bomb | blast on the host at the fuse's end, hits what lives now | live (no aim) |
 | Pickups, use key | live | live |
@@ -328,7 +328,7 @@ meets the targets of tick `view_tick + a`, which is exactly the picture the shoo
 catching the missile up by whole ticks at launch (needs the missile's flight simulated several times in one tick and its
 events replayed) and over judging only the first N frames (the offset does not shrink, so a late frame would miss again): the
 lag is one byte on the host's missile, not replicated, not saved, so snapshots do not grow. The limits stay: the lag is the
-`view_tick` distance clamped to `MAX_REWIND_TICKS` (a hostile value gains at most 250 ms), static geometry and the damage are
+`view_tick` distance clamped to `MAX_REWIND_TICKS` (a hostile value gains at most 500 ms), static geometry and the damage are
 live, a collider of a target that no longer exists is not met, single player has no lag (`0`). After 1 s the missile is a live
 one, so a grenade that bounces for seconds is not rewound. The Serious Bomb has no aim and stays live. Cost, debug build:
 a rocket's whole flight (about 40 ticks, 1 puppet, history copy included) 0.45 ms with the lag against 0.18 ms without, an upper
