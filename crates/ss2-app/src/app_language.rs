@@ -10,6 +10,7 @@ impl App {
         let locale = crate::strings::locale(vfs, &self.game.language);
         let table = crate::strings::load(vfs, &locale);
         self.levels.set_locale(&locale);
+        ss2_ui::key_words::set_strings(&table);
         self.levels.set_strings(table.clone());
         self.hud.set_strings(table.clone());
         self.keyboard.set_strings(table.clone());

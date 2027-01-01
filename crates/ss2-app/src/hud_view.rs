@@ -1029,8 +1029,8 @@ fn game_over_hint(strings: &StringTable, hand: InHand) -> String {
     let hint = strings.translate(GAME_OVER_HINT);
     match hand {
         InHand::Keys => put_key(&hint, "Esc", "Esc"),
-        InHand::Pad => put_key(&hint, ss2_ui::pad_words::shown("Start"), "Esc"),
-        InHand::Finger => put_key(&hint, "PAUSE", "Esc"),
+        InHand::Pad => put_key(&hint, &ss2_ui::pad_words::shown("Start"), "Esc"),
+        InHand::Finger => put_key(&hint, &ss2_ui::key_words::word("PAUSE"), "Esc"),
     }
 }
 

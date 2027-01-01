@@ -247,6 +247,16 @@ mod tests {
                 "SS2RSOptions.Word.FXAA",
                 "SS2RSOptions.Row.key_weapon_slot_2",
                 "SS2RSOptions.Row.key_weapon_slot_4",
+                // What is printed on these keys of a Russian keyboard too.
+                "SS2RSKey.Backspace",
+                "SS2RSKey.Delete",
+                "SS2RSKey.Insert",
+                "SS2RSKey.Home",
+                "SS2RSKey.End",
+                "SS2RSKey.PageUp",
+                "SS2RSKey.PageDown",
+                "SS2RSKey.CapsLock",
+                "SS2RSKey.ScrollLock",
             ];
             let russian_letter = text.chars().any(|c| ('\u{410}'..='\u{44f}').contains(&c));
             assert!(

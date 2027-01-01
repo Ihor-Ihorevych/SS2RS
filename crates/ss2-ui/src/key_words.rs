@@ -8,11 +8,16 @@
 //!
 //! **Stand-in:** a key that was not pressed yet in this run goes by its US name, unless another one was found to have its letter.
 //!
+//! The keys with a word on them, the mouse buttons and the buttons of a pad and of the touch screen have their names in the
+//! player's language (T10-216): [`word`], from the lines `SS2RSKey.<name>` of the tables given to [`set_strings`].
+//!
 //! It is kept per thread, as [`crate::pad_words`] keeps its pad: the host says it on the thread that draws.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+
+use crate::l10n::StringTable;
 
 #[derive(Default)]
 struct Keys {
@@ -20,6 +25,74 @@ struct Keys {
     pressed: Option<String>,
     /// What is on a key, by its stored name, where that is another letter.
     labels: BTreeMap<String, String>,
+    /// The names of [`WORDS`] in the player's language, where that has others.
+    words: BTreeMap<&'static str, String>,
+}
+
+/// The names that are words: of keys, mouse buttons, a pad's buttons (as they are stored) and the buttons on the screen.
+pub const WORDS: [&str; 42] = [
+    "Space",
+    "Backspace",
+    "Delete",
+    "Insert",
+    "Home",
+    "End",
+    "Page Up",
+    "Page Down",
+    "Arrow Up",
+    "Arrow Down",
+    "Arrow Left",
+    "Arrow Right",
+    "Left Shift",
+    "Right Shift",
+    "Left Ctrl",
+    "Right Ctrl",
+    "Left Alt",
+    "Right Alt",
+    "Key by Left Shift",
+    "Caps Lock",
+    "Scroll Lock",
+    "Right App",
+    "Mouse Button 1",
+    "Mouse Button 2",
+    "Mouse Button 3",
+    "Mouse Button 4",
+    "Mouse Button 5",
+    "Left Bumper",
+    "Right Bumper",
+    "Left Trigger",
+    "Right Trigger",
+    "Left Stick Click",
+    "Right Stick Click",
+    "D-Pad Up",
+    "D-Pad Down",
+    "D-Pad Left",
+    "D-Pad Right",
+    "FIRE",
+    "ALT FIRE",
+    "USE",
+    "JUMP",
+    "PAUSE",
+];
+
+/// Take the names of [`WORDS`] from `strings`, the tables of the language in force.
+pub fn set_strings(strings: &StringTable) {
+    let words = WORDS
+        .into_iter()
+        .filter_map(|name| {
+            let tagged = format!("SS2RSKey.{}={name}", name.replace(' ', ""));
+            let said = strings.translate(&tagged);
+            (said != name).then(|| (name, said.into_owned()))
+        })
+        .collect();
+    KEYS.with_borrow_mut(|keys| keys.words = words);
+}
+
+/// `name` in the player's language; a name that is no word, or has none there, stays.
+pub fn word(name: &str) -> Cow<'_, str> {
+    KEYS.with_borrow(|keys| {
+        (keys.words.get(name)).map_or(Cow::Borrowed(name), |said| Cow::Owned(said.clone()))
+    })
 }
 
 thread_local! {
@@ -73,10 +146,10 @@ pub fn shown(name: &str) -> Cow<'_, str> {
         }
         // Another key was found to have this letter: the two have changed places (Y and Z, or A and Q and W and Z).
         let other = |(key, label): &(&String, &String)| is_letter(key) && *label == name;
-        keys.labels
-            .iter()
-            .find(other)
-            .map_or(Cow::Borrowed(name), |(key, _)| Cow::Owned(key.clone()))
+        let found = keys.labels.iter().find(other).map(|(key, _)| key);
+        found
+            .or_else(|| keys.words.get(name))
+            .map_or(Cow::Borrowed(name), |said| Cow::Owned(said.clone()))
     })
 }
 
@@ -104,6 +177,26 @@ mod tests {
         press("Y", "y");
         press(";", ":");
         assert_eq!((&*shown("Z"), &*shown("Y"), &*shown(";")), ("Z", "Y", ";"));
+    }
+
+    #[test]
+    fn a_key_with_a_word_on_it_goes_by_the_word_of_the_language() {
+        for (folder, space, button) in [
+            ("deu", "Leertaste", "Maustaste 1"),
+            ("rus", "Пробел", "Кнопка мыши 1"),
+            ("eng", "Space", "Mouse Button 1"),
+        ] {
+            set_strings(&crate::l10n::own_table(folder));
+            assert_eq!(
+                (&*shown("Space"), &*shown("Mouse Button 1")),
+                (space, button)
+            );
+            assert_eq!((&*shown("W"), &*shown("F5")), ("W", "F5"));
+            // No two of them read alike.
+            let said: std::collections::BTreeSet<String> =
+                WORDS.iter().map(|name| word(name).into_owned()).collect();
+            assert_eq!(said.len(), WORDS.len(), "{folder}");
+        }
     }
 
     #[test]

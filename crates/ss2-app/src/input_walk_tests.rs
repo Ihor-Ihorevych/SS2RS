@@ -1019,6 +1019,45 @@ fn a_quick_load_key_among_the_menus_keys_leaves_the_menus_theirs() {
     assert_ne!(p.a.menu.focused(), focus);
 }
 
+/// T10-216: a key or button whose name is a word has one in German and in Russian, and the prompts say it.
+#[test]
+fn a_prompt_names_a_key_in_the_language_of_the_game() {
+    // The same on a German keyboard, or the letter that an Xbox pad has on the button.
+    let same = [
+        "Enter",
+        "Escape",
+        "Tab",
+        "Num Enter",
+        "Num Lock",
+        "Num Slash",
+        "Slash",
+        "Pause",
+        "Pad A",
+        "Pad B",
+        "Pad X",
+        "Pad Y",
+        "Pad Back",
+    ];
+    for name in crate::controls::every_name() {
+        let word = name.chars().filter(char::is_ascii_alphabetic).count() > 2;
+        let number = name.starts_with("Num ") && name.len() == 5;
+        if word && !number && !same.contains(&name) {
+            assert!(ss2_ui::key_words::WORDS.contains(&name), "{name}");
+        }
+    }
+    let keys = crate::controls::KeyMap::standard();
+    let said =
+        |hand| [controls::JUMP, controls::FIRE].map(|action| keys.prompt_name(action, hand, ""));
+    ss2_ui::key_words::set_strings(&ss2_ui::l10n::own_table("deu"));
+    assert_eq!(said(InHand::Keys), ["Leertaste", "Maustaste 1"]);
+    assert_eq!(said(InHand::Finger), ["SPRINGEN", "FEUER"]);
+    assert_eq!(said(InHand::Pad)[1], "Trigger rechts");
+    ss2_ui::key_words::set_strings(&ss2_ui::l10n::own_table("rus"));
+    assert_eq!(said(InHand::Keys), ["Пробел", "Кнопка мыши 1"]);
+    // What is stored stays.
+    assert_eq!(keys.names(controls::JUMP), ["Space"]);
+}
+
 /// The prompts of a level name the button of the device in hand, and change with it at once.
 #[test]
 fn a_prompt_names_the_button_of_the_device_in_hand() {
