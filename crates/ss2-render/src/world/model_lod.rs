@@ -69,11 +69,14 @@ impl Iterator for SeenRuns<'_> {
 }
 
 impl GpuBatch {
-    /// Whether the view can show `instance` (an index into the instance buffer). Never `false` for one it shows.
+    /// Whether the view can show `instance` (an index into the instance buffer) in the world. Never `false` for one it
+    /// shows, except for those of the sky ([`super::sky_scene`]).
     pub(super) fn seen(&self, instance: u32, frustum: &Frustum) -> bool {
-        self.placed
-            .get((instance - self.instances.start) as usize)
-            .is_none_or(|b| frustum.test_aabb(*b) != Visibility::Outside)
+        !self.in_sky.contains(&instance)
+            && self
+                .placed
+                .get((instance - self.instances.start) as usize)
+                .is_none_or(|b| frustum.test_aabb(*b) != Visibility::Outside)
     }
 
     /// Whether none of the instances `run` (indices into the instance buffer) is fading out.
@@ -407,6 +410,13 @@ impl Default for LodState {
             view_distance: 1.0,
             fine_reach: f32::INFINITY,
         }
+    }
+}
+
+impl BatchLod {
+    /// Whether the batch's mesh is the finest level of its model, or its only one.
+    pub(super) fn is_finest(&self) -> bool {
+        self.tag.lod.as_ref().is_none_or(|l| l.level == 0)
     }
 }
 
