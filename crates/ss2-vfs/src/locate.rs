@@ -89,6 +89,10 @@ pub trait Environment {
     }
     /// The text of a small file; `None` when it cannot be read.
     fn read_text(&self, file: &Path) -> Option<String>;
+    /// Where `dir` really is, its links followed; `None` when that is not known.
+    fn real_dir(&self, _dir: &Path) -> Option<PathBuf> {
+        None
+    }
     /// A string value of the Windows registry (`key` such as `HKCU\Software\Valve\Steam`); `None` elsewhere and when it is not there.
     fn registry_string(&self, key: &str, value: &str) -> Option<String>;
 }
@@ -162,6 +166,10 @@ impl Environment for SystemEnvironment {
             .read_to_end(&mut bytes)
             .ok()?;
         (bytes.len() as u64 <= MAX_TEXT_BYTES).then(|| String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn real_dir(&self, dir: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(dir).ok()
     }
 
     #[cfg(windows)]
@@ -241,6 +249,7 @@ pub struct FakeEnvironment {
     vars: Vec<(String, String)>,
     dirs: Vec<(String, Vec<String>)>,
     files: Vec<(String, String)>,
+    links: Vec<(String, PathBuf)>,
     registry: Vec<(String, String, String)>,
 }
 
@@ -255,6 +264,7 @@ impl FakeEnvironment {
             vars: Vec::new(),
             dirs: Vec::new(),
             files: Vec::new(),
+            links: Vec::new(),
             registry: Vec::new(),
         }
     }
@@ -281,6 +291,13 @@ impl FakeEnvironment {
     pub fn with_file(mut self, file: impl AsRef<Path>, text: &str) -> Self {
         self.files
             .push((dedupe_key(file.as_ref()), text.to_owned()));
+        self
+    }
+
+    /// `dir` is the folder `real`, reached by a link.
+    #[must_use]
+    pub fn with_link(mut self, dir: impl AsRef<Path>, real: impl Into<PathBuf>) -> Self {
+        self.links.push((dedupe_key(dir.as_ref()), real.into()));
         self
     }
 
@@ -331,6 +348,14 @@ impl Environment for FakeEnvironment {
             .iter()
             .find(|(f, _)| *f == key)
             .map(|(_, t)| t.clone())
+    }
+
+    fn real_dir(&self, dir: &Path) -> Option<PathBuf> {
+        let key = dedupe_key(dir);
+        self.links
+            .iter()
+            .find(|(d, _)| *d == key)
+            .map(|(_, real)| real.clone())
     }
 
     fn registry_string(&self, key: &str, value: &str) -> Option<String> {
@@ -894,16 +919,24 @@ fn cheap_check(
 /// The order is: the remembered folder, `SS2_DATA_DIR`, the current folder, the program's folder,
 /// the Steam libraries, the usual GOG places, the usual install places. A folder named twice (a
 /// different spelling, case or a trailing separator included) appears once, with every source that
-/// named it. Only a folder that lists `All_PC_01.gro` is a candidate.
+/// named it. So does one that is reached by a link too, as the Steam folder is on most Linux systems (`~/.steam/steam`, T03-162):
+/// by the way that was named first. Only a folder that lists `All_PC_01.gro` is a candidate.
 pub fn discover(env: &dyn Environment, remembered: Option<&Path>) -> Discovery {
     let mut found = Discovery::default();
     let mut seen: Vec<String> = Vec::new();
+    // Where each candidate really is.
+    let mut places: Vec<String> = Vec::new();
     for (source, dir) in raw_candidates(env, remembered) {
         let key = dedupe_key(&dir);
+        let place = || env.real_dir(&dir).map_or(key.clone(), |d| dedupe_key(&d));
         if let Some(i) = found
             .candidates
             .iter()
             .position(|c| dedupe_key(&c.dir) == key)
+            .or_else(|| {
+                let place = (!places.is_empty() && !seen.contains(&key)).then(place)?;
+                places.iter().position(|p| *p == place)
+            })
         {
             if !found.candidates[i].sources.contains(&source) {
                 found.candidates[i].sources.push(source);
@@ -913,14 +946,17 @@ pub fn discover(env: &dyn Environment, remembered: Option<&Path>) -> Discovery {
         if seen.contains(&key) {
             continue;
         }
-        seen.push(key);
+        seen.push(key.clone());
         match cheap_check(env, &dir) {
-            Ok((archives, patch)) => found.candidates.push(Candidate {
-                dir,
-                sources: vec![source],
-                archives,
-                patch,
-            }),
+            Ok((archives, patch)) => {
+                places.push(place());
+                found.candidates.push(Candidate {
+                    dir,
+                    sources: vec![source],
+                    archives,
+                    patch,
+                });
+            }
             Err(reason) => {
                 if matches!(
                     source,

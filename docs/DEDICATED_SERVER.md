@@ -1,7 +1,8 @@
 # The dedicated server
 
 A server hosts a co-op game that nobody plays on its machine, without a window. It is in every package: `ss2-server`
-(`ss2-server.exe` on Windows).
+(`ss2-server.exe` on Windows). The Linux package is the whole game, so a server without a desktop needs the two libraries that one has:
+`sudo apt install libasound2 libudev1` on Debian and Ubuntu (`libasound2t64` on the newer ones), or the small build below, which needs neither.
 
 ```
 ss2-server --data /srv/ss2                              # the first level, UDP 25600

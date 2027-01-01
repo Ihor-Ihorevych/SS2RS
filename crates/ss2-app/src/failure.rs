@@ -176,6 +176,9 @@ fn renderer_failure_on(error: &RenderError, phone: bool) -> String {
         _ if phone => {
             "Start SS2RS again. If it stops again, look for a system update of the phone, which brings its graphics driver."
         }
+        RenderError::NoAdapter(_) | RenderError::Device(_) if cfg!(target_os = "linux") => {
+            LINUX_ADVICE
+        }
         RenderError::NoAdapter(_) | RenderError::Device(_) => {
             "SS2RS needs a graphics card that can draw with Vulkan or DirectX 12. Install the newest driver for your \
              graphics card from its maker (NVIDIA, AMD or Intel), restart the computer and start SS2RS again."
@@ -225,6 +228,10 @@ fn graphics_stopped_on(error: &str, saved: Option<bool>, phone: bool) -> String 
          (NVIDIA, AMD or Intel). ({error})"
     )
 }
+
+/// There a driver comes with the system's packages, not from the maker of the card (T03-162).
+const LINUX_ADVICE: &str = "SS2RS needs a graphics card that can draw with Vulkan. Install the Vulkan driver for your graphics card from the \
+     packages of your system (mesa-vulkan-drivers or vulkan-radeon for AMD and Intel, NVIDIA's own driver for NVIDIA) and start SS2RS again.";
 
 /// A line for the log and the terminal when the picture is drawn by the processor and not by a graphics card (a machine
 /// without a graphics driver), which makes the game far too slow to play. `None` for a real card.
@@ -313,6 +320,9 @@ mod tests {
                     }
                 }
             }
+            let linux = format!("cannot start the renderer: x. {LINUX_ADVICE}");
+            let said = say(&words, &linux);
+            assert!(said != linux && said.contains("mesa-"), "{said}");
             let text = say(&words, &renderer_failure_on(&errors[0], false)).into_owned();
             assert!(text.contains("no adapter. none"), "{text}");
             assert!(text.contains("NVIDIA"), "{text}");
@@ -375,7 +385,11 @@ mod tests {
     fn a_missing_graphics_card_is_explained_in_plain_words() {
         let text = renderer_failure(&RenderError::NoAdapter("no adapter returned".into()));
         assert!(text.contains("driver"), "{text}");
-        assert!(text.contains("NVIDIA, AMD or Intel"), "{text}");
+        assert!(text.contains("NVIDIA"), "{text}");
+        // T03-162: there is no DirectX on Linux, and its drivers come as packages.
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(text.contains("DirectX"), !linux, "{text}");
+        assert_eq!(text.contains("mesa-vulkan-drivers"), linux, "{text}");
         assert!(
             text.contains("no adapter returned"),
             "the cause stays for the report: {text}"
