@@ -31,6 +31,36 @@ fn font(image: HudImage, w: u32, h: u32, adv: i32) -> BitmapFont {
     BitmapFont::new(image, (256, 256), glyphs, table, h as i32).expect("a font")
 }
 
+/// T10-219: a letter that is turned is the same cut of the font's sheet at the same place as one that is not.
+#[test]
+fn a_turned_letter_is_the_same_picture_turned() {
+    let font = font(HudImage::MessageFont, 8, 10, 9);
+    let at = Vec2 { x: 100.0, y: 50.0 };
+    let px = Vec2 { x: 2.0, y: 2.0 };
+    let mut out = HudFrame::default();
+    font.draw_letters(&mut out, "AA", at, px, HAlign::Left, WHITE, |i| {
+        LetterState {
+            turn: i as f32,
+            ..LetterState::PLAIN
+        }
+    });
+    let [
+        HudCmd::Image { rect, uv, .. },
+        HudCmd::RotatedImage {
+            rect: turned,
+            uv: turned_uv,
+            angle,
+            ..
+        },
+    ] = &out.cmds[..]
+    else {
+        panic!("a plain and a turned letter: {:?}", out.cmds);
+    };
+    assert_eq!((uv, *angle), (turned_uv, 1.0));
+    assert_eq!((turned.x, turned.y), (rect.x + 18.0, rect.y));
+    assert_eq!((turned.w, turned.h), (rect.w, rect.h));
+}
+
 fn size_of(image: HudImage) -> Option<(u32, u32)> {
     Some(match image {
         HudImage::Health | HudImage::Armor | HudImage::Lives | HudImage::Ammo(_) => (256, 256),

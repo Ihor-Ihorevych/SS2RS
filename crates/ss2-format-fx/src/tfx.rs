@@ -107,6 +107,14 @@ pub enum LetterEffectKind {
         /// `.2` `TextSide` (4 in the retail file).
         side: u32,
     },
+    /// `CRotateLetterTextEffect`: the turn in degrees between its start and its end. In the `ChangeLeftWeapon.tfx` of an
+    /// unpatched install and of the Renovation mod; the patched game's file has none.
+    Rotate {
+        /// `.1`.
+        from: f32,
+        /// `.2`.
+        to: f32,
+    },
 }
 
 /// A decoded `.tfx` file.
@@ -270,6 +278,10 @@ fn read_letter_effect(o: &Obj<'_>) -> Result<LetterEffect> {
         "CScreenOffsetAppearLetterTextEffect" => LetterEffectKind::ScreenOffsetAppear {
             member_1: o.get("CScreenOffsetAppearLetterTextEffect", "1")?,
             side: o.get("CScreenOffsetAppearLetterTextEffect", "2")?,
+        },
+        "CRotateLetterTextEffect" => LetterEffectKind::Rotate {
+            from: o.get("CRotateLetterTextEffect", "1")?,
+            to: o.get("CRotateLetterTextEffect", "2")?,
         },
         other => {
             return Err(o

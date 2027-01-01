@@ -50,8 +50,8 @@ The section **order is identical in every one of the 9,269 format-8 files**; sec
 
 **What our readers do (T02-034).** Any `$Version` string is accepted; the format version (4 to 8) is the gate. A file a reader refuses (an unknown format version, or a class layout it does not know) is named with its
 format version and `$Version` string. A survey of the owner's install (2026-12-24, `asset-export coverage --each-archive --versions`): every string has the shape above, product `Serious Sam 2`, releases 2.005 to
-2.224; formats 4 to 7 only in `.tex`. **No patch deltas:** every copy of a file in a patch archive is a whole file that reads on its own, and a patch replaces a file by path. One replaced copy does not read:
-the older `ChangeLeftWeapon.tfx` of `All_PC_01.gro` (a letter effect class our `.tfx` reader lacks); the game never sees it.
+2.224; formats 4 to 7 only in `.tex`. **No patch deltas:** every copy of a file in a patch archive is a whole file that reads on its own, and a patch replaces a file by path. One replaced copy did not read then:
+the older `ChangeLeftWeapon.tfx` of `All_PC_01.gro` (a letter effect class our `.tfx` reader lacked until T10-219); a patched game never sees it.
 
 ### INFO — 5 × `u32`
 

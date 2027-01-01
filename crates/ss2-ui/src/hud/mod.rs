@@ -1734,8 +1734,8 @@ fn paragraph(m: &HudMetrics, out: &mut HudFrame, text: &str, look: &Look<'_>) {
             Some((fx, age, repeat)) => {
                 let l = fx.letter(first + i, age, repeat);
                 LetterState {
-                    scale: l.scale,
                     offset: [m.len(l.offset[0]), m.len(l.offset[1])],
+                    ..l
                 }
             }
             None => LetterState::PLAIN,
