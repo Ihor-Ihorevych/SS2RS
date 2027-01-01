@@ -86,9 +86,13 @@ pub(crate) struct Recorder {
     before: Vec<u8>,
     word: Option<u32>,
     bytes: u64,
+    /// The folder of a recording whose host has not let the player in yet (T08-185): no old one goes for it, and it does not stay
+    /// if he never does.
+    waiting: Option<PathBuf>,
 }
 
 impl Recorder {
+    /// A recording in the folder `dir`, which counts from when the host lets the player in.
     pub(crate) fn create(dir: &Path, name: &str) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let since = std::time::SystemTime::now()
@@ -98,9 +102,9 @@ impl Recorder {
         let file = File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         tracing::info!("co-op: this game is recorded in {}", path.display());
         crate::write_trouble::fine(crate::write_trouble::Kind::Recording);
-        // Only now: where none can be made, the old ones stay.
-        make_room(dir);
-        Self::over(Box::new(BufWriter::new(file)), path, name)
+        let mut made = Self::over(Box::new(BufWriter::new(file)), path, name)?;
+        made.waiting = Some(dir.to_owned());
+        Ok(made)
     }
 
     /// A recording into `out`.
@@ -118,6 +122,7 @@ impl Recorder {
             before: Vec::new(),
             word: None,
             bytes: 0,
+            waiting: None,
         })
     }
 
@@ -126,7 +131,12 @@ impl Recorder {
         for event in events {
             let mut data = Vec::new();
             match event {
-                ClientLinkEvent::Connected { slot } => data.extend([kind::CONNECTED, *slot]),
+                ClientLinkEvent::Connected { slot } => {
+                    if let Some(dir) = self.waiting.take() {
+                        make_room(&dir);
+                    }
+                    data.extend([kind::CONNECTED, *slot]);
+                }
                 ClientLinkEvent::AnotherHost => data.push(kind::ANOTHER_HOST),
                 // The reasons may name a host: they are not kept.
                 ClientLinkEvent::Refused { .. } => data.push(kind::REFUSED),
@@ -221,6 +231,16 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         self.finish();
+        if self.waiting.is_some() {
+            // The file is let go of first: Windows removes none that is open.
+            self.out = Box::new(std::io::sink());
+            if let Err(e) = std::fs::remove_file(&self.path) {
+                tracing::warn!(
+                    "co-op: an empty recording stays ({}): {e}",
+                    self.path.display()
+                );
+            }
+        }
     }
 }
 

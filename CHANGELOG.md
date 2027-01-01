@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Co-op: games that could not be joined no longer push the recorded ones out of the list, a click while you write in the chat no longer shoots, and a server counts a vote again when somebody leaves.
 - Co-op: a scene no longer lags behind its voices after a menu was open, and skipping it stops the talking for every player. A mouse button or trigger that opens Netricsa closes it too.
 - An update no longer fails because a virus scanner is still looking at the new program, and one that does fail says where to get the new version.
 - Co-op: whoever comes back in the middle of a level has at least the weapons and ammunition that a new player gets there, and the host starts the next level with as much ammunition as the guests.

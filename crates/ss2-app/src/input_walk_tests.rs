@@ -698,6 +698,24 @@ fn what_opens_netricsas_page_closes_it() {
     }
 }
 
+/// T08-185: while a line is written a click or a turn of the wheel is nothing in the game; afterwards it is again.
+#[test]
+fn a_click_while_writing_is_no_shot() {
+    let mut p = in_the_test_room();
+    p.a.coop = Some(client());
+    p.a.chat.open();
+    let click = |pressed| InputEvent::MouseButton {
+        button: MouseButton::Left,
+        pressed,
+    };
+    p.send(click(true));
+    assert!(!p.a.controls.fire_held());
+    p.send(click(false));
+    p.a.chat.close();
+    p.send(click(true));
+    assert!(p.a.controls.fire_held());
+}
+
 /// T10-211: a guest who opens the list of saved games reads at once that only the host can use it.
 #[test]
 fn a_guest_is_told_at_once_that_only_the_host_saves() {

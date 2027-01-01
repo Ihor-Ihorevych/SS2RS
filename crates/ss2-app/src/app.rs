@@ -4339,9 +4339,11 @@ impl App {
                 );
                 let input = playing.cutscene_lock.filter(input);
                 // T08-040: a co-op run steps the session through the host or client loop instead.
-                let mark = self.controls.take_ping();
+                // T08-185: nobody hears what the watcher of a recording says or marks.
+                let watching = self.coop.as_ref().is_some_and(|c| c.is_recording());
+                let mark = self.controls.take_ping() && !watching;
                 // T10-014b: the chat: the key opens its line, what was typed goes out.
-                let chat = self.controls.take_chat();
+                let chat = self.controls.take_chat() && !watching;
                 if self.coop.is_none() {
                     self.chat = Default::default();
                     self.team_roll = Default::default();
@@ -6850,6 +6852,21 @@ impl AppHandler for App {
             && self.coop.is_some()
         {
             self.chat.input(input);
+            return self.control();
+        }
+        // T08-185: and its buttons and wheel do nothing in the game: a click while one writes is no shot. What the touch controls
+        // feed in is a finger on a button and counts.
+        if let PlatformEvent::Input(
+            input @ (InputEvent::MouseButton { pressed: true, .. } | InputEvent::Scroll { .. }),
+        ) = &event
+            && self.is_playing()
+            && self.chat.is_open()
+            && self.coop.is_some()
+            && !self.touch_synthetic
+        {
+            if matches!(input, InputEvent::MouseButton { .. }) {
+                self.capture_cursor(true);
+            }
             return self.control();
         }
         if let PlatformEvent::Input(input) = &event

@@ -171,7 +171,21 @@ fn only_the_newest_recordings_are_kept_and_no_other_file_is_touched() {
     for o in others {
         std::fs::write(dir.join(o), "x").unwrap();
     }
-    let r = Recorder::create(&dir, "Ann").unwrap();
+    // T08-185: a host who does not let him in costs no recording and leaves none.
+    for _ in 0..3 {
+        let mut r = Recorder::create(&dir, "Ann").unwrap();
+        let refused = ClientLinkEvent::Refused {
+            reason: "the game is full".into(),
+        };
+        r.heard(&[refused], None);
+        let path = r.path.clone();
+        assert!(path.exists());
+        drop(r);
+        assert!(!path.exists());
+    }
+    assert_eq!(newest_first(&dir).len(), 12);
+    let mut r = Recorder::create(&dir, "Ann").unwrap();
+    r.heard(&[ClientLinkEvent::Connected { slot: 1 }], None);
     let path = r.path.clone();
     drop(r);
     assert!(Player::open(&path).is_ok());

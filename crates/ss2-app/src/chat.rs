@@ -28,6 +28,10 @@ pub(crate) struct Chat {
     said: Option<String>,
     /// Time not yet made into a tick.
     owed: f32,
+    /// A key went down since the line was opened: until then a repeat is the key that opened it, still held (T08-185).
+    fresh: bool,
+    /// The next text is that of such a repeat.
+    drop_text: bool,
 }
 
 /// The box for a PC, or for a phone (`touch`).
@@ -55,6 +59,8 @@ impl Default for Chat {
             touch: false,
             said: None,
             owed: 0.0,
+            fresh: false,
+            drop_text: false,
         }
     }
 }
@@ -75,6 +81,8 @@ impl Chat {
     /// Open the line to type in.
     pub(crate) fn open(&mut self) {
         self.lines.open(false);
+        self.fresh = false;
+        self.drop_text = false;
     }
 
     /// Whether the line is open: the keyboard is the chat's then.
@@ -89,7 +97,20 @@ impl Chat {
 
     /// A key or typed text while the line is open.
     pub(crate) fn input(&mut self, event: &InputEvent) {
+        if let InputEvent::Key {
+            pressed: true,
+            repeat,
+            ..
+        } = event
+        {
+            self.fresh |= !repeat;
+            self.drop_text = !self.fresh;
+            if self.drop_text {
+                return;
+            }
+        }
         let key = match event {
+            InputEvent::Text(_) if std::mem::take(&mut self.drop_text) => return,
             InputEvent::Text(text) => return self.lines.handle_text(text),
             InputEvent::Key {
                 key, pressed: true, ..
@@ -190,6 +211,32 @@ mod tests {
         chat.input(&InputEvent::Text("no".into()));
         chat.input(&press(KeyCode::Escape));
         assert!(!chat.is_open() && chat.take_said().is_none());
+    }
+
+    /// T08-185: the key that opened the line is held a little long: its repeats write nothing. A text without a key, from the
+    /// keyboard of a phone, is written at once.
+    #[test]
+    fn the_key_that_opened_the_line_writes_nothing_while_it_is_held() {
+        let mut chat = Chat::default();
+        let typed = |chat: &mut Chat, key, text: &str, repeat| {
+            chat.input(&InputEvent::Key {
+                key,
+                pressed: true,
+                repeat,
+            });
+            chat.input(&InputEvent::Text(text.into()));
+        };
+        chat.open();
+        typed(&mut chat, KeyCode::T, "t", true);
+        typed(&mut chat, KeyCode::T, "t", true);
+        typed(&mut chat, KeyCode::H, "h", false);
+        typed(&mut chat, KeyCode::H, "h", true);
+        chat.input(&press(KeyCode::Enter));
+        assert_eq!(chat.take_said().as_deref(), Some("hh"));
+        chat.open();
+        chat.input(&InputEvent::Text("phone".into()));
+        chat.input(&press(KeyCode::Enter));
+        assert_eq!(chat.take_said().as_deref(), Some("phone"));
     }
 
     /// T08-120: the last rows of the chat were written over the script's lines, which stand at 830 to 910.
