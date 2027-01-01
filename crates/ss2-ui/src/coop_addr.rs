@@ -344,6 +344,9 @@ pub fn refused_text_with_mods(reason: &str, addr: &str, own_mods: &[String]) -> 
     }
 }
 
+/// Why a guest left whose file of the level holds other things than the host's (T08-191).
+pub const ANOTHER_VERSION_OF_THE_LEVEL: &str = "another version of the level";
+
 /// T08-074: what the player reads when an established connection ended (`reason` as the endpoint worded it).
 pub fn lost_text(reason: &str) -> String {
     match reason {
@@ -354,6 +357,9 @@ pub fn lost_text(reason: &str) -> String {
         }
         "banned" => "You are banned from this host".to_owned(),
         "left" => "You left the game".to_owned(),
+        ANOTHER_VERSION_OF_THE_LEVEL => {
+            "This level is not the same in your copy of Serious Sam 2 and in the host's. You need the same patches of the game".to_owned()
+        }
         _ => match reason.strip_prefix("kicked: ") {
             Some(why) => format!("The host removed you: {why}"),
             None => format!("Connection lost: {reason}"),

@@ -644,6 +644,7 @@ fn announce_event(counter: u32, level: &str) -> ClientLinkEvent {
         bytes: LevelAnnounce {
             counter,
             level: level.into(),
+            mark: None,
         }
         .encode(),
     }
@@ -662,6 +663,7 @@ fn the_announcement_round_trips_and_other_events_are_not_one() {
     let a = LevelAnnounce {
         counter: 300,
         level: "1_2_ApproachingVillage".into(),
+        mark: None,
     };
     assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a));
     assert_eq!(LevelAnnounce::decode(&[23, 1, 2, 3, 4, 5, 6]), None);
@@ -849,6 +851,7 @@ fn a_level_name_from_the_host_is_never_a_path() {
         let a = LevelAnnounce {
             counter: 1,
             level: ok.into(),
+            mark: None,
         };
         assert_eq!(LevelAnnounce::decode(&a.encode()), Some(a), "{ok:?}");
     }

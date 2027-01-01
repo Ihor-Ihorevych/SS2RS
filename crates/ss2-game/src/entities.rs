@@ -2945,6 +2945,7 @@ impl GameplayWorld {
         self.anims.adopt_clips(&fresh.anims);
         self.music.air_control = fresh.music.air_control;
         self.enemy_heights = fresh.enemy_heights;
+        self.level_mark = fresh.level_mark;
         self.surfaces.adopt_colliders(&fresh.surfaces);
         // T09-915: a save made before the swing of `1_6_inside_temple` swung has it as a weight at rest.
         self.adopt_hung_swings(fresh);
@@ -2952,10 +2953,29 @@ impl GameplayWorld {
         self.triggers = self.triggers.clone();
     }
 
+    /// What the level's file holds, in one number: the kinds of its entities in the order of the file. Co-op names the things
+    /// of a level by their number, so a host and a guest whose marks differ mean different things by the same one
+    /// (T08-191). 0 for a level that came from no file.
+    #[must_use]
+    pub fn level_mark(&self) -> u64 {
+        self.level_mark
+    }
+
     /// The hash of the entity classes: a state saved with other classes is refused.
     pub(crate) fn class_schema_hash(&self) -> u64 {
         self.model().world().registry().schema_hash()
     }
+}
+
+/// [`GameplayWorld::level_mark`] of a file with these records: FNV-1a over their class names, never 0.
+fn mark_of(records: &[Record]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for record in records {
+        for byte in record.class.bytes().chain(*b"\n") {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+    hash.max(1)
 }
 
 /// The game's own class registry plus the spawned entities of one level: the class registration
@@ -3208,6 +3228,9 @@ pub struct GameplayWorld {
     /// before the level spawns.
     #[serde(default)]
     joint_hinges: BTreeMap<u32, crate::joint_hinges::JointHinge>,
+    /// What the level's file holds, in one number ([`Self::level_mark`], T08-191).
+    #[serde(skip)]
+    level_mark: u64,
     /// A co-op session keeps what hangs from a hinge still ([`Self::set_hung_still`], T09-915).
     #[serde(skip)]
     hung_still: bool,
@@ -3547,6 +3570,7 @@ impl GameplayWorld {
             tethers: BTreeMap::new(),
             joint_hosts: BTreeMap::new(),
             joint_hinges: BTreeMap::new(),
+            level_mark: 0,
             hung_still: false,
             motors: BTreeMap::new(),
             plate_feet: BTreeMap::new(),
@@ -4362,6 +4386,7 @@ impl GameplayWorld {
         wld: &ss2_sim::wld_records::ParsedWld<'_>,
     ) -> Result<SpawnReport, GameplayError> {
         let records = ss2_sim::wld_records::world_records_in(wld).map_err(GameplayError::Record)?;
+        self.level_mark = mark_of(&records);
         // T09-075: the formations, launchers and multi-spawner template lists the spawners point at.
         if let Ok(objects) = ss2_sim::wld_records::spawner_objects_in(wld) {
             self.set_spawner_objects(objects);

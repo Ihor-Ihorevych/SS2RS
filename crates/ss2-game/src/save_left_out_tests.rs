@@ -44,6 +44,11 @@ const LEFT_OUT: &[(&str, &str, &str)] = &[
     ),
     (
         "ss2-game/src/entities.rs",
+        "level_mark",
+        "what the level's file holds, taken again from the fresh level (`adopt_level_data`)",
+    ),
+    (
+        "ss2-game/src/entities.rs",
         "hung_still",
         "set before every update from the seats that are connected (a team's session keeps what hangs from a hinge still)",
     ),

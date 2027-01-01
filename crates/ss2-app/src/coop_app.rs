@@ -99,6 +99,8 @@ pub(crate) struct CoopApp {
     scene_votes: Option<(u8, u8)>,
     /// The number of the showing that was the newest as the level began.
     level_showing: u8,
+    /// What this machine's file of the level holds (`GameplayWorld::level_mark`, T08-191).
+    level_mark: u64,
 }
 
 /// How long a client waits for the host to tell its look before it asks again.
@@ -244,6 +246,7 @@ impl CoopApp {
             host_part: None,
             scene_votes: None,
             level_showing: 0,
+            level_mark: 0,
         })
     }
 
@@ -253,6 +256,7 @@ impl CoopApp {
     pub(crate) fn level_started(&mut self, session: &mut PlaySession, level: &str) {
         level.clone_into(&mut self.level);
         self.host_on_stats = false;
+        self.level_mark = session.gameplay().level_mark();
         self.level_showing = self.notice().map_or(0, |n| n.number);
         match &mut self.live {
             Live::Host { rt, .. } => {
@@ -263,6 +267,7 @@ impl CoopApp {
                     session.set_player_name(ss2_game::coop::PlayerSlot::HOST, &self.name);
                     session.set_player_look(ss2_game::coop::PlayerSlot::HOST, &self.look);
                 }
+                rt.set_level_mark(self.level_mark);
                 rt.begin_level(session, level);
             }
             Live::Client { rt, .. } => {
@@ -275,6 +280,7 @@ impl CoopApp {
                         .is_some_and(|a| a.level.eq_ignore_ascii_case(level))
                 {
                     rt.rebind(session);
+                    rt.leave_another_version(self.level_mark);
                     if let ConnState::Connected(slot) = rt.state() {
                         session.set_player_name(*slot, &self.name);
                     }
@@ -293,6 +299,7 @@ impl CoopApp {
         // The first level the player named is the host's: no reload.
         if rt.session_counter() == 0 && a.level.eq_ignore_ascii_case(&self.level) {
             rt.adopt_announced();
+            rt.leave_another_version(self.level_mark);
             return None;
         }
         // T08-114: a host who was started again counts his levels anew.
@@ -1002,6 +1009,7 @@ impl CoopApp {
             host_part: None,
             scene_votes: None,
             level_showing: 0,
+            level_mark: 0,
         }
     }
 }
