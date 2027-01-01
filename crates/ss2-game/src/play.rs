@@ -1292,13 +1292,15 @@ impl PlaySession {
                     self.projectiles
                         .set_surfaces(self.gameplay.surfaces().clone());
                 }
-                // T08-066: the missiles of a remote seat meet the targets where that seat saw them.
-                let (history, now) = (&self.lag_history, self.net_tick);
+                // T08-066: the missiles of a remote seat meet the targets where that seat saw them. This is the step of the
+                // tick after the last one that was counted (T08-195).
+                let (history, now) = (&self.lag_history, self.net_tick.wrapping_add(1));
                 let exploded = self.projectiles.step_lagged(
                     dt,
                     &self.physics,
                     self.scene.gravity,
                     &targets,
+                    self.physics.moving(),
                     &|lag| history.at(now, now.saturating_sub(u32::from(lag))),
                 );
                 // T07-065: the flamer's flame goes out on touching water, without a burst or damage
