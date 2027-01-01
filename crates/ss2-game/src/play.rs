@@ -1408,16 +1408,21 @@ impl PlaySession {
                     .burning()
                     .map(|(id, _)| (id, self.gameplay.target_wading(id)))
                     .collect();
-                // Read before the step: a fire that kills is put out with its puppet.
+                // Read before the step: who lit a fire that kills earns the score.
                 let lit: std::collections::BTreeMap<TargetId, u32> = self
                     .flames
                     .burning()
                     .filter_map(|(id, _)| Some((id, self.flames.lit_by(id)?)))
                     .collect();
+                let bodies = self.gameplay.body_targets();
                 let mut targets = self.gameplay.damage_targets_mut();
-                let burned = self.flames.step(dt, PLAYER_TARGET, &mut targets, &|id| {
-                    wet.get(&id).copied().unwrap_or(0.0)
-                });
+                let burned = self.flames.step(
+                    dt,
+                    PLAYER_TARGET,
+                    &mut targets,
+                    &|id| wet.get(&id).copied().unwrap_or(0.0),
+                    &|id| bodies.contains(&id),
+                );
                 drop(targets);
                 for victim in &burned {
                     let seat = lit.get(victim).map_or(self.active.0, |&s| s as u8);

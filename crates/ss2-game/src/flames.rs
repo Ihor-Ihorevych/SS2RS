@@ -35,7 +35,8 @@
 //!   it is not an error of this port), and it does **not** go out when its last flame does:
 //!   the damage timer only moves while a flame lives, so a puppet set on fire again later in the
 //!   entity's life is hurt at once, once per step, until the timer has caught up;
-//! * the step that applies damage does nothing else (no flame is removed in it).
+//! * the step that applies damage does nothing else (no flame is removed in it);
+//! * nothing asks whether the puppet lives: its body burns on until it is gone (T09-942).
 //!
 //! **Not modelled.** The first damage application comes one increment after the ignition (the
 //! entity's timer starts then); the model flame on a thing that is not a puppet (the effect on a
@@ -158,8 +159,8 @@ impl Flames {
     }
 
     /// Advance every fire by `dt` seconds and hurt the burning puppets (`CFlameEntity::OnStep`).
-    /// `targets` is every living puppet; one that is no longer among them stops burning, as one
-    /// for which `immersion` (how far into water the puppet stands, 0 to 1) is above
+    /// `targets` is every living puppet; one that is no longer among them stops burning unless its
+    /// body `lies` there, which burns on until it is gone; so does one for which `immersion` (how far into water the puppet stands, 0 to 1) is above
     /// [`WATER_OUT`]. The damage is [`DamageType::Heat`], dealt by `dealer` (whoever lit them: the
     /// player). Returns every puppet this killed. A non-positive or non-finite `dt` does nothing.
     /// The seat who lit `target`, if it burns.
@@ -174,15 +175,17 @@ impl Flames {
         dealer: TargetId,
         targets: &mut [&mut dyn DamageTarget],
         immersion: &dyn Fn(TargetId) -> f32,
+        lies: &dyn Fn(TargetId) -> bool,
     ) -> Vec<TargetId> {
         let mut killed = Vec::new();
         if !dt.is_finite() || dt <= 0.0 {
             return killed;
         }
         self.burning.retain(|id, burn| {
-            let Some(target) = targets.iter_mut().find(|t| t.target_id() == *id) else {
+            let target = targets.iter_mut().find(|t| t.target_id() == *id);
+            if target.is_none() && !lies(*id) {
                 return false;
-            };
+            }
             if immersion(*id) > WATER_OUT {
                 return false;
             }
@@ -191,7 +194,10 @@ impl Flames {
                 *left -= dt;
             }
             burn.apply_in -= dt;
-            if burn.apply_in <= 0.0 && !burn.flames.is_empty() {
+            if let Some(target) = target
+                && burn.apply_in <= 0.0
+                && !burn.flames.is_empty()
+            {
                 burn.apply_in += APPLY_INCREMENT;
                 // T09-855: the tick hurts in the name of who lit it, whoever's turn it is.
                 let before = GameplayWorld::blame_seat(burn.seat);
@@ -206,7 +212,6 @@ impl Flames {
                 GameplayWorld::blame_seat(before);
                 if fatal {
                     killed.push(*id);
-                    return false;
                 }
                 return true;
             }

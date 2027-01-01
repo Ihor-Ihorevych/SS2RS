@@ -48,7 +48,7 @@ fn run_in(flames: &mut Flames, puppet: &mut Puppet, seconds: f32, wet: f32) -> V
     let steps = (seconds * 100.0).round() as u32;
     for _ in 0..steps {
         let mut targets: [&mut dyn DamageTarget; 1] = [&mut *puppet];
-        killed.extend(flames.step(0.01, PLAYER, &mut targets, &|_| wet));
+        killed.extend(flames.step(0.01, PLAYER, &mut targets, &|_| wet, &|_| false));
     }
     killed
 }
@@ -156,12 +156,24 @@ fn deep_water_puts_the_fire_out_and_shallow_water_does_not() {
 }
 
 #[test]
-fn a_fatal_application_reports_the_kill_and_ends_the_fire() {
+fn a_fatal_application_reports_the_kill_and_the_body_burns_on() {
     let mut flames = Flames::new();
     let mut puppet = Puppet::new(7, 5.0);
     flames.ignite(puppet.id, at(0.0));
     let killed = run(&mut flames, &mut puppet, 1.5);
-    assert_eq!(killed, vec![puppet.id]);
+    assert_eq!(killed[0], puppet.id);
+    // The body lies there: it burns without another kill, for what its flame has left.
+    let mut none: [&mut dyn DamageTarget; 0] = [];
+    assert!(
+        flames
+            .step(1.0, PLAYER, &mut none, &|_| 0.0, &|_| true)
+            .is_empty()
+    );
+    assert_eq!(flames.flame_count(puppet.id), 1);
+    flames.step(2.0, PLAYER, &mut none, &|_| 0.0, &|_| true);
+    assert_eq!(flames.flame_count(puppet.id), 0, "the flame is out");
+    // And once it is gone nothing burns.
+    flames.step(0.1, PLAYER, &mut none, &|_| 0.0, &|_| false);
     assert!(!flames.is_burning(puppet.id));
 }
 
@@ -170,7 +182,11 @@ fn a_puppet_that_left_the_roster_stops_burning() {
     let mut flames = Flames::new();
     flames.ignite(TargetId(9), at(0.0));
     let mut none: [&mut dyn DamageTarget; 0] = [];
-    assert!(flames.step(0.1, PLAYER, &mut none, &|_| 0.0).is_empty());
+    assert!(
+        flames
+            .step(0.1, PLAYER, &mut none, &|_| 0.0, &|_| false)
+            .is_empty()
+    );
     assert!(flames.is_empty());
 }
 
@@ -181,7 +197,7 @@ fn a_bad_dt_changes_nothing() {
     let before = flames.clone();
     let mut none: [&mut dyn DamageTarget; 0] = [];
     for dt in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-        flames.step(dt, PLAYER, &mut none, &|_| 0.0);
+        flames.step(dt, PLAYER, &mut none, &|_| 0.0, &|_| false);
     }
     assert_eq!(flames, before);
 }

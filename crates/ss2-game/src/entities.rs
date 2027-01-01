@@ -358,6 +358,11 @@ pub(crate) fn pierces_invulnerability(amount: f32, damage_type: DamageType) -> b
         )
 }
 
+/// What the puppet `entity` is as a target, also once only its body is left.
+fn target_of(entity: EntityId) -> TargetId {
+    TargetId(entity.to_u64() + 1)
+}
+
 /// `en_baAlignment`/`ep_baAlignment` (`docs/re/puppet-entity-classes.md` section 3, group
 /// "Identity..."): the Team component. `Other` keeps a raw value the four named ones do not cover
 /// (none should occur in the retail data).
@@ -3695,7 +3700,7 @@ impl GameplayWorld {
             // own `EntityId` can be `0` (the very first entity a fresh `EntityModel` ever spawns
             // is index 0, generation 0) — without the offset that puppet's target id would
             // collide with the player's own.
-            target_id: TargetId(id.to_u64() + 1),
+            target_id: target_of(id),
             collider_id: ColliderId(id.to_u64()),
             position,
             velocity: Vec3::ZERO,
