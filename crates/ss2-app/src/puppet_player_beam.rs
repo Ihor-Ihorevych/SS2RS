@@ -32,10 +32,10 @@ struct BeamOn {
     until: f32,
 }
 
-/// The beam of one body.
+/// The beams of one body: of the gun in the right hand and of that in the left (T09-936).
 #[derive(Default)]
 pub(super) struct BodyBeam {
-    on: Option<BeamOn>,
+    on: [Option<BeamOn>; 2],
 }
 
 /// What the beams of all the bodies are made of, read with the gun ([`super::preload_held`]).
@@ -156,29 +156,30 @@ fn between(from: Vec3, to: Vec3) -> Option<(Mat4, f32)> {
 }
 
 impl PlayerBody {
-    /// The local player's beam came on at `time`, or went off.
-    pub(crate) fn beam_switched(&mut self, on: bool, time: f32) {
-        self.beam.on = on.then_some(BeamOn {
+    /// The beam of the gun in the local player's right or `left` hand came on at `time`, or went off.
+    pub(crate) fn beam_switched(&mut self, left: bool, on: bool, time: f32) {
+        self.beam.on[usize::from(left)] = on.then_some(BeamOn {
             since: time,
             until: f32::INFINITY,
         });
     }
 
     /// Word at `time` that another player fires `weapon`: a beam gun's beam is on `delay` seconds after the first (the
-    /// gun turns up to speed), and stays with every further one.
+    /// gun turns up to speed), and stays with every further one. The word does not say which hand fired: a shot of the gun in
+    /// his other hand leaves the beam alone (T09-936: it went out with every one), and with two beam guns both are on.
     pub(crate) fn remote_beam(&mut self, weapon: u16, time: f32, delay: f32) {
         if weapon != BEAM_GUN {
-            self.beam.on = None;
+            let holds = |(right, left, _)| [right, left].contains(&Some(BEAM_GUN));
+            if !self.tools_for.is_some_and(holds) {
+                self.beam.on = [None; 2];
+            }
             return;
         }
-        let running = self
-            .beam
-            .on
-            .filter(|b| (b.since - delay..=b.until).contains(&time));
-        self.beam.on = Some(BeamOn {
+        let running = self.beam.on[0].filter(|b| (b.since - delay..=b.until).contains(&time));
+        self.beam.on = [Some(BeamOn {
             since: running.map_or(time + delay, |b| b.since),
             until: time + HOLD,
-        });
+        }); 2];
     }
 
     /// The beam from each beam gun in his hands this frame, as world-space blended triangles; none while he is not
@@ -193,26 +194,29 @@ impl PlayerBody {
         time: f32,
     ) -> Vec<GlowRun> {
         let mut runs = Vec::new();
-        let Some(on) = self.beam.on.filter(|b| (b.since..=b.until).contains(&time)) else {
+        let now = |on: Option<BeamOn>| on.filter(|b| (b.since..=b.until).contains(&time));
+        let beams = self.beam.on.map(now);
+        if beams == [None; 2] {
             return runs;
-        };
+        }
         let Some((right, left, false)) = self.tools_for.filter(|_| self.shown && info.alive) else {
             return runs;
         };
         let end = beam_end(world, info);
         let mut guns = Vec::new();
-        for (weapon, tool) in [right, left].iter().zip(self.hands.clone()) {
-            let Some(tool) = tool.filter(|_| *weapon == Some(BEAM_GUN)) else {
+        for ((weapon, tool), on) in [right, left].iter().zip(self.hands.clone()).zip(beams) {
+            let (Some(tool), Some(on)) = (tool.filter(|_| *weapon == Some(BEAM_GUN)), on) else {
                 continue;
             };
             let front = cache.players.front_of(vfs, &tool);
             if let Some((gun, _)) = self.tool_world(cache, &tool) {
-                guns.extend(between(gun.transform_point3(front), end));
+                let way = between(gun.transform_point3(front), end);
+                guns.extend(way.map(|(place, length)| (place, length, on.since)));
             }
         }
         if let Some(model) = &cache.players.beam_model(vfs) {
-            for (place, length) in guns {
-                for draw in model.draws(place, length, time - on.since) {
+            for (place, length, since) in guns {
+                for draw in model.draws(place, length, time - since) {
                     let texture = draw
                         .texture
                         .and_then(|i| cache.players.beam_picture(renderer, model, i));
@@ -239,15 +243,44 @@ mod tests {
         body.remote_beam(BEAM_GUN, 10.0, 0.5);
         body.remote_beam(BEAM_GUN, 10.2, 0.5);
         body.remote_beam(BEAM_GUN, 10.4, 0.5);
-        let on = body.beam.on.unwrap();
+        let on = body.beam.on[0].unwrap();
         assert_eq!(on.since, 10.5);
         assert!((on.until - (10.4 + HOLD)).abs() < 1e-5);
         // The trigger was let go: the next press turns the gun up again.
         body.remote_beam(BEAM_GUN, 12.0, 0.5);
-        assert_eq!(body.beam.on.unwrap().since, 12.5);
+        assert_eq!(body.beam.on[0].unwrap().since, 12.5);
         // Another weapon.
         body.remote_beam(6, 12.1, 0.5);
-        assert_eq!(body.beam.on, None);
+        assert_eq!(body.beam.on, [None; 2]);
+    }
+
+    /// T09-936: a teammate with the beam gun in one hand and another in the other had his beam put out by every shot of
+    /// the other.
+    #[test]
+    fn a_shot_of_the_gun_in_the_other_hand_leaves_the_beam_on() {
+        let mut body = PlayerBody::for_other_player();
+        for hands in [(Some(BEAM_GUN), Some(6)), (Some(6), Some(BEAM_GUN))] {
+            body.tools_for = Some((hands.0, hands.1, false));
+            body.remote_beam(BEAM_GUN, 10.0, 0.0);
+            body.remote_beam(6, 10.1, 0.0);
+            let on = body.beam.on[0].expect("still on");
+            assert!((on.since..=on.until).contains(&10.2));
+        }
+        // With the beam gun put away it goes out.
+        body.tools_for = Some((Some(6), Some(6), false));
+        body.remote_beam(6, 10.2, 0.0);
+        assert_eq!(body.beam.on, [None; 2]);
+    }
+
+    /// T09-936: the two hands fire on their own.
+    #[test]
+    fn each_hand_has_a_beam_of_its_own() {
+        let mut body = PlayerBody::default();
+        body.beam_switched(true, true, 1.0);
+        assert!(body.beam.on[0].is_none() && body.beam.on[1].is_some());
+        body.beam_switched(false, true, 2.0);
+        body.beam_switched(false, false, 3.0);
+        assert!(body.beam.on[0].is_none() && body.beam.on[1].is_some());
     }
 
     #[test]
