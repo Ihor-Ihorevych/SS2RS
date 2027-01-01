@@ -57,6 +57,7 @@ mod door_sound;
 pub mod driver_watch;
 mod enemy_sound;
 mod failure;
+mod fight_log;
 mod flicker;
 mod flicker_scan;
 mod frame_limit;
