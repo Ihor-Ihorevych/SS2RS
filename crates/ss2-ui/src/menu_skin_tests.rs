@@ -559,6 +559,52 @@ fn a_4_3_window_is_covered_to_its_top_and_bottom_though_its_width_rounds_a_hair_
     assert_eq!(black, Some(area));
 }
 
+/// T10-217: on a phone the session page's mark that more rows follow lay on the line about the internet under them.
+#[test]
+fn the_mark_under_the_session_s_rows_is_not_on_the_lines_about_the_address() {
+    use crate::coop_menu::{CoopView, SettingView};
+    let r = |y: f32| Rect {
+        x: 54.0 * SX,
+        y: y * SY,
+        w: 420.0 * SX,
+        h: 30.0 * SY,
+    };
+    crate::finger::with_press(Some(117.0), || {
+        let drawn = |more_below: bool| {
+            let view = CoopView {
+                rows: vec![SettingView {
+                    rect: r(320.0),
+                    label: "PASSWORD",
+                    value: "NONE".into(),
+                    can_decrease: false,
+                    can_increase: false,
+                    focused: false,
+                }],
+                hints_y: 366.0,
+                hints: vec!["near".into(), "far".into()],
+                more_below,
+                ..CoopView::default()
+            };
+            let mut frame = HudFrame::default();
+            skin().draw_coop(&view, 0.0, &mut frame);
+            frame.cmds
+        };
+        let (without, with) = (drawn(false), drawn(true));
+        let marks: Vec<Rect> = (with.iter())
+            .filter(|c| !without.contains(c))
+            .filter_map(|c| match c {
+                HudCmd::Image { rect, .. } => Some(*rect),
+                _ => None,
+            })
+            .collect();
+        assert!(!marks.is_empty());
+        for m in marks {
+            assert!(m.y + m.h <= 366.0 * SY, "{m:?} is on the lines");
+            assert!(m.x >= 474.0 * SX && m.x + m.w <= CANVAS_W, "{m:?}");
+        }
+    });
+}
+
 /// T10-217: the numbers of a team ran over the captions beside them, and the notice about cheats off the page.
 #[test]
 fn the_end_screen_of_a_team_keeps_its_columns_apart_in_every_language() {
