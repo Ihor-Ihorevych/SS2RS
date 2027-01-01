@@ -166,7 +166,7 @@ fn a_shot_that_hits_on_the_client_hits_on_the_host_at_100_ms_ping() {
 #[test]
 fn a_hostile_view_tick_gains_nothing() {
     let mut lag = LagHistory::default();
-    let now = 80;
+    let now = 3 * MAX_REWIND_TICKS;
     for tick in 1..=now {
         lag.record(tick, past_of(vec![body(1, puppet_x(tick), -20.0)]));
     }

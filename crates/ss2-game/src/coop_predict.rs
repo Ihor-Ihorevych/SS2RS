@@ -85,10 +85,12 @@ const PUT_OFF_TICKS: u32 = 12;
 /// The news of a puppet this near to a player come with the next snapshot whatever the budget (metres; a little less than
 /// the host's [`super::coop_replication::relevancy::Budget::always_m`]).
 const AT_ONCE_M: f32 = 34.0;
-/// The farthest back a shot is judged against, in host ticks (500 ms at 60 Hz: the 100 ms a client smooths over and
-/// 400 ms of ping, T08-010b; a game through a tunnel has 150 to 250 ms). The players are a team, so nobody loses by
-/// a long one.
-pub const MAX_REWIND_TICKS: u32 = 30;
+/// The farthest back a shot is judged against, in host ticks (750 ms at 60 Hz). What a client shows is further back than
+/// its ping: by what it smooths over (66 ms and twice the jitter) and by the margin its inputs are sent with (50 to 133
+/// ms). With 40 ms of jitter that is 35 ticks at a ping of 300 ms and 41 at 400 ms (T08-196, measured in
+/// `the_view_of_a_slow_player_is_within_the_hosts_memory` of ss2-app; it was 30, which ended at about 200 ms). The players
+/// are a team, so nobody loses by a long one.
+pub const MAX_REWIND_TICKS: u32 = 45;
 /// How many host ticks of target positions are kept for the rewind.
 pub const LAG_HISTORY: usize = MAX_REWIND_TICKS as usize + 1;
 /// T08-123: a remote puppet whose place changes by more than this in one frame beyond what its run of the frame before

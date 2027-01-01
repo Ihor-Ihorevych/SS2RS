@@ -140,8 +140,8 @@ fn a_lift_is_where_it_was(hit_as_its_entity: bool) {
     let (rider, body) = (rider.entity, rider.collider_id());
     let lift = s.gameplay.static_model_by_serial(LIFT).unwrap();
     let mut seen = Vec::new();
-    for tick in 0..40 {
-        if tick == 20 {
+    for tick in 0..MAX_REWIND_TICKS + 10 {
+        if tick == 30 {
             s.gameplay.mover_play(mover, 4.0);
         }
         s.gameplay.think_mechanisms(DT);

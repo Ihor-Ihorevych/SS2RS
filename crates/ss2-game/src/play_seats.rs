@@ -541,12 +541,31 @@ impl PlaySession {
 
     /// The input to step the weapons of `slot` with: the last one the host used, and the fire keys that any tick since the last
     /// call held (T08-182). The app steps the weapons once a frame; a host at under 60 frames a second runs several ticks in
-    /// one, and a quick shot that was over by the last of them was never fired.
+    /// one, and a quick shot that was over by the last of them was never fired. What was pressed in one of them goes where
+    /// that one aimed ([`Self::with_aim_of`]) and is judged by what it saw (T08-196).
     pub fn take_weapon_input(&mut self, slot: PlayerSlot) -> Option<NetInput> {
         let seat = self.seat_info.get_mut(slot.index())?.as_mut()?;
         let mut input = seat.last_input;
         input.buttons |= std::mem::take(&mut seat.fired_since);
+        if let Some(press) = seat.pressed_at.take() {
+            (input.yaw, input.pitch) = (press.yaw, press.pitch);
+            (input.view_tick, input.fire_seq) = (press.view_tick, press.fire_seq);
+        }
         Some(input)
+    }
+
+    /// Run `f` (a shot or a throw of the active seat, inside [`Self::as_seat`]) with the view turned to where `input`, of
+    /// [`Self::take_weapon_input`], aims.
+    pub fn with_aim_of<R>(&mut self, input: &NetInput, f: impl FnOnce(&mut Self) -> R) -> R {
+        let last = self.last_input(self.active);
+        if last.is_none_or(|last| (last.yaw, last.pitch) == (input.yaw, input.pitch)) {
+            return f(self);
+        }
+        let (yaw, pitch) = (self.camera.yaw(), self.camera.pitch());
+        self.camera.set_view(input.yaw, input.pitch);
+        let out = f(self);
+        self.camera.set_view(yaw, pitch);
+        out
     }
 
     /// The last input the host used for `slot`.
@@ -869,8 +888,14 @@ impl PlaySession {
                 if input.pressed & !seat.last_input.pressed & pressed::PING != 0 {
                     pinged.push(*slot);
                 }
+                const FIRE: u16 = held::FIRE | held::ALT_FIRE;
+                let fires = input.buttons & !seat.last_input.buttons & FIRE != 0;
+                let throws = input.pressed & !seat.last_input.pressed & pressed::GRENADE != 0;
+                if fires || throws {
+                    seat.pressed_at.get_or_insert(*input);
+                }
                 seat.last_input = *input;
-                seat.fired_since |= input.buttons & (held::FIRE | held::ALT_FIRE);
+                seat.fired_since |= input.buttons & FIRE;
                 acted.push(*slot);
             }
         }
@@ -993,6 +1018,8 @@ pub(super) struct SeatInfo {
     pub(super) last_input: NetInput,
     /// The fire keys held in a tick since the app last stepped the seat's weapons ([`PlaySession::take_weapon_input`]).
     fired_since: u16,
+    /// The input of the first tick since then in which a fire key or the grenade's went down.
+    pressed_at: Option<NetInput>,
     pub(super) held_weapon: Option<u16>,
     /// The weapon in the left hand of a player with two (T08-065).
     pub(super) held_left: Option<u16>,
@@ -1076,6 +1103,7 @@ impl SeatInfo {
             name: name.chars().take(32).collect(),
             last_input: NetInput::default(),
             fired_since: 0,
+            pressed_at: None,
             held_weapon: None,
             held_left: None,
             inventory: InventoryNet::default(),

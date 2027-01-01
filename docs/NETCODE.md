@@ -294,8 +294,8 @@ tick, plus the time since it arrived, minus the interpolation delay; the same ti
 snapshot tick. The host's ticks go on over a level change, while each level is a new `PlaySession`: the runtime tells the session the
 tick of every step (`CoopHost::set_host_tick`, T12-027), so that `view_tick` and the history are of one clock on every level. The host
 steps each remote seat in `ss2-app/src/seat_weapons.rs` and wraps **every** shot in
-`PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (31 ticks kept, at most
-30 = 500 ms back; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
+`PlaySession::with_rewound_world(input.view_tick, ..)`; `LagHistory::at` serves the colliders of that tick (46 ticks kept, at most
+45 = 750 ms back, T08-196; `0`, `now` and the future mean the live world; older than the limit is taken as the limit). Only the target
 colliders are rewound; static geometry and the damage itself are live (nothing is hit through a wall that exists now, and a
 puppet that is already dead cannot be hit).
 
