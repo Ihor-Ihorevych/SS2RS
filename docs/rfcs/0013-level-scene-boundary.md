@@ -1572,6 +1572,24 @@ nothing past it is drawn. The scene carried `.10` nowhere and the projection has
   the clip distances of the frame before the haze pulled the plane in, `environment.md`), and the weapon pass has its own
   camera. No wire or save format changes.
 
+### Amendment 74: the sky's own scene (T04-186)
+
+A level keeps the scene of its sky somewhere out of the way: the sky entity, its suns and, in 15 campaign levels, moving
+clouds. The original draws what stands there as a second view behind the world (`environment.md`, "The background view").
+Of it only the suns were drawn, as background flares.
+
+- `ss2_world::scene::SkyViewer { position, reach }` and `LevelScene::sky_viewer: Option<SkyViewer>`: where that view is
+  seen from (the sky entity raised by its viewer height) and how far it sees; `SkyViewer::sees(place)`. The background
+  flares are found with it, as before.
+- `Renderer::set_sky_particles(frame, viewer)`: a second list of particles, drawn right after the sky through the frame's
+  camera moved to `viewer`. They lie on the far plane, so everything opaque hides them however near the viewer they are;
+  no fog reaches them, and nothing of them shows while the sky is drawn as the flat fog colour. Same pipelines, textures
+  and rules as `set_particles`; a frame without them is exactly what it was.
+- `ss2_particles`: `ParticleSystem::set_in_sky(handle, viewer)` and `build_sky_frame`; `Emitter::shafts`.
+
+Not covered: static models that stand in that scene (a handful of levels) and its scripts' changes of place. No wire or
+save format changes.
+
 ## Open questions
 
 - How single-player and co-op choose their start (T01-210). Until then `start()` uses the first spawn point.
