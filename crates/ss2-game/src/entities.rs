@@ -8009,8 +8009,12 @@ impl GameplayWorld {
                 );
                 // A sloped field is a floor to those it stops: the neanderthals of `1_3_village`
                 // walk up the outside of the one around the village and drop over the fence.
-                if !free && let Some(top) = barrier_set.floor_under(landed, ceiling, &barred) {
-                    landed.y = landed.y.max(top);
+                if !free
+                    && let Some(top) = barrier_set.floor_under(landed, ceiling, &barred)
+                    && top >= landed.y
+                {
+                    landed.y = top;
+                    puppet.ground.held_by_field(landed);
                 }
                 crowd.moved(key, landed);
                 let want = Vec3::new(wanted.x, 0.0, wanted.z).length() * share.min(1.0);
