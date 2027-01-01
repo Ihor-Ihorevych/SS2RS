@@ -9,7 +9,7 @@ use ss2_render_api::scene_data::Fog;
 use ss2_render_api::scene_data::{MeshData, MeshVertex, TexelFormat, TextureData};
 use ss2_ui::Color;
 
-use crate::gpu::gpu_test_guard;
+use crate::gpu::{BackendChoice, GpuConfig, gpu_test_guard};
 use crate::{ImageRgba8, RenderError, Renderer, TextureHandle, WorldBatch};
 
 const SKY: Color = Color([0.2, 0.4, 0.6, 1.0]);
@@ -187,6 +187,59 @@ fn models_of_the_sky_are_seen_from_its_viewer_behind_the_world() {
     assert!(close(px(&world, 10, 40), SKY_PX, 2));
     let world = r.render_world_to_image(&there, None, SKY).unwrap();
     assert_eq!(brightest(px(&world, 50, 40)), 1);
+}
+
+/// T04-188: OpenGL lost the depth of the sky's models that are far from its viewer, and with it the models (the skyline of
+/// `7_1`). Both of these are kilometres away; the nearer one hides the other.
+#[test]
+fn far_models_of_the_sky_show_with_opengl_too() {
+    let _gpu = gpu_test_guard();
+    for backend in [BackendChoice::Auto, BackendChoice::Gl] {
+        let config = GpuConfig {
+            backend,
+            ..GpuConfig::from_env()
+        };
+        let mut r = match Renderer::new_offscreen_with((64, 64), &config) {
+            Ok(r) => r,
+            Err(RenderError::NoAdapter(reason)) => {
+                eprintln!("SKIPPED {backend:?} (no GPU adapter): {reason}");
+                continue;
+            }
+            Err(e) => panic!("renderer creation failed: {e}"),
+        };
+        let viewer = Vec3::new(0.0, -40.0, 0.0);
+        let mesh = r.create_mesh(&square_mesh()).unwrap();
+        let batch = |tint: [f32; 4], place: Mat4| WorldBatch {
+            mesh,
+            texture: None,
+            tint,
+            alpha_cutoff: None,
+            instances: vec![place],
+            lightmap: None,
+            shade: None,
+            passes: Vec::new(),
+        };
+        let near = Mat4::from_translation(viewer + Vec3::new(3000.0, 0.0, -3000.0))
+            * Mat4::from_scale(Vec3::splat(3000.0));
+        let far = Mat4::from_translation(viewer - Vec3::Z * 4000.0)
+            * Mat4::from_scale(Vec3::splat(9000.0));
+        r.set_sky_placements(viewer, &[near, far]);
+        r.set_world(vec![
+            batch([0.0, 1.0, 0.0, 1.0], near),
+            batch([0.0, 0.0, 1.0, 1.0], far),
+        ])
+        .unwrap();
+        let img = r
+            .render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap();
+        let brightest = |p: [u8; 4]| (0..3).max_by_key(|&i| p[i]).unwrap();
+        let (right, left) = (px(&img, 50, 32), px(&img, 10, 32));
+        assert_eq!(brightest(right), 1, "{backend:?}, the nearer: {right:?}");
+        assert!(
+            brightest(left) == 2 && !close(left, SKY_PX, 2),
+            "{backend:?}, the farther: {left:?}"
+        );
+    }
 }
 
 fn square_mesh() -> MeshData {
