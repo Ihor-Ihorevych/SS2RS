@@ -2310,7 +2310,8 @@ impl PlaySession {
         let wall = enemy_bullets::muzzle_wall(&ctx, eye, origin);
         match shot {
             EnemyShot::Projectile(class, count) => {
-                // Behind a wall the projectile is made on the shooter's side of it.
+                // Behind a wall the projectile is made on the shooter's side of it, and has hit it
+                // already (T09-945). The player himself is met in flight.
                 let origin = wall.map_or(origin, |w| {
                     w.point() - (origin - eye).normalize_or_zero() * enemy_bullets::WALL_BACK_OFF
                 });
@@ -2327,6 +2328,10 @@ impl PlaySession {
                         homing_target: None,
                         max_bounces: ENEMY_SHOT_MAX_BOUNCES,
                     });
+                    if let Some(enemy_bullets::Struck::Thing(met)) = &wall {
+                        let targets = self.gameplay.damage_targets_mut();
+                        self.projectiles.hit_from_the_start(id, met, &targets);
+                    }
                     if let Some(mount) = mount {
                         self.projectiles.set_launcher_mount(id, mount);
                     }

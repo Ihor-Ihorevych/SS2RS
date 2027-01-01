@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- An enemy whose gun sticks through a wall or a door hits that with its rocket, as in the original, instead of sending it on from there.
 - Grenades and cannon balls bounce off crates, barrels and other things, as in the original, and burst on characters only; one that comes back to the player who fired it bursts on them.
 - On Tourist and Easy the player's own rockets, grenades and cannon balls no longer hurt them, as in the original.
 - Enemies of one kind hurt each other with the blasts of their rockets, as in the original; only a direct hit among them does nothing.

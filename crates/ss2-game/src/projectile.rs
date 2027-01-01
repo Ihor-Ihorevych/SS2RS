@@ -1882,6 +1882,21 @@ impl ProjectileWorld {
         }
     }
 
+    /// Projectile `id` was made with its muzzle behind `met`: it has hit that already. A piercing
+    /// one is not ended by a puppet: it flies on and meets it.
+    pub(crate) fn hit_from_the_start(
+        &mut self,
+        id: ProjectileId,
+        met: &ss2_physics::query::Hit,
+        targets: &[&mut dyn DamageTarget],
+    ) {
+        match targets.iter().find(|t| self::met(&***t, met)) {
+            Some(t) if t.is_puppet() && self.pierces_at_all(id) => {}
+            Some(t) => self.hit_at_once_on(id, t.target_id()),
+            None => self.hit_at_once(id),
+        }
+    }
+
     /// `AcquireSeekTarget`: the best candidate of `candidates` for `p`, or `None`.
     ///
     /// A candidate counts when its direction from the projectile lies inside the seeking cone
