@@ -601,3 +601,62 @@ fn the_busiest_moments() {
         }
     }
 }
+
+/// T10-218: who sits at a gun sees the gun's own sight, as large as the game's parameters say for what is under it. Each kind of
+/// ride of `SS2_SIGHT_LEVELS` is tried; with `SS2_SIGHT_OUT=<folder>` the pictures are kept.
+#[test]
+#[ignore = "draws real levels; run it by name"]
+fn a_ride_shows_its_own_sight() {
+    let dir = ss2_testkit::require_game_data!();
+    let out = std::env::var_os("SS2_SIGHT_OUT").map(PathBuf::from);
+    let levels = std::env::var("SS2_SIGHT_LEVELS").unwrap_or_else(|_| "1_7_city_metropolis".into());
+    for level in levels.split(',') {
+        let mut tried = std::collections::BTreeSet::new();
+        loop {
+            let Some(mut bench) = Bench::new(&dir) else {
+                return;
+            };
+            bench.enter(level, None);
+            let playing = bench.playing().expect("playing");
+            let world = playing.session.gameplay();
+            let next = world.rides().find_map(|id| {
+                let params = world.puppet(id)?.params_path.clone()?;
+                tried.insert(params.clone()).then_some((id, params))
+            });
+            let Some((ride, params)) = next else { break };
+            let name = params.rsplit('/').next().unwrap_or("?");
+            if !playing.session.enter_ride(ride, 0) {
+                println!("SIGHT {level} {name}: no seat for him");
+                continue;
+            }
+            for _ in 0..30 {
+                bench.frame();
+            }
+            let playing = bench.playing().expect("playing");
+            assert_eq!(playing.session.seated_ride(), Some(ride), "{name}");
+            let sight = playing.hud_state.crosshair;
+            println!("SIGHT {level} {name}: {sight:?}");
+            let camera = playing
+                .session
+                .rendered_camera(SIZE.0 as f32 / SIZE.1 as f32);
+            let app = &mut bench.app;
+            let image = app.renderer.as_mut().expect("a renderer");
+            let image = image
+                .render_world_with_frame_to_image(
+                    &camera,
+                    &app.draw_list,
+                    app.hud.frame(),
+                    crate::level_session::SKY,
+                )
+                .expect("a picture");
+            if let Some(out) = &out {
+                let to = out.join(format!("{level}_{name}.png"));
+                crate::screenshot::save_png(&to, &image).expect("saved");
+            }
+            let sight = sight.expect("a sight");
+            assert_eq!(sight.index, crate::crosshair::RIDE_SIGHT, "{name}");
+            assert!((0.02..0.3).contains(&sight.size), "{name}: {sight:?}");
+        }
+        assert!(!tried.is_empty(), "{level} has no ride");
+    }
+}

@@ -6,17 +6,40 @@ use ss2_platform_api::{Clipboard, GamepadButton, InputEvent, KeyCode, MockClipbo
 use ss2_ui::UiInput;
 use ss2_ui::data_wizard::WizardInput;
 
-/// Keyboard navigation: arrows/WASD move, Enter/Space activate, Escape/Backspace go back.
+/// Keyboard navigation: arrows/WASD and the number pad's arrows move, Enter/Space activate, Escape/Backspace go back.
 pub(crate) fn nav_for_key(key: KeyCode) -> Option<NavInput> {
     Some(match key {
-        KeyCode::ArrowUp | KeyCode::W => NavInput::Up,
-        KeyCode::ArrowDown | KeyCode::S => NavInput::Down,
-        KeyCode::ArrowLeft | KeyCode::A => NavInput::Left,
-        KeyCode::ArrowRight | KeyCode::D => NavInput::Right,
+        KeyCode::ArrowUp | KeyCode::W | KeyCode::Numpad8 => NavInput::Up,
+        KeyCode::ArrowDown | KeyCode::S | KeyCode::Numpad2 => NavInput::Down,
+        KeyCode::ArrowLeft | KeyCode::A | KeyCode::Numpad4 => NavInput::Left,
+        KeyCode::ArrowRight | KeyCode::D | KeyCode::Numpad6 => NavInput::Right,
         KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space => NavInput::Activate,
         KeyCode::Escape | KeyCode::Backspace => NavInput::Back,
         _ => return None,
     })
+}
+
+/// What a wheel has turned and nothing was done for yet (T03-163). A touchpad and a wheel without notches report a swipe as dozens
+/// of small parts of a notch; each of them is no step of its own.
+#[derive(Debug, Default)]
+pub(crate) struct WheelRest(f32);
+
+impl WheelRest {
+    /// The wheel turned by `steps` (a part of one, or several): the whole steps that are due now, with their sign. Turning
+    /// back starts anew.
+    pub(crate) fn turn(&mut self, steps: f32) -> i32 {
+        if !steps.is_finite() {
+            return 0;
+        }
+        if self.0 * steps < 0.0 {
+            self.0 = 0.0;
+        }
+        self.0 += steps;
+        // Ten tenths are a whole one.
+        let due = (self.0 + self.0.signum() * 1e-3).trunc();
+        self.0 -= due;
+        due as i32
+    }
 }
 
 /// Gamepad navigation: D-pad moves, South (A/Cross) activates, East (B/Circle) and Start go back.
@@ -180,8 +203,31 @@ mod tests {
         assert_eq!(nav_for_key(KeyCode::NumpadEnter), Some(NavInput::Activate));
         assert_eq!(nav_for_key(KeyCode::Escape), Some(NavInput::Back));
         assert_eq!(nav_for_key(KeyCode::Backspace), Some(NavInput::Back));
+        for (key, nav) in [
+            (KeyCode::Numpad8, NavInput::Up),
+            (KeyCode::Numpad2, NavInput::Down),
+            (KeyCode::Numpad4, NavInput::Left),
+            (KeyCode::Numpad6, NavInput::Right),
+        ] {
+            assert_eq!(nav_for_key(key), Some(nav));
+        }
         assert_eq!(nav_for_key(KeyCode::F12), None);
         assert_eq!(nav_for_key(KeyCode::Q), None);
+    }
+
+    /// T03-163: a notch is a step at once, a swipe of a touchpad one for each notch's worth of it.
+    #[test]
+    fn a_wheel_steps_by_whole_notches() {
+        let mut wheel = WheelRest::default();
+        assert_eq!([1.0, -1.0, 2.0].map(|by| wheel.turn(by)), [1, -1, 2]);
+        let swipe: Vec<i32> = (0..25).map(|_| wheel.turn(-0.1)).collect();
+        assert_eq!(swipe.iter().sum::<i32>(), -2);
+        assert_eq!(swipe[9], -1, "the tenth tenth: {swipe:?}");
+        // Half a notch is left; the other way counts from nothing.
+        assert_eq!(wheel.turn(0.9), 0);
+        assert_eq!(wheel.turn(0.1), 1);
+        assert_eq!(wheel.turn(f32::NAN), 0);
+        assert_eq!(wheel.turn(1.0), 1);
     }
 
     #[test]

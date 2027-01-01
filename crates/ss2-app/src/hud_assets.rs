@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::crosshair::{RIDE_SIGHT, RideSight};
 use ss2_format_fnt::Font;
 use ss2_format_rsc::ResourceDatabase;
 use ss2_format_tex::Texture;
@@ -262,8 +263,10 @@ pub(crate) struct HudAssets {
     pub(crate) messages: Option<BitmapFont>,
     /// Whether the fall back to the default crosshair was told (once, T10-196).
     crosshair_fallback_told: bool,
-    /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order.
+    /// The 20 crosshair files of `PlayerCrosshairs.rsc`, in order, and then the ride's sight.
     crosshair_files: Vec<String>,
+    /// The sight of a ride (T10-218); its picture is the last of `crosshair_files`.
+    pub(crate) ride_sight: Option<RideSight>,
     /// The text effects of the message and pickup lines (T10-058).
     pub(crate) text_effects: ss2_ui::hud::TextEffects,
 }
@@ -278,12 +281,21 @@ impl HudAssets {
 
     /// Load every picture and both fonts the HUD uses (everything but the crosshairs, which load when wanted).
     pub(crate) fn load(renderer: &mut Renderer, vfs: &dyn Vfs) -> Self {
+        let ride_sight = RideSight::load(vfs);
+        let mut crosshair_files = crosshair_files(vfs);
+        crosshair_files.resize(usize::from(RIDE_SIGHT), String::new());
+        crosshair_files.push(
+            ride_sight
+                .as_ref()
+                .map_or_else(String::new, |s| s.picture.clone()),
+        );
         let mut assets = Self {
             images: HashMap::new(),
             numbers: None,
             messages: None,
             crosshair_fallback_told: false,
-            crosshair_files: crosshair_files(vfs),
+            crosshair_files,
+            ride_sight,
             text_effects: crate::hud_text_fx::load(vfs),
         };
         let hud = |name: &str| format!("{HUD}/{name}.tex");
