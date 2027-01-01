@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- On a phone, the long lines of the German and Russian in-game menu no longer run into each other. The field of view no longer shows a question mark after its number, and an action without a key says so in both languages.
 - Clouds move across the sky in fourteen levels, as in the original; they were missing. Rays of light fall through them in Kwongo's arena, and lightning shows in the sky of `4_3`.
 - Co-op: you see and hear a teammate's slower gun again while they fire a fast one in the other hand.
 - Co-op guests: you are no longer pulled back when Serious Speed or Serious Jump runs out, and the view sways smoothly under water.

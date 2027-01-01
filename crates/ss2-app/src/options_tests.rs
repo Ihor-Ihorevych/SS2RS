@@ -593,6 +593,9 @@ fn every_row_the_original_has_no_box_for_is_said(folder: &str, same: &[&str]) {
             if !row.hint.is_empty() && hint == row.hint {
                 missing.push(format!("HINT {} | {}", row.id, row.hint));
             }
+            // A sign the menu's font lacks is drawn as a question mark (T10-215).
+            let value = english.screen().display_value(&row.id).unwrap();
+            assert!(value.is_ascii(), "{}: {value}", row.id);
             for (word, shown) in english.screen().words_of(&row.id) {
                 let Some(key) = labels::word_key(&row.id, &word, &shown) else {
                     continue;

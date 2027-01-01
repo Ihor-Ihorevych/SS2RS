@@ -7,13 +7,18 @@ use crate::hud::{GlyphRect, HudCmd};
 use crate::menu::{MenuCommand, UiInput};
 
 fn font(image_of: MenuImage) -> BitmapFont {
+    font_with(image_of, 10)
+}
+
+/// The font of the tests with letters `w` texels wide.
+fn font_with(image_of: MenuImage, w: u32) -> BitmapFont {
     let glyph = GlyphRect {
         x: 0,
         y: 0,
-        w: 10,
+        w,
         h: 100,
         x_offset: 0,
-        advance: 10,
+        advance: w as i32,
     };
     BitmapFont::new(
         HudImage::Menu(image_of),
@@ -622,6 +627,49 @@ fn a_finger_sees_a_plate_in_the_bar_and_no_keys() {
 }
 
 /// Focus the last row of the main menu (Quit) and press it.
+/// T10-215: for a finger the in-game menu's lines stand in two columns; the long ones of German and Russian kept their size
+/// and ran into each other and out of the box.
+#[test]
+fn the_lines_of_two_columns_stay_apart_in_every_language() {
+    let mut menu = original();
+    menu.set_coop_role(crate::menu::CoopRole::Host);
+    menu.open_pause();
+    let screen = menu.screen();
+    // About as wide as the letters of the original's font are on average, and wider.
+    for (folder, pixels) in [("eng", 72), ("deu", 72), ("rus", 72), ("deu", 100)] {
+        crate::finger::with_press(Some(117.0), || {
+            assert!(finger_stack(screen).is_some_and(|s| s.columns == 2));
+            let wide = font_with(MenuImage::ZurichFont, pixels);
+            let mut skin = MenuSkin::new(wide, font(MenuImage::VerdanaFont));
+            skin.set_strings(crate::l10n::own_table(folder));
+            let mut frame = HudFrame::default();
+            assert!(skin.draw(&menu, 0.0, &mut frame));
+            let letters: Vec<Rect> = (frame.cmds.iter())
+                .filter_map(|c| match c {
+                    HudCmd::Image { image, rect, .. }
+                        if *image == HudImage::Menu(MenuImage::ZurichFont) =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!letters.is_empty());
+            let half = CANVAS_W / 2.0;
+            for r in &letters {
+                assert!(
+                    r.x >= half - COLUMN_W && r.x + r.w <= half + COLUMN_W,
+                    "{folder}: {r:?} is out of the box"
+                );
+                assert!(
+                    r.x + r.w <= half || r.x >= half,
+                    "{folder}: {r:?} runs into the other column"
+                );
+            }
+        });
+    }
+}
+
 fn press_quit(menu: &mut Menu) {
     nav(menu, NavInput::Up);
     assert!(nav(menu, NavInput::Activate).is_empty(), "asks first");

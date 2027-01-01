@@ -190,8 +190,11 @@ struct Room {
     columns: usize,
 }
 
-/// The width of a column of the in-game menu's box when it is broken into two, canvas units: room for the longest line.
+/// The width of a column of the in-game menu's box when it is broken into two, canvas units: room for the longest English line.
 const COLUMN_W: f32 = 640.0;
+
+/// The widest a line in such a column may be, canvas units: what is left keeps it off the next column and the box's edge.
+const COLUMN_TEXT_W: f32 = COLUMN_W - 40.0;
 
 fn room(screen: ScreenId) -> Option<Room> {
     let (highest, bottom, columns) = match screen {
@@ -754,6 +757,22 @@ impl MenuSkin {
         } else {
             ZURICH_SCALE
         };
+        let height = zurich.line_height() as f32 * scale * SY;
+        // Side by side, the longest line of a language may be wider than its column: then all of them are smaller (T10-215).
+        let (fit, room) = if finger_stack(screen).is_some_and(|stack| stack.columns > 1) {
+            let longest = (items(screen).iter())
+                .filter_map(|item| match item {
+                    Item::Button { label, .. } => Some(self.say(page_of(screen), label)),
+                    _ => None,
+                })
+                .map(|label| zurich.width(&label))
+                .max()
+                .unwrap_or(0);
+            let width = longest as f32 * scale * SY * out.menu_grow(height);
+            ((COLUMN_TEXT_W / width.max(1.0)).min(1.0), COLUMN_TEXT_W)
+        } else {
+            (1.0, CANVAS_W)
+        };
         for (i, item) in items(screen).iter().enumerate() {
             let (Item::Button { label, .. }, Some(placed)) =
                 (item, placed(screen, i, menu.scroll()))
@@ -775,7 +794,12 @@ impl MenuSkin {
                 IDLE_TEXT
             };
             let label = self.say(page_of(screen), label);
-            Self::text(out, zurich, scale, &label, x, s.y - 16.0, s.align, color);
+            // A smaller line keeps its middle.
+            let at = Vec2 {
+                x: x * SX,
+                y: (s.y - 16.0) * SY + height * (1.0 - fit) / 2.0,
+            };
+            Self::line(out, zurich, &label, at, height * fit, s.align, color, room);
         }
 
         // A list that does not fit a finger's rows says so: more of it is above or below.
