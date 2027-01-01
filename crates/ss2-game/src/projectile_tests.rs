@@ -134,6 +134,40 @@ fn basic_spawn(class: ProjectileClass, position: Vec3, direction: Vec3) -> Proje
 // 1. Rocket flight time to a wall.
 // ---------------------------------------------------------------------------------------------
 
+/// T09-954: a shot out of a player's reach costs one look, and every other meets him where the whole search says.
+#[test]
+fn a_shot_out_of_reach_is_not_searched_for_a_touch() {
+    let hull = crate::player_hull::PlayerHull::posed(Vec3::ZERO, false);
+    let looks = std::cell::Cell::new(0);
+    let (mut met, mut far) = (0, 0);
+    for n in 0..4000 {
+        // Ways of up to 6 m in all directions from places up to 9 m away.
+        let part = |k: f32| (n as f32 * k).fract() * 2.0 - 1.0;
+        let from = Vec3::new(part(0.618_034), part(0.414_214), part(0.732_051)) * 5.0;
+        let way = Vec3::new(part(0.236_068), part(0.645_751), part(0.316_625)) * 3.5;
+        let off = |t: f32| {
+            looks.set(looks.get() + 1);
+            hull.axis_distance(from + way * t) - 0.9
+        };
+        looks.set(0);
+        let touch = first_touch(off, way.length());
+        let needed = looks.get();
+        let nearest = (0..=2000).map(|k| off(k as f32 / 2000.0));
+        let nearest = nearest.fold(f32::MAX, f32::min);
+        match touch {
+            Some(t) => {
+                assert!(off(t) <= 0.0);
+                let before = (0..2000).map(|k| k as f32 / 2000.0).filter(|k| *k < t);
+                assert!(before.into_iter().all(|k| off(k) > -1e-3), "{n}: {t}");
+                met += 1;
+            }
+            None => assert!(nearest > -1e-3, "{n}: {nearest}"),
+        }
+        far += usize::from(needed == 1 && touch.is_none());
+    }
+    assert!(met > 50 && far > 1500, "{met} met, {far} out of reach");
+}
+
 #[test]
 fn a_rocket_flies_straight_and_explodes_at_the_wall_at_the_right_time() {
     let speed = 60.0; // docs/re/projectile-launch.md section 5: the single-player rocket's speed.

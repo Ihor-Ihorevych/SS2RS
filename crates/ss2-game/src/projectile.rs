@@ -174,6 +174,34 @@ fn lowest(f: impl Fn(f32) -> f32, mut low: f32, mut high: f32) -> f32 {
     low
 }
 
+/// Where on a straight way of `length` metres, as a part of it, `off` first is 0 or less; `off` is how far two bodies are from
+/// each other there, metres, one of them moving along the way.
+///
+/// No body comes nearer than it flies, so one look from the start is enough for all that are out of reach (T09-954): the search
+/// takes thousands of looks at a long body, and nearly every shot in the air is far from every player.
+fn first_touch(off: impl Fn(f32) -> f32, length: f32) -> Option<f32> {
+    let start = off(0.0);
+    if start <= 0.0 {
+        return Some(0.0);
+    }
+    if start > length + 0.01 {
+        return None;
+    }
+    let (mut free, mut met) = (0.0, lowest(&off, 0.0, 1.0));
+    if off(met) > 0.0 {
+        return None;
+    }
+    for _ in 0..16 {
+        let middle = (free + met) * 0.5;
+        if off(middle) <= 0.0 {
+            met = middle;
+        } else {
+            free = middle;
+        }
+    }
+    Some(met)
+}
+
 /// How far `p`'s body with its origin at `at` is from the player's, metres; negative where they
 /// overlap (T09-940). A small body counts as one that reaches
 /// [`ENEMY_SHOT_HIT_RADIUS`](crate::play::ENEMY_SHOT_HIT_RADIUS).
@@ -2411,21 +2439,7 @@ impl ProjectileWorld {
             }
             // A little deep, so that it still touches when the session looks.
             let off = |t: f32| off_player(p, from + way * t, &body.hull) + 1e-3;
-            let (mut free, mut met) = (0.0, lowest(off, 0.0, 1.0));
-            if off(met) > 0.0 {
-                return None;
-            }
-            if off(0.0) <= 0.0 {
-                met = 0.0;
-            }
-            for _ in 0..16 {
-                let middle = (free + met) * 0.5;
-                if off(middle) <= 0.0 {
-                    met = middle;
-                } else {
-                    free = middle;
-                }
-            }
+            let met = first_touch(off, way.length())?;
             let at = from + way * met;
             touches_player(p, at, &body.hull, world).then_some((met, (at, body.slot)))
         });
