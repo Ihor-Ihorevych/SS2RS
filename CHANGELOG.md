@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- A phone or PC whose Vulkan driver is there but fails to start gets the game with OpenGL instead of the message that the renderer cannot start.
 - On Android 10 the first page offers only "Choose game folder", which works there. Its big button asked for access to all files, which that Android does not have, and the game's folder was then "not found".
 - On a phone, a second import of the game's files (for a language, a mod or a patch) that is stopped half way no longer locks the player out: the game that was there starts as before, and the import can be continued later.
 - A co-op guest who is hurt or dies under water hears the underwater sound for it, as the host does, instead of the cry on land.
