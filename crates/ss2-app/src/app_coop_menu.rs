@@ -73,6 +73,12 @@ impl CoopUx {
         }
     }
 
+    /// Another profile is in use (T10-222): what its `coop.toml` holds is in force, and what changes from now on goes there.
+    pub(super) fn turn_to(&mut self, settings_path: &std::path::Path) {
+        let Self { path, prefs, .. } = Self::load(Some(settings_path));
+        (self.path, self.prefs) = (path, prefs);
+    }
+
     /// Write `coop.toml` again after the options screen changed a value of it.
     pub(super) fn save_prefs(&self) {
         if let Some(path) = &self.path {
