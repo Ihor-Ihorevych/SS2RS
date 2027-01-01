@@ -99,7 +99,9 @@ pub struct ReplicaState {
     water_sprint: bool,
     /// The players of this server may vote for another level (T10-151).
     level_votes: bool,
-    acked_input_tick: u32,
+    pub(super) acked_input_tick: u32,
+    /// Seconds this client has stepped, for what its own view shows of the time (T08-187).
+    pub(super) view_clock: f64,
     applied: u32,
     refused: u32,
     events: Vec<NetEvent>,
@@ -174,7 +176,7 @@ pub struct HostEvents {
     fire: BTreeMap<u8, f32>,
     /// T08-175: whether the app tells the shots, and the tick of the last one told of each seat.
     shots_told: bool,
-    shot_at: BTreeMap<u8, u32>,
+    shot_at: BTreeMap<(u8, u16), u32>,
     exit_told: bool,
     /// T09-269: the campaign's end was told.
     end_told: bool,
@@ -2095,11 +2097,12 @@ impl PlaySession {
             return;
         }
         let now = self.net_tick;
-        let last = self.coop_host.shot_at.get(&slot.0);
+        // T08-187: by the weapon too, for each hand has one: a fast gun swallowed most shots of the one in the other hand.
+        let last = self.coop_host.shot_at.get(&(slot.0, weapon));
         if last.is_some_and(|at| now.wrapping_sub(*at) < SHOT_GAP) {
             return;
         }
-        self.coop_host.shot_at.insert(slot.0, now);
+        self.coop_host.shot_at.insert((slot.0, weapon), now);
         self.coop_note(NetEvent::WeaponFired { slot, weapon });
     }
 

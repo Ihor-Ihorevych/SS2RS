@@ -367,7 +367,12 @@ fn next_seq(shots: u8) -> u8 {
 /// ([`PlaySession::step_seats`]); no weapons, no world.
 fn step_local_among(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32) {
     let moved = s.place_bodies_for_prediction(tick);
+    // T08-187: a power-up ends in the step in which it ends on the host, which takes this input later than its last word:
+    // one step for each input since the one it had seen then.
+    let told = s.play_time;
+    s.play_time = told + s.ticks_past_the_word(tick) * TICK_SECONDS;
     step_local(s, input, dt);
+    s.play_time = told;
     s.restore_bodies(&moved);
 }
 
@@ -424,6 +429,7 @@ pub(super) fn predict(s: &mut PlaySession, tick: u32, input: &NetInput, dt: f32)
     });
     p.tick(dt);
     let offset = p.offset;
+    replica.view_clock += f64::from(dt);
     s.put_own_ride(offset);
 }
 
@@ -752,7 +758,30 @@ const VELOCITY_SPAN_TICKS: u32 = 6;
 /// How many host ticks past its newest snapshot a puppet is carried on for the prediction.
 const MAX_CARRY_TICKS: u32 = 9;
 
+/// A tick of a co-op game, seconds.
+const TICK_SECONDS: f32 = 1.0 / 60.0;
+/// The most ticks a step is taken to be away from the host's last word: no connection is that slow.
+const WORD_REACH: i64 = 600;
+
 impl PlaySession {
+    /// How many ticks input `tick` of this client comes after the newest one the host's last snapshot had seen (before it: less
+    /// than zero, for a step that is run again); `0` before the first.
+    fn ticks_past_the_word(&self, tick: u32) -> f32 {
+        let acked = self.replica.as_ref().map_or(0, |r| r.acked_input_tick);
+        if acked == 0 {
+            return 0.0;
+        }
+        (i64::from(tick) - i64::from(acked)).clamp(-WORD_REACH, WORD_REACH) as f32
+    }
+
+    /// The clock of what moves the view by itself (the swim wobble, the saw's shake), seconds: the time played, and on a client
+    /// that of its own steps, for the host's comes only with the snapshots (T08-187).
+    pub(super) fn view_time(&self) -> f64 {
+        self.replica
+            .as_ref()
+            .map_or(f64::from(self.play_time), |r| r.view_clock)
+    }
+
     /// T08-071: the host steps this seat against its puppets as they are when the input arrives, a
     /// round trip after the client's tick, while the replica draws them behind the newest snapshot.
     /// For the predicted step of client tick `tick` the puppets near the walker are put where the
