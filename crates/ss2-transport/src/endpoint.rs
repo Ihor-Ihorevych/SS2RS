@@ -309,6 +309,9 @@ struct Answer {
     /// was sent, the time would be too long on a line that loses packets, and the first snapshot there would come seconds late
     /// (`an_honest_newcomer_is_let_in_over_a_bad_line`).
     took_us: Option<u64>,
+    /// When it was sent first, and how long after that its confirmation came: the round trip and, on a bad line, more.
+    first_us: Option<u64>,
+    at_most_us: Option<u64>,
 }
 
 impl Answer {
@@ -319,6 +322,8 @@ impl Answer {
             sent_us: None,
             pause_us: FIRST_PAUSE_US,
             took_us: None,
+            first_us: None,
+            at_most_us: None,
         }
     }
 
@@ -330,6 +335,7 @@ impl Answer {
     fn give(&mut self, now_us: u64) {
         if !self.given {
             self.took_us = self.sent_us.map(|at| now_us.saturating_sub(at));
+            self.at_most_us = self.first_us.map(|at| now_us.saturating_sub(at));
         }
         self.given = true;
         self.ever = true;
@@ -345,6 +351,7 @@ impl Answer {
                 self.pause_us = self.pause_us.saturating_mul(2);
             }
             self.sent_us = Some(now_us);
+            self.first_us.get_or_insert(now_us);
         }
         due
     }
@@ -1226,7 +1233,7 @@ impl<T: Transport> HostEndpoint<T> {
     /// The blob is sent as a delta (XOR and zero-run coding, [`crate::delta`]) against the newest snapshot
     /// the client has confirmed, when that is smaller; otherwise whole. With no usable baseline (a new
     /// client, a lost one, no confirmation for 2 s) a whole snapshot goes out and is repeated (same tick, the client merges the
-    /// fragments it lacks) up to 4 times 80 ms apart, a big one as its line takes it ([`crate::whole`]); the calls in between send nothing new. A client that was not heard for a
+    /// fragments it lacks) up to 4 times 80 ms apart, a big one as its line takes it; the calls in between send nothing new. A client that was not heard for a
     /// second is sent one whole snapshot a second and no repeats (T08-135). A blob that would need more than 1024 fragments is dropped.
     /// Nothing is sent to a client that has not confirmed the first event sent to it yet (T08-130), nor to one whose line is full
     /// ([`takes_snapshot`](Self::takes_snapshot)).
@@ -1360,7 +1367,8 @@ impl<T: Transport> HostEndpoint<T> {
                 acked_input_tick,
                 payload,
                 count,
-                round_trip,
+                // Taken for shorter than it is, every confirmation would seem late.
+                c.quality.rtt_us().or(c.answer.at_most_us),
                 self.log.latest_seq(),
             ));
             pump_whole(&mut self.transport, peer, c, &mut self.log, self.tick, now);

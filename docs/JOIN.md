@@ -52,7 +52,8 @@ holds" below), so a second chunk protocol would only send the same bytes twice. 
    they have left the line. How many leave it in how long is its speed: they go out twice as fast at first, a little faster than
    the speed while the confirmations are prompt and slower while they are late, at most 1000 fragments a second and 64 per
    flush. What was lost is made good by sending the snapshot again, up to 8 times, from its end and from its beginning in turn;
-   slower when the line was seen to be full, as fast when it only loses some. Meanwhile events are repeated only when their
+   slower when the line was seen to be full; when it only loses some, as fast and without waiting for the
+   confirmations in between. Meanwhile events are repeated only when their
    confirmation is overdue for a line this busy. Nothing newer is started for that client until it
    has it (the other clients' streams are not touched). A level change does the same for every client (`begin_level` marks
    them loading).
