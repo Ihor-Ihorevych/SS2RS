@@ -57,16 +57,26 @@ pub struct ViewModel {
 /// if it were that many *degrees*; because the resulting angles are then tiny, `tan` and `atan` are both close
 /// to the identity there, and the formula collapses to very nearly a **plain multiplication by `aspect x
 /// 0.75`** (to a precision of 1e-4 at a weapon's own FOV range) rather than genuinely preserving the implied
-/// vertical FOV. `None` for a non-finite input or a non-finite result.
+/// vertical FOV.
+///
+/// That product has no end: on a screen of 32:9 the widest weapon (1.228) came to more than half a turn, which no camera
+/// has, and was not drawn at all (T04-189). It stops at 135 degrees, where the main view stops.
+///
+/// `None` for a non-finite input, a field of view at 4:3 of half a turn or more, or a non-finite result.
 #[must_use]
 pub fn widen_fov_x(fov_x_at_4_3: f32, aspect: f32) -> Option<f32> {
-    if !(fov_x_at_4_3.is_finite() && aspect.is_finite() && aspect > 0.0) {
+    if !(fov_x_at_4_3 < std::f32::consts::PI && aspect.is_finite() && aspect > 0.0) {
         return None;
     }
     let widened = (360.0 / std::f32::consts::PI)
         * (aspect * 0.75 * (std::f32::consts::PI * fov_x_at_4_3 / 360.0).tan()).atan();
-    widened.is_finite().then_some(widened)
+    widened
+        .is_finite()
+        .then(|| widened.min(WIDEST_FOV_X.max(fov_x_at_4_3)))
 }
+
+/// The widest a weapon's view gets on a wide screen: 135 degrees across, the limit of the main view.
+const WIDEST_FOV_X: f32 = 0.75 * std::f32::consts::PI;
 
 impl ViewModel {
     /// A camera for this pass at `aspect` (width / height): at the origin, looking down -Z, with the vertical
@@ -135,6 +145,21 @@ mod tests {
                 "fov_x_at_4_3 {fov_x_at_4_3}, aspect {aspect}: got {fov_x}, expected {expected}"
             );
         }
+    }
+
+    /// T04-189: two screens of 16:9 side by side, and three.
+    #[test]
+    fn every_weapon_is_drawn_on_a_very_wide_screen() {
+        for aspect in [32.0f32 / 9.0, 48.0 / 9.0] {
+            for fov_x in [0.531f32, 0.8262, 1.178, 1.228] {
+                let camera = ViewModel::camera_for(fov_x, 0.1, aspect);
+                assert!(camera.is_some(), "fov_x {fov_x} at {aspect}");
+                assert!(widen_fov_x(fov_x, aspect).unwrap() <= WIDEST_FOV_X);
+            }
+        }
+        // 21:9 is as it was: even the widest weapon is below the limit there.
+        let widened = widen_fov_x(1.228, 3440.0 / 1440.0).unwrap();
+        assert!((widened - 0.75 * 3440.0 / 1440.0 * 1.228).abs() < 1e-3);
     }
 
     #[test]

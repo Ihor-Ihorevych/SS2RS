@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- On very wide screens (32:9) the beam gun is drawn again when you hold it, and the other weapons are less stretched there.
 - Mods whose name has a capital letter outside the English alphabet (Ü, З) can be turned on; the list of mods said that they had no files.
 - A co-op character that came with a mod is no longer forgotten when you host, join or look at the page of characters while that mod is off.
 - A single-player game, or one you host, after a co-op game you joined in the same run: an enemy you hit from behind turns on you again, and the level's scripts know that it was you who hit something.
