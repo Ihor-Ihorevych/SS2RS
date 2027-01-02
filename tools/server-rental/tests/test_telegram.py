@@ -406,6 +406,8 @@ class ApiTest(unittest.TestCase):
     def test_asks_and_hears(self):
         self.assertEqual(self.api.call("getMe", {"a": "ж"}), {"id": 1})
         self.assertEqual(self.heard, [(f"/bot{TOKEN}/getMe", {"a": "ж"})])
+        Api(TOKEN, f"http://127.0.0.1:{self.server.server_address[1]}", test=True).call("getMe", {})
+        self.assertEqual(self.heard[1][0], f"/bot{TOKEN}/test/getMe")
 
     def test_waits_when_telegram_says_so(self):
         self.assertEqual(self.api.call("busy", {}), 7)
@@ -429,7 +431,7 @@ class ApiTest(unittest.TestCase):
 
     def test_the_settings(self):
         base = 'program="a"\ndata="b"\nwork="c"\nhost="d"\n'
-        read_settings(base + 'page="https://example.org/"\ntelegram_token_file="x"\ntelegram_owner=5\nrental=true\nprices=[[24,10]]')
-        for wrong in ('telegram_token_file="x"', 'page="http://example.org/"\ntelegram_token_file="x"', 'telegram_owner="5"', "telegram_owner=true", 'telegram_token="x"', "rental=true", "rental=1", "prices=[[24,0]]", "prices=[[12,5]]", "prices=[[12,5],[3,5],[24,1]]", "prices=5", "prices=[]", 'prices=[[24,"5"]]'):
+        read_settings(base + 'page="https://example.org/"\ntelegram_token_file="x"\ntelegram_owner=5\ntelegram_test=true\nrental=true\nprices=[[24,10]]')
+        for wrong in ('telegram_token_file="x"', 'page="http://example.org/"\ntelegram_token_file="x"', 'telegram_owner="5"', "telegram_owner=true", "telegram_test=1", 'telegram_token="x"', "rental=true", 'page="https://example.org/"\ntelegram_token_file="x"\nrental=1', "prices=[[24,0]]", "prices=[[12,5]]", "prices=[[12,5],[3,5],[24,1]]", "prices=5", "prices=[]", 'prices=[[24,"5"]]'):
             with self.assertRaises(SystemExit):
                 read_settings(base + wrong)

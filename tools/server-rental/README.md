@@ -98,6 +98,8 @@ for half an hour, and the server then belongs to that Telegram account too.
 
 `rental = true` in the settings, with the bot; `prices` says what an hour costs. Before it is opened: set a price of 1 Star for the first hours, rent one, add an hour, and give both back with `/refund`.
 
+- **Without real Stars:** Telegram has [test servers](https://core.telegram.org/bots/features#testing-your-bot) with accounts, bots and Stars of their own. A bot made there works with `telegram_test = true`.
+  Use a second copy of the service for it, with its own settings, `work`, `listen`, ports and page (the page works under any path, if `PATH/api/` leads to the service's `/server/api/`).
 - The Stars arrive at the bot; @BotFather shows them and how to take them out.
 - The database holds which payment was for what, and is needed to give Stars back. If it is lost, a payment that arrives for an order nobody knows goes back by itself.
 - A payment that cannot be written down (a full disk) goes back by itself after about two minutes.

@@ -27,6 +27,7 @@ page = "https://example.org/server/"
 help = "https://t.me/example"
 # telegram_token_file = "/etc/ss2rs-rental.token"  # with a bot: what @BotFather gave for it, and nothing else
 # telegram_owner = 123456789  # the account that may use /owner; the bot tells everybody their own number for /id
+# telegram_test = true        # the bot is one of Telegram's test servers, where Stars cost nothing
 # rental = true               # sells hours for Telegram Stars; needs the bot
 # prices = [[3, 15], [12, 8], [24, 3]]  # 15 Stars for each of the first 3 hours, 8 for each up to the 12th, 3 for each up to the 24th
 # www = "www"                 # serves the page too, for a try without a web server
@@ -48,7 +49,7 @@ def the_secret(work):
 
 def read_settings(text):
     settings = tomllib.loads(text)
-    known = tomllib.loads(EXAMPLE).keys() | {"www", "options", "telegram_token_file", "telegram_owner", "rental", "prices"}
+    known = tomllib.loads(EXAMPLE).keys() | {"www", "options", "telegram_token_file", "telegram_owner", "telegram_test", "rental", "prices"}
     if unknown := settings.keys() - known:
         raise SystemExit(f"unknown settings: {', '.join(sorted(unknown))}. They are:\n\n{EXAMPLE}")
     if missing := {"program", "data", "work", "host"} - settings.keys():
@@ -58,7 +59,9 @@ def read_settings(text):
     owner = settings.get("telegram_owner")
     if owner is not None and type(owner) is not int:
         raise SystemExit("telegram_owner is a number, without quotes")
-    if settings.get("rental") not in (None, True, False) or (settings.get("rental") and "telegram_token_file" not in settings):
+    if type(settings.get("telegram_test", False)) is not bool:
+        raise SystemExit("telegram_test is true or false")
+    if type(settings.get("rental", False)) is not bool or (settings.get("rental") and "telegram_token_file" not in settings):
         raise SystemExit("rental is true or false, and needs the bot")
     if not good_prices(settings.get("prices", Config.prices)):
         raise SystemExit("prices are pairs of whole numbers, up to which hour and how many Stars for each: [[3, 15], [12, 8], [24, 3]]; the last one is for hour 24")
@@ -81,7 +84,8 @@ def the_bot(settings, service):
         return None
     path = Path(settings["telegram_token_file"])
     try:
-        return Bot(service, Api(path.read_text(encoding="utf-8").strip()), settings.get("telegram_owner"))
+        api = Api(path.read_text(encoding="utf-8").strip(), test=settings.get("telegram_test", False))
+        return Bot(service, api, settings.get("telegram_owner"))
     except (OSError, ValueError):
         # Without the file's text: it may be the token after all, with a letter too many.
         raise SystemExit(f"{path} cannot be read, or holds something else than the token of a bot") from None

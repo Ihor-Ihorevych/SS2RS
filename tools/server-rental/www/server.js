@@ -77,9 +77,11 @@ const WORDS = {
   },
 };
 const $ = (id) => document.getElementById(id);
+const place = location.pathname === "/server/" ? "" : location.pathname;
 const memory = {
-  get: (name) => { try { return localStorage.getItem(name); } catch { return null; } },
-  set: (name, value) => { try { value === null ? localStorage.removeItem(name) : localStorage.setItem(name, value); } catch { /* private window */ } },
+  // By its place too: a copy of the service for tests has a page of its own on the same site.
+  get: (name) => { try { return localStorage.getItem(place + name); } catch { return null; } },
+  set: (name, value) => { try { value === null ? localStorage.removeItem(place + name) : localStorage.setItem(place + name, value); } catch { /* private window */ } },
 };
 let language = memory.get("language") || ((navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en");
 let T = WORDS[language] || WORDS.en;
@@ -90,7 +92,7 @@ async function ask(path, body, as = key) {
   const how = { headers, cache: "no-store" };
   if (body) { how.method = "POST"; how.body = JSON.stringify(body); headers["Content-Type"] = "application/json"; }
   let answer, data;
-  try { answer = await fetch("/server/api/" + path, how); data = await answer.json(); } catch { throw new Error("offline"); }
+  try { answer = await fetch("api/" + path, how); data = await answer.json(); } catch { throw new Error("offline"); }
   if (!answer.ok) throw new Error(data.error || "other");
   return data;
 }
