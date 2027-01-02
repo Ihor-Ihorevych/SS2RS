@@ -10,6 +10,8 @@ mod author.
 
 ## [Unreleased]
 
+## [0.1.9] - 2027-01-02
+
 ### Fixed
 - At Low and Medium the flash of a weapon and the glow of rockets and plasma are as sharp as the other effects.
 - "Reduce motion" also stops the shaking of the view while the circular saw cuts, and its sway in the water.
