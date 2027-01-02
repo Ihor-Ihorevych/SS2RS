@@ -134,6 +134,17 @@ impl EventCursor {
         }
     }
 
+    /// The log has nothing before `oldest` any more, so nothing of it is sent again (T08-205: a client that stays and
+    /// confirms nothing was remembered every event). The last one stays: something is still unanswered.
+    fn forget_before(&mut self, oldest: u64) {
+        while self.sent.len() > 1
+            && let Some(first) = self.sent.first_entry()
+            && *first.key() < oldest
+        {
+            first.remove();
+        }
+    }
+
     /// The event `seq` was sent in this round.
     pub fn note_sent(&mut self, seq: u64) {
         if seq <= self.acked {
@@ -268,6 +279,11 @@ impl<E: Clone> EventLog<E> {
     /// The oldest sequence number still available (the next one to come if the log is empty).
     fn oldest_seq(&self) -> u64 {
         self.entries.keys().next().copied().unwrap_or(self.next_seq)
+    }
+
+    /// Drops from `cursor` what it remembers of events that are not kept any more. Call after [`prune`](Self::prune).
+    pub fn prune_cursor(&self, cursor: &mut EventCursor) {
+        cursor.forget_before(self.oldest_seq());
     }
 
     /// The packet for a client: every event after its acknowledgement, oldest first, at most
@@ -411,6 +427,31 @@ mod tests {
         assert_eq!(log.emit(12, 102), 3);
         assert_eq!(log.latest_seq(), 3);
         assert_eq!(log.len(), 3);
+    }
+
+    #[test]
+    fn a_client_that_confirms_nothing_is_not_remembered_for_ever() {
+        let mut log = EventLog::<u32>::new(EventConfig {
+            max_events: 50,
+            ..config()
+        });
+        let mut cursor = log.join_cursor();
+        for n in 0..5_000u64 {
+            log.emit(n, 0);
+            log.prune(n);
+            log.prune_cursor(&mut cursor);
+            cursor.next_round(n * 16_667, Repeat::default());
+            for e in log.due_packet(&cursor).events {
+                cursor.note_sent(e.seq);
+            }
+            assert!(cursor.sent.len() <= 51, "{n}: {}", cursor.sent.len());
+        }
+        assert!(
+            cursor.is_silent(),
+            "and he still counts as one who is silent"
+        );
+        cursor.ack(log.latest_seq());
+        assert!(cursor.sent.is_empty());
     }
 
     #[test]

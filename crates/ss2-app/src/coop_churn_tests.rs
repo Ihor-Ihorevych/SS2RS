@@ -198,3 +198,31 @@ fn a_guest_who_never_stops_talking_does_not_fill_the_host_while_it_is_busy() {
     rig.frames(10);
     assert_eq!(rig.game.seat_count(), 2);
 }
+
+/// T08-205: while the host loads or shows the statistics, people who come and go leave nothing behind, and those who were
+/// there before, or stay, are not lost.
+#[test]
+fn guests_who_come_and_go_while_the_host_waits_leave_nothing() {
+    let joined = |slot, name: &str| HostLinkEvent::Joined {
+        slot,
+        name: name.to_owned(),
+    };
+    let mut rig = Rig::new();
+    rig.push(joined(1, "Ann"));
+    rig.frames(2);
+    rig.push(HostLinkEvent::Left { slot: 1 });
+    for n in 0..1_000 {
+        rig.push(joined(1, &format!("Nobody {n}")));
+        rig.push(HostLinkEvent::Ready { slot: 1, stamp: 1 });
+        rig.push(HostLinkEvent::Left { slot: 1 });
+        rig.push(HostLinkEvent::Rejoined { slot: 2 });
+    }
+    rig.push(joined(1, "Bob"));
+    rig.now += 16_667;
+    rig.rt.idle(rig.now);
+    let waiting = rig.rt.sizes().into_iter().map(|(_, n)| n).max();
+    assert!(waiting <= Some(4), "{:?}", rig.rt.sizes());
+    rig.frames(2);
+    assert_eq!(rig.game.seat_count(), 2);
+    assert_eq!(rig.game.player_name(PlayerSlot(1)), Some("Bob"));
+}

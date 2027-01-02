@@ -550,6 +550,11 @@ impl SessionServer {
         }
     }
 
+    /// The hello [`Self::prefer_slot`] was told of is not handed on after all.
+    pub fn forget_preferred(&mut self, peer: PeerId) {
+        self.preferred.remove(&peer);
+    }
+
     /// Check auth tokens with `check(name, token)`; without one, every token is accepted.
     pub fn set_authenticator(&mut self, check: Authenticator) {
         self.authenticator = Some(check);

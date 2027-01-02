@@ -201,6 +201,15 @@ fn a_team_restart_gives_each_player_his_own_inventory() {
         assert!(given.weapons.contains_key(weapon), "{given:?}");
         assert!(!given.weapons.contains_key("8"), "{given:?}");
     }
+    // T08-205: many names that come and go push out neither of those who are here.
+    for n in 0..100 {
+        s.add_checkpoint_seat(&format!("Passer-by {n}"), carry("8"));
+    }
+    assert!(s.checkpoint.as_ref().unwrap().seat_carry.len() <= 32);
+    for (slot, weapon) in [(3, "7"), (1, "5")] {
+        let kept = s.saved_carry(PlayerSlot(slot)).unwrap();
+        assert!(kept.weapons.contains_key(weapon), "{kept:?}");
+    }
     // One who was not there when the chapter began is not handed the host's.
     assert!(s.seat_player(PlayerSlot(2), "Late"));
     let late = s

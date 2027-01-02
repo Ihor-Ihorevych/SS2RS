@@ -4,7 +4,7 @@
 
 ## The server: `SeatKeeper`
 
-A player is given an unguessable **token** when they join (`player_joined(slot, name, token)`; the caller makes the token). When their connection ends, `player_left(slot, reason, now, last_acked_tick)` returns an `Outcome`:
+A player is given an unguessable **token** when they join (`player_joined(slot, name, token)`; the caller makes the token; if it was the token of another seat that is being held, that hold ends and its slot is returned, so that the caller lets its player go). When their connection ends, `player_left(slot, reason, now, last_acked_tick)` returns an `Outcome`:
 
 - **`Held`**: the reason was `TimedOut`, so the seat is held for the grace period (60 s by default) under that token. The held seat is **not given to a new player** (`free_slot(max_players)` skips it), and the server remembers the last tick the player is known to have received.
 - **`Released`**: the player quit, was kicked or banned, or the server stopped (leaving on purpose forfeits the seat), or there is no room to hold it (at most 8 held seats by default, so a flood of dropped connections cannot hold the whole server).

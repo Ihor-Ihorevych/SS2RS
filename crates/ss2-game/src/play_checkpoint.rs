@@ -89,6 +89,9 @@ struct SeatRecord {
     score: i64,
 }
 
+/// Of how many players who are gone or here it is kept what they held as the chapter began.
+const MAX_SEAT_CARRY: usize = 32;
+
 impl PlaySession {
     /// The playing seconds and the score of the level as its current chapter began (T10-155: the
     /// original's running record); zeroes without a chapter.
@@ -141,9 +144,19 @@ impl PlaySession {
     /// A player whose inventory was first made after the chapter began (the first frames of a level, a late
     /// joiner): kept as what he began it with, unless something of his name is kept already.
     pub fn add_checkpoint_seat(&mut self, name: &str, carry: PlayerCarry) {
+        let here: Vec<String> = (self.seated().into_iter())
+            .filter_map(|slot| self.player_name(slot).map(str::to_owned))
+            .collect();
         if let Some(checkpoint) = &mut self.checkpoint
             && (checkpoint.seat_carry.iter()).all(|(n, _)| !same_name(n, name))
         {
+            // T08-205: one who comes back under ever new names must not fill it.
+            if checkpoint.seat_carry.len() >= MAX_SEAT_CARRY
+                && let Some(gone) = (checkpoint.seat_carry.iter())
+                    .position(|(n, _)| here.iter().all(|h| !same_name(h, n)))
+            {
+                checkpoint.seat_carry.remove(gone);
+            }
             checkpoint.seat_carry.push((name.to_owned(), carry));
         }
     }

@@ -69,6 +69,8 @@ const MODS_GAP_US: u64 = 100_000;
 /// Addresses of refused hellos whose ids the transport keeps (so a password lockout still holds for them).
 /// The oldest is forgotten beyond this, so strangers cannot fill the transport's address table.
 const MAX_REFUSED_TRACKED: usize = 256;
+/// The same for those who were thrown out.
+const MAX_KICKED_TRACKED: usize = 256;
 /// The most rounds of one snapshot tick a client takes: a fragment claiming a tick at or above this is nonsense
 /// (over a year of play at 60 Hz) and would make every later snapshot look old.
 const MAX_SNAPSHOT_TICK: u32 = 1 << 31;
@@ -793,7 +795,12 @@ impl<T: Transport> HostEndpoint<T> {
                         self.pending.push(HostEvent::Left { slot });
                     }
                     if let Some((_, token)) = self.hello_token.filter(|(p, _)| *p == peer) {
-                        self.seats.player_joined(slot, &name, token);
+                        // T08-205: with the token of a held seat under another name: nobody can come back to that one
+                        // any more, and the game would keep its player for ever.
+                        if let Some(gone) = self.seats.player_joined(slot, &name, token) {
+                            self.held_clients.remove(&gone);
+                            self.pending.push(HostEvent::Left { slot: gone });
+                        }
                     }
                     self.sync_reserved();
                     self.clients.insert(
@@ -893,6 +900,7 @@ impl<T: Transport> HostEndpoint<T> {
             let wait = Message::Refused(RefuseReason::RateLimited { retry_after_ms });
             send_session(&mut self.transport, peer, &wait);
             self.hello_token = None;
+            self.server.forget_preferred(peer);
             self.note_refused(peer);
             return;
         }
@@ -1454,6 +1462,13 @@ impl<T: Transport> HostEndpoint<T> {
             };
             self.kicked.insert(o.to, kicked);
         }
+        // T08-205: one who is kept out and comes again and again from new ports must not fill the table of addresses.
+        while self.kicked.len() > MAX_KICKED_TRACKED
+            && let Some(oldest) = (self.kicked.iter().min_by_key(|(_, k)| k.at_us)).map(|(p, _)| *p)
+        {
+            self.kicked.remove(&oldest);
+            self.transport.forget(oldest);
+        }
         self.send_outgoing(out);
         self.drain_server_events();
     }
@@ -1463,6 +1478,7 @@ impl<T: Transport> HostEndpoint<T> {
         self.transport.advance(now_us);
         self.log.prune(u64::from(self.tick));
         for (peer, c) in &mut self.clients {
+            self.log.prune_cursor(&mut c.cursor);
             if c.owes_answer(self.log.latest_seq()) {
                 if c.answer.is_due(now_us) {
                     // Without an event when the log has forgotten them all: where it starts now is confirmed just the same.
