@@ -66,7 +66,12 @@ booted_or_dead() { booted || ! kill -0 "${emulator}" 2>/dev/null; }
 installed() { adb install -r "${apk}" > /dev/null 2>&1; }
 pid() { adb shell pidof "${package}" | tr -d '\r'; }
 running() { [ -n "$(pid)" ]; }
-logged() { adb logcat -d -s SS2RS:* | grep -q "$1"; }
+# The process there was at the start, `opened`. A single question gets no answer now and then, so ask `within` some seconds: an app
+# that closed has no process then, and one that Android made anew has another.
+still_open() { [ "$(pid)" = "${opened}" ]; }
+# `grep -q` leaves with the first match. At the end of a pipe that is a failure of what still writes, and so of the whole check
+# (`pipefail`), now and then: it gets all of the text at once instead, here and below.
+logged() { grep -q "$1" <<< "$(adb logcat -d -s SS2RS:*)"; }
 start() { adb shell am start -W -n "${package}/android.app.NativeActivity" | tr -d '\r' | grep -E "Status|Error" || true; }
 # What is on the screen, as Android's own test tool sees it.
 # Not into the phone's storage: the page that chooses a folder shows that, and begins anew with every file written there.
@@ -76,7 +81,7 @@ screen() {
   local file=/data/local/tmp/ss2rs-ui.xml
   adb shell "rm -f ${file}; uiautomator dump ${file} > /dev/null 2>&1; cat ${file} 2>/dev/null" 2>/dev/null | tr -d '\r' || true
 }
-shows() { screen | grep -qi "text=\"$1\""; }
+shows() { grep -qi "text=\"$1\"" <<< "$(screen)"; }
 # press <x> <y>: as long as a finger. With `by_hand` the emulator itself is touched (from the upright phone's corner), not Android's
 # tool used: before Android 12 that one does not say that it is a finger, and the folder picker of Android 11 leaves it alone.
 by_hand=""
@@ -192,7 +197,7 @@ changed() {
   adb shell "$@" > /dev/null 2>&1 || { echo "${what}: this Android cannot do it"; return; }
   sleep 5
   echo "${what}: $(adb logcat -d | grep -oE "onfig changes=[0-9a-f]+" | sort -u | tr '\n' ' ')"
-  if [ "$(pid)" != "${opened}" ]; then fail "the app closes at a change of: ${what}"; fi
+  within 10 still_open || fail "the app closes at a change of: ${what}"
 }
 changed "bigger letters" settings put system font_scale 1.3
 changed "everything bigger" wm density 360
@@ -212,19 +217,19 @@ adb shell cmd uimode night no > /dev/null || true
 adb shell wm density reset
 adb shell settings put system font_scale 1.0
 sleep 5
-if [ "$(pid)" != "${opened}" ]; then fail "the app closes when the settings change back"; fi
+within 10 still_open || fail "the app closes when the settings change back"
 
 echo "== away and back"
 # The app gives its window back when it goes, and draws into another one when it returns (T03-008).
 in_front() {
   adb shell dumpsys window > "${out}/window.txt"
-  grep -E "mCurrentFocus|mFocusedApp" "${out}/window.txt" | grep -q "${package}"
+  grep -qE "(mCurrentFocus|mFocusedApp).*${package}" "${out}/window.txt"
 }
 # back_from <where>: the same app is in front again and draws.
 back_from() {
   within 20 in_front || fail "the app does not come back from: $1"
   sleep 5
-  if [ "$(pid)" != "${opened}" ]; then fail "the app closes on the way back from: $1"; fi
+  within 10 still_open || fail "the app closes on the way back from: $1"
   adb exec-out screencap -p > "${out}/back-$2.png"
   if ! python3 "${here}/picture_has_colours.py" "${out}/back-$2.png" 12; then fail "the screen is empty on the way back from: $1"; fi
 }
