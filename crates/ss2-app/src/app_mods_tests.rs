@@ -285,8 +285,8 @@ fn a_mod_that_runs_has_its_own_settings_and_profiles() {
     put("SeriousSam2/Sam2.ini", base);
     put("SeriousSam2/PlayerProfiles/1/Profile.txt", "A");
     let own = "efx_fParticleBias = 2;\r\nstr_strCurrentLocale = \"\";\r\n";
-    put("echo/ECHO.ini", own);
-    put("echo/PlayerProfiles/2/Profile.txt", "B");
+    put("Echo/ECHO.ini", own);
+    put("Echo/PlayerProfiles/2/Profile.txt", "B");
     let seen = |on: &[&str]| {
         let store = crate::mod_choice::store_path(config.path());
         crate::mod_choice::save_choice(&store, &names(on)).unwrap();
@@ -312,7 +312,7 @@ fn a_mod_that_runs_has_its_own_settings_and_profiles() {
     let choice = ModChoiceInput::new(None, Some(&store));
     let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
     assert_eq!(bloom_bias(game.vfs()), ss2_render::DEFAULT_BLOOM_BIAS);
-    put("echo/ECHO.ini", "str_strCurrentLocale = \"deu\";");
+    put("Echo/ECHO.ini", "str_strCurrentLocale = \"deu\";");
     let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
     assert_eq!(crate::strings::current_locale(game.vfs()), "deu");
     assert!(
