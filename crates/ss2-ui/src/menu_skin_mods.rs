@@ -10,6 +10,9 @@ pub const DETAIL_COLUMNS: usize = 34;
 pub const DETAIL_LINES: usize = 16;
 /// The same under the mod's picture.
 pub const DETAIL_LINES_WITH_PICTURE: usize = 10;
+/// How wide the texts about a mod may be, in the original's units: clear of the list, which ends at 364.5, as the lines under a save's
+/// picture are (T10-226).
+const ROOM: f32 = 240.0;
 
 impl MenuSkin {
     /// Draw the mod `entry`: its name, a line of status (`level`: on, off, or why it cannot run), its picture when
@@ -18,27 +21,17 @@ impl MenuSkin {
         let (zurich, verdana) = (&self.zurich, &self.verdana);
         let small = DESCRIPTION_SCALE * 0.8;
         let (middle, left) = (HAlign::Center, HAlign::Left);
-        let centre = 485.0;
-        Self::text(
-            out,
-            zurich,
-            ZURICH_SCALE * 0.85,
-            &entry.name,
-            centre,
-            114.0,
-            middle,
-            WHITE,
-        );
-        Self::text(
-            out,
-            verdana,
-            small,
-            &self.say("Mods", &entry.level),
-            centre,
-            138.0,
-            middle,
-            PENDING_TEXT,
-        );
+        let mut put = |font: &BitmapFont, scale: f32, text: &str, y: f32, color: Color| {
+            let at = Vec2 {
+                x: 485.0 * SX,
+                y: y * SY,
+            };
+            let height = font.line_height() as f32 * scale * SY;
+            Self::line(out, font, text, at, height, middle, color, ROOM * SX);
+        };
+        put(zurich, ZURICH_SCALE * 0.85, &entry.name, 114.0, WHITE);
+        let status = self.say("Mods", &entry.level);
+        put(verdana, small, &status, 138.0, PENDING_TEXT);
         let (top, lines) = if entry.level_id.is_empty() {
             (164.0, DETAIL_LINES)
         } else {
@@ -46,9 +39,15 @@ impl MenuSkin {
             image(out, MenuImage::Level, frame, WHITE);
             (232.0, DETAIL_LINES_WITH_PICTURE)
         };
-        for (i, line) in entry.details.iter().take(lines).enumerate() {
+        // The host counted characters, not their width: where the widest line has no room, all of them are smaller.
+        let shown = entry.details.iter().take(lines);
+        let widest = shown.clone().map(|l| verdana.width(l)).max().unwrap_or(0);
+        let grow = out.menu_grow(verdana.line_height() as f32 * small * SY);
+        let width = widest as f32 * small * SY * grow;
+        let scale = small * (ROOM * SX / width.max(1.0)).min(1.0);
+        for (i, line) in shown.enumerate() {
             let y = top + 14.0 * i as f32;
-            Self::text(out, verdana, small, line, 388.0, y, left, PALE_BLUE);
+            Self::text(out, verdana, scale, line, 388.0, y, left, PALE_BLUE);
         }
     }
 }

@@ -1456,3 +1456,19 @@ fn a_panel_built_again_stands_where_the_old_one_stood_with_its_waiting_edits() {
     assert_eq!(fresh.screen().pending("size"), Some("1280x720"));
     assert_eq!(fresh.screen().applied("size"), Some("800x600"));
 }
+
+/// T10-226: a list dragged by its side while a button has the focus stays where the finger left it at the next touch.
+#[test]
+fn a_page_scrolled_with_a_button_in_focus_does_not_jump_back() {
+    let mut p = keys_panel();
+    into_rows(&mut p);
+    // From the first row up to the tabs, and up to the buttons at the bottom.
+    press(&mut p, NavInput::Up);
+    press(&mut p, NavInput::Up);
+    assert!(p.scrollable());
+    p.pan(-3.5 * (ROW_H + ROW_GAP));
+    let scrolled = p.scroll_window().0;
+    assert_eq!(scrolled, 3);
+    p.handle(UiInput::PointerMoved(Vec2 { x: 1.0, y: 1.0 }));
+    assert_eq!(p.scroll_window().0, scrolled);
+}
