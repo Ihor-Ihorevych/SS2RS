@@ -153,16 +153,21 @@ class Store:
         )
         return [self._server(r) for r in rows if network_hash in (None, r["network_hash"])]
 
+    def open_orders_of(self, server_id, now):
+        """The unpaid orders for more hours on a server."""
+        rows = self._db.execute("SELECT * FROM orders WHERE server_id = ? AND state IN ('open', 'asked') AND until > ?", (server_id, now))
+        return [self._server(r) for r in rows]
+
     def unpaid(self, network_hash, since):
-        """How many servers were ordered from a network and not paid."""
+        """How many servers were ordered from a network and not paid, though there was a link to pay by."""
         found = self._db.execute(
-            "SELECT COUNT(*) FROM orders WHERE network_hash = ? AND key_hash IS NOT NULL AND paid IS NULL AND made > ?", (network_hash, since)
+            "SELECT COUNT(*) FROM orders WHERE network_hash = ? AND key_hash IS NOT NULL AND link IS NOT NULL AND paid IS NULL AND made > ?", (network_hash, since)
         )
         return found.fetchone()[0]
 
     def end_orders(self, now):
-        """Those that nobody paid in time: their password goes too."""
-        self._db.execute("UPDATE orders SET state = 'over', choices = '{}' WHERE state IN ('open', 'asked') AND until <= ?", (now,))
+        """Those that nobody paid in time: their password goes too, and who nearly paid."""
+        self._db.execute("UPDATE orders SET state = 'over', choices = '{}', user = NULL WHERE state IN ('open', 'asked') AND until <= ?", (now,))
 
     def use_demo(self, address_hash):
         self._db.execute(
@@ -205,5 +210,5 @@ class Store:
         """Servers that ended before `time` and empty starts go. Who has had a demo stays, for good, and of a paid order what a refund needs."""
         self._db.execute("DELETE FROM servers WHERE ended < ?", (time,))
         self._db.execute("DELETE FROM orders WHERE paid IS NULL AND made < ?", (time,))
-        self._db.execute("UPDATE orders SET network_hash = '', link = NULL WHERE made < ? AND network_hash != ''", (time,))
+        self._db.execute("UPDATE orders SET network_hash = '', link = NULL, key_hash = NULL WHERE made < ? AND (key_hash IS NOT NULL OR network_hash != '')", (time,))
         self._db.execute("DELETE FROM empty_starts WHERE at < ?", (time,))

@@ -46,6 +46,7 @@ class Config:
     empty_starts: int = 3  # a day
     ticket: int = 30 * MINUTE  # how long the bot's link to the page is good
     starting: int = 2 * MINUTE
+    jump: int = 30  # a clock that moves so far between two looks was set, or the whole machine stood still
     silent: int = MINUTE  # a game that says nothing for so long hangs
     warnings: tuple = (5 * MINUTE, MINUTE)
     rental: bool = False  # whether hours are sold; that needs the bot
@@ -321,30 +322,45 @@ class Service(Renting):
                 self._begin_to_stop(self.store.by_id(server_id), self._games[server_id])
             self.store.forget_before(self._now() - self.config.remembered)
 
+    def _give_back(self, server, lost):
+        """Time in which nobody could play does not count."""
+        times = {name: getattr(server, name) for name in ("created", "ready", "joined", "ends")}
+        self.store.update(server.id, seen=self._now(), **{name: at + lost for name, at in times.items() if at})
+
+    def _broke(self, server, game):
+        """A game that has ended or hangs. For a rental, which somebody paid for, it is started once more, where it was."""
+        crashes = self._crashes.get(server.id, 0)
+        if server.kind != "rental" or not server.ready or crashes >= self.config.crashes:
+            self._end(server, "broke" if server.ready else "did_not_start")
+            return
+        self._crashes[server.id] = crashes + 1
+        if game:
+            game.stop(0)
+        log.warning("server %d: broke down, exit code %s; it goes on", server.id, game and game.exit_code)
+        self._returning.add(server.id)
+        self._launch(server, again=True)
+
     def _tick(self, server):
         now, game = self._now(), self._games.get(server.id)
-        if (not game or not game.alive) and server.kind == "rental" and server.ready and self._crashes.get(server.id, 0) < self.config.crashes:
-            # Somebody paid for it: once more, where it was.
-            self._crashes[server.id] = self._crashes.get(server.id, 0) + 1
-            log.warning("server %d: broke down, exit code %s; it goes on", server.id, game and game.exit_code)
-            if game:
-                game.stop(0)  # closes what is left of it
-            self._returning.add(server.id)
-            self._launch(server, again=True)
-            return
         if not game or not game.alive:
-            self._end(server, "broke" if server.ready else "did_not_start")
+            self._broke(server, game)
             return
         game.poke()
         report = game.report
         if server.id in self._returning:
             if report and report.playing:
                 self._returning.discard(server.id)
-                lost = now - server.seen
-                times = {name: getattr(server, name) for name in ("created", "ready", "joined", "ends")}
-                self.store.update(server.id, seen=now, **{name: at + lost for name, at in times.items() if at})
+                self._give_back(server, now - server.seen)
             elif now - self._since[server.id] > self.config.starting:
                 self._end(server, "broke" if server.ready else "did_not_start")
+            return
+        gap = now - server.seen
+        if abs(gap) > self.config.jump:
+            log.warning("server %d: the clock went %d seconds further at once", server.id, gap)
+            if server.kind == "rental" and gap > self.config.broken:
+                self._end(server, "broke")
+                return
+            self._give_back(server, gap)
             return
         self.store.update(server.id, seen=now)
         if not server.ready:
@@ -358,7 +374,7 @@ class Service(Renting):
                 self._end(server, "did_not_start")
             return
         if time.monotonic() - game.report_at > self.config.silent:
-            self._end(server, "broke")
+            self._broke(server, game)
             return
         if not server.joined:
             if report.players:
@@ -429,12 +445,7 @@ class Service(Renting):
 
     def stop(self, key):
         with self._lock:
-            try:
-                server = self._mine(key)
-            except Refused:
-                if self._cancel(key):
-                    return
-                raise
+            server = self._mine(key)
             if not server.ended:
                 self._end(server, "stopped_by_owner" if isinstance(key, Owned) and key.user is None else "stopped")
 

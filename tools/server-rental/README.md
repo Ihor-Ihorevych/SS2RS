@@ -38,7 +38,7 @@ options = ["--portable"]
 
 ## On a server (Linux)
 
-1. An account: `useradd --system --home-dir /var/lib/ss2rs-rental --shell /usr/sbin/nologin ss2rent`. It has to be able to read the game files and no more.
+1. An account: `useradd --system --home-dir /var/lib/ss2rs-rental --shell /usr/sbin/nologin ss2rent`. It has to be able to read the game files and no more, for example with `--groups` and the group that owns them.
 2. This folder to `/opt/ss2rs-rental`, and the settings to `/etc/ss2rs-rental.toml` (`python3 -m rental` alone prints all of them).
 3. [`ss2rs-rental.service`](ss2rs-rental.service) to `/etc/systemd/system/`, then `systemctl enable --now ss2rs-rental`.
 4. The web server in front, which has the certificate. With Caddy, inside the site:
@@ -57,11 +57,18 @@ options = ["--portable"]
    **do not let its port be reached from outside** (it listens on 127.0.0.1 only).
 
    Caddy writes down who asked when the service does not answer (during an update, say). To keep visitors' addresses out of its log, put this into the
-   options at the top of the `Caddyfile`. The key of a panel travels in the `Authorization` header, which Caddy leaves out of its logs unless it is told otherwise:
+   options at the top of the `Caddyfile`; it holds for every site of that Caddy. The key of a panel travels in the `Authorization` header, which Caddy leaves out of its logs unless it is told otherwise:
 
    ```
    log default {
-       exclude http.log.error
+       format filter {
+           wrap json
+           fields {
+               request>remote_ip delete
+               request>client_ip delete
+               request>headers>X-Forwarded-For delete
+           }
+       }
    }
    ```
 5. Open the UDP ports `first_port` to `last_port` in the firewall.
@@ -93,7 +100,8 @@ for half an hour, and the server then belongs to that Telegram account too.
 
 - The Stars arrive at the bot; @BotFather shows them and how to take them out.
 - The database holds which payment was for what, and is needed to give Stars back. If it is lost, a payment that arrives for an order nobody knows goes back by itself.
-- `A PAYMENT WAS LOST` in the log means that a payment could not be written down twenty times in a row (a full disk): give it back by its number, which stands there too.
+- A payment that cannot be written down (a full disk) goes back by itself after about two minutes.
+- A rented server that breaks down a fourth time is paid back in full, also at the end of its time. Whoever found a way to crash the game could play for nothing again and again: look at `/paid` now and then.
 - **An update:** `/pause`, wait ten minutes so that nobody is just paying, stop the service, change the files, start it, `/go`. A rented server that was away for more than ten minutes ends and is
   paid back, so be quicker than that.
 
@@ -121,4 +129,4 @@ The levels were 1-1, 1-3, 2-4 and 7-4, then 1-2 on all. Not measured: the traffi
 python -m unittest discover -s tests -t .
 ```
 
-They use stand-ins for the game (`tests/fake_game.py`) and for Telegram. What they do not cover: the real game, the real Telegram, a real web server in front, and many servers at once. The lines for Caddy have not been run yet either; the unit's limits have (see above), the file itself not.
+They use stand-ins for the game (`tests/fake_game.py`) and for Telegram. What they do not cover: the real game, the real Telegram, a real web server in front, and many servers at once. The unit and the lines for Caddy (2.6, Ubuntu 24.04) were run on 2027-01-02, with one test player from outside and a restart in the middle.

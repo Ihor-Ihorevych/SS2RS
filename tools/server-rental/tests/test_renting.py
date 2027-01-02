@@ -108,7 +108,8 @@ class RentingTest(unittest.TestCase):
         self.assertEqual(self.service.may_pay(payload, ANN, 45), "order_over")
         self.service.tick()
         self.assertEqual(self.service.state(key)["why"], "not_paid")
-        self.assertEqual(self.service.store.order_by_payload(payload).choices, {}, "no password is kept")
+        order = self.service.store.order_by_payload(payload)
+        self.assertEqual((order.choices, order.user), ({}, None), "neither the password nor who nearly paid")
 
     def test_paid_too_late(self):
         key, payload = self.order()
@@ -133,7 +134,7 @@ class RentingTest(unittest.TestCase):
         for _ in range(5):
             key, _ = self.order()
             self.refused("order_open", self.service.order_server, "1.2.3.4", CHOICES, 1)
-            self.service.stop(key)
+            self.service.cancel(key)
             self.assertEqual(self.service.state(key)["why"], "not_paid")
         self.refused("too_many_orders", self.service.order_server, "1.2.3.4", CHOICES, 1)
         self.order("5.5.5.5")
@@ -144,10 +145,54 @@ class RentingTest(unittest.TestCase):
     def test_cancelled_and_paid_all_the_same(self):
         key, payload = self.order()
         self.assertIsNone(self.service.may_pay(payload, ANN, 45))
-        self.service.stop(key)
+        self.service.cancel(key)
         self.service.tick()
+        self.service.cancel(key)
         self.service.paid(payload, ANN, "c", 45)
         self.assertEqual(self.owed(), [(ANN, "c", 45)], "its place is given up")
+
+    def test_cancelled_a_moment_too_late(self):
+        key, payload = self.order()
+        self.pay(payload)
+        self.refused("paid_already", self.service.cancel, key)
+        self.until(lambda: self.state(key) == "playing")
+        self.refused("no_such_server", self.service.cancel, "nobody's")
+
+    def test_the_machine_stood_still(self):
+        key = self.rented()
+        self.config.jump = 30
+        with self.assertLogs("rental", "WARNING"):
+            self.passes(9 * MINUTE)
+        self.assertEqual(self.service.state(key)["left"], 3 * HOUR)
+        with self.assertLogs("rental", "WARNING"):
+            self.passes(3 * HOUR)
+        self.assertEqual(self.service.state(key)["why"], "broke")
+        self.assertEqual(len(self.owed()), 1)
+
+    def test_one_that_hangs_goes_on(self):
+        key = self.rented()
+        game = self.game(key)
+        game.order("deaf")
+        self.config.silent = 0.3
+        with self.assertLogs("rental", "WARNING"):
+            self.until(lambda: self.game(key) is not game)
+        self.config.silent = 60
+        self.assertFalse(game.alive)
+        self.until(lambda: self.state(key) == "playing")
+        self.assertEqual(self.owed(), [])
+
+    def test_hours_are_ordered_one_at_a_time(self):
+        key = self.rented(hours=1, stars=15)
+        self.service.order_hours(key, 23)
+        first = self.links[-1][0]
+        self.service.order_hours(key, 23)
+        second = self.links[-1][0]
+        self.assertEqual(self.service.may_pay(first, ANN, 150), "order_over")
+        self.assertIsNone(self.service.may_pay(second, ANN, 150))
+        self.refused("hours_open", self.service.order_hours, key, 1)
+        self.service.paid(second, ANN, "c", 150)
+        self.refused("too_many_hours", self.service.order_hours, key, 1)
+        self.assertEqual(self.service.state(key)["left"], 24 * HOUR)
 
     def test_hours_that_are_none(self):
         for hours in (0, 25, -1, 1.5, "3", True, None, [3]):
@@ -238,12 +283,20 @@ class RentingTest(unittest.TestCase):
             with self.assertLogs("rental", "ERROR"):
                 self.service.tick()
         self.assertEqual(len(self.owed()), 1, "or the Stars go back")
+        key, payload = self.order("6.6.6.6")
+        with mock.patch.object(self.service, "_serve", side_effect=OSError("?")), self.assertRaises(OSError):
+            self.pay(payload)
+        self.restarted(HOUR)
+        with self.assertLogs("rental", "WARNING"):
+            self.service.tick()
+        self.assertEqual(len(self.owed()), 3, "nobody waits for it any more, nor for the first one")
 
     def test_without_telegram(self):
         self.service.invoice = mock.Mock(side_effect=OSError("no line"))
         with self.assertLogs("rental", "WARNING"):
             self.refused("no_telegram", self.service.order_server, "1.2.3.4", CHOICES, 1)
         self.assertEqual(self.service.store.holding(self.time), [])
+        self.assertEqual(self.service.store.unpaid(self.service._address("1.2.3.4")[1], 0), 0, "that was not their fault")
         self.service.invoice = None
         self.assertIsNone(self.service.info("1.2.3.4")["rent"])
         self.refused("no_renting", self.service.order_server, "1.2.3.4", CHOICES, 1)
@@ -267,5 +320,6 @@ class RentingTest(unittest.TestCase):
         self.service.tick()
         self.assertIsNone(self.service.store.order_by_payload(unpaid))
         order = self.service.last_orders()[0]
-        self.assertEqual((order.user, order.stars, order.choices, order.network_hash, order.link), (ANN, 45, {}, "", None))
+        self.assertEqual((order.user, order.stars, order.choices, order.network_hash, order.link, order.key_hash), (ANN, 45, {}, "", None, None))
+        self.refused("no_such_server", self.service.state, key)
         self.assertTrue(self.service.refund(order.id))

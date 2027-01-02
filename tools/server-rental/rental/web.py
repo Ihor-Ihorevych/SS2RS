@@ -14,7 +14,7 @@ log = logging.getLogger("rental")
 PATH = "/server/api/"
 LARGEST_BODY = 4096
 LARGEST_READ = 65536
-STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "paused": 503, "old_ticket": 410, "no_telegram": 503, "order_open": 409, "starting": 409, "ended": 410, "player_gone": 409}
+STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "paused": 503, "old_ticket": 410, "no_telegram": 503, "order_open": 409, "hours_open": 409, "paid_already": 409, "starting": 409, "ended": 410, "player_gone": 409}
 FILES = {
     "": ("index.html", "text/html; charset=utf-8"),
     "server.css": ("server.css", "text/css; charset=utf-8"),
@@ -60,6 +60,11 @@ class Server(ThreadingHTTPServer):
         except BaseException:
             self._done(request)
             raise
+
+    def waits(self, request, seconds):
+        """This one has been read, and its answer takes a while that is not its own fault."""
+        if request in self._open:
+            self._open[request] = time.monotonic() + seconds
 
     def _done(self, request):
         if self._open.pop(request, None) is not None:
@@ -175,10 +180,12 @@ class Handler(BaseHTTPRequestHandler):
 
         def rent(address, _):
             body = self._body()
+            self.server.waits(self.connection, 15)
             return {"key": service.order_server(address, Choices.read(body), body.get("hours"), "ru" if body.get("language") == "ru" else "en")}
 
         def hours(_, key):
             body = self._body()
+            self.server.waits(self.connection, 15)
             return service.order_hours(key, body.get("hours"), "ru" if body.get("language") == "ru" else "en")
 
         def level(_, key):
@@ -192,9 +199,13 @@ class Handler(BaseHTTPRequestHandler):
             self._body()
             service.restart(key)
 
+        def cancel(_, key):
+            self._body()
+            service.cancel(key)
+
         def stop(_, key):
             self._body()
             service.stop(key)
 
-        orders = {"hours": hours, "level": level, "kick": kick, "restart": restart, "stop": stop}
+        orders = {"hours": hours, "level": level, "kick": kick, "restart": restart, "cancel": cancel, "stop": stop}
         self._serve(self.server.writes, {"demo": demo, "rent": rent} | {f"server/{name}": do for name, do in orders.items()})

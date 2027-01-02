@@ -13,7 +13,7 @@ const WORDS = {
     privacy: "To give each address one demo we keep a scrambled code of your IP address, not the address. The rest about a server is deleted 30 days after it ends. The game's traffic is not encrypted.",
     fan: "SS2RS is a fan project. It is not affiliated with Croteam or Devolver Digital.",
     tourist: "Tourist", easy: "Easy", normal: "Normal", hard: "Hard", serious: "Serious",
-    hours: "Hours", rent_note: "You pay with Telegram Stars. The time begins when the server can be joined. If it does not start, the Stars come back by themselves. Of a payment we keep your Telegram number and the number of the payment.",
+    hours: "Hours", rent_note: "You pay with Telegram Stars. The time begins when the server can be joined. If it does not start, the Stars come back by themselves. Of a payment we keep your Telegram number, the number of the payment, the amount, the hours and the time.",
     cancel: "Cancel the order", add: "Add hours", unpaid: "left to pay", pay_how: "The button opens Telegram. The server starts by itself as soon as the Stars have arrived; keep this page open.",
     price: (h, s) => `${h} h: ${s} Stars`, rent: (s) => `Rent for ${s} Stars`, pay: (s) => `Pay ${s} Stars in Telegram`,
     other_ask: "This browser also controls another server of yours that still runs. Save the link of its page first, or you can no longer control it. Go on?",
@@ -26,6 +26,7 @@ const WORDS = {
     back: "The Stars for it come back to you by themselves.",
     errors: {
       order_open: "An order from this internet connection is waiting to be paid. Its page is open where it was made; it ends by itself after 10 minutes.", too_many_orders: "Too many orders from here were not paid today. Try again tomorrow.",
+      hours_open: "Somebody is paying for more hours of this server right now. Try again in ten minutes.", paid_already: "It is paid: the server starts.",
       no_telegram: "Telegram did not answer. Try again in a minute.", too_many_hours: "A server can be paid for 24 hours ahead, not more.",
       demo_used: "There was a demo from this internet connection already. On a mobile network it may have been somebody else's.", demo_running: "A demo from this internet connection is running. Its panel is open where it was started.",
       too_many_starts: "Three servers were started from here today and nobody joined them. Try again tomorrow.", full: "All places are taken.",
@@ -49,7 +50,7 @@ const WORDS = {
     privacy: "Чтобы давать по одной пробной игре на адрес, мы храним зашифрованный отпечаток вашего IP-адреса, а не сам адрес. Остальное о сервере удаляется через 30 дней после его конца. Данные игры передаются без шифрования.",
     fan: "SS2RS – проект поклонников игры. Он не связан с Croteam и Devolver Digital.",
     tourist: "Турист", easy: "Легко", normal: "Нормально", hard: "Сложно", serious: "Серьезно",
-    hours: "Часы", rent_note: "Оплата звездами Telegram. Время начинается, когда к серверу можно подключиться. Если он не запустится, звезды вернутся сами. О платеже мы храним ваш номер в Telegram и номер платежа.",
+    hours: "Часы", rent_note: "Оплата звездами Telegram. Время начинается, когда к серверу можно подключиться. Если он не запустится, звезды вернутся сами. О платеже мы храним ваш номер в Telegram, номер платежа, сумму, число часов и время.",
     cancel: "Отменить заказ", add: "Добавить часы", unpaid: "осталось на оплату", pay_how: "Кнопка откроет Telegram. Сервер запустится сам, как только придут звезды; не закрывайте эту страницу.",
     price: (h, s) => `${h} ч: ${s} звезд`, rent: (s) => `Арендовать за ${s} звезд`, pay: (s) => `Оплатить ${s} звезд в Telegram`,
     other_ask: "Этот браузер управляет еще одним вашим сервером, и он работает. Сначала сохраните ссылку на его страницу, иначе управлять им больше не получится. Продолжить?",
@@ -62,6 +63,7 @@ const WORDS = {
     back: "Звезды за него вернутся к вам сами.",
     errors: {
       order_open: "Заказ с этого подключения ждет оплаты. Его страница открыта там, где его сделали; через 10 минут он закончится сам.", too_many_orders: "Сегодня отсюда слишком много неоплаченных заказов. Попробуйте завтра.",
+      hours_open: "Кто-то прямо сейчас оплачивает часы для этого сервера. Попробуйте через десять минут.", paid_already: "Заказ уже оплачен: сервер запускается.",
       no_telegram: "Telegram не ответил. Попробуйте через минуту.", too_many_hours: "Сервер можно оплатить не больше чем на 24 часа вперед.",
       demo_used: "С этого подключения к интернету уже была пробная игра. В мобильной сети это мог быть кто-то другой.", demo_running: "Пробная игра с этого подключения уже идет. Ее страница открыта там, где ее запустили.",
       too_many_starts: "Сегодня отсюда запустили три сервера, и никто к ним не подключился. Попробуйте завтра.", full: "Все места заняты.",
@@ -295,7 +297,7 @@ $("change").onclick = () => order($("change"), "level", { level: $("level").valu
 $("restart").onclick = () => order($("restart"), "restart", {});
 $("stop").onclick = () => confirm(T.stop_ask) && order($("stop"), "stop", {});
 $("again").firstElementChild.onclick = () => open("");
-$("cancel").onclick = () => order($("cancel"), "stop", {});
+$("cancel").onclick = () => order($("cancel"), "cancel", {});
 $("new").elements.hours.onchange = drawRent;
 $("add").onclick = async () => {
   $("add").disabled = true;
