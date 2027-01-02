@@ -22,7 +22,7 @@ need to know Rust. It has six pages:
 | | Today |
 |---|---|
 | Reading a mod's `.mod` and `.nfo` descriptors | **Yes** (`ss2_vfs::ModManifest`, `Nfo`, `discover_mods`) |
-| Stacking a mod's `.gro` archives, or a loose folder, over the game's files | **Yes, as library code** (`ss2_vfs::mount_mod`, `DirectoryVfs`, `LayeredVfs`), tested; **the game mounts the chosen mod at start-up** (`ss2-app --mod NAME`, or the MODS page of the main menu, see [Mod loading](../MOD_LOADING.md)) |
+| Stacking a mod's `.gro` archives, or a loose folder, over the game's files | **Yes, as library code** (`ss2_vfs::mount_mod`, `DirectoryVfs`, `LayeredVfs`), tested; **the game mounts the chosen mod at start-up** (`ss2-app --mod NAME`, or the SELECT MOD page of the main menu, see [Mod loading](../MOD_LOADING.md)) |
 | Checking a mod for mistakes | **Yes**: `ss2-doctor --mod NAME`, `--mod-dir DIR`, `--all-mods` ([lint list](api.md#the-lint-codes)) |
 | Replacing the game's textures, sounds, parameters by path | **Yes in principle** (a mod file with the same path wins); not tried on a whole mod |
 | Looking inside the game's files | **Yes**: `gro-tool`, `meta-dump`, `asset-export` ([formats](formats.md)) |
@@ -32,8 +32,8 @@ need to know Rust. It has six pages:
 | A scripting language for mods | **No.** The runtime strategy is undecided ([T13-002](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/roadmap/T13-mods.md)); the `ss2-script` crate is an empty placeholder |
 | A Rust plugin interface, a "Mod API" with events, spawning, UI hooks | **No** (T13-005 is planned for after the entity API is stable) |
 | Native game modules (`.dll`) like the one `InSamnity! 2` ships | **Never**: a Rust engine cannot load them; the checker warns (`MOD023`) |
-| Mods that must be the same on every player of a co-op game | **Not decided** (T13-006) |
-| A mod list screen to enable or disable mods | **Yes**: MODS on the main menu lists the installed mods and switches them on or off; left and right set the load order, each profile keeps its own list, and leaving the page applies the choice without a restart |
+| Mods that must be the same on every player of a co-op game | **Yes**: a player whose mods differ from the host's is not let in and reads which mods the host plays with; the list of games marks such a game before they try ([Mod loading](../MOD_LOADING.md)) |
+| A mod list screen to enable or disable mods | **Yes**: SELECT MOD on the main menu lists the installed mods and switches them on or off; left and right set the load order, each profile keeps its own list, and leaving the page applies the choice without a restart |
 
 If you want a mod that only changes **data** (textures, sounds, parameter files, level descriptions) you are on firm ground:
 that is what the descriptor and the overlay rules below describe. If you want new behaviour, there is nothing to build on yet.
@@ -145,7 +145,7 @@ The keys of a mod descriptor ([full table](api.md#nfo-keys)): `NAME`, `AUTHOR`, 
 
 `Content/CurrentMod.txt`, or `Content/DefaultMod.txt` when there is no `CurrentMod.txt`, holds `CURRENTMOD = <file>.mod ;`
 (lines that start with `#` are comments). The install's `DefaultMod.txt` names `SeriousSam2.mod`, the game itself: "the game"
-is just the default mod. `ss2_vfs::selected_mod` reads these two files. `ss2_vfs::scan_installed_mods` reads the same two files and lists the mods. The MODS page
+is just the default mod. `ss2_vfs::selected_mod` reads these two files. `ss2_vfs::scan_installed_mods` reads the same two files and lists the mods. The SELECT MOD page
 of the main menu and `ss2-app --mod NAME` choose another; see [Mod loading](../MOD_LOADING.md).
 
 ## Load order and overrides, as the code does them
@@ -163,8 +163,8 @@ of the main menu and `ss2-app --mod NAME` choose another; see [Mod loading](../M
 4. **A loose folder is one more layer** (`ss2_vfs::DirectoryVfs`), mounted the same way. Links and special files inside it are
    not seen, and two names that differ only by case are an error (`MOD045`).
 5. **Several mods:** `ss2-doctor --mod A --mod B` takes the order you give as the load order and reports files both provide
-   (`MOD060`, `MOD061`). That is a question the checker can answer; **how the game will load several mods together is not
-   settled** (the original data does not say, and one active mod is assumed: [spec](https://github.com/Ihor-Ihorevych/SS2RS/blob/main/docs/re/mods.md)).
+   (`MOD060`, `MOD061`). The game itself runs every mod that is switched on, in the order of the SELECT MOD page: **a later mod wins**
+   ([Mod loading](../MOD_LOADING.md)).
 
 One consequence to know about: a mod that replaces a game file replaces it for everyone who plays with the mod. The checker
 singles out files that change how the game *plays* (`.wld` levels, `.ep` parameters, `.rsc` databases and menus): `MOD051`.

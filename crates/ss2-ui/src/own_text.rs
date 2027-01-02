@@ -524,7 +524,49 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSMsg.NoRoom",
-        "{name} does not fit in the graphics memory: lower the Texture size in the video options.",
+        "{name} does not fit in the graphics memory: lower the Texture detail in the video options.",
+    ),
+    // What the renderer made cheaper in play (`ss2_render::memory_notes`).
+    (
+        "SS2RSMsg.LessSmoothing",
+        "The graphics card is short of memory: anti-aliasing went from {was}x to {now}x. Lower the Texture detail or the Resolution in the video options to get it back.",
+    ),
+    (
+        "SS2RSMsg.SmallerPicture",
+        "The graphics card is short of memory: the 3D picture is drawn at {percent} % of the window. Lower the Resolution in the video options to get it back.",
+    ),
+    (
+        "SS2RSMsg.NoRoomForPicture",
+        "The graphics card has no memory left for the 3D picture. Lower the Resolution and the Texture detail in the video options.",
+    ),
+    // Why a game was not saved or loaded (`ss2_game::save_game`).
+    ("SS2RSMsg.SaveDiskFull", "the disk is full"),
+    (
+        "SS2RSMsg.SaveDenied",
+        "the system denied access to the save file",
+    ),
+    ("SS2RSMsg.SaveReadOnly", "the save folder is read-only"),
+    ("SS2RSMsg.SaveNotOne", "not a saved game"),
+    ("SS2RSMsg.SaveDamaged", "the saved game is damaged"),
+    (
+        "SS2RSMsg.SaveNewer",
+        "this save was made by a newer version of the game",
+    ),
+    (
+        "SS2RSMsg.SaveOlder",
+        "this save was made by an older version of the game that can no longer be read",
+    ),
+    (
+        "SS2RSMsg.SaveUnreadable",
+        "this save cannot be read by this version of the game",
+    ),
+    (
+        "SS2RSMsg.SaveOtherClasses",
+        "the saved game was made by another build of the game (the entity classes differ)",
+    ),
+    (
+        "SS2RSMsg.SaveOtherBuild",
+        "the saved game was made by another build of the game ({error})",
     ),
     (
         "SS2RSMsg.LevelNotLoaded",
@@ -1016,6 +1058,42 @@ mod tests {
             );
             for (name, tail) in holes.iter().take(holes.len().saturating_sub(1)) {
                 assert!(!tail.is_empty(), "{key}: {{{name}}} is followed by a hole");
+            }
+        }
+    }
+
+    /// T10-227: advice names a row of the options by the name the row has, and a key of the phone's keyboard by what stands on it.
+    #[test]
+    fn advice_names_the_options_and_keys_as_they_are_labelled() {
+        let detail = "VideoOptions.opslTextureSize.Name=Texture detail";
+        let scale = "SS2RSOptions.Row.render_scale=Render scale";
+        let resolution = "VideoOptions.opslResolution.Name=Resolution";
+        let named: &[(&str, &[&str])] = &[
+            ("SS2RSMsg.NoRoom", &[detail]),
+            ("SS2RSMsg.LessSmoothing", &[detail, resolution]),
+            ("SS2RSMsg.SmallerPicture", &[resolution]),
+            ("SS2RSMsg.NoRoomForPicture", &[detail, resolution]),
+            ("SS2RSTrouble.PhoneGraphicsStopped", &[detail, scale]),
+            ("SS2RSTrouble.LastMemory", &[detail]),
+        ];
+        for language in ["", "deu", "rus"] {
+            let table = crate::l10n::own_table(language);
+            for (key, rows) in named {
+                let (_, english) = catalog().find(|(k, _)| k == key).expect(key);
+                let text = table.translate(&format!("{key}={english}")).to_lowercase();
+                for row in *rows {
+                    let row = table.translate(row).to_lowercase();
+                    assert!(text.contains(&row), "{language} {key}: {row} in {text}");
+                }
+            }
+            let enter = table.translate("SS2RSMsg.KeyEnter=ENTER");
+            for key in [
+                "SS2RSPanel.TypingTouch",
+                "SS2RSPanel.TextRowTouch",
+                "SS2RSPanel.Hint.player_name_touch",
+            ] {
+                let text = table.translate(&format!("{key}=ENTER")).into_owned();
+                assert!(text.contains(&*enter), "{language} {key}: {text}");
             }
         }
     }

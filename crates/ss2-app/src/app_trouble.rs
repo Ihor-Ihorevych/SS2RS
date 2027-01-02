@@ -79,7 +79,7 @@ pub(super) fn is_no_room(error: &str) -> bool {
 /// What the level list says when the graphics card had no room for the level `name` (T04-157): one line over the list.
 pub(super) fn no_room_failure(name: &str) -> String {
     format!(
-        "{name} does not fit in the graphics memory: lower the Texture size in the video options."
+        "{name} does not fit in the graphics memory: lower the Texture detail in the video options."
     )
 }
 
@@ -162,7 +162,7 @@ mod tests {
             Some(Phase::Picking(picker)) => {
                 let note = picker.note().expect("a sentence over the list");
                 assert!(
-                    note.contains("Texture size") && note.contains("graphics memory"),
+                    note.contains("Texture detail") && note.contains("graphics memory"),
                     "{note}"
                 );
             }

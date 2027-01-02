@@ -252,8 +252,8 @@ fn the_dialog_is_in_the_players_language_and_the_report_in_english() {
         for said in [
             "SS2RS crashed the last time you played.",
             "SS2RS stopped responding the last time you played.",
-            "The phone ran out of memory the last time you played, and Android closed SS2RS. A lower texture size in the video \
-             options helps.",
+            "The phone ran out of memory the last time you played, and Android closed SS2RS. Lower the Texture detail in the \
+             video options: that helps.",
             "Something went wrong in SS2RS the last time you played.",
         ] {
             let shown = say(&words, said);

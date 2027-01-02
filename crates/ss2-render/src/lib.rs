@@ -39,6 +39,7 @@ mod hud_frame;
 mod image_diff;
 mod images;
 pub mod made;
+mod memory_notes;
 mod mips;
 #[cfg(test)]
 mod model_cull_gpu_tests;
