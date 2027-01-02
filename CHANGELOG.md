@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Many effects were missing at every quality but Ultra: the flash of many explosions, some muzzle fire and sparks, and the glow of items. They are drawn at every setting now.
 - Mac: Command+Q keeps where you stood, as the red button does; clicks no longer go to a window behind the game; the delete key takes a control's keys away in the options; and a folder dragged into the Terminal can be pasted as the game's folder.
 - Text fields: after pasting with Ctrl+V and pressing Enter before letting go of Ctrl, typing a "v" in the next field no longer pastes again.
 - German and Russian: why a game could not be saved or loaded, and what the game did when the graphics card ran short of memory, is told in your language. Advice about options and keys names them as they are labelled.

@@ -632,7 +632,7 @@ fn emit(e: &mut Emitter, m: &MachineEffect, cx: EmitContext, budget: &mut Budget
         let index = e.emitted;
         e.emitted += 1;
         made = k;
-        if !kept_by_density(index, budget.density) {
+        if !kept_by_density(index, budget.density, e.particles.len()) {
             continue;
         }
         let born = e.next_emit + k as f64 * period;
@@ -647,13 +647,21 @@ fn emit(e: &mut Emitter, m: &MachineEffect, cx: EmitContext, budget: &mut Budget
     e.next_emit += made as f64 * period;
 }
 
-/// Whether the `index`th particle of an emitter is made at `density` (0 to 1): the kept ones are spread evenly, and 1 keeps every one.
-fn kept_by_density(index: u64, density: f32) -> bool {
+/// How many particles of an emitter the density never takes away: a quarter of the game's are a single one, such as the flash of an
+/// explosion, and a glow is one after another (T04-191).
+const FEW: u64 = 2;
+
+/// Whether the `index`th particle of an emitter is made at `density` (0 to 1) while `living` of it are there: the first [`FEW`], those
+/// without which fewer would be seen, and of the others that share, spread evenly. 1 keeps every one.
+fn kept_by_density(index: u64, density: f32, living: usize) -> bool {
     if density >= 1.0 || !density.is_finite() {
         return true;
     }
-    let d = f64::from(density.max(0.0));
-    ((index + 1) as f64 * d).floor() > (index as f64 * d).floor()
+    if density <= 0.0 {
+        return false;
+    }
+    let kept_of = |n: u64| ((n as f64 * f64::from(density)).floor() as u64).max(n.min(FEW));
+    (living as u64) < FEW || kept_of(index + 1) > kept_of(index)
 }
 
 fn spawn(e: &Emitter, m: &MachineEffect, cx: &EmitContext, born: f64, rng: &mut Rng) -> Particle {
