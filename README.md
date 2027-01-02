@@ -62,8 +62,10 @@ What works today:
 
 - The single-player campaign: levels, enemies, bosses, weapons, pickups, secrets, scoring, lives, saving and loading (autosave at chapter starts).
 - Story movies, music, sound effects and voices; the HUD and Netricsa; a full options screen (video, audio, controls, gamepad).
-- Co-op for 2 to 8 players over a local network, or over the internet with a forwarded port.
+- Co-op for 2 to 8 players over a local network, or over the internet with a forwarded port. If nobody can host, you can [start a server on our machine](https://serioussam2rs.duckdns.org/server/).
 - Shaped shadows of characters and props, lightmapped worlds, water, skies, particles and animated models.
+
+**SS2RS is free forever.** Nobody has to pay to play it, alone or in co-op, or to host. On the server page above, 15 minutes of play are free and more hours can be rented: a way out for those who cannot host themselves, and nothing the engine needs.
 
 ## Known rough spots
 
@@ -103,6 +105,7 @@ cargo run -p gro-tool -- find "*.ep"
 ## Community
 
 - News: the Telegram channel [t.me/flipendodroid](https://t.me/flipendodroid).
+- Download page: [serioussam2rs.duckdns.org](https://serioussam2rs.duckdns.org/), with [co-op servers](https://serioussam2rs.duckdns.org/server/) to start from the browser or from the Telegram bot [t.me/ss2rsbot](https://t.me/ss2rsbot).
 - Questions, play reports and talk about the project: the Telegram group [t.me/fd_rep](https://t.me/fd_rep).
 - Bugs: the [issue tracker](https://github.com/Ihor-Ihorevych/SS2RS/issues), so that they do not get lost in the chat.
 

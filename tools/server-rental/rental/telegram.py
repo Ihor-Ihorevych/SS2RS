@@ -20,7 +20,7 @@ log = logging.getLogger("rental")
 
 WORDS = {
     "en": {
-        "hello": "Co-op servers for SS2RS. They run on our machine, so nobody has to host.\n\nYou and your friends need your own copies of Serious Sam 2.",
+        "hello": "Co-op servers for SS2RS. They run on our machine, so nobody has to host.\n\nSS2RS itself is free forever, and so is hosting a game yourself: you do not have to pay for anything here. Renting is for those who cannot host or do not want to.\n\nYou and your friends need your own copies of Serious Sam 2.",
         "demo": "Free demo, {minutes} minutes",
         "mine": "My servers",
         "open": "Choose the level and the password",
@@ -87,7 +87,7 @@ WORDS = {
         "other": "That did not work. Try again.",
     },
     "ru": {
-        "hello": "Серверы для кооператива в SS2RS. Они работают на нашей машине, поэтому никому не нужно быть хостом.\n\nВам и вашим друзьям нужны свои копии Serious Sam 2.",
+        "hello": "Серверы для кооператива в SS2RS. Они работают на нашей машине, поэтому никому не нужно быть хостом.\n\nСам SS2RS бесплатен, и так будет всегда. Создать игру самому тоже можно бесплатно: платить здесь не обязательно. Аренда нужна тем, кто не может или не хочет быть хостом.\n\nВам и вашим друзьям нужны свои копии Serious Sam 2.",
         "demo": "Бесплатно на {minutes} минут",
         "mine": "Мои серверы",
         "open": "Выбрать уровень и пароль",
@@ -128,11 +128,11 @@ WORDS = {
         "разом ломается или наша машина пропала больше чем на 10 минут, все звезды за него вернутся сами. Если остановить сервер раньше, сами они не вернутся; напишите нам. "
         "О платеже мы храним номер вашего аккаунта, номер платежа, сумму, число часов и время.",
         "rent": "Арендовать сервер",
-        "rent_how": "1 час стоит {first} звезд, {most} часа – {last}. Уровень, пароль и часы выбираются на нашей странице, оплата здесь, в Telegram. Если там Telegram не может продать вам звезды, сначала купите их в его настройках, в разделе «Мои звезды».",
+        "rent_how": "Цена в звездах: 1 час – {first}, {most} часа – {last}. Уровень, пароль и часы выбираются на нашей странице, оплата здесь, в Telegram. Если там Telegram не может продать вам звезды, сначала купите их в его настройках, в разделе «Мои звезды».",
         "add": "Добавить часы",
         "add_which": "Сколько часов добавить?",
-        "hours": "{hours} ч: {stars} звезд",
-        "pay": "Оплатить: {stars} звезд",
+        "hours": "{hours} ч, звезд: {stars}",
+        "pay": "Оплатить, звезд: {stars}",
         "pay_how": "Еще {hours} ч для этого сервера. Ссылка работает 10 минут.",
         "invoice": "Сервер на {hours} ч",
         "invoice_more": "Еще {hours} ч для сервера",

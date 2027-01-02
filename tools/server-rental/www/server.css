@@ -55,6 +55,7 @@ code { font: 600 1.1rem Rubik, sans-serif; overflow-wrap: anywhere; }
 ul { list-style: none; margin: 0; padding: 0; }
 li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; border-bottom: 2px solid var(--steel); }
 li > span { flex: 1 1 10rem; font-weight: 500; overflow-wrap: anywhere; }
+.free { margin-top: 3rem; border-top: 2px solid var(--steel); }
 .row { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
 .row { align-items: center; }
 .row label { flex: 0 1 14rem; }
