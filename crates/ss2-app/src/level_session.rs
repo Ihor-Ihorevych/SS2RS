@@ -127,16 +127,26 @@ impl GameData {
         let loose = crate::app_hot_reload::mount(dir, &mut vfs, crate::app_hot_reload::enabled());
         // T10-197: found whatever the case of its folders (a phone's file system tells them apart), so that the language an
         // edition set in it (`str_strCurrentLocale`) is honoured there too.
-        if let Some(bytes) =
-            ss2_vfs::find_ignoring_case(dir, OPTIONS_FILE).and_then(|file| std::fs::read(file).ok())
-        {
+        let read = |path: &str| std::fs::read(ss2_vfs::find_ignoring_case(dir, path)?).ok();
+        let mut options = read(OPTIONS_FILE);
+        let mut profiles = loose_profiles(dir, PROFILES_DIR);
+        // T13-045: the original keeps a mod's settings and profiles in the folder of the mod. They are served in the place of
+        // the base game's, where everything looks for them; of several mods the last one that has settings counts.
+        let own = (mods.active.iter().rev())
+            .find_map(|m| Some((m, read(&format!("Content/{0}/{0}.ini", m.id))?)));
+        if let Some((m, own)) = own {
+            options = Some(with_language_of(own, options.as_deref()));
+            let folder = format!("Content/{}/PlayerProfiles", m.id);
+            profiles = loose_profiles(dir, &folder).or(profiles);
+        }
+        if let Some(bytes) = options {
             let mut loose = ss2_vfs::MemoryVfs::new();
             loose
                 .insert(OPTIONS_FILE, bytes)
                 .map_err(|e| e.to_string())?;
             vfs.mount(OPTIONS_FILE, loose);
         }
-        if let Some(profiles) = loose_profiles(dir) {
+        if let Some(profiles) = profiles {
             vfs.mount(PROFILES_DIR, profiles);
         }
         let mut game = Self::from_vfs(Arc::new(vfs))?;
@@ -1000,19 +1010,40 @@ const PROFILES_DIR: &str = "Content/SeriousSam2/PlayerProfiles";
 /// The most profiles the original keeps (`plp_iMaxPlayerProfiles`).
 const MAX_PROFILES: usize = 64;
 
-/// The profile files of the install in `dir` as one memory layer (T10-040): the keys and the crosshair of the active
+/// The settings `own` of a mod, with the language of the base game's settings `base` where they name none (T13-045). The original
+/// takes the mod's file alone; an edition in another language names it in the base game's, and would lose it with a mod on.
+fn with_language_of(own: Vec<u8>, base: Option<&[u8]>) -> Vec<u8> {
+    const KEY: &str = "str_strCurrentLocale";
+    let language = |text: &[u8]| {
+        let text = ss2_vfs::decode_text(text);
+        let value = crate::controls::ini_value(&text, KEY)?
+            .trim_matches('"')
+            .trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    let utf16 = own.starts_with(&[0xFF, 0xFE]) || own.starts_with(&[0xFE, 0xFF]);
+    match base.and_then(language) {
+        Some(named) if !utf16 && language(&own).is_none() => {
+            // The first line with a name counts.
+            let mut all = format!("{KEY} = \"{named}\";\r\n").into_bytes();
+            all.extend_from_slice(own.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&own));
+            all
+        }
+        _ => own,
+    }
+}
+
+/// The profile files in the folder `from` of the install in `dir` as one memory layer at [`PROFILES_DIR`] (T10-040): the keys and the crosshair of the active
 /// profile are read from them. They lie loose beside the archives, so without this the profile was never seen.
 /// `None` when the install has no profiles. Found whatever the case of the names, as the options file is (T10-221).
-fn loose_profiles(dir: &Path) -> Option<ss2_vfs::MemoryVfs> {
+fn loose_profiles(dir: &Path, from: &str) -> Option<ss2_vfs::MemoryVfs> {
     let mut layer = ss2_vfs::MemoryVfs::new();
     let mut any = false;
-    let folders = PROFILES_DIR
-        .split('/')
-        .fold(vec![dir.to_path_buf()], |at, name| {
-            at.iter()
-                .flat_map(|dir| ss2_vfs::folders_ignoring_case(dir, name))
-                .collect()
-        });
+    let folders = from.split('/').fold(vec![dir.to_path_buf()], |at, name| {
+        at.iter()
+            .flat_map(|dir| ss2_vfs::folders_ignoring_case(dir, name))
+            .collect()
+    });
     let folders = (folders.iter()).filter_map(|dir| std::fs::read_dir(dir).ok());
     for folder in folders.flatten().flatten().take(MAX_PROFILES) {
         let Some(name) = folder.file_name().to_str().map(str::to_owned) else {
@@ -1543,6 +1574,11 @@ pub(crate) fn upload_world(
                             let m = renderer
                                 .create_layered_mesh(&part.mesh, mask_uvs)
                                 .map_err(|e| e.to_string())?;
+                            if let Some(cull) = &cull {
+                                renderer
+                                    .set_mesh_cull(m, cull.clone())
+                                    .map_err(|e| e.to_string())?;
+                            }
                             report.meshes += 1;
                             report.layered += 1;
                             *masked.insert(m)
@@ -1665,6 +1701,11 @@ pub(crate) fn upload_world(
                             .create_layered_mesh(&part.mesh, &mask_uvs)
                             .map_err(|e| e.to_string())?;
                         report.meshes += 1;
+                        if let Some(cull) = &cull {
+                            renderer
+                                .set_mesh_cull(m, cull.clone())
+                                .map_err(|e| e.to_string())?;
+                        }
                         *masked.insert(m)
                     }
                 };

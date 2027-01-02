@@ -12,6 +12,7 @@ use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 
 use super::lighting::{SH_FLOATS, Sh};
+use super::model_lod::{BatchLod, LodState, Runs};
 use super::{DEPTH_FORMAT, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 use crate::drawing::Drawing;
@@ -90,6 +91,8 @@ struct GpuWater {
     animated: Option<AnimatedWater>,
     instances: wgpu::Buffer,
     count: u32,
+    /// What chooses the instances in range of the eye; `None`: all of them, always.
+    lod: Option<BatchLod>,
 }
 
 /// The water pipeline and its batches.
@@ -259,6 +262,20 @@ impl WaterGpu {
         }
     }
 
+    /// Choose what is in range of the frame's eye: a surface is gone with the rest of its model (T04-195).
+    pub(super) fn choose(&mut self, lod: &LodState) {
+        for b in &mut self.batches {
+            lod.update_pass(b.lod.as_mut());
+        }
+    }
+
+    /// Instance `instance` of batch `batch` was moved to `matrix`.
+    fn moved(&mut self, lod: &LodState, batch: usize, instance: usize, matrix: &Mat4) {
+        if let Some(b) = self.batches.iter_mut().find(|b| b.source == batch) {
+            lod.moved(b.lod.as_mut(), instance, matrix);
+        }
+    }
+
     /// Move instance `instance` of the batch given as number `batch` to `matrix` from the next frame on
     /// (T04-088: water a mover carries).
     pub(super) fn set_instance(
@@ -319,7 +336,9 @@ impl WaterGpu {
             pass.set_vertex_buffer(1, b.instances.slice(..));
             pass.set_vertex_buffer(2, mask_uvs);
             pass.set_index_buffer(mesh.place.indices().slice(..));
-            pass.draw_indexed(mesh.place.range(), 0..b.count);
+            for run in Runs::in_range(b.lod.as_ref(), b.count) {
+                pass.draw_indexed(mesh.place.range(), run);
+            }
         }
     }
 }
@@ -404,7 +423,9 @@ impl WorldGpu {
         self.water
             .set_instance(queue, batch, instance, transform, |mesh| {
                 self.water_light(mesh, transform)
-            })
+            })?;
+        self.water.moved(&self.lod, batch, instance, &transform);
+        Ok(())
     }
 
     /// The level's light around the water surface `mesh` drawn at `transform`; a half light without lights.
@@ -509,6 +530,7 @@ impl WorldGpu {
                 animation,
             });
             built.push(GpuWater {
+                lod: self.lod.batch_of(mesh, &b.instances),
                 source: i,
                 full_bright: b.full_bright,
                 opaque: b.opaque,

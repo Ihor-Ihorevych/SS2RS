@@ -16,6 +16,7 @@ use ss2_render_api::material_animation::{WaterAnimation, WaterFrame};
 use ss2_render_api::scene_data::ShadeMaterial;
 use ss2_render_api::{Aabb, Camera};
 
+use super::model_lod::{BatchLod, LodState};
 use super::{
     DEPTH_FORMAT, GpuMesh, GpuSkinnedDraw, GpuSkinnedMesh, MeshHandle, SkinnedVertex,
     TextureHandle, WorldGpu, multisample,
@@ -118,6 +119,8 @@ struct GpuRefraction {
     bounds: Aabb,
     look: GpuLook,
     matrices: Vec<Mat4>,
+    /// What chooses the placements in range of the eye; `None`: all of them, always.
+    lod: Option<BatchLod>,
     /// Each placement's matrix and its screen numbers, rewritten every frame.
     instances: wgpu::Buffer,
 }
@@ -448,7 +451,9 @@ impl RefractionGpu {
     }
 
     /// Rewrite every batch's and refracting skinned draw's placements for `camera` on a `size` target (their screen
-    /// numbers) and the uniforms whose modifiers run, at `time` seconds of the animation clock.
+    /// numbers) and the uniforms whose modifiers run, at `time` seconds of the animation clock. What is out of range of the
+    /// eye, as `lod` and the skinned draws' opacity say for the frame, is left out with the rest of its model (T04-195).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
         queue: &wgpu::Queue,
@@ -457,11 +462,13 @@ impl RefractionGpu {
         time: f64,
         srgb: bool,
         skinned: &[GpuSkinnedDraw],
+        lod: &LodState,
     ) {
         self.draws.clear();
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         let view_projection = camera.view_projection(aspect);
-        for (batch, b) in self.batches.iter().enumerate() {
+        for (batch, b) in self.batches.iter_mut().enumerate() {
+            lod.update_pass(b.lod.as_mut());
             b.look.animate(queue, time, srgb);
             let data: Vec<f32> = b
                 .matrices
@@ -469,7 +476,10 @@ impl RefractionGpu {
                 .enumerate()
                 .flat_map(|(instance, m)| {
                     let (out, source) = placement(view_projection, *m, b.bounds, size);
-                    if let Some((source, reach)) = source {
+                    let in_range = |l: &BatchLod| lod.shows(l, 0, instance as u32);
+                    if let Some((source, reach)) = source
+                        && b.lod.as_ref().is_none_or(in_range)
+                    {
                         self.draws.push(Draw {
                             surface: Surface::Batch {
                                 batch,
@@ -490,7 +500,9 @@ impl RefractionGpu {
             };
             r.look.animate(queue, time, srgb);
             let (data, source) = placement(view_projection, d.transform, d.bounds, size);
-            if let Some((source, reach)) = source {
+            if let Some((source, reach)) = source
+                && d.opacity > 0.0
+            {
                 self.draws.push(Draw {
                     surface: Surface::Skinned(index),
                     source,
@@ -1036,6 +1048,7 @@ impl WorldGpu {
             u32::try_from(b.instances.len())
                 .map_err(|_| RenderError::World("too many instances".into()))?;
             built.push(GpuRefraction {
+                lod: self.lod.batch_of(mesh, &b.instances),
                 mesh,
                 bounds: b.bounds,
                 look,

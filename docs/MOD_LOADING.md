@@ -212,7 +212,8 @@ Zurich and Verdana families) reach whatever loads them. What the engine **did no
 | `Databases/PowerUpEffects.rsc` | the particle effects and materials of the power-ups (`RenovationSeriousDamage.pfx`, `RenovationSeriousSpeed.pfx`, three `Renovation*.mtr`) | read since T04-164 (`ss2_game::power_up_looks`), for the base game too: a player with a power-up wears its material and has its sparks; not looked at with Renovation on |
 | `Databases/SimpleHudBarParams*.rsc` | only its font | no code reads the file |
 | `GlobalGameParameters.rsc`: the default crosshair picture entry | `Crosshair01` instead of the console crosshair | the crosshair comes from `PlayerCrosshairs.rsc`, which is read |
-| `Sam2Renovation.ini`, the 26 `.module` redirects | the mod's own engine settings and program code | never part of a data mod |
+| `Sam2Renovation.ini` and the mod's `PlayerProfiles` | the player's own settings, keys and crosshair while the mod is on | read since T13-045, in the place of the base game's |
+| the 26 `.module` redirects | the mod's own program code | never part of a data mod |
 
 What is left is the menus: the menu code would have to follow the files. It is written down as T13-003c.
 

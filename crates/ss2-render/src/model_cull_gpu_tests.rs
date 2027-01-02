@@ -5,7 +5,7 @@
 //! `gpu_test_guard`.
 
 use ss2_core::math::{Mat4, Quat, Vec3};
-use ss2_render_api::model_cull::{MeshCull, PlacementCull};
+use ss2_render_api::model_cull::{MeshCull, PlacementCull, VisBox};
 use ss2_render_api::particles::ParticleBlend;
 use ss2_render_api::scene_data::{MeshData, MeshVertex, ReflectionMaterial};
 use ss2_render_api::skinning::{
@@ -454,4 +454,128 @@ fn a_mesh_with_no_cull_distance_is_drawn_everywhere_and_stale_handles_are_refuse
     let stale = mesh;
     r.clear_world();
     assert!(r.set_mesh_cull(stale, cull()).is_err());
+}
+
+/// T04-195: glass, water and layered ground are gone with the rest of their model, past its cull distance, and with their
+/// placement's vis group; a surface that is moved is judged where it stands.
+#[test]
+fn glass_water_and_ground_go_with_their_model() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let reflection = r
+        .create_texture(&ss2_render_api::scene_data::TextureData::solid([
+            255, 0, 0, 255,
+        ]))
+        .unwrap();
+    let mesh = r.create_layered_mesh(&wall(), &[[0.5, 0.5]; 4]).unwrap();
+    r.set_mesh_cull(mesh, cull()).unwrap();
+    let water = |z: f32| crate::WaterBatch {
+        mesh,
+        reflection,
+        bump: None,
+        bump_rotation: 0.0,
+        scattering: 0.0,
+        mask: None,
+        colour: [1.0, 0.0, 0.0, 1.0],
+        fresnel: 0.0,
+        ripple: 0.0,
+        waves: [[0.0, 1.0, 0.0, 0.0]; 4],
+        wave_strength: 0.0,
+        flatness: 1.0,
+        full_bright: true,
+        opaque: true,
+        one_sided: false,
+        animation: None,
+        instances: vec![at(z)],
+    };
+    let layer = crate::LayerTexture {
+        texture: reflection,
+        colour: [1.0; 4],
+        uv: [1.0, 1.0, 0.0, 0.0],
+    };
+    let ground = |z: f32| crate::LayeredBatch {
+        mesh,
+        layers: [Some(layer), None, None, None, None],
+        shades: [None, None],
+        mask: layer,
+        turns: [0.0; 2],
+        lightmap: None,
+        animation: None,
+        instances: vec![at(z)],
+    };
+    let glass = |z: f32| crate::RefractionBatch {
+        mesh,
+        bounds: cull().bounds,
+        look: crate::RefractionLook {
+            bump: None,
+            mask: None,
+            colour: [1.0, 0.0, 0.0, 1.0],
+            distortion: 0.0,
+            ripple: 0.0,
+            two_sided: true,
+            animation: None,
+        },
+        instances: vec![at(z)],
+    };
+    let empty = r.render_world_to_image(&camera(), None, SKY).unwrap();
+    let changed = |r: &mut Renderer| {
+        let img = r.render_world_to_image(&camera(), None, SKY).unwrap();
+        img.pixels != empty.pixels
+    };
+    type Put<'a> = Box<dyn Fn(&mut Renderer, Option<f32>) + 'a>;
+    let puts: [(&str, Put<'_>); 3] = [
+        (
+            "water",
+            Box::new(|r, z| r.set_water(z.map(water).into_iter().collect()).unwrap()),
+        ),
+        (
+            "ground",
+            Box::new(|r, z| r.set_layered(z.map(ground).into_iter().collect()).unwrap()),
+        ),
+        (
+            "glass",
+            Box::new(|r, z| {
+                r.set_refraction(z.map(glass).into_iter().collect())
+                    .unwrap()
+            }),
+        ),
+    ];
+    for (name, put) in &puts {
+        put(&mut r, Some(-29.0));
+        assert!(changed(&mut r), "{name} at 29 m");
+        put(&mut r, Some(-31.0));
+        assert!(!changed(&mut r), "{name} at 31 m");
+        // The placement's own distance, and the group's.
+        let own = PlacementCull {
+            cull: Some(10.0),
+            fade_length: None,
+        };
+        r.set_placement_culls(&[(at(-15.0), own)]);
+        put(&mut r, Some(-15.0));
+        assert!(!changed(&mut r), "{name} past its placement's distance");
+        r.set_placement_culls(&[]);
+        let near = VisBox {
+            rotation: Quat::IDENTITY,
+            center: Vec3::new(0.0, 0.0, -15.0),
+            half: Vec3::ONE,
+            cull: Some(5.0),
+            parent: None,
+        };
+        r.set_vis_boxes(&[near], &[(at(-15.0), Some(0))], &[]);
+        put(&mut r, Some(-15.0));
+        assert!(!changed(&mut r), "{name} of a group that is not drawn");
+        r.set_vis_boxes(&[], &[], &[]);
+        put(&mut r, None);
+        assert!(!changed(&mut r), "{name} taken away");
+    }
+    // What a mover carries is judged where it is now.
+    r.set_water(vec![water(-31.0)]).unwrap();
+    r.set_water_transform(0, 0, at(-15.0)).unwrap();
+    assert!(changed(&mut r), "water that came near");
+    r.set_water(Vec::new()).unwrap();
+    r.set_layered(vec![ground(-15.0)]).unwrap();
+    r.set_layered_transform(0, 0, at(-31.0)).unwrap();
+    assert!(!changed(&mut r), "ground that went away");
 }
