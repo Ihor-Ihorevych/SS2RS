@@ -432,7 +432,8 @@ impl CoopMenu {
         self.page == Page::Hosts
     }
 
-    /// Replaces the list of found games. The focus stays on the same game when it is still there.
+    /// Replaces the list of found games. The focus stays on the same game when it is still there, and else where it was (T08-209): one
+    /// answer that got lost takes a game off the list for a moment, and the list must not jump to its top for that.
     pub fn set_found_games(&mut self, games: Vec<FoundGame>) {
         let old = std::mem::replace(&mut self.games, games);
         if self.page != Page::Hosts {
@@ -443,7 +444,7 @@ impl CoopMenu {
             old.get(i)
                 .and_then(|g| games.iter().position(|n| n.address == g.address))
         };
-        let focus = follow(self.focus).unwrap_or(0);
+        let focus = follow(self.focus).unwrap_or(self.focus);
         // A press on a game that moved must not join the one that took its place.
         if let Some(Hit::Item(i)) = self.pressed {
             self.pressed = follow(i).map(Hit::Item);

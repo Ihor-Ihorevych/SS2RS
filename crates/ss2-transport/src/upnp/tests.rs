@@ -350,6 +350,56 @@ fn a_port_is_mapped_renewed_and_deleted_on_drop() {
     assert_eq!(fake.count("DeletePortMapping"), 1);
 }
 
+/// T08-209: the service of a router that restarted may be somewhere else, and its table is empty.
+#[test]
+fn a_router_that_restarted_is_looked_for_again() {
+    let fake = Fake::start(|r| r.control = "/before".into());
+    let mapper = PortMapper::start(fake.config(), PORT);
+    assert!(matches!(wait_for(&mapper, settled), Status::Mapped { .. }));
+    {
+        let mut r = fake.state.lock().unwrap();
+        r.control = "/after".into();
+        r.external = "203.0.113.77".into();
+        r.mappings.clear();
+    }
+    let external = Ipv4Addr::new(203, 0, 113, 77);
+    let status = wait_for(
+        &mapper,
+        |s| matches!(s, Status::Mapped { external: e, .. } if e == external),
+    );
+    assert_eq!(
+        status,
+        Status::Mapped {
+            external,
+            port: PORT
+        }
+    );
+    assert!(fake.state.lock().unwrap().mappings.contains_key(&PORT));
+    drop(mapper);
+    assert!(fake.state.lock().unwrap().mappings.is_empty(), "deleted");
+}
+
+/// T08-209: a game hosted while the router is still connecting gets its port later; the host is told once that it failed.
+#[test]
+fn a_router_that_is_not_connected_yet_is_tried_again() {
+    let fake = Fake::start(|r| r.external = "0.0.0.0".into());
+    let mapper = PortMapper::start(fake.config(), PORT);
+    let failed = Status::Failed(Failure::NoExternalAddress);
+    assert_eq!(wait_for(&mapper, settled), failed);
+    let (told, _) = mapper.status();
+    let asked = fake.count("GetExternalIPAddress");
+    let until = Instant::now() + Duration::from_secs(8);
+    while fake.count("GetExternalIPAddress") < asked + 2 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(mapper.status(), (told, failed), "told once");
+    fake.state.lock().unwrap().external = "203.0.113.9".into();
+    assert!(matches!(
+        wait_for(&mapper, |s| s != failed),
+        Status::Mapped { .. }
+    ));
+}
+
 #[test]
 fn a_router_that_takes_permanent_mappings_only_gets_one() {
     let fake = Fake::start(|r| r.only_permanent = true);
