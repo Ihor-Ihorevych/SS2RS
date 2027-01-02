@@ -57,7 +57,7 @@ The web page, `/server/` on the existing site:
     [ Free demo, 15 minutes ]        [ Rent ]  3 hours: 45 Stars
 
     Your server   serioussam2rs.duckdns.org:25611   password jungle42   02:41:10 left
-    Level 2_3 [change]   Players: Anna [kick]  Boris [kick]
+    Level 2_3 [change]   Players: Anna [kick] [10 min]  Boris [kick] [10 min]
     [Restart chapter]  [Add hours]  [Stop]
 
 The bot offers the same with buttons: *New server*, *My servers*, and for each server *Level*, *Players*, *Add hours*, *Stop*.
@@ -84,10 +84,11 @@ after up to 21 days through Fragment.
 **Payment.** The service reserves a place for 10 minutes and makes an invoice link; the page opens it in Telegram, the bot shows it directly. When Telegram asks
 before the payment, the service says no if the place is gone. Only Telegram's message that the payment succeeded starts the server; the same payment
 never starts two. If the server is not ready within 2 minutes, or the machine fails for more than 10 minutes, all Stars go back by themselves (call). Who
-stops early gets nothing back by themselves; the owner can refund by hand.
+stops early gets nothing back by itself; the owner can refund by hand.
 
 **Panel.** Who starts a server gets a secret link, and the bot also lists the servers of its own user. The link is the key: whoever has it controls the
-server. Kick removes a player for 10 minutes (the server's `ban`), since a plain kick lets them return at once (call). A password change is not possible while the server runs (call).
+server. There are two ways to throw somebody out (call): *Kick* (they may come back at once) and *Kick for 10 minutes* (the server's `ban`). The second goes by the
+address, so nobody new from the same home or phone network gets in meanwhile; the page says so. A password change is not possible while the server runs (call).
 
 **No room.** At most 4 servers besides the public one, of them at most 2 demos (call; the real number comes from the measurement). None starts when less
 than 600 MB of memory are free. The page then says when the next place becomes free.
@@ -107,6 +108,9 @@ than 600 MB of memory are free. The page then says when the next place becomes f
 If the service restarts, every server with time left starts again on the same port with the same password, at the level and chapter it had (`--level last`);
 time that was lost is added (call).
 
+Each server gets a folder of its own as its home (call), empty at the start of every rental: the game keeps its place and its options files there, by port, and the next
+renter of a port must not begin in the last one's level. The service passes every choice itself (level, rules, sprinting, `--mod none`), so nothing comes from a file left behind.
+
 ## Constraints
 
 - **Safety of the machine.** The service and its servers run under an account of their own, closed in like `ss2rs.service`, with one memory and processor limit for all of them
@@ -115,7 +119,8 @@ time that was lost is added (call).
   with `-`. Commands are started without a shell. Limits on requests per address and on their size. A kick names number and player, so that a seat taken by somebody else is not hit.
 - **Secrets.** The bot token is in a file on the machine that only the service can read; the owner puts it there and never into a chat. Panel keys are random, 128 bits, and
   stand behind the `#` of the link, which browsers do not send and servers do not log.
-- **Privacy.** IP addresses for the demo rule are kept only as a keyed hash. Rental data goes 30 days after the end, payment numbers stay for refunds. The page says so.
+- **Privacy.** The demo rule is for good, so its record stays for good too (call): a keyed hash of the address and the Telegram account's number, nothing else. The key never changes,
+  or the rule would be forgotten. Everything else about a rental goes 30 days after its end, except the payment numbers for refunds. The page says so.
 - **No encryption in the game** (T08-027): the page asks for a password that is used nowhere else.
 - **Telegram's rules:** the bot answers `/terms`, `/support` and `/paysupport`; digital services inside a bot are sold for Stars only; taxes are the owner's matter.
 - No IP address of the machine and no game content in the repository.
