@@ -163,7 +163,9 @@ class Service(Renting):
         return next((p for p in ports[start:] + ports[:start] if p not in used), None)
 
     def ticket(self, user):
-        """For the bot, which cannot see an address: what the page has to bring along, so that the server belongs to `user` too."""
+        """For the bot, which cannot see an address: what the page has to bring along, so that the server belongs to `user` too.
+
+        It stays good for its time: a start that came to nothing can be tried again, and no second demo comes of it."""
         with self._lock:
             user_hash, now = self._user(user), self._now()
             if why := self._demo_refusal("", "", self.store.running(), user_hash):
@@ -198,7 +200,6 @@ class Service(Renting):
                 choices=choices.stored(),
                 now=self._now(),
             )
-            self._tickets.pop(ticket, None)
             server = self.store.by_id(server_id)
             shutil.rmtree(self._home(server), ignore_errors=True)
             log.info("server %d: a demo on port %d, %s", server_id, server.port, choices.level)
@@ -416,12 +417,12 @@ class Service(Renting):
         with self._lock:
             self._my_game(key)[1].order("restart")
 
-    def kick(self, key, seat, name, for_a_while):
+    def kick(self, key, seat, name, for_a_while, patience=2.0):
         """Throws out the player called `name` in seat number `seat`: nobody, when somebody else sits there now."""
         with self._lock:
             _, game = self._my_game(key)
         # Not with the lock: a game that hangs holds up nobody else.
-        report = game.ask(2.0)
+        report = game.ask(patience)
         if not report or not any(p.seat == seat and p.name == name for p in report.players):
             raise Refused("player_gone")
         game.order(f"{'ban' if for_a_while else 'kick'} {int(seat)}")
@@ -435,7 +436,7 @@ class Service(Renting):
                     return
                 raise
             if not server.ended:
-                self._end(server, "stopped")
+                self._end(server, "stopped_by_owner" if isinstance(key, Owned) and key.user is None else "stopped")
 
     def servers_of(self, user):
         """The running servers of a Telegram account, or all of them for `None`, the machine's owner: number, name, level, players."""
@@ -477,7 +478,7 @@ class Service(Renting):
                 "next_place": None,
                 "rent": None,
             }
-            if self._can_rent():
+            if self.can_rent():
                 prices = [price(self.config.prices, hours) for hours in range(1, self.config.most_hours + 1)]
                 out["rent"] = {"prices": prices, "state": self._rent_refusal(network_hash, running) or "free"}
             if out["demo"] == "demo_used":

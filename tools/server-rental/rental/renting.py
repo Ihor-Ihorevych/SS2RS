@@ -25,7 +25,7 @@ class Renting:
 
     invoice = None
 
-    def _can_rent(self):
+    def can_rent(self):
         return self.config.rental and self.invoice is not None
 
     def _hours(self, hours):
@@ -62,7 +62,7 @@ class Renting:
         hours = self._hours(hours)
         _, network_hash = self._address(address)
         with self._lock:
-            if not self._can_rent():
+            if not self.can_rent():
                 raise Refused("no_renting")
             if why := self._rent_refusal(network_hash, self.store.running()):
                 raise Refused(why)
@@ -84,7 +84,7 @@ class Renting:
         """More hours for a server that runs. Returns the link to pay by, and the Stars."""
         hours = self._hours(hours)
         with self._lock:
-            if not self._can_rent():
+            if not self.can_rent():
                 raise Refused("no_renting")
             server, _ = self._my_game(key)
             if why := self._hours_refusal(server, hours):
@@ -111,7 +111,7 @@ class Renting:
 
     def _hours_more(self, server):
         """How many hours can be added, so that it ends at most a day from now."""
-        if server.kind != "rental" or not server.ends or server.ended or not self._can_rent():
+        if server.kind != "rental" or not server.ends or server.ended or not self.can_rent():
             return 0
         # A minute less counts as an hour: who rents a day can add one hour after 59 minutes, not after 60.
         return max(0, int((self.config.most_hours * HOUR - (server.ends - self._now()) + MINUTE) // HOUR))
@@ -126,7 +126,7 @@ class Renting:
                 return "no_such_order"
             if order.state not in ("open", "asked") or order.until <= self._now() or (order.state == "asked" and order.user != user):
                 return "order_over"
-            if not self._can_rent() or self.store.is_on("paused"):
+            if not self.can_rent() or self.store.is_on("paused"):
                 return "paused"
             if order.server_id:
                 why = self._hours_refusal(self.store.by_id(order.server_id), order.hours)
