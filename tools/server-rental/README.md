@@ -1,8 +1,8 @@
 # Servers for a while
 
-Starts dedicated co-op servers of SS2RS for people who ask for one on a web page or in Telegram, and lets them control it (T08-200, T08-201). The design, with the reasons, is
-[`docs/superpowers/specs/2027-01-02-server-rental-design.md`](../../docs/superpowers/specs/2027-01-02-server-rental-design.md). Today: the free demo,
-the panel and the bot. Paid hours are not built yet.
+Starts dedicated co-op servers of SS2RS for people who ask for one on a web page or in Telegram, and lets them control it (T08-200, T08-201, T08-203). The design, with the reasons, is
+[`docs/superpowers/specs/2027-01-02-server-rental-design.md`](../../docs/superpowers/specs/2027-01-02-server-rental-design.md). The free demo,
+the panel, the bot, and hours for Telegram Stars, which are off until `rental = true` stands in the settings.
 
 Python 3.12 or newer and a game server newer than 0.1.9 (it has to know `report`, `say` and `restart`, T08-199); nothing else to install. The game files stay on the machine: nobody can download them here.
 
@@ -13,7 +13,8 @@ Python 3.12 or newer and a game server newer than 0.1.9 (it has to know `report`
 | `rental/service.py` | who may start one, and its clock |
 | `rental/store.py` | what outlives a restart (SQLite) |
 | `rental/web.py` | the JSON the page asks for |
-| `rental/telegram.py` | the bot: the same servers, with buttons |
+| `rental/renting.py` | paid hours: orders, payments, and Stars that go back |
+| `rental/telegram.py` | the bot: the same servers, with buttons, and the payments |
 | `www/` | the page |
 
 ## A try on your own PC
@@ -68,7 +69,7 @@ options = ["--portable"]
 ### The bot
 
 It is part of the service and asks Telegram for news itself, so it needs no open port. A bot cannot see anybody's address: its *Demo* button makes a link to the page, good
-once and for half an hour, and the server then belongs to that Telegram account too.
+for half an hour, and the server then belongs to that Telegram account too.
 
 1. Make one with [@BotFather](https://t.me/BotFather) (`/newbot`).
 2. Put its token, and nothing else, into `/etc/ss2rs-rental.token`, readable for root and the service only:
@@ -81,8 +82,20 @@ once and for half an hour, and the server then belongs to that Telegram account 
 |---|---|
 | `/all` | all servers that run |
 | `/end NUMBER` | stops one |
+| `/paid` | the last ten payments |
+| `/refund NUMBER` | gives one back; its server goes on, `/end` stops that |
 | `/free CODE` | somebody may have a demo again; the page and the bot show them their code when they are refused |
 | `/pause`, `/go` | no new servers, for example before an update; and again |
+
+### Paid hours
+
+`rental = true` in the settings, with the bot; `prices` says what an hour costs. Before it is opened: set a price of 1 Star for the first hours, rent one, add an hour, and give both back with `/refund`.
+
+- The Stars arrive at the bot; @BotFather shows them and how to take them out.
+- The database holds which payment was for what, and is needed to give Stars back. If it is lost, a payment that arrives for an order nobody knows goes back by itself.
+- `A PAYMENT WAS LOST` in the log means that a payment could not be written down twenty times in a row (a full disk): give it back by its number, which stands there too.
+- **An update:** `/pause`, wait ten minutes so that nobody is just paying, stop the service, change the files, start it, `/go`. A rented server that was away for more than ten minutes ends and is
+  paid back, so be quicker than that.
 
 `work/secret` is the key of the scrambled addresses. Without it nobody is known to have had a demo, so keep it with the database.
 

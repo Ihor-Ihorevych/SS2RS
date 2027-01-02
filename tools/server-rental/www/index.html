@@ -40,6 +40,8 @@
     </div>
     <p class="go"><button class="big" id="start"></button></p>
     <p class="note" id="about"></p>
+    <p class="row" id="hours-box" hidden><label><span data-t="hours">Hours</span> <select name="hours"></select></label><button class="big" id="rent" hidden></button></p>
+    <p class="note" id="rent-note" data-t="rent_note" hidden></p>
     <p class="note" id="ticket-note" data-t="ticket_note" hidden></p>
   </form>
 
@@ -50,6 +52,11 @@
       <div><dt data-t="address">Address</dt><dd><code id="address"></code><button type="button" class="plain" data-copy="address" data-t="copy">Copy</button></dd></div>
       <div><dt data-t="password">Password</dt><dd><code id="password"></code><button type="button" class="plain" data-copy="password" data-t="copy">Copy</button></dd></div>
     </dl>
+    <div id="unpaid" hidden>
+      <p class="go"><a class="big" id="pay" target="_blank" rel="noopener noreferrer" hidden></a></p>
+      <p class="note" data-t="pay_how"></p>
+      <p class="row"><button type="button" id="cancel" data-t="cancel">Cancel the order</button></p>
+    </div>
     <p class="note" id="how" data-t="how">In the game: Multiplayer, Specify Server. Type the address, then the password.</p>
     <div id="controls">
       <h3 data-t="playing_now">Playing now</h3>
@@ -58,6 +65,8 @@
       <h3 data-t="level">Level</h3>
       <p class="row"><select id="level" aria-label="Level"></select><button type="button" id="change" data-t="change">Change level</button></p>
       <p class="row"><button type="button" id="restart" data-t="restart">Restart chapter</button><button type="button" id="stop" data-t="stop">Stop the server</button></p>
+      <p class="row" id="add-box" hidden><select id="more" aria-label="Hours"></select><button type="button" id="add" data-t="add">Add hours</button><a class="big" id="pay-more" target="_blank" rel="noopener noreferrer" hidden></a></p>
+      <p class="note" id="more-note" data-t="pay_how" hidden></p>
     </div>
     <p class="note" id="link-note" data-t="link_note">Keep the link of this page: whoever has it controls the server.</p>
     <p class="go" id="again" hidden><button type="button" class="big" data-t="again">Back to the form</button></p>

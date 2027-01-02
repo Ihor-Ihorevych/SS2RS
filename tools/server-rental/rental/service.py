@@ -13,6 +13,7 @@ from pathlib import Path
 
 from .choices import LEVELS, MOST_PLAYERS, DIFFICULTIES, Choices, Refused, address_group, network_group
 from .game import Game
+from .renting import HOUR, Renting, price
 from .store import Store
 
 log = logging.getLogger("rental")
@@ -47,6 +48,14 @@ class Config:
     starting: int = 2 * MINUTE
     silent: int = MINUTE  # a game that says nothing for so long hangs
     warnings: tuple = (5 * MINUTE, MINUTE)
+    rental: bool = False  # whether hours are sold; that needs the bot
+    prices: tuple = ((3, 15), (12, 8), (24, 3))  # up to this hour, each hour costs so many Stars
+    most_hours: int = 24
+    hold: int = 10 * MINUTE  # a place, for somebody who is paying
+    unpaid_orders: int = 5  # a day
+    rental_warnings: tuple = (15 * MINUTE, 5 * MINUTE, MINUTE)
+    crashes: int = 3  # so often a rented server is started again
+    broken: int = 10 * MINUTE  # a rented server that was away for longer is over, and the Stars go back
     remembered: int = 30 * DAY
     stopping: float = 5.0
     page: str = ""  # its address, for the players of a server that ends
@@ -66,7 +75,7 @@ def free_memory():
     return None
 
 
-class Service:
+class Service(Renting):
     def __init__(self, config, store=None, now=time.time, start_game=Game, memory=free_memory):
         self.config, self._now, self._start_game, self._memory = config, now, start_game, memory
         config.work.mkdir(parents=True, exist_ok=True)
@@ -76,6 +85,7 @@ class Service:
         self._since = {}  # when the game of a server was started, by the clock
         self._returning = set()  # servers that were running when the service ended, until they can be joined again
         self._stopping = {}
+        self._crashes = {}  # how often the game of a rented server broke down
         self._tickets = {}  # the bot's links: whose they are, and until when
 
     # Who asks
@@ -130,17 +140,19 @@ class Service:
             return "too_many_starts"
         return None
 
-    def _no_room(self, running):
-        demos = sum(s.kind == "demo" for s in running)
+    def _no_room(self, running, order=None):
+        """Whether there is no place for one more; `order` is the one that it is for, and holds one itself."""
         # A game that is just being stopped still has its memory and its port.
-        busy = len(self._games.keys() | {s.id for s in running})
+        busy = len(self._games.keys() | {s.id for s in running}) + len(self.store.holding(self._now(), but=order))
         free = self._memory()
         return (
             busy >= self.config.most
-            or demos >= self.config.most_demos
             or (free is not None and free < self.config.memory_to_spare)
             or self._free_port(running) is None
         )
+
+    def _no_room_for_a_demo(self, running):
+        return sum(s.kind == "demo" for s in running) >= self.config.most_demos or self._no_room(running)
 
     def _free_port(self, running):
         """The port after the one used last, so that somebody's old link leads to nobody else's game."""
@@ -151,7 +163,9 @@ class Service:
         return next((p for p in ports[start:] + ports[:start] if p not in used), None)
 
     def ticket(self, user):
-        """For the bot, which cannot see an address: what the page has to bring along, so that the server belongs to `user` too."""
+        """For the bot, which cannot see an address: what the page has to bring along, so that the server belongs to `user` too.
+
+        It stays good for its time: a start that came to nothing can be tried again, and no second demo comes of it."""
         with self._lock:
             user_hash, now = self._user(user), self._now()
             if why := self._demo_refusal("", "", self.store.running(), user_hash):
@@ -173,7 +187,7 @@ class Service:
             running = self.store.running()
             if why := self._demo_refusal(address_hash, network_hash, running, user_hash):
                 raise Refused(why)
-            if self._no_room(running):
+            if self._no_room_for_a_demo(running):
                 raise Refused("full")
             key = secrets.token_urlsafe(16)
             server_id = self.store.add(
@@ -186,7 +200,6 @@ class Service:
                 choices=choices.stored(),
                 now=self._now(),
             )
-            self._tickets.pop(ticket, None)
             server = self.store.by_id(server_id)
             shutil.rmtree(self._home(server), ignore_errors=True)
             log.info("server %d: a demo on port %d, %s", server_id, server.port, choices.level)
@@ -221,7 +234,9 @@ class Service:
         """After a start of the service: the servers that had time left go on, and get the time back that was lost."""
         with self._lock:
             for server in self.store.running():
-                if server.id not in self._games:
+                if server.id not in self._games and server.kind == "rental" and self._now() - server.seen > self.config.broken:
+                    self._end(server, "broke")
+                elif server.id not in self._games:
                     log.info("server %d: goes on", server.id)
                     self._returning.add(server.id)
                     self._launch(server, again=server.ready is not None)
@@ -236,7 +251,10 @@ class Service:
     def _end(self, server, why):
         now = self._now()
         choices = dict(server.choices) | {"password": ""}
-        self.store.update(server.id, ended=now, why=why, choices=choices)
+        with self.store.together():
+            self.store.update(server.id, ended=now, why=why, choices=choices)
+            if why in ("did_not_start", "broke"):
+                self.store.refund_orders_of(server.id)
         if server.kind == "demo" and not server.joined and why in ("nobody_came", "stopped"):
             self.store.add_empty_start(server.network_hash, now)
         if server.kind == "demo" and server.joined and why == "broke":
@@ -245,6 +263,7 @@ class Service:
                 self.store.give_back_demo(whose)
         self._returning.discard(server.id)
         self._since.pop(server.id, None)
+        self._crashes.pop(server.id, None)
         log.info("server %d: ended, %s", server.id, why)
         game = self._games.get(server.id)
         if not game:
@@ -287,6 +306,10 @@ class Service:
     def tick(self):
         """Once a second or so."""
         with self._lock:
+            try:
+                self._tick_orders()
+            except Exception:
+                log.exception("the orders missed a beat")
             running = self.store.running()
             for server in running:
                 try:
@@ -300,6 +323,15 @@ class Service:
 
     def _tick(self, server):
         now, game = self._now(), self._games.get(server.id)
+        if (not game or not game.alive) and server.kind == "rental" and server.ready and self._crashes.get(server.id, 0) < self.config.crashes:
+            # Somebody paid for it: once more, where it was.
+            self._crashes[server.id] = self._crashes.get(server.id, 0) + 1
+            log.warning("server %d: broke down, exit code %s; it goes on", server.id, game and game.exit_code)
+            if game:
+                game.stop(0)  # closes what is left of it
+            self._returning.add(server.id)
+            self._launch(server, again=True)
+            return
         if not game or not game.alive:
             self._end(server, "broke" if server.ready else "did_not_start")
             return
@@ -317,7 +349,11 @@ class Service:
         self.store.update(server.id, seen=now)
         if not server.ready:
             if report and report.playing:
-                self.store.update(server.id, ready=now)
+                if server.kind == "rental":
+                    # The time that was paid for begins, whether somebody is there or not.
+                    self.store.update(server.id, ready=now, joined=now, ends=now + server.hours * HOUR)
+                else:
+                    self.store.update(server.id, ready=now)
             elif now - server.created > self.config.starting:
                 self._end(server, "did_not_start")
             return
@@ -339,7 +375,7 @@ class Service:
             self._end(server, "time_over")
             return
         # While a level loads nobody hears anything: the warning waits.
-        due = [w for w in self.config.warnings if left <= w]
+        due = [w for w in (self.config.rental_warnings if server.kind == "rental" else self.config.warnings) if left <= w]
         if due and report.playing and (not server.warned or min(due) < server.warned):
             minutes = max(1, round(left / MINUTE))
             unit = "minute" if minutes == 1 else "minutes"
@@ -350,7 +386,12 @@ class Service:
 
     def state(self, key):
         with self._lock:
-            server = self._mine(key)
+            try:
+                server = self._mine(key)
+            except Refused:
+                if order := self._order_state(key):
+                    return order
+                raise
             game = self._games.get(server.id)
             report = game.report if game and not server.ended else None
             out = {"kind": server.kind, "name": server.choices["name"], "level": "", "players": [], "left": None}
@@ -363,6 +404,7 @@ class Service:
             out["players"] = [{"seat": p.seat, "name": p.name, "away": p.away} for p in report.players]
             if not server.joined:
                 return out | {"state": "waiting", "left": max(0, int(server.ready + self.config.nobody - self._now()))}
+            out["hours_more"] = self._hours_more(server)
             return out | {"state": "playing", "left": max(0, int(server.ends - self._now()))}
 
     def change_level(self, key, level):
@@ -375,21 +417,26 @@ class Service:
         with self._lock:
             self._my_game(key)[1].order("restart")
 
-    def kick(self, key, seat, name, for_a_while):
+    def kick(self, key, seat, name, for_a_while, patience=2.0):
         """Throws out the player called `name` in seat number `seat`: nobody, when somebody else sits there now."""
         with self._lock:
             _, game = self._my_game(key)
         # Not with the lock: a game that hangs holds up nobody else.
-        report = game.ask(2.0)
+        report = game.ask(patience)
         if not report or not any(p.seat == seat and p.name == name for p in report.players):
             raise Refused("player_gone")
         game.order(f"{'ban' if for_a_while else 'kick'} {int(seat)}")
 
     def stop(self, key):
         with self._lock:
-            server = self._mine(key)
+            try:
+                server = self._mine(key)
+            except Refused:
+                if self._cancel(key):
+                    return
+                raise
             if not server.ended:
-                self._end(server, "stopped")
+                self._end(server, "stopped_by_owner" if isinstance(key, Owned) and key.user is None else "stopped")
 
     def servers_of(self, user):
         """The running servers of a Telegram account, or all of them for `None`, the machine's owner: number, name, level, players."""
@@ -419,7 +466,8 @@ class Service:
         """What the page has to know before anybody has started anything."""
         with self._lock:
             running = self.store.running()
-            full = self._no_room(running)
+            full = self._no_room_for_a_demo(running)
+            _, network_hash = self._address(address)
             out = {
                 "levels": list(LEVELS.items()),
                 "difficulties": DIFFICULTIES,
@@ -428,11 +476,16 @@ class Service:
                 "minutes": self.config.demo // MINUTE,
                 "help": self.config.help,
                 "next_place": None,
+                "rent": None,
             }
+            if self.can_rent():
+                prices = [price(self.config.prices, hours) for hours in range(1, self.config.most_hours + 1)]
+                out["rent"] = {"prices": prices, "state": self._rent_refusal(network_hash, running) or "free"}
             if out["demo"] == "demo_used":
                 out["code"] = self.code(address)
-            if full:
+            if full or (out["rent"] and out["rent"]["state"] == "full"):
                 now = self._now()
-                ends = [s.ends or (s.ready or now) + self.config.nobody + self.config.demo for s in running]
+                ends = [s.ends or (s.ready or now) + (s.hours * HOUR if s.hours else self.config.nobody + self.config.demo) for s in running]
+                ends += [order.until for order in self.store.holding(now)]
                 out["next_place"] = max(0, int(min(ends) - now)) if ends else None
             return out

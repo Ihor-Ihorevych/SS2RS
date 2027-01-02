@@ -72,7 +72,7 @@ joins within 10 minutes it stops and the demo is not used up; an address gets th
 
 **One demo per IP address.** IPv6 addresses count by their /64 network (call), because one home has a whole network. What counts only for a while (a demo that runs, empty starts) goes by
 the /48, or somebody with many networks could keep the places taken. A demo that our machine broke off is given back, once for an address (call, after the review). The bot cannot see an address, so its *Demo*
-button opens the web page with a one-time link, and the page checks the address; the Telegram account is counted too (call). Whoever passes such a link on controls the server that is started with it, so the page says so. Mobile operators put many
+button opens the web page with a link of its own that is good for half an hour, and the page checks the address; the Telegram account is counted too (call). Whoever passes such a link on controls the server that is started with it, so the page says so. Mobile operators put many
 people behind one address, so some are refused who never had a demo: the page says so and names the Telegram group, and the owner can free an address.
 
 **Rental.** Whole hours, 1 to 24. The clock begins when the server is ready to be joined. *Add hours* extends it, at most to 24 hours ahead of now (call). Warnings
@@ -83,9 +83,10 @@ in the chat at 15, 5 and 1 minutes. At the end the players are told, and the ser
 after up to 21 days through Fragment.
 
 **Payment.** The service reserves a place for 10 minutes and makes an invoice link; the page opens it in Telegram, the bot shows it directly. When Telegram asks
-before the payment, the service says no if the place is gone. Only Telegram's message that the payment succeeded starts the server; the same payment
+before the payment, the service says no if the place is gone. One unpaid order at a time and five a day for each network (call). Only Telegram's message that the payment succeeded starts the server; the same payment
 never starts two. If the server is not ready within 2 minutes, or the machine fails for more than 10 minutes, all Stars go back by themselves (call). Who
-stops early gets nothing back by itself; the owner can refund by hand.
+stops early gets nothing back by itself; the owner can refund by hand. A rented server that breaks down goes on by itself up to three times, with the lost time given
+back; after that it ends and the Stars go back (call). A payment that comes after its place was given up goes back too, as does a second payment for one link (call).
 
 **Panel.** Who starts a server gets a secret link, and the bot also lists the servers of its own user. The link is the key: whoever has it controls the
 server. There are two ways to throw somebody out (call): *Kick* (they may come back at once) and *Kick for 10 minutes* (the server's `ban`). The second goes by the

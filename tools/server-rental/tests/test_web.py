@@ -78,6 +78,20 @@ class WebTest(unittest.TestCase):
             self.assertEqual(self.ask("GET", "/server/api/info", headers={"X-Forwarded-For": made_up})[1]["demo"], "demo_running")
         self.assertEqual(self.ask("GET", "/server/api/info", headers={"X-Forwarded-For": "1.2.3.4, 8.8.8.8"})[1]["demo"], "free")
 
+    def test_renting(self):
+        JSON = {"Content-Type": "application/json"}
+        self.assertEqual(self.ask("POST", "/server/api/rent", GOOD | {"hours": 2}, JSON), (400, {"error": "no_renting"}))
+        self.service.config.rental, self.service.invoice = True, lambda payload, hours, stars, language, adds: f"https://t.me/{language}"
+        status, made = self.ask("POST", "/server/api/rent", GOOD | {"hours": 2, "language": "ru"}, JSON)
+        self.assertEqual(status, 200)
+        key = JSON | {"Authorization": "Bearer " + made["key"]}
+        status, state = self.ask("GET", "/server/api/server", headers=key)
+        self.assertEqual((state["state"], state["link"], state["stars"]), ("unpaid", "https://t.me/ru", 30))
+        self.assertEqual(self.ask("POST", "/server/api/server/hours", {"hours": 1}, key)[1], {"error": "no_such_server"})
+        self.assertEqual(self.ask("POST", "/server/api/rent", GOOD | {"hours": 2}, JSON), (409, {"error": "order_open"}))
+        self.assertEqual(self.ask("POST", "/server/api/server/stop", {}, key)[0], 200)
+        self.assertEqual(self.ask("GET", "/server/api/server", headers=key)[1]["why"], "not_paid")
+
     def test_slow_ones_keep_nobody_out(self):
         self.server.longest, self.server._room = 0.5, threading.BoundedSemaphore(3)
         slow = []

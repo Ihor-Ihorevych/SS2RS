@@ -3,11 +3,14 @@ import json
 import re
 import threading
 import unittest
+from unittest import mock
 
 from rental.__main__ import read_settings
+from rental.choices import Choices
 from rental.service import MINUTE
 from rental.telegram import WORDS, Api, Bot, Trouble
 from tests import test_service
+from tests.test_choices import GOOD
 from tests.test_service import CHOICES
 
 ANN, BEN, OWNER = 11, 22, 99
@@ -16,21 +19,23 @@ TOKEN = "123456:" + "a" * 35
 
 class FakeTelegram:
     def __init__(self):
-        self.news, self.calls = [], []
+        self.news, self.calls, self.fails = [], [], {}
 
     def call(self, method, what, patience=15):
         json.dumps(what)
         if method == "getUpdates":
             return [n for n in self.news if n["update_id"] >= what["offset"]]
         self.calls.append((method, what))
-        return True
+        if method in self.fails:
+            raise self.fails[method]
+        return "https://t.me/$" + what["payload"] if method == "createInvoiceLink" else True
 
 
 class BotTest(unittest.TestCase):
     """What is set up for the service is good for the bot too."""
 
     begin, game, until, state = (getattr(test_service.ServiceTest, n) for n in ("begin", "game", "until", "state"))
-    demo, join, passes = (getattr(test_service.ServiceTest, n) for n in ("demo", "join", "passes"))
+    demo, join, passes, refused = (getattr(test_service.ServiceTest, n) for n in ("demo", "join", "passes", "refused"))
 
     def setUp(self):
         test_service.ServiceTest.setUp(self)
@@ -66,6 +71,7 @@ class BotTest(unittest.TestCase):
         link = self.presses(user, "demo")[1]["Choose the level and the password"]
         self.assertTrue(link.startswith("https://example.org/server/#t="))
         key = self.service.start_demo(address, CHOICES, link.partition("#t=")[2])
+        self.ticket = link.partition("#t=")[2]
         self.until(lambda: self.state(key) == "waiting")
         return self.service._mine(key).id, key
 
@@ -146,8 +152,7 @@ class BotTest(unittest.TestCase):
         self.assertIn("link", self.presses(ANN, "demo")[0])
         self.assertEqual(self.service.info("1.2.3.4")["demo"], "demo_used", "that is the other code")
 
-    def test_a_link_is_good_once_and_not_for_ever(self):
-        self.started(ANN)
+    def test_a_link_is_good_for_a_while(self):
         refused = lambda ticket: test_service.ServiceTest.refused(self, "old_ticket", self.service.start_demo, "5.5.5.5", CHOICES, ticket)
         first = self.service.ticket(BEN)
         second = self.service.ticket(BEN)
@@ -155,8 +160,16 @@ class BotTest(unittest.TestCase):
         for ticket in (first, second, "nonsense", "", 5, [1], {}):
             refused(ticket)
         used = self.service.ticket(BEN)
-        self.service.start_demo("6.6.6.6", CHOICES, used)
-        refused(used)
+        with mock.patch.object(self.service, "_start_game", side_effect=OSError("?")), self.assertLogs("rental"):
+            self.refused("did_not_start", self.service.start_demo, "6.6.6.6", CHOICES, used)
+        key = self.service.start_demo("6.6.6.6", CHOICES, used)
+        self.assertEqual(len(self.service.servers_of(BEN)), 1, "it was not used up")
+        self.refused("demo_running", self.service.start_demo, "7.7.7.7", CHOICES, used)
+        self.until(lambda: self.state(key) == "waiting")
+        self.join(key)
+        self.until(lambda: self.state(key) == "playing")
+        self.service.stop(key)
+        self.refused("demo_used", self.service.start_demo, "7.7.7.7", CHOICES, used)
 
     def test_what_only_the_owner_may(self):
         number, key = self.started(ANN)
@@ -196,8 +209,149 @@ class BotTest(unittest.TestCase):
     def test_a_flood_is_not_answered(self):
         answers = [self.tells(BEN, "/start") for _ in range(60)]
         self.assertIsNone(answers[-1])
-        self.assertIn("Not so fast", self.presses(BEN, "mine")[0])
+        press = {"id": "q", "from": {"id": BEN}, "message": {"message_id": 5, "chat": {"id": BEN, "type": "private"}}, "data": "mine"}
+        self.assertEqual(self.news(callback_query=press), [], "an answer takes as long as what it refuses")
         self.assertIsNotNone(self.tells(ANN, "/start"))
+
+    def test_presses_from_while_it_was_away(self):
+        number, key = self.started(ANN)
+        press = {"id": "q", "from": {"id": ANN}, "message": {"message_id": 5, "chat": {"id": ANN, "type": "private"}}, "data": f"y:{number}"}
+        self.telegram.fails["answerCallbackQuery"] = Trouble("answerCallbackQuery: 400 Bad Request: query is too old and response timeout expired")
+        self.news(callback_query=press)
+        self.assertEqual(self.state(key), "waiting", "nobody waits for that any more")
+        self.telegram.fails["answerCallbackQuery"] = Trouble("answerCallbackQuery: TimeoutError")
+        self.assertEqual(self.news(callback_query=press)[-1][0], "editMessageText", "a slow line is another thing")
+        self.assertEqual(self.state(key), "ended")
+
+    def test_the_owners_end_is_not_the_players_fault(self):
+        for _ in range(4):
+            number, key = self.started(ANN)
+            self.tells(OWNER, f"/end {number}")
+            self.assertEqual(self.service.state(key)["why"], "stopped_by_owner")
+            self.until(lambda: not self.service._games)
+        self.assertEqual(self.service.info("1.2.3.4")["demo"], "free")
+
+    def test_a_name_is_no_order(self):
+        self.demo("5.5.5.5", Choices.read(GOOD | {"name": "/pause"}))
+        self.assertNotIn("/", self.tells(OWNER, "/all")[0])
+
+    # Stars
+
+    def sells(self):
+        self.config.rental = True
+
+    def rents(self, payer=ANN, hours=1, stars=15):
+        key = self.service.order_server("1.2.3.4", CHOICES, hours)
+        return key, self.telegram.calls[-1][1]["payload"]
+
+    def asks_to_pay(self, payer, payload, stars=15, currency="XTR", language="en"):
+        ask = {"id": "p", "from": {"id": payer, "language_code": language}, "currency": currency, "total_amount": stars, "invoice_payload": payload}
+        (method, answer), = self.news(pre_checkout_query=ask)
+        self.assertEqual(method, "answerPreCheckoutQuery")
+        self.assertEqual("error_message" in answer, not answer["ok"])
+        return answer["ok"]
+
+    def payment(self, payer, payload, charge="c1", stars=15):
+        payment = {"currency": "XTR", "total_amount": stars, "invoice_payload": payload, "telegram_payment_charge_id": charge}
+        return {"from": {"id": payer}, "chat": {"id": payer, "type": "private"}, "successful_payment": payment}
+
+    def test_from_the_link_to_the_server(self):
+        self.assertNotIn("Rent a server", self.tells(ANN, "/start")[1])
+        self.assertIn("Nothing can be bought", self.tells(ANN, "/paysupport")[0])
+        self.sells()
+        self.assertIn("Rent a server", self.tells(ANN, "/start")[1])
+        self.assertIn("1 hour costs 15 Stars, 24 hours cost 153", self.presses(ANN, "rent")[0])
+        self.assertIn("come back by themselves", self.tells(ANN, "/paysupport")[0])
+        self.assertIn("Telegram Stars", self.tells(ANN, "/terms")[0])
+        key, payload = self.rents()
+        method, what = self.telegram.calls[-1]
+        self.assertEqual((method, what["currency"], what["provider_token"], [p["amount"] for p in what["prices"]]), ("createInvoiceLink", "XTR", "", [15]))
+        self.assertTrue(len(what["title"]) <= 32 and len(what["description"]) <= 255 and len(what["payload"].encode()) <= 128)
+        self.assertFalse(self.asks_to_pay(ANN, payload, currency="EUR"))
+        self.assertFalse(self.asks_to_pay(ANN, "another"))
+        self.assertTrue(self.asks_to_pay(ANN, payload))
+        text, buttons = self.shown(self.news(message=self.payment(ANN, payload))[-1])
+        self.assertIn("Thank you! 15 Stars", text)
+        self.until(lambda: self.state(key) == "playing")
+        number = self.service._mine(key).id
+        self.assertIn("Add hours", self.presses(ANN, f"s:{number}")[1])
+        hours = self.presses(ANN, f"h:{number}")[1]
+        self.assertNotIn("24 h: 153 Stars", hours, "that would be 25")
+        text, buttons = self.presses(ANN, hours["2 h: 30 Stars"])
+        payload = buttons["Pay 30 Stars"].partition("$")[2]
+        self.assertTrue(self.asks_to_pay(ANN, payload, 30))
+        self.assertIn("2 h more", self.shown(self.news(message=self.payment(ANN, payload, "c2", 30))[-1])[0])
+        self.assertGreater(self.service.state(key)["left"], 2.9 * 3600)
+
+    def test_titles_fit(self):
+        self.sells()
+        for language in WORDS:
+            for adds in (False, True):
+                self.bot.invoice("x", 24, 153, language, adds)
+                what = self.telegram.calls[-1][1]
+                self.assertLessEqual(len(what["title"]), 32)
+                self.assertLessEqual(len(what["description"]), 255)
+        for words in WORDS.values():
+            self.assertLessEqual(max(len(words[w]) for w in ("full", "paused", "too_many_hours", "order_over")), 200)
+
+    def test_a_payment_is_asked_for_again_until_it_is_written_down(self):
+        self.sells()
+        key, payload = self.rents()
+        self.assertTrue(self.asks_to_pay(ANN, payload))
+        with mock.patch.object(self.service.store, "update_order", side_effect=OSError("the disk is full")), self.assertRaises(OSError):
+            self.news(message=self.payment(ANN, payload))
+        self.assertEqual(self.service.store.running(), [])
+        self.bot.look(0)
+        self.assertEqual(len(self.service.store.running()), 1)
+        self.bot.look(0)
+        self.news(message=self.payment(ANN, payload))
+        self.assertEqual((len(self.service.store.running()), self.service.refunds()), (1, []), "told again, it does nothing")
+
+    def test_a_payment_nobody_can_write_down_does_not_stand_in_the_way(self):
+        self.sells()
+        with mock.patch.object(self.service, "paid", side_effect=OSError("?")), self.assertLogs("rental", "ERROR") as logs:
+            self.telegram.news.append({"update_id": 1, "message": self.payment(ANN, "x", "the-charge")})
+            for _ in range(19):
+                with self.assertRaises(OSError):
+                    self.bot.look(0)
+            self.bot.look(0)
+        self.assertIn("the-charge", logs.output[0])
+        self.assertIsNotNone(self.tells(ANN, "/start"))
+
+    def test_stars_that_go_back(self):
+        self.sells()
+        self.assertIn("They come back", self.shown(self.news(message=self.payment(ANN, "nothing we know"))[-1])[0])
+        self.telegram.calls, self.telegram.fails = [], {"refundStarPayment": Trouble("refundStarPayment: TimeoutError")}
+        with self.assertLogs("rental", "WARNING"):
+            self.bot.pay_back()
+        self.bot.pay_back()
+        self.assertEqual(len(self.telegram.calls), 1, "not at once again")
+        self.assertEqual(len(self.service.refunds()), 1)
+        self.bot._paid_back.clear()
+        self.telegram.calls, self.telegram.fails = [], {}
+        self.bot.pay_back()
+        self.assertEqual(self.telegram.calls[0], ("refundStarPayment", {"user_id": ANN, "telegram_payment_charge_id": "c1"}))
+        self.assertIn("gone back to you", self.telegram.calls[1][1]["text"])
+        self.assertEqual(self.service.refunds(), [])
+        self.news(message=self.payment(ANN, "again", "c9"))
+        self.telegram.fails = {"refundStarPayment": Trouble("refundStarPayment: 400 Bad Request: CHARGE_ALREADY_REFUNDED")}
+        self.bot.pay_back()
+        self.assertEqual(self.service.refunds(), [])
+
+    def test_the_owner_and_the_money(self):
+        self.sells()
+        self.assertEqual(self.tells(OWNER, "/paid")[0], "No payments.")
+        key, payload = self.rents()
+        self.assertTrue(self.asks_to_pay(ANN, payload))
+        self.news(message=self.payment(ANN, payload))
+        told = self.tells(OWNER, "/paid")[0]
+        self.assertIn("1: 15 Stars for 1 h, served, server 1", told)
+        self.assertNotIn(str(ANN), told.replace("15", ""))
+        self.assertIn("Co-op servers", self.tells(ANN, "/refund 1")[0])
+        for wrong in ("/refund", "/refund x", "/refund 99"):
+            self.assertIn("no such payment", self.tells(OWNER, wrong)[0])
+        self.assertIn("go back", self.tells(OWNER, "/refund 1")[0])
+        self.assertEqual(len(self.service.refunds()), 1)
 
 
 class ApiTest(unittest.TestCase):
@@ -213,6 +367,8 @@ class ApiTest(unittest.TestCase):
                     "getMe": (200, b'{"ok": true, "result": {"id": 1}}'),
                     "sendMessage": (403, b'{"ok": false, "description": "Forbidden: bot was blocked by the user"}'),
                     "broken": (502, b"<html>"),
+                    "busy": (429, b'{"ok": false, "description": "Too Many Requests", "parameters": {"retry_after": 1}}') if len(heard) < 2 else (200, b'{"result": 7}'),
+                    "very_busy": (429, b'{"ok": false, "description": "Too Many Requests", "parameters": {"retry_after": 40}}'),
                 }.get(method, (200, b"[]"))
                 self.send_response(code)
                 self.send_header("Content-Length", str(len(answer)))
@@ -232,6 +388,12 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.api.call("getMe", {"a": "ж"}), {"id": 1})
         self.assertEqual(self.heard, [(f"/bot{TOKEN}/getMe", {"a": "ж"})])
 
+    def test_waits_when_telegram_says_so(self):
+        self.assertEqual(self.api.call("busy", {}), 7)
+        with self.assertRaises(Trouble) as trouble:
+            self.api.call("very_busy", {})
+        self.assertEqual((trouble.exception.wait, len(self.heard)), (40, 3))
+
     def test_trouble_never_names_the_token(self):
         for method, why in (("sendMessage", "blocked by the user"), ("broken", "502"), ("strange", "TypeError")):
             with self.assertRaises(Trouble) as trouble:
@@ -248,7 +410,7 @@ class ApiTest(unittest.TestCase):
 
     def test_the_settings(self):
         base = 'program="a"\ndata="b"\nwork="c"\nhost="d"\n'
-        read_settings(base + 'page="https://example.org/"\ntelegram_token_file="x"\ntelegram_owner=5')
-        for wrong in ('telegram_token_file="x"', 'page="http://example.org/"\ntelegram_token_file="x"', 'telegram_owner="5"', "telegram_owner=true", 'telegram_token="x"'):
+        read_settings(base + 'page="https://example.org/"\ntelegram_token_file="x"\ntelegram_owner=5\nrental=true\nprices=[[24,10]]')
+        for wrong in ('telegram_token_file="x"', 'page="http://example.org/"\ntelegram_token_file="x"', 'telegram_owner="5"', "telegram_owner=true", 'telegram_token="x"', "rental=true", "rental=1", "prices=[[24,0]]", "prices=[[12,5]]", "prices=[[12,5],[3,5],[24,1]]", "prices=5", "prices=[]", 'prices=[[24,"5"]]'):
             with self.assertRaises(SystemExit):
                 read_settings(base + wrong)

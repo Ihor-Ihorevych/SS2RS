@@ -27,6 +27,8 @@ page = "https://example.org/server/"
 help = "https://t.me/example"
 # telegram_token_file = "/etc/ss2rs-rental.token"  # with a bot: what @BotFather gave for it, and nothing else
 # telegram_owner = 123456789  # the account that may use /owner; the bot tells everybody their own number for /id
+# rental = true               # sells hours for Telegram Stars; needs the bot
+# prices = [[3, 15], [12, 8], [24, 3]]  # 15 Stars for each of the first 3 hours, 8 for each up to the 12th, 3 for each up to the 24th
 # www = "www"                 # serves the page too, for a try without a web server
 """
 
@@ -46,7 +48,7 @@ def the_secret(work):
 
 def read_settings(text):
     settings = tomllib.loads(text)
-    known = tomllib.loads(EXAMPLE).keys() | {"www", "options", "telegram_token_file", "telegram_owner"}
+    known = tomllib.loads(EXAMPLE).keys() | {"www", "options", "telegram_token_file", "telegram_owner", "rental", "prices"}
     if unknown := settings.keys() - known:
         raise SystemExit(f"unknown settings: {', '.join(sorted(unknown))}. They are:\n\n{EXAMPLE}")
     if missing := {"program", "data", "work", "host"} - settings.keys():
@@ -56,7 +58,22 @@ def read_settings(text):
     owner = settings.get("telegram_owner")
     if owner is not None and type(owner) is not int:
         raise SystemExit("telegram_owner is a number, without quotes")
+    if settings.get("rental") not in (None, True, False) or (settings.get("rental") and "telegram_token_file" not in settings):
+        raise SystemExit("rental is true or false, and needs the bot")
+    if not good_prices(settings.get("prices", Config.prices)):
+        raise SystemExit("prices are pairs of whole numbers, up to which hour and how many Stars for each: [[3, 15], [12, 8], [24, 3]]; the last one is for hour 24")
     return settings
+
+
+def good_prices(prices):
+    try:
+        pairs = [(hour, each) for hour, each in prices]
+    except (TypeError, ValueError):
+        return False
+    hours = [hour for hour, _ in pairs]
+    return (
+        all(type(n) is int and 0 < n <= 1000 for pair in pairs for n in pair) and hours == sorted(set(hours)) and hours[-1:] == [Config.most_hours]
+    )
 
 
 def the_bot(settings, service):
@@ -87,6 +104,8 @@ def main():
         most_demos=settings.get("most_demos", 2),
         page=settings.get("page", ""),
         help=settings.get("help", ""),
+        rental=settings.get("rental", False),
+        prices=tuple(tuple(pair) for pair in settings.get("prices", Config.prices)),
     )
     ended = threading.Event()
     for name in (signal.SIGINT, signal.SIGTERM):

@@ -13,13 +13,20 @@ const WORDS = {
     privacy: "To give each address one demo we keep a scrambled code of your IP address, not the address. The rest about a server is deleted 30 days after it ends. The game's traffic is not encrypted.",
     fan: "SS2RS is a fan project. It is not affiliated with Croteam or Devolver Digital.",
     tourist: "Tourist", easy: "Easy", normal: "Normal", hard: "Hard", serious: "Serious",
+    hours: "Hours", rent_note: "You pay with Telegram Stars. The time begins when the server can be joined. If it does not start, the Stars come back by themselves. Of a payment we keep your Telegram number and the number of the payment.",
+    cancel: "Cancel the order", add: "Add hours", unpaid: "left to pay", pay_how: "The button opens Telegram. The server starts by itself as soon as the Stars have arrived; keep this page open.",
+    price: (h, s) => `${h} h: ${s} Stars`, rent: (s) => `Rent for ${s} Stars`, pay: (s) => `Pay ${s} Stars in Telegram`,
+    other_ask: "This browser also controls another server of yours that still runs. Save the link of its page first, or you can no longer control it. Go on?",
     start: (m) => `Start a free demo, ${m} minutes`,
     about: (m) => `The ${m} minutes begin when the first player joins. One demo for each internet connection.`,
     kick: "Kick", kick_long: "Kick for 10 minutes", kick_ask: (n) => `Keep ${n} out for 10 minutes? Nobody new from the same home or phone network gets in meanwhile.`,
     stop_ask: "Stop the server for everybody?", away: "connection lost", loading: "A level is loading.",
     starting: "The server is starting. This takes up to a minute.", waiting: "left for the first player to join", playing: "left", ended: "This server has ended.",
-    why: { time_over: "Its time is over.", stopped: "It was stopped.", nobody_came: "Nobody joined in time, so your demo is not used up.", did_not_start: "It did not start. Your demo is not used up, try again.", broke: "It broke down. That was our fault." },
+    why: { time_over: "Its time is over.", stopped: "It was stopped.", nobody_came: "Nobody joined in time, so your demo is not used up.", did_not_start: "It did not start. Your demo is not used up, try again.", broke: "It broke down. That was our fault.", stopped_by_owner: "We had to stop it.", not_paid: "It was not paid in time. Nothing was taken.", refund: "There was no place for it any more. The Stars come back to you by themselves." },
+    back: "The Stars for it come back to you by themselves.",
     errors: {
+      order_open: "An order from this internet connection is waiting to be paid. Its page is open where it was made; it ends by itself after 10 minutes.", too_many_orders: "Too many orders from here were not paid today. Try again tomorrow.",
+      no_telegram: "Telegram did not answer. Try again in a minute.", too_many_hours: "A server can be paid for 24 hours ahead, not more.",
       demo_used: "There was a demo from this internet connection already. On a mobile network it may have been somebody else's.", demo_running: "A demo from this internet connection is running. Its panel is open where it was started.",
       too_many_starts: "Three servers were started from here today and nobody joined them. Try again tomorrow.", full: "All places are taken.",
       did_not_start: "The server did not start. Try again in a minute.", player_gone: "This player is not there any more.", ended: "This server has ended.", starting: "The server is not ready yet.",
@@ -42,13 +49,20 @@ const WORDS = {
     privacy: "Чтобы давать по одной пробной игре на адрес, мы храним зашифрованный отпечаток вашего IP-адреса, а не сам адрес. Остальное о сервере удаляется через 30 дней после его конца. Данные игры передаются без шифрования.",
     fan: "SS2RS – проект поклонников игры. Он не связан с Croteam и Devolver Digital.",
     tourist: "Турист", easy: "Легко", normal: "Нормально", hard: "Сложно", serious: "Серьезно",
+    hours: "Часы", rent_note: "Оплата звездами Telegram. Время начинается, когда к серверу можно подключиться. Если он не запустится, звезды вернутся сами. О платеже мы храним ваш номер в Telegram и номер платежа.",
+    cancel: "Отменить заказ", add: "Добавить часы", unpaid: "осталось на оплату", pay_how: "Кнопка откроет Telegram. Сервер запустится сам, как только придут звезды; не закрывайте эту страницу.",
+    price: (h, s) => `${h} ч: ${s} звезд`, rent: (s) => `Арендовать за ${s} звезд`, pay: (s) => `Оплатить ${s} звезд в Telegram`,
+    other_ask: "Этот браузер управляет еще одним вашим сервером, и он работает. Сначала сохраните ссылку на его страницу, иначе управлять им больше не получится. Продолжить?",
     start: (m) => `Запустить бесплатно на ${m} минут`,
     about: (m) => `${m} минут начинаются, когда подключится первый игрок. Одна пробная игра на одно подключение к интернету.`,
     kick: "Выгнать", kick_long: "Выгнать на 10 минут", kick_ask: (n) => `Не пускать игрока ${n} 10 минут? За это время не войдет никто новый из той же домашней или мобильной сети.`,
     stop_ask: "Остановить сервер для всех?", away: "связь потеряна", loading: "Уровень загружается.",
     starting: "Сервер запускается. Это занимает до минуты.", waiting: "осталось, чтобы подключился первый игрок", playing: "осталось", ended: "Этот сервер закончил работу.",
-    why: { time_over: "Его время вышло.", stopped: "Его остановили.", nobody_came: "Никто не подключился вовремя, поэтому пробная игра не потрачена.", did_not_start: "Он не запустился. Пробная игра не потрачена, попробуйте еще раз.", broke: "Он сломался. Это наша вина." },
+    why: { time_over: "Его время вышло.", stopped: "Его остановили.", nobody_came: "Никто не подключился вовремя, поэтому пробная игра не потрачена.", did_not_start: "Он не запустился. Пробная игра не потрачена, попробуйте еще раз.", broke: "Он сломался. Это наша вина.", stopped_by_owner: "Нам пришлось его остановить.", not_paid: "Его не оплатили вовремя. Ничего не списано.", refund: "Места для него уже не было. Звезды вернутся к вам сами." },
+    back: "Звезды за него вернутся к вам сами.",
     errors: {
+      order_open: "Заказ с этого подключения ждет оплаты. Его страница открыта там, где его сделали; через 10 минут он закончится сам.", too_many_orders: "Сегодня отсюда слишком много неоплаченных заказов. Попробуйте завтра.",
+      no_telegram: "Telegram не ответил. Попробуйте через минуту.", too_many_hours: "Сервер можно оплатить не больше чем на 24 часа вперед.",
       demo_used: "С этого подключения к интернету уже была пробная игра. В мобильной сети это мог быть кто-то другой.", demo_running: "Пробная игра с этого подключения уже идет. Ее страница открыта там, где ее запустили.",
       too_many_starts: "Сегодня отсюда запустили три сервера, и никто к ним не подключился. Попробуйте завтра.", full: "Все места заняты.",
       did_not_start: "Сервер не запустился. Попробуйте через минуту.", player_gone: "Этого игрока там уже нет.", ended: "Этот сервер закончил работу.", starting: "Сервер еще не готов.",
@@ -67,10 +81,10 @@ const memory = {
 };
 let language = memory.get("language") || ((navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en");
 let T = WORDS[language] || WORDS.en;
-let info = null, state = null, key = "", ticket = "", trouble = null, ends = 0, timer = 0;
+let info = null, state = null, key = "", ticket = "", more = null, fromMemory = false, trouble = null, ends = 0, timer = 0;
 
-async function ask(path, body) {
-  const headers = key ? { Authorization: `Bearer ${key}` } : {};
+async function ask(path, body, as = key) {
+  const headers = as ? { Authorization: `Bearer ${as}` } : {};
   const how = { headers, cache: "no-store" };
   if (body) { how.method = "POST"; how.body = JSON.stringify(body); headers["Content-Type"] = "application/json"; }
   let answer, data;
@@ -134,7 +148,27 @@ function drawClock() {
   if (!state) return;
   const left = state.left === null ? null : Math.max(0, Math.round((ends - Date.now()) / 1000));
   $("clock").textContent = left === null ? "" : clock(left);
-  $("clock-note").textContent = state.state === "ended" ? `${T.ended} ${T.why[state.why] || ""}` : T[state.state];
+  let why = T.why[state.why] || "";
+  // The same two ends mean something else to who has paid.
+  if (state.kind === "rental" && ["did_not_start", "broke"].includes(state.why)) why = `${state.why === "broke" ? why + " " : ""}${T.back}`;
+  $("clock-note").textContent = state.state === "ended" ? `${T.ended} ${why}` : T[state.state];
+}
+
+// A link that leads to Telegram and nowhere else, whatever the answer says.
+function drawPay(id, link, stars) {
+  const good = /^https:\/\/t\.me\//.test(link || "");
+  show(id, good);
+  if (good) { $(id).href = link; $(id).textContent = T.pay(stars); }
+}
+
+function drawRent() {
+  const rent = info && info.rent;
+  for (const id of ["hours-box", "rent", "rent-note"]) show(id, rent);
+  if (!rent) return;
+  const prices = rent.prices.map((stars, n) => [String(n + 1), T.price(n + 1, stars)]);
+  options($("new").elements.hours, prices, "3");
+  $("rent").textContent = T.rent(rent.prices[$("new").elements.hours.value - 1]);
+  $("rent").disabled = rent.state !== "free";
 }
 
 function draw() {
@@ -153,14 +187,18 @@ function draw() {
     $("start").textContent = T.start(info.minutes);
     $("start").disabled = info.demo !== "free";
     $("about").textContent = T.about(info.minutes);
+    drawRent();
   }
   drawTrouble();
   if (!state) return;
-  const over = state.state === "ended", ready = state.state === "waiting" || state.state === "playing";
+  const over = state.state === "ended", ready = state.state === "waiting" || state.state === "playing", unpaid = state.state === "unpaid";
   $("panel-name").textContent = state.name;
   $("address").textContent = state.address || ""; $("password").textContent = state.password || "";
-  show("way-in", !over); show("how", ready); show("link-note", !over); show("again", over); show("controls", ready);
+  show("way-in", !over && !unpaid); show("unpaid", unpaid); drawPay("pay", unpaid && state.link, state.stars); show("how", ready); show("link-note", !over); show("again", over); show("controls", ready);
   for (const id of ["change", "restart"]) $(id).disabled = !state.level;
+  const most = state.hours_more || 0;
+  show("add-box", most && info && info.rent); show("more-note", more); drawPay("pay-more", more && more.link, more && more.stars);
+  if (most && info && info.rent) options($("more"), info.rent.prices.slice(0, most).map((stars, n) => [String(n + 1), T.price(n + 1, stars)]), "1");
   drawPlayers(); drawClock();
 }
 
@@ -169,11 +207,18 @@ async function look() {
   try {
     if (key) {
       const before = state && state.level;
-      state = await ask("server");
+      const asked = key, now = await ask("server");
+      if (asked !== key) return;
+      if (more && now.left > (ends - Date.now()) / 1000 + 1800) more = null;  // the hours have arrived
+      state = now;
       ends = Date.now() + (state.left || 0) * 1000;
+      // Only a server that is there is worth remembering: a wrong link must not take the place of a good one.
+      if (state.state !== "ended") memory.set("server", key); else if (memory.get("server") === key) memory.set("server", null);
       if (state.level && state.level !== before) $("level").value = state.level;
     } else {
       info = await ask("info");
+      const mine = memory.get("server");
+      if (mine && info.demo === "demo_running") return open(mine);  // it is this browser's own
     }
     if (!info) { info = await ask("info"); draw(); $("level").value = state.level || $("level").value; }
     if (trouble === "offline" || !key) trouble = !key && info.demo !== "free" ? info.demo : null;
@@ -181,8 +226,9 @@ async function look() {
     trouble = error.message;
     if (trouble === "no_such_server") {
       // An old link: back to the form, and say why.
+      if (memory.get("server") === key) memory.set("server", null);
+      if (fromMemory) trouble = null;  // they followed no link, and the server is long gone
       key = ""; state = null;
-      memory.set("server", null);
       history.replaceState(null, "", location.pathname);
       try { info = await ask("info"); } catch { trouble = "offline"; }
     }
@@ -210,28 +256,36 @@ function follow(hash) {
 }
 
 function open(next) {
-  key = next; state = null; trouble = null;
-  memory.set("server", key || null);
+  key = next; state = null; trouble = null; more = null; fromMemory = false;
   history.replaceState(null, "", key ? `#${key}` : location.pathname);
   look();
 }
 
+// Whether nothing is lost when this browser remembers a new server in place of the old one.
+async function free() {
+  const mine = memory.get("server");
+  if (!mine) return true;
+  try { if ((await ask("server", null, mine)).state === "ended") return true; } catch (error) { return error.message === "no_such_server" || confirm(T.other_ask); }
+  return confirm(T.other_ask);
+}
+
 $("new").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const form = $("new").elements;
-  $("start").disabled = true;
+  const form = $("new").elements, rent = event.submitter === $("rent"), button = rent ? $("rent") : $("start");
+  button.disabled = true;
   try {
-    const made = await ask("demo", {
+    if (!await free()) { button.disabled = false; return; }
+    const made = await ask(rent ? "rent" : "demo", {
       level: form.level.value, name: form.name.value, password: form.password.value, players: Number(form.players.value),
-      difficulty: form.difficulty.value, friendly_fire: form.friendly_fire.checked, lives: Number(form.lives.value), ...(ticket && { ticket }),
+      difficulty: form.difficulty.value, friendly_fire: form.friendly_fire.checked, lives: Number(form.lives.value),
+      ...(rent ? { hours: Number(form.hours.value), language } : ticket && { ticket }),
     });
-    ticket = "";
     open(made.key);
     scrollTo(0, 0);
   } catch (error) {
     trouble = error.message;
     if (trouble === "old_ticket") { ticket = ""; show("ticket-note", false); }
-    $("start").disabled = false;
+    button.disabled = false;
     drawTrouble();
     $("trouble").scrollIntoView({ block: "center" });
   }
@@ -241,6 +295,14 @@ $("change").onclick = () => order($("change"), "level", { level: $("level").valu
 $("restart").onclick = () => order($("restart"), "restart", {});
 $("stop").onclick = () => confirm(T.stop_ask) && order($("stop"), "stop", {});
 $("again").firstElementChild.onclick = () => open("");
+$("cancel").onclick = () => order($("cancel"), "stop", {});
+$("new").elements.hours.onchange = drawRent;
+$("add").onclick = async () => {
+  $("add").disabled = true;
+  try { more = await ask("server/hours", { hours: Number($("more").value), language }); trouble = null; } catch (error) { trouble = error.message; }
+  $("add").disabled = false;
+  draw();
+};
 for (const button of document.querySelectorAll("[data-copy]")) {
   button.onclick = async () => {
     try { await navigator.clipboard.writeText($(button.dataset.copy).textContent); button.textContent = T.copied; } catch { getSelection().selectAllChildren($(button.dataset.copy)); }
@@ -251,8 +313,10 @@ addEventListener("hashchange", () => location.hash.slice(1) !== key && follow(lo
 document.addEventListener("visibilitychange", () => document.hidden || look());
 setInterval(drawClock, 1000);
 
+const arrivedWithout = !location.hash.slice(1);
 const form = $("new").elements;
 form.name.value = "Co-op";
 form.password.value = Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) => "abcdefghijkmnpqrstuvwxyz23456789"[n % 32]).join("");
 draw();
 follow(location.hash.slice(1) || memory.get("server") || "");
+fromMemory = arrivedWithout;
