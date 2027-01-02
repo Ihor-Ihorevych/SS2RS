@@ -126,6 +126,7 @@ mod seat_weapons;
 mod spectate_hud;
 mod speech_sound;
 mod state;
+mod stopped;
 mod strings;
 mod team_notes;
 #[cfg(test)]

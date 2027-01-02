@@ -4826,6 +4826,21 @@ fn closing_the_window_in_a_game_saves_where_the_player_left_off() {
     drop_saves(&dir);
 }
 
+/// T03-174: a closed terminal or Ctrl+C ends the game as a closed window does; it was gone with nothing kept.
+#[test]
+fn a_stop_from_outside_saves_where_the_player_left_off() {
+    let (mut a, dir) = playing_with_saves("stop-saves");
+    crate::save_writer::flush();
+    let file = dir.join(saves::LEFT_OFF_SAVE);
+    a.stop_asked
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let report = run_script(&mut a, [ScriptStep::Frame]);
+    assert!(report.exited);
+    assert!(file.exists(), "where the player left off");
+    let _ = std::fs::remove_file(&file);
+    drop_saves(&dir);
+}
+
 /// T09-912: a joined player's close writes nothing.
 #[test]
 fn closing_the_window_saves_nothing_for_a_client() {
