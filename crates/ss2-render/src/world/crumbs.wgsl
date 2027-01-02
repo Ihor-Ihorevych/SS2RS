@@ -5,6 +5,7 @@
 struct Camera {
     view_proj: mat4x4<f32>,
     light_dir: vec4<f32>,
+    // a: the view-distance option, a factor on the draw distance and the fade length.
     eye: vec4<f32>,
     fog_colour: vec4<f32>,
     fog_range: vec4<f32>,
@@ -73,7 +74,7 @@ fn vs_crumb(v: CrumbIn) -> CrumbOut {
     let model = mat4x4<f32>(v.model_0, v.model_1, v.model_2, v.model_3);
     var out: CrumbOut;
     let world = model * vec4<f32>(v.position, 1.0);
-    let scale = view_scale();
+    let scale = view_scale() * camera.eye.w;
     // A crumb whose origin is past the draw distance is not drawn at all: every vertex lands on one point outside the
     // clip volume.
     if distance(v.model_3.xyz, camera.eye.xyz) > field.range.x * scale {

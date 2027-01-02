@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Grass follows the view distance option: on Low and Medium it thins out softly where it ends, and whole squares of it no longer come and go as you walk; on Ultra it reaches farther.
 - On very wide screens (32:9) the beam gun is drawn again when you hold it, and the other weapons are less stretched there.
 - Mods whose name has a capital letter outside the English alphabet (Ü, З) can be turned on; the list of mods said that they had no files.
 - A co-op character that came with a mod is no longer forgotten when you host, join or look at the page of characters while that mod is off.

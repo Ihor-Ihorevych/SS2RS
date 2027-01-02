@@ -5,7 +5,8 @@
 //! field's draw distance, and the shader drops each crumb past that distance and thins the last
 //! [`CrumbField::fade_length`] metres out by raising the alpha cutoff (the original passes the same fade start and
 //! end to its crumb shader). As the original does, both lengths are multiplied by the view's
-//! `1 / tan(horizontal fov / 2)`: a narrower view, such as a zoom, draws farther. The light is the
+//! `1 / tan(horizontal fov / 2)`: a narrower view, such as a zoom, draws farther. The view-distance option multiplies
+//! both too, in the shader as in the choice of the tiles (T04-190). The light is the
 //! field's own directional light with its ambient term, not the world pass's headlight.
 //!
 //! The tiles are drawn nearest first (T04-156): a crumb is cut out by its alpha, so its pixels cannot be spared by the

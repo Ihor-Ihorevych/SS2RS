@@ -15,7 +15,10 @@ use ss2_render_api::{Aabb, Camera, Projection};
 use ss2_ui::Color;
 
 use crate::gpu::gpu_test_guard;
-use crate::{ImageRgba8, RenderError, Renderer, SkinnedDraw, WorldBatch};
+use crate::{
+    CrumbField, CrumbInstance, CrumbPart, CrumbRun, CrumbTile, ImageRgba8, RenderError, Renderer,
+    SkinnedDraw, WorldBatch,
+};
 
 const SKY: Color = Color([0.2, 0.4, 0.6, 1.0]);
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
@@ -225,6 +228,56 @@ fn a_placement_with_its_own_distance_is_culled_there_and_the_bias_moves_it() {
     assert!(share(&mut r) > 0.0);
     static_wall(&mut r, at(-33.0));
     assert!(share(&mut r) > 0.0);
+}
+
+/// T04-190: the view-distance option moves the distance at which each crumb ends, not only the one at which a tile is left out.
+#[test]
+fn the_view_distance_option_moves_where_the_crumbs_end() {
+    let _gpu = gpu_test_guard();
+    let Some(mut r) = offscreen() else {
+        return;
+    };
+    let mesh = r.create_mesh(&wall()).unwrap();
+    // One tile from the eye to 40 m with one crumb in it, a red square of 6 m.
+    let mut seen = |z: f32, option: f32| {
+        let transform = at(z) * Mat4::from_scale(Vec3::splat(3.0 / HALF));
+        r.set_crumbs(vec![CrumbField {
+            vis_box: None,
+            max_distance: 30.0,
+            fade_length: 0.0,
+            light: None,
+            models: vec![vec![CrumbPart {
+                mesh,
+                texture: None,
+                tint: RED,
+                alpha_cutoff: None,
+                full_bright: true,
+            }]],
+            tiles: vec![CrumbTile {
+                bounds: Aabb::new(Vec3::new(-3.0, -3.0, -40.0), Vec3::new(3.0, 3.0, 0.0)),
+                runs: vec![CrumbRun {
+                    model: 0,
+                    instances: 0..1,
+                }],
+            }],
+            instances: vec![CrumbInstance {
+                transform,
+                colour: [1.0; 3],
+            }],
+        }])
+        .unwrap();
+        r.set_view_distance(option);
+        share(&mut r) > 0.0
+    };
+    for (z, option, drawn) in [
+        (-25.0, 1.0, true),
+        (-35.0, 1.0, false),
+        (-10.0, 0.5, true),
+        (-25.0, 0.5, false),
+        (-35.0, 1.5, true),
+    ] {
+        assert_eq!(seen(z, option), drawn, "{z} m with the option at {option}");
+    }
 }
 
 fn one_bone() -> SkeletonData {
