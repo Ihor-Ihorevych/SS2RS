@@ -224,7 +224,7 @@ fn graphics_stopped_on(error: &str, saved: Option<bool>, hosted: bool, phone: bo
     if phone {
         return format!(
             "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back. {saves} If it \
-             happens again, lower the texture size and the render scale in the video options. ({error})"
+             happens again, lower the Texture detail and the Render scale in the video options. ({error})"
         );
     }
     format!(
@@ -303,7 +303,9 @@ mod tests {
             for phone in [false, true] {
                 details.extend(errors.iter().map(|e| renderer_failure_on(e, phone)));
                 for saved in [Some(true), Some(false), None] {
-                    details.push(graphics_stopped_on("device lost", saved, false, phone));
+                    for hosted in [false, true] {
+                        details.push(graphics_stopped_on("device lost", saved, hosted, phone));
+                    }
                 }
             }
             for headline in [
@@ -331,6 +333,47 @@ mod tests {
             let text = say(&words, &renderer_failure_on(&errors[0], false)).into_owned();
             assert!(text.contains("no adapter. none"), "{text}");
             assert!(text.contains("NVIDIA"), "{text}");
+        }
+    }
+
+    /// T10-227: the sentence around the reason was translated, the reason was not.
+    #[test]
+    fn why_a_game_was_not_saved_or_loaded_is_said_in_the_players_language() {
+        use ss2_game::play::StateError;
+        use ss2_game::save_game::SaveGameError;
+        use std::io::ErrorKind;
+        let whys: Vec<SaveGameError> = [
+            ErrorKind::StorageFull,
+            ErrorKind::PermissionDenied,
+            ErrorKind::ReadOnlyFilesystem,
+        ]
+        .into_iter()
+        .map(|kind| SaveGameError::Io(kind.into()))
+        .chain([
+            SaveGameError::NotASave,
+            SaveGameError::Damaged,
+            SaveGameError::Newer,
+            SaveGameError::Older,
+            SaveGameError::Unreadable,
+            SaveGameError::State(StateError::Schema),
+        ])
+        .collect();
+        for language in ["deu", "rus"] {
+            let words = own_table(language);
+            for why in &whys {
+                for before in ["Cannot load: ", "The game was not saved: "] {
+                    let text = format!("{before}{why}");
+                    let said = say(&words, &text);
+                    for english in ["the", "a", "save", "saved", "this"] {
+                        assert!(
+                            !said
+                                .split(|c: char| !c.is_alphabetic())
+                                .any(|w| w == english),
+                            "{language}: {english} in {said}"
+                        );
+                    }
+                }
+            }
         }
     }
 

@@ -295,7 +295,7 @@ On the real mods of the install the doctor reports exactly this kind of finding:
 
 - A message that is not here: the codes are stable, so search for it in [Mod validation](../MOD_VALIDATION.md); if it is
   missing there too, that is a bug of the documentation.
-- A mod that passes but does nothing in the game: switch it on (MODS on the main menu, or `--mod NAME`) and start the game again; if it is still not
+- A mod that passes but does nothing in the game: switch it on (SELECT MOD on the main menu, or `--mod NAME`) and start the game again; if it is still not
   there, the HUD names the reason at the first level (`The mod X was not started: ...`).
 - Something you think the doctor should catch (references inside `.ep` or `.mdl`, for instance): it does not look yet
   (T13-009b).

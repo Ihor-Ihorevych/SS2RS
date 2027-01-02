@@ -35,7 +35,7 @@ archive; the game's own `SeriousSam2.mod` is in a patch.) A descriptor or `.nfo`
 `InstalledMod::has_files()` says whether a mod has anything to put on the game: an archive of its own that carries content (one
 that cannot be opened counts, so the mod is shown as damaged), a mod it needs (`REQUIRES_MOD`: a pack), or a `ReplaceHistory.txt`
 of its own (loose in its folder or in the game's archives). The base game is exempt. A mod without any of these (a folder of
-placeholders only is one) is not in `InstalledMods::mods`, only its id in `InstalledMods::without_files`: the MODS page has no row for
+placeholders only is one) is not in `InstalledMods::mods`, only its id in `InstalledMods::without_files`: the SELECT MOD page has no row for
 it (so the page of a patched install with no mod says how a mod gets in), `--mod` of it is refused with a sentence, a saved choice
 or a `CurrentMod.txt` that names it leaves it out **without a notice** (a line in the log; 0.1.3 let the player switch such a
 mod on, and a player cannot switch it off now, so telling them at every start would be noise), it never enters the active mods, the
@@ -128,9 +128,9 @@ Files that more than one mod provides: 168
 
 ## Starting the game with a mod (`start_mods`, T13-001b)
 
-The game mounts mods at start-up, and again when the MODS page of the main menu is left with another choice.
+The game mounts mods at start-up, and again when the SELECT MOD page of the main menu is left with another choice.
 
-**The MODS page** (T13-007, T13-007b): Enter or a tap turns a mod on or off; left and right move a mod that is on earlier or
+**The SELECT MOD page** (T13-007, T13-007b): Enter or a tap turns a mod on or off; left and right move a mod that is on earlier or
 later in the load order (on a touch screen, turning it off and on puts it last). Mods that are on are listed first, in load
 order, with what their `REQUIRES_MOD` pulls in. A mod's `THUMBNAIL` is shown beside its name. On "back" the install is mounted
 again with the new choice and everything read from it (levels, strings, sounds, menu, HUD and loading pictures) is read again,
@@ -144,7 +144,7 @@ Which mods are asked for, the first rule that has an answer wins:
 
 1. **Command line**: `ss2-app --mod NAME[,NAME]...` (the names of `ss2-doctor --list-mods`; `--mod none` is the plain game
    even when a mod is saved or installed).
-2. **Our own saved choice**: `mods.toml` of the profile (`enabled = ["sam2renovation"]`), written by the MODS page. An
+2. **Our own saved choice**: `mods.toml` of the profile (`enabled = ["sam2renovation"]`), written by the SELECT MOD page. An
    empty list is a choice too: the plain game.
 3. **What the install says**: `Content/CurrentMod.txt`, then `Content/DefaultMod.txt` (a loose file, then one in an archive).
    The base game (`SeriousSam2.mod`) means no mod.
@@ -159,7 +159,7 @@ the others depends on who chose (T13-041):
 - **The saved choice or the install's** (`mods.toml`, `CurrentMod.txt`): only the mod that cannot be started is left out, with every
   mod that needs it, and the rest start in their order. The HUD says once "The mod X was not started: ... The other mods run
   without it." (`ModStart::notices`); when nothing is left, "... The game runs without it." and the plain game starts. So one mod
-  that was removed from the disk does not switch the others off, and the MODS page, which shows what is on, agrees with what runs.
+  that was removed from the disk does not switch the others off, and the SELECT MOD page, which shows what is on, agrees with what runs.
   What is mounted is all that counts afterwards: the co-op hash, the stamp of a save and the "other mods" line of a loaded save
   describe the mods that really run, not the ones that were asked for.
 - **`--mod`**: a whole request typed by a person or a script. One name that cannot be started leaves the plain game, with the
@@ -167,7 +167,7 @@ the others depends on who chose (T13-041):
 
 A `mods.toml` that is there and cannot be read (not TOML, or `enabled` is not a list) counts as no choice, as before, so the
 install's `CurrentMod.txt` may then decide; but the HUD now says "mods.toml cannot be read (...), so the mods you chose are not
-used. The file is left as it is." The game never deletes or rewrites the file on its own; the next change on the MODS page
+used. The file is left as it is." The game never deletes or rewrites the file on its own; the next change on the SELECT MOD page
 writes a new one.
 
 A mod can carry a `ReplaceHistory.txt` (`Content/<Mod>/`, in its archive or on disk): pairs `"old path" "new path"`. The original
