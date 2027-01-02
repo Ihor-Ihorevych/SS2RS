@@ -1071,6 +1071,9 @@ impl PlaySession {
         if !dt.is_finite() || dt < 0.0 {
             return;
         }
+        // T08-198: whose turn it is outlives a session: after a game joined as the second player it was still
+        // that one's in a game played alone, and nobody there was to blame for a hit.
+        self.gameplay.set_acting_slot(u32::from(self.active.0));
         // T08-036: a co-op replica never runs the world's part; the host owns it.
         let host = self.replica.is_none();
         let world = self.world_phase && host;

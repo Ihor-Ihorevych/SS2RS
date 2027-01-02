@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- A single-player game, or one you host, after a co-op game you joined in the same run: an enemy you hit from behind turns on you again, and the level's scripts know that it was you who hit something.
 
 - Copying the game's files: after a copy that was stopped and then a whole one from another folder, the game no longer asks at every start to finish the copy, and the piece that was left no longer takes up space.
 - Android: the game remembers the list of the files in its archives between starts, as on a PC, instead of reading it anew each time.

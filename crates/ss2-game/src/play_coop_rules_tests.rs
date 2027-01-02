@@ -1054,6 +1054,34 @@ fn a_fire_of_the_second_player_turns_and_scores_for_him() {
     assert_eq!(s.player_stats(PlayerSlot(0)).unwrap().kills, 0);
 }
 
+/// T08-198: a game played alone after one joined as the second player: who hurts an enemy is the first player again.
+#[test]
+fn a_game_after_a_joined_one_blames_its_own_player() {
+    let mut joined = team();
+    joined.set_local_player(PlayerSlot(1));
+    joined.update(&PlayInput::default(), DT);
+    drop(joined);
+
+    let room = Arc::new(LevelScene::test_room());
+    let physics = build_static(&room).unwrap();
+    let mut s = PlaySession::new(room, physics);
+    let id = hunter(&mut s);
+    s.update(&PlayInput::default(), DT);
+    let puppet = s.gameplay_mut().puppet_mut(id).unwrap();
+    crate::projectile::DamageTarget::receive_damage(
+        puppet,
+        crate::projectile::DamageHit {
+            amount: 1.0,
+            damage_type: DamageType::Bullet,
+            dealer: PLAYER_TARGET,
+            impulse: None,
+            direction: Vec3::Z,
+            point: Vec3::ZERO,
+        },
+    );
+    assert_eq!(puppet.damaged_by_seat, 0);
+}
+
 /// T09-855: a burn's kill is multiplied by the Serious Score of who lit it.
 #[test]
 fn a_burn_takes_the_serious_score_of_who_lit_it() {
