@@ -2958,14 +2958,6 @@ impl WorldGpu {
         // T04-076: the water's waves and bump maps, the layered grounds' tilings.
         self.water.update(queue, self.animation_time, self.srgb);
         self.layered.update(queue, self.animation_time);
-        self.refraction.update(
-            queue,
-            camera,
-            size,
-            self.animation_time,
-            self.srgb,
-            &self.skinned,
-        );
         let aspect = size.0 as f32 / size.1.max(1) as f32;
         // The haze's far clip plane (RFC 0013 amendment 73): the projection is cut there, so every pass of the world that
         // reads the camera uniform stops at it, and so does the cull below. The sky is drawn around the eye (it is a
@@ -2975,6 +2967,17 @@ impl WorldGpu {
         let frustum = Frustum::from_camera_clipped(camera, aspect, self.fog.and_then(|f| f.clip));
         self.lod.begin_frame(camera, aspect, self.view_distance);
         self.update_levels(queue);
+        self.layered.choose(&self.lod);
+        self.water.choose(&self.lod);
+        self.refraction.update(
+            queue,
+            camera,
+            size,
+            self.animation_time,
+            self.srgb,
+            &self.skinned,
+            &self.lod,
+        );
         self.write_pending_palettes(device, &frustum);
         let mut uniform = [0f32; 32];
         uniform[..16].copy_from_slice(&clipped.to_cols_array());
