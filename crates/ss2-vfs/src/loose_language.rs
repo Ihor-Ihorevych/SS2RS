@@ -159,6 +159,11 @@ impl std::fmt::Debug for LooseLanguageFiles {
     }
 }
 
+/// Whether two names of files differ in case at most, in any alphabet (a mod's folder may be called `Зима`).
+fn same_but_for_case(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b) || a.to_lowercase() == b.to_lowercase()
+}
+
 /// The folders of `dir` called `name` ignoring case, in name order. A file system that tells the cases apart may have several.
 #[must_use]
 pub fn folders_ignoring_case(dir: &Path, name: &str) -> Vec<PathBuf> {
@@ -169,7 +174,7 @@ pub fn folders_ignoring_case(dir: &Path, name: &str) -> Vec<PathBuf> {
         .flatten()
         .filter_map(|entry| {
             let file_name = entry.file_name().into_string().ok()?;
-            (file_name.eq_ignore_ascii_case(name) && entry.file_type().ok()?.is_dir())
+            (same_but_for_case(&file_name, name) && entry.file_type().ok()?.is_dir())
                 .then(|| (file_name, entry.path()))
         })
         .collect();
@@ -205,7 +210,7 @@ pub fn find_ignoring_case(root: &Path, relative: &str) -> Option<PathBuf> {
                 let matches = entry
                     .file_name()
                     .to_str()
-                    .is_some_and(|name| name.eq_ignore_ascii_case(part));
+                    .is_some_and(|name| same_but_for_case(name, part));
                 let wanted = entry
                     .file_type()
                     .is_ok_and(|kind| if last { kind.is_file() } else { kind.is_dir() });
@@ -1121,5 +1126,13 @@ mod tests {
         );
         // A folder is not a file.
         assert!(find_ignoring_case(dir.path(), "Content/SeriousSam2").is_none());
+        // A mod's folder in another alphabet, asked for by its id.
+        write(dir.path(), "content/Зима/Зима.ini", b"x=2");
+        let found = find_ignoring_case(dir.path(), "Content/зима/зима.ini").unwrap();
+        assert_eq!(fs::read(found).unwrap(), b"x=2");
+        assert_eq!(
+            folders_ignoring_case(&dir.path().join("content"), "зима").len(),
+            1
+        );
     }
 }
