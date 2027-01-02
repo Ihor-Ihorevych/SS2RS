@@ -79,6 +79,19 @@ pub struct ArchiveVfs {
     file: Arc<Mutex<File>>,
 }
 
+/// The folder the app handed over with [`set_archive_index_dir`].
+static INDEX_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Hand over the folder where the indexes of the install's and the mods' archives are kept (T03-170): every mount
+/// afterwards reads them from there and writes those that are missing. `None`, as at the start, keeps none: each mount
+/// reads the headers of all entries. Only the app knows the folder: on Android there is none the system would name, and a
+/// test must not write into the player's. A file in it that is stale or damaged is ignored and written anew.
+pub fn set_archive_index_dir(dir: Option<PathBuf>) {
+    *INDEX_DIR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
+}
+
 fn zip_error(path: &Path, name: &str, e: zip::result::ZipError) -> Error {
     match e {
         zip::result::ZipError::Io(io) => Error::io(path, io),
@@ -112,7 +125,9 @@ impl ArchiveVfs {
     }
 
     pub(crate) fn cache_dir() -> Option<PathBuf> {
-        directories::BaseDirs::new().map(|dirs| dirs.cache_dir().join("SS2RS/archive-index"))
+        (INDEX_DIR.lock())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 
     pub(crate) fn from_cached_file(path: &Path, cache_dir: Option<&Path>) -> Result<Self> {

@@ -12,6 +12,7 @@ mod author.
 
 ### Fixed
 
+- Android: the game remembers the list of the files in its archives between starts, as on a PC, instead of reading it anew each time.
 - Menus without a mouse: the Enter key of the number pad, held a little too long, no longer chooses on the next screen too; left and right in the lists of saved games and profiles stop at the ends instead of jumping about; and back from "Single Player" the main menu stands on that row again.
 - Co-op: the shots of a player who has joined hit enemies on a moving lift where they are seen, and go through a door as soon as it is seen open.
 - Co-op: the rockets, grenades, plasma and flames of a player who has joined no longer fly through shut doors and lifts.

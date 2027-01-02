@@ -50,7 +50,7 @@ use std::io::{Read, Seek};
 
 use ss2_core::{Error, Result};
 
-pub use archive::ArchiveVfs;
+pub use archive::{ArchiveVfs, set_archive_index_dir};
 pub use check::{ArchiveInfo, Finding, InstallReport, PatchLevel, Severity, check_install};
 pub use directory::DirectoryVfs;
 pub use install::{archive_load_order, mount_install};
