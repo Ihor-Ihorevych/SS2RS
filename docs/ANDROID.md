@@ -447,6 +447,9 @@ validation error and the same picture.
 
 ## Phone play notes (T03-090 to T03-092, 2026-12-19)
 
+**2027-01-02: the owner, who plays on a phone, finds Android "totally fine".** The roadmap lines that waited for that (T03-050, T03-072, T03-073, T03-092,
+T03-093, T09-327) are closed; the notes below are from the first session and were not measured again.
+
 First measurements on a POCO X6 Pro (Dimensity 8300 class CPU with 4 big and 4 little cores, Mali-G615 MC6, Android 16, a 2712 by 1220
 screen at up to 120 Hz), the APK of the `android` profile, `1_2_ApproachingVillage` / M'Keke Village from the campaign start. Taken from
 `adb logcat -s SS2RS`; nothing was taken from the owner's play beyond reading the log.
