@@ -301,17 +301,14 @@ pub fn discover_mods(vfs: &dyn Vfs) -> Result<Vec<ModInfo>> {
     Ok(mods)
 }
 
-/// The folder `Content/<mod_id>/` of the install, found case-insensitively.
+/// The folder `Content/<mod_id>/` of the install, found case-insensitively, as the id was made: with every letter that has a
+/// lower case, not only those of ASCII (T13-044).
 pub(crate) fn mod_folder(install_dir: &Path, mod_id: &str) -> Result<PathBuf> {
     let content = install_dir.join("Content");
+    let wanted = mod_id.to_lowercase();
     for entry in std::fs::read_dir(&content).map_err(|e| Error::io(&content, e))? {
         let entry = entry.map_err(|e| Error::io(&content, e))?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(mod_id)
-            && entry.path().is_dir()
-        {
+        if entry.file_name().to_string_lossy().to_lowercase() == wanted && entry.path().is_dir() {
             return Ok(entry.path());
         }
     }
