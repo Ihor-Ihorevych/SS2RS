@@ -23,7 +23,7 @@ handle suspend/surface-loss in the lifecycle contract; no mouse-only assumptions
 
 ## Other PC platforms (after Windows works; before M8)
 - [x] **T03-026** · Windows: portable zip (`release.yml`), DPI-awareness manifest (per-monitor v2, long paths, UTF-8 code page) and the Windows 10+ baseline in `ss2-app.exe`; installer and code signing split into T03-035 · `S` · `P1` · 🟢
-- [ ] **T03-011** · Linux: Wayland+X11, AppImage/Flatpak, Steam Deck/gamescope, handheld controller layouts · `M` · `P2`
+- [~] **T03-011** [INPRG @Ihor-Ihorevych · branch `T03-011-linux-appimage` · 2027-01-02] · Linux: Wayland+X11, AppImage/Flatpak, Steam Deck/gamescope, handheld controller layouts · `M` · `P2`
 - [~] **T03-010** [INPRG @Ihor-Ihorevych · branch `T03-010-mac-app` · 2027-01-02] · macOS: `.app` bundle, Metal path verification, notarization notes, Apple Silicon + x86_64 · `M` · `P2`
 
 ## Android port (started 2026-12-19 by the owner's decision: the core lines below are `P1`; T03-022, T03-023 and T03-025 stay `PHASE 2`)
