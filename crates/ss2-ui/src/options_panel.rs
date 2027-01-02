@@ -380,8 +380,9 @@ impl OptionsPanel {
             && self.rows_in_tab() > self.visible()
     }
 
-    /// Scroll by a finger dragging the rows (T03-106): they follow it, `canvas_dy` canvas units down when positive. The focus
-    /// goes to a row still in view, so that the list does not jump back to it.
+    /// Scroll by a finger dragging the rows (T03-106): they follow it, `canvas_dy` canvas units down when positive. The row in
+    /// focus, or the one it comes back to from a button or a tab (T10-226), is then one still in view, so that the list does not
+    /// jump back to it.
     pub fn pan(&mut self, canvas_dy: f32) {
         if !self.scrollable() || !canvas_dy.is_finite() {
             return;
@@ -396,18 +397,16 @@ impl OptionsPanel {
         self.pan_rest -= rows;
         let most = self.rows_in_tab().saturating_sub(self.visible());
         self.scroll = (self.scroll as isize + rows as isize).clamp(0, most as isize) as usize;
-        if self.slot == Slot::Row {
-            let at = self
-                .row_index()
-                .clamp(self.scroll, self.scroll + self.visible() - 1);
-            if let Some(id) = self
-                .screen
-                .rows_in(self.screen.tab())
-                .get(at)
-                .map(|r| r.id.clone())
-            {
-                self.screen.focus_row(&id);
-            }
+        let at = self
+            .row_index()
+            .clamp(self.scroll, self.scroll + self.visible() - 1);
+        if let Some(id) = self
+            .screen
+            .rows_in(self.screen.tab())
+            .get(at)
+            .map(|r| r.id.clone())
+        {
+            self.screen.focus_row(&id);
         }
     }
 

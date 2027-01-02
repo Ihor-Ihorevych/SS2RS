@@ -1180,6 +1180,58 @@ fn a_long_save_name_stays_beside_the_list_and_inside_the_question() {
     assert!(left >= 150.0 * SX && right <= 490.0 * SX, "{left} {right}");
 }
 
+/// T10-226: what the mod page says of a mod stays right of the list, which ends at 364.5 units, and left of the edge at 640.
+#[test]
+fn what_a_mod_page_says_stays_beside_the_list() {
+    use crate::slot_screen::{SlotEntry, SlotMode, SlotScreen};
+    let mut entry = SlotEntry::new("m", &"W".repeat(80), "", &"W".repeat(80));
+    entry.details = vec!["W".repeat(mods::DETAIL_COLUMNS), "short".to_owned()];
+    let slots = SlotScreen::new(SlotMode::Mods, vec![entry]);
+    // Letters half as wide as their line is high, about what wide ones of the real fonts are.
+    let skin = MenuSkin::new(
+        font_with(MenuImage::ZurichFont, 50),
+        font_with(MenuImage::VerdanaFont, 50),
+    );
+    for text_scale in [1.0, 1.25] {
+        // The letters in `font` whose middle is within `rows` (in 640 by 480 units): their left and right ends, and a height.
+        let span = |font: MenuImage, rows: (f32, f32)| {
+            let mut frame = HudFrame {
+                text_scale,
+                ..HudFrame::default()
+            };
+            skin.draw_slots(&slots.view(), 0.25, &mut frame);
+            frame
+                .cmds
+                .iter()
+                .filter_map(|c| match c {
+                    HudCmd::Image { image, rect, .. }
+                        if *image == HudImage::Menu(font)
+                            && rect.x > 300.0 * SX
+                            && (rows.0 * SY..rows.1 * SY).contains(&(rect.y + rect.h / 2.0)) =>
+                    {
+                        Some((rect.x, rect.x + rect.w, rect.h))
+                    }
+                    _ => None,
+                })
+                .fold((f32::MAX, f32::MIN, 0.0_f32), |a, b| {
+                    (a.0.min(b.0), a.1.max(b.1), a.2.max(b.2))
+                })
+        };
+        let small = MenuImage::VerdanaFont;
+        let status = span(small, (138.0, 154.0));
+        let (first, second) = (span(small, (164.0, 177.0)), span(small, (178.0, 191.0)));
+        for (what, (left, right, _)) in [("status", status), ("line", first), ("line", second)] {
+            let inside = left >= 364.5 * SX && left < right && right <= 640.0 * SX;
+            assert!(inside, "{what} at {text_scale}: {left} {right}");
+        }
+        // The lines of one text are of one size.
+        assert!((first.2 - second.2).abs() < 0.01, "{first:?} {second:?}");
+        // The name has the large font to itself on this side, but for the list's own row.
+        let name = span(MenuImage::ZurichFont, (112.0, 140.0));
+        assert!(name.1 <= 640.0 * SX, "name at {text_scale}: {name:?}");
+    }
+}
+
 #[test]
 fn a_long_page_caption_ends_before_the_logo() {
     let mut view = options_menu().options_panel().unwrap().view();

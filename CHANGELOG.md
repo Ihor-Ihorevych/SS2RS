@@ -545,6 +545,7 @@ What changed in the nightly builds on the way to the first release, in detail.
 - Dedicated server: `ss2-app --log-level LEVEL` sets how much a run logs, and `cargo build -p ss2-app --no-default-features` makes a build for a Linux server that needs no sound or gamepad libraries.
 
 ### Fixed
+- Menus: a long mod name on the mods page no longer runs into the list, and an options page scrolled by its edge stays where the finger left it.
 
 - Jumping on a moving lift or platform works as in the original: you fly along with it and come down where you jumped, instead of being left behind or falling through a lift that goes up fast, and whoever jumps or walks off one keeps its speed (T07-100).
 - Co-op over a slow connection: whom a portal, a respawn or a late moment of the connection puts on a fast lift stands on it at once, instead of hanging over it until it stops (T07-100).
