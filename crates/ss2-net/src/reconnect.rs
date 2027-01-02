@@ -121,11 +121,13 @@ impl SeatKeeper {
     }
 
     /// A player was admitted into `slot` with this `token` (the keeper does not make tokens: the caller supplies unguessable ones). A token already in use for
-    /// another seat is **replaced** for the old seat: the old holder loses it, which keeps tokens unique.
-    pub fn player_joined(&mut self, slot: u8, name: &str, token: Token) {
-        self.held.remove(&token);
+    /// another seat is **replaced** for the old seat: the old holder loses it, which keeps tokens unique. If that one was held, its slot is returned: nobody comes back
+    /// to it any more, so the caller has to end it.
+    pub fn player_joined(&mut self, slot: u8, name: &str, token: Token) -> Option<u8> {
+        let gone = self.held.remove(&token).map(|r| r.slot);
         self.active.retain(|s, (_, t)| *s == slot || *t != token);
         self.active.insert(slot, (name.to_owned(), token));
+        gone.filter(|s| *s != slot)
     }
 
     /// A player's connection ended. A [`TimedOut`](LeaveReason::TimedOut) player's seat is held for the grace period (if there is room among the held seats); any other
@@ -766,7 +768,8 @@ mod tests {
         k.player_joined(0, "A", token(1));
         k.player_left(0, LeaveReason::TimedOut, 0, 0);
         assert!(k.is_held(0));
-        k.player_joined(1, "B", token(1)); // a token handed out twice: the new owner wins, the stale reservation goes
+        // a token handed out twice: the new owner wins, the stale reservation goes, and the caller hears of it
+        assert_eq!(k.player_joined(1, "B", token(1)), Some(0));
         assert!(
             !k.is_held(0),
             "A's reservation was dropped, so the seat can be given away"

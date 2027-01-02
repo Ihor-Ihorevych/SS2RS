@@ -862,6 +862,19 @@ const MAX_SAY_DEBT_US: u64 = 5 * SAY_COST_US;
 /// How many things one player said wait for the next frame of a host that is busy with something else; the debt lets as many through.
 const MAX_DEFERRED_SAYS: usize = 5;
 
+/// Whose event it is.
+fn slot_of(event: &HostLinkEvent) -> u8 {
+    match event {
+        HostLinkEvent::Joined { slot, .. }
+        | HostLinkEvent::Rejoined { slot }
+        | HostLinkEvent::Left { slot }
+        | HostLinkEvent::Ready { slot, .. }
+        | HostLinkEvent::Said { slot, .. }
+        | HostLinkEvent::Input { slot, .. }
+        | HostLinkEvent::LateInput { slot, .. } => *slot,
+    }
+}
+
 /// T08-021b: a client with this many refused inputs is thrown out (chosen: an honest one has none, the transport's
 /// checksums drop damaged packets before they come here).
 const MAX_REFUSED_INPUTS: u32 = 120;
@@ -1062,6 +1075,24 @@ impl<L: HostLink> HostRuntime<L> {
                     self.deferred.retain(
                         |e| !matches!(e, HostLinkEvent::Ready { slot: s, .. } if *s == slot),
                     );
+                }
+                if let HostLinkEvent::Rejoined { slot } = event {
+                    self.deferred.retain(
+                        |e| !matches!(e, HostLinkEvent::Rejoined { slot: s } if *s == slot),
+                    );
+                }
+                // T08-205: who came and went again while the host waited was never there.
+                if let HostLinkEvent::Left { slot } = event
+                    && let Some(came) = (self.deferred.iter()).rposition(
+                        |e| matches!(e, HostLinkEvent::Joined { slot: s, .. } if *s == slot),
+                    )
+                {
+                    let mut at = 0;
+                    self.deferred.retain(|e| {
+                        at += 1;
+                        at <= came || slot_of(e) != slot
+                    });
+                    continue;
                 }
                 // T08-029b: nor does a player who says things without end fill the host while it loads or shows the statistics
                 // (a hosted game may stay there for minutes): the frame lets through five at once and drops the rest anyway.
