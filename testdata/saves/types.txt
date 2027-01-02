@@ -1,4 +1,4 @@
-0.1.8
+0.1.9
 AbilityMask
 AbilityMask.and: u32
 AbilityMask.or: u32
@@ -2560,6 +2560,7 @@ PuppetBrain
 PuppetBrain.attacks: AttackTables
 PuppetBrain.def: Arc<CompiledBehavior>
 PuppetExplosion
+PuppetExplosion.by_thing: bool
 PuppetExplosion.collider: ColliderId
 PuppetExplosion.dealer: TargetId
 PuppetExplosion.entity: EntityId
