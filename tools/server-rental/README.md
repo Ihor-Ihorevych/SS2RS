@@ -88,10 +88,24 @@ once and for half an hour, and the server then belongs to that Telegram account 
 
 An update of the program: stop the service, change the files, start it. Running servers go on where they were with the lost time given back, but their players have to join again.
 
+## How much it takes
+
+Measured on 2027-01-02 on a rented machine with 6 virtual cores and 3 GB of memory (Ubuntu 24.04, systemd 255), with the limits of `ss2rs-rental.service` and all test players on the same machine:
+
+| | |
+|---|---|
+| An empty server | 85 to 150 MB, up to 177 MB while it starts; under 1 % of a core; ready after 6 to 9 s |
+| A server with 7 test players who walk and shoot | 11 to 17 % of a core, hardly more memory |
+| Four of them, 28 players | 12 % of the whole machine with the test players' own share, every simulation step on time (60 a second), no gap over 64 ms |
+| All four change the level at once | one second at 62 % of the machine |
+| The service stopped and started | stopped in 0.7 s, all four servers back after 8 s, with the lost time given back |
+
+The levels were 1-1, 1-3, 2-4 and 7-4, then 1-2 on all. Not measured: the traffic on a real line, real players deep in a big fight, and the other levels.
+
 ## Tests
 
 ```
 python -m unittest discover -s tests -t .
 ```
 
-They use stand-ins for the game (`tests/fake_game.py`) and for Telegram. What they do not cover: the real game, the real Telegram, a real web server in front, and many servers at once. The lines for Caddy and the systemd unit have not been run yet either.
+They use stand-ins for the game (`tests/fake_game.py`) and for Telegram. What they do not cover: the real game, the real Telegram, a real web server in front, and many servers at once. The lines for Caddy have not been run yet either; the unit's limits have (see above), the file itself not.
