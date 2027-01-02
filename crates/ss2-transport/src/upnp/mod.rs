@@ -212,25 +212,67 @@ impl Drop for PortMapper {
     }
 }
 
+/// What one look at the router came to.
+enum Round {
+    /// The port is forwarded; `permanent` when the router keeps it without a lease.
+    Open { external: Ipv4Addr, permanent: bool },
+    /// The router's outside address is not a public one: nothing to open.
+    Shared { external: Ipv4Addr },
+}
+
+/// Forward the port through `igd`, or renew that.
+fn forward(cfg: &Config, port: u16, igd: &igd::Igd) -> Result<Round, Failure> {
+    let external = igd.external_address(cfg)?;
+    if is_shared_address(external) {
+        return Ok(Round::Shared { external });
+    }
+    let permanent = igd.open(cfg, port)?;
+    Ok(Round::Open {
+        external,
+        permanent,
+    })
+}
+
+/// One look at the router, through the one in `known` where there is one. A router that restarted may have moved its service to
+/// another place, and another one may stand there now (T08-209): where the known one fails, the search is made again.
+fn look(cfg: &Config, port: u16, known: &mut Option<igd::Igd>) -> Result<Round, Failure> {
+    if let Some(igd) = known
+        && let Ok(round) = forward(cfg, port, igd)
+    {
+        return Ok(round);
+    }
+    *known = None;
+    forward(cfg, port, known.insert(igd::find(cfg)?))
+}
+
+/// Whether a failure may be over in a minute: a router that starts, or that is not connected yet.
+fn may_pass(failure: Failure) -> bool {
+    matches!(
+        failure,
+        Failure::NoRouter | Failure::Network | Failure::NoExternalAddress
+    )
+}
+
 /// The thread: find the router, forward the port, renew until told to stop, then delete the mapping.
 fn run(cfg: &Config, port: u16, shared: &Shared, stop: &Receiver<()>) {
-    let igd = match igd::find(cfg) {
-        Ok(igd) => igd,
-        Err(f) => return shared.set(Status::Failed(f)),
-    };
+    let mut known = None;
     let mut mapped = false;
     loop {
-        let wait;
-        match igd.external_address(cfg) {
-            Err(f) => {
-                if !mapped {
-                    return shared.set(Status::Failed(f));
+        let wait = match look(cfg, port, &mut known) {
+            Ok(Round::Open {
+                external,
+                permanent,
+            }) => {
+                mapped = true;
+                shared.set(Status::Mapped { external, port });
+                if permanent {
+                    PERMANENT_CHECK.max(cfg.renew_every)
+                } else {
+                    cfg.renew_every
                 }
-                wait = RETRY.min(cfg.renew_every);
             }
-            Ok(external) if is_shared_address(external) => {
-                // Nothing to open: the internet cannot reach this address.
-                if mapped {
+            Ok(Round::Shared { external }) => {
+                if mapped && let Some(igd) = &known {
                     igd.close(cfg, port);
                 }
                 shared.set(Status::Shared { external });
@@ -238,36 +280,28 @@ fn run(cfg: &Config, port: u16, shared: &Shared, stop: &Receiver<()>) {
                 let _ = stop.recv();
                 return;
             }
-            Ok(external) => match igd.open(cfg, port) {
-                Ok(permanent) => {
-                    mapped = true;
-                    shared.set(Status::Mapped { external, port });
-                    wait = if permanent {
-                        PERMANENT_CHECK.max(cfg.renew_every)
-                    } else {
-                        cfg.renew_every
-                    };
+            Err(failure) => {
+                // The host is told once that it does not work, and not again for each try.
+                if !matches!(shared.get().1, Status::Failed(_)) {
+                    shared.set(Status::Failed(failure));
                 }
-                Err(f) => {
-                    if !mapped {
-                        return shared.set(Status::Failed(f));
-                    }
-                    shared.set(Status::Failed(f));
-                    wait = RETRY.min(cfg.renew_every);
+                if !mapped && !may_pass(failure) {
+                    return;
                 }
-            },
-        }
+                RETRY.min(cfg.renew_every)
+            }
+        };
         match stop.recv_timeout(wait) {
             Err(RecvTimeoutError::Timeout) => {}
             Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    if mapped {
+    if mapped && let Some(igd) = &known {
         igd.close(cfg, port);
     }
 }
 
-/// How soon a failed renewal is tried again.
+/// How soon a failed try is made again.
 const RETRY: Duration = Duration::from_secs(60);
 /// How often a permanent mapping is looked at (a router that restarted forgets it).
 const PERMANENT_CHECK: Duration = Duration::from_secs(600);

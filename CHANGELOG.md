@@ -16,6 +16,8 @@ mod author.
 
 ### Fixed
 
+- Co-op, "Open port on router": when the router restarts while you host, or is not connected yet when you start, the game finds it again and opens the port within a minute or so of trying. It gave up, or went on showing an address that no longer worked.
+- Co-op: the list of found games no longer jumps to its top when one of them is missing for a moment.
 - Co-op: a visitor with a changed game could leave empty seats behind on a server, so that others were refused or did not get their own place back after a lost connection.
 - With a mod on, such as Renovation, the keys, the mouse settings, the crosshair and the picture settings are those the player had with that mod in the original game, not those of the plain game.
 - The cloth of flags no longer hangs in the air when its pole is too far away to be drawn, and the water of wells, fountains and pools and the glass of a building go with the rest of it.

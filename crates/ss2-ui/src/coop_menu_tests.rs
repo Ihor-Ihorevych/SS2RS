@@ -185,6 +185,28 @@ fn a_found_game_with_other_mods_says_so_before_the_join() {
     ));
 }
 
+/// T08-209: one lost answer takes a game off the list; the list stays where the player had scrolled it.
+#[test]
+fn a_game_that_goes_off_the_list_does_not_send_the_list_to_its_top() {
+    let mut m = menu();
+    enter_at(&mut m, 0);
+    let all: Vec<_> = (0..30)
+        .map(|i| game(&format!("10.0.0.{i}:25600"), Build::Same))
+        .collect();
+    m.set_found_games(all.clone());
+    for _ in 0..20 {
+        nav(&mut m, NavInput::Down);
+    }
+    let mut fewer = all;
+    fewer.remove(20);
+    m.set_found_games(fewer);
+    assert!(m.view().more_above, "still down the list");
+    assert!(matches!(
+        nav(&mut m, NavInput::Activate),
+        Some(CoopMenuCommand::Start(r)) if r.address == "10.0.0.21:25600"
+    ));
+}
+
 #[test]
 fn a_found_game_is_listed_and_selecting_it_joins() {
     let mut m = menu();
@@ -213,7 +235,8 @@ fn a_found_game_is_listed_and_selecting_it_joins() {
     m.handle(WizardInput::Ui(UiInput::PointerPressed(p)));
     m.set_found_games(vec![game("10.0.0.3:1", Build::Same); 30]);
     assert_eq!(m.handle(WizardInput::Ui(UiInput::PointerReleased(p))), None);
-    // A long list scrolls and stays above the button bar.
+    // A long list scrolls and stays above the button bar: up from the second row, where the focus stayed, past the first to the last.
+    nav(&mut m, NavInput::Up);
     nav(&mut m, NavInput::Up);
     let view = m.view();
     assert!(view.more_above && !view.more_below);
