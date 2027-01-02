@@ -694,9 +694,14 @@ impl DeviceReport {
     /// The quality tier to start a player on before they have chosen one themselves (roadmap T04-020b): what
     /// the adapter turned out to be is the only signal, so this stays conservative. Software and anything with a
     /// small texture-size limit (a very old or constrained device) get [`QualityTier::Low`]; an integrated GPU
-    /// without that limitation gets [`QualityTier::Medium`]; a discrete or virtual GPU gets [`QualityTier::High`].
+    /// without that limitation gets [`QualityTier::Medium`], and so does every phone: over OpenGL, which the weaker ones use, some
+    /// chips do not say what they are (T04-193). A discrete or virtual GPU gets [`QualityTier::High`].
     /// Never [`QualityTier::Ultra`]: that one is always an explicit choice.
     pub fn default_quality_tier(&self) -> QualityTier {
+        self.tier_on(cfg!(target_os = "android"))
+    }
+
+    fn tier_on(&self, phone: bool) -> QualityTier {
         let max_texture = self
             .limits
             .iter()
@@ -705,7 +710,7 @@ impl DeviceReport {
         if self.is_software() || max_texture < 4096 {
             return QualityTier::Low;
         }
-        if self.device_type == "integrated GPU" {
+        if phone || self.device_type == "integrated GPU" {
             return QualityTier::Medium;
         }
         // T04-157: a card with little memory of its own starts lower; one whose memory is not known as it was.
@@ -1743,6 +1748,12 @@ mod tests {
         let mut integrated = sample_report();
         integrated.device_type = "integrated GPU".into();
         assert_eq!(integrated.default_quality_tier(), QualityTier::Medium);
+
+        // A phone's chip that OpenGL has no word for (T04-193).
+        let mut nameless = sample_report();
+        nameless.device_type = "other".into();
+        assert_eq!(nameless.tier_on(true), QualityTier::Medium);
+        assert_eq!(nameless.tier_on(false), QualityTier::High);
 
         let mut software = sample_report();
         software.device_type = "software (CPU)".into();
