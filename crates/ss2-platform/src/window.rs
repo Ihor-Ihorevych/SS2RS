@@ -332,6 +332,15 @@ impl PlatformWindow {
     }
 
     fn take_cursor(&self) -> Result<(), String> {
+        // T03-175: a Mac holds the pointer where it is, which may be over another program's window: the clicks went there.
+        #[cfg(target_os = "macos")]
+        {
+            let size = self.window.inner_size();
+            let middle = winit::dpi::PhysicalPosition::new(size.width / 2, size.height / 2);
+            if let Err(e) = self.window.set_cursor_position(middle) {
+                tracing::debug!("the pointer stays where it is: {e}");
+            }
+        }
         self.window
             .set_cursor_grab(CursorGrabMode::Locked)
             .or_else(|_| self.window.set_cursor_grab(CursorGrabMode::Confined))

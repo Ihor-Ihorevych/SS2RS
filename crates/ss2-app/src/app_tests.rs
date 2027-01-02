@@ -4826,6 +4826,22 @@ fn closing_the_window_in_a_game_saves_where_the_player_left_off() {
     drop_saves(&dir);
 }
 
+/// T03-175: Command+Q on a Mac ends the program with no word of a closed window; the game's own "Quit" is no such end.
+#[test]
+fn a_program_that_ends_by_itself_saves_where_the_player_left_off() {
+    let (mut a, dir) = playing_with_saves("quit-saves");
+    crate::save_writer::flush();
+    let file = dir.join(saves::LEFT_OFF_SAVE);
+    a.exit = true;
+    a.exiting();
+    assert!(!file.exists(), "the player was asked");
+    a.exit = false;
+    a.exiting();
+    assert!(file.exists(), "where the player left off");
+    let _ = std::fs::remove_file(&file);
+    drop_saves(&dir);
+}
+
 /// T10-228: Enter closed a field with Ctrl still down (Ctrl+V, Enter), and Ctrl was let go outside of it: it counted as held in the next
 /// field, where a "v" pasted again.
 #[test]

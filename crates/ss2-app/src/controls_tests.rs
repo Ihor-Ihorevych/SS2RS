@@ -380,6 +380,8 @@ fn a_waiting_row_takes_only_what_its_device_sends() {
         Capture::Take(None)
     );
     assert_eq!(capture_of(&press(KeyCode::Delete), true), Capture::Clear);
+    // T03-175: "delete" on a Mac's keyboard.
+    assert!(is_delete(KeyCode::Backspace, true) && !is_delete(KeyCode::Backspace, false));
     assert_eq!(capture_of(&click, true), Capture::Take(None));
     // A row of keys.
     assert_eq!(capture_of(&press(KeyCode::J), false), take("J"));

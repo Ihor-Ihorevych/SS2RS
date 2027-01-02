@@ -7395,6 +7395,10 @@ impl PlatformApp for App {
 
     fn exiting(&mut self) {
         self.driver_watch.set_in_use(false);
+        // T03-175: a Mac's Command+Q ends the loop with no word of a closed window. (A phone saved as it lost the focus.)
+        if !self.exit && cfg!(not(target_os = "android")) {
+            self.save_where_left_off();
+        }
         // T10-193: a slider that was let go with the game ending still gets its value kept.
         self.write_waiting_files(true);
         // T08-022b: a save on its way ends with the process otherwise.
