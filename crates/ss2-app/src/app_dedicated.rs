@@ -33,7 +33,10 @@ const STATISTICS_SECONDS: f32 = 15.0;
 const GAME_OVER_SECONDS: f32 = 8.0;
 
 /// What can be typed on the server's console.
-const ORDERS: &str = "status, kick NUMBER, ban NUMBER, map LEVEL or quit";
+const ORDERS: &str =
+    "status, kick NUMBER, ban NUMBER, map LEVEL, restart, say TEXT, report MARK or quit";
+/// The longest mark of a [`Order::Report`].
+const LONGEST_MARK: usize = 32;
 
 /// `--level last`: go on where the game was when the server ended (T08-140).
 const LAST: &str = "last";
@@ -215,6 +218,13 @@ enum Order {
     Ban(u8),
     /// Another level, or the names of all of them.
     Map(Option<String>),
+    /// The chapter again (T08-199), or the level where it has none.
+    Restart,
+    /// A line in the chat, as the server's own word (T08-199).
+    Say(String),
+    /// The level and the players on one line for a program (T08-199), with the mark it gave: no player's name or chat in the log can
+    /// pass for the answer to a mark nobody else knows.
+    Report(String),
     Quit,
     Unknown,
 }
@@ -235,8 +245,23 @@ fn quit_on_signal(say: mpsc::Sender<String>) {
 fn quit_on_signal(_say: mpsc::Sender<String>) {}
 
 fn order(line: &str) -> Option<Order> {
+    let line = line.trim();
+    if let Some((_, text)) = line
+        .split_once(char::is_whitespace)
+        .filter(|(first, _)| *first == "say")
+    {
+        return Some(Order::Say(text.trim_start().to_owned()));
+    }
     let mut words = line.split_whitespace();
     let order = match (words.next()?, words.next()) {
+        ("restart", None) => Order::Restart,
+        ("report", Some(mark))
+            if words.next().is_none()
+                && mark.len() <= LONGEST_MARK
+                && mark.bytes().all(|b| b.is_ascii_alphanumeric()) =>
+        {
+            Order::Report(mark.to_owned())
+        }
         ("status", None) => Order::Status,
         ("quit" | "exit" | "stop", None) => Order::Quit,
         ("kick", Some(slot)) => slot.parse().map_or(Order::Unknown, Order::Kick),
@@ -245,6 +270,38 @@ fn order(line: &str) -> Option<Order> {
         _ => Order::Unknown,
     };
     Some(order)
+}
+
+/// The answer to [`Order::Report`]: JSON, with the seat, the name and whether he is away of each player. No `level`: one is loading.
+fn report_line(mark: &str, level: &str, players: &[(u8, String, bool)]) -> String {
+    let quoted = |text: &str| {
+        let mut out = String::from("\"");
+        for c in text.chars() {
+            match c {
+                '"' | '\\' => out.extend(['\\', c]),
+                // The line and paragraph separators too: some programs end a line there.
+                c if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') => {
+                    out.push_str(&format!("\\u{:04x}", u32::from(c)));
+                }
+                c => out.push(c),
+            }
+        }
+        out.push('"');
+        out
+    };
+    let players: Vec<String> = players
+        .iter()
+        .map(|(seat, name, away)| {
+            let name = quoted(name);
+            format!(r#"{{"seat":{seat},"name":{name},"away":{away}}}"#)
+        })
+        .collect();
+    format!(
+        r#"report {mark} {{"level":{},"playing":{},"players":[{}]}}"#,
+        quoted(level),
+        !level.is_empty(),
+        players.join(",")
+    )
 }
 
 impl Dedicated {
@@ -613,7 +670,40 @@ impl App {
             Some(Order::Map(None)) => {
                 tracing::info!("the levels: {}", self.level_names().join(", "));
             }
+            Some(Order::Restart) => {
+                let level = match (&self.phase, &self.dedicated) {
+                    (Some(Phase::Playing(p)), _) => p.level_id.clone(),
+                    (_, Some(server)) if self.level_end.is_some() => server.place.level.clone(),
+                    _ => {
+                        tracing::info!("nothing to start again: a level is loading");
+                        return;
+                    }
+                };
+                self.start_again(level);
+            }
+            Some(Order::Say(text)) => match &mut self.phase {
+                Some(Phase::Playing(p)) => p.session.chat(PlayerSlot::HOST, &text),
+                _ => tracing::info!("nobody hears it: a level is loading"),
+            },
+            Some(Order::Report(mark)) => {
+                let (mut level, mut players) = ("", Vec::new());
+                if let Some(Phase::Playing(p)) = &self.phase {
+                    level = &p.level_id;
+                    players.extend(p.session.seated().into_iter().map(|slot| {
+                        let name = p.session.player_name(slot).unwrap_or("").to_owned();
+                        (slot.0, name, p.session.is_away(slot))
+                    }));
+                }
+                tracing::info!("{}", report_line(&mark, level, &players));
+            }
             Some(Order::Unknown) => tracing::info!("unknown: type {ORDERS}"),
+        }
+    }
+
+    /// The chapter again, or the `level` from its start where there is none to go back to (the statistics stand there, for example).
+    fn start_again(&mut self, level: String) {
+        if self.level_end.is_some() || !self.restart_chapter() {
+            self.change_level(level);
         }
     }
 
@@ -684,9 +774,7 @@ impl App {
                         None => {}
                         Some(Wish::Restart) => {
                             tracing::info!("the players start the chapter again");
-                            if !self.restart_chapter() {
-                                self.change_level(here);
-                            }
+                            self.start_again(here);
                         }
                         Some(Wish::Level(level)) => {
                             tracing::info!("the players chose the level");

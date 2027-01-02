@@ -10,6 +10,9 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+- Dedicated server: its console also takes `restart` (the chapter again), `say` (a line in the chat) and `report` (the level and the players, for a program that runs servers).
+
 ### Fixed
 
 - Android: a phone that plays straight from the shared folder no longer takes over the amount of grass and particles that was set on the PC, which could make it slow.

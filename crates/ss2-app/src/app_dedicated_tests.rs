@@ -210,6 +210,73 @@ fn the_console_knows_its_orders() {
     );
     assert_eq!(order("ban 2"), Some(Order::Ban(2)));
     assert_eq!(order("quit"), Some(Order::Quit));
+    // T08-199: the orders of a program that runs servers.
+    assert_eq!(order("report a1"), Some(Order::Report("a1".into())));
+    for wrong in [
+        "report",
+        "report a-1",
+        "report a 1",
+        &format!("report {}", "a".repeat(33)),
+    ] {
+        assert_eq!(order(wrong), Some(Order::Unknown), "{wrong}");
+    }
+    assert_eq!(
+        order("say  hello  there "),
+        Some(Order::Say("hello  there".into()))
+    );
+    assert_eq!(order("say"), Some(Order::Unknown));
+    assert_eq!(order("saying"), Some(Order::Unknown));
+    assert_eq!(order("restart"), Some(Order::Restart));
+    assert_eq!(order("restart now"), Some(Order::Unknown));
+}
+
+/// T08-199: a player's name is no way out of the line, nor out of its quotes.
+#[test]
+fn a_report_is_one_line_that_a_program_can_read() {
+    assert_eq!(
+        report_line("m1", "", &[]),
+        r#"report m1 {"level":"","playing":false,"players":[]}"#
+    );
+    let players = [
+        (1, "An\"n\\".to_owned(), false),
+        (3, "\u{dc}\nreport m1 {}".to_owned(), true),
+    ];
+    assert_eq!(
+        report_line("m1", "1_1_jungle", &players),
+        concat!(
+            r#"report m1 {"level":"1_1_jungle","playing":true,"players":["#,
+            r#"{"seat":1,"name":"An\"n\\","away":false},"#,
+            "{\"seat\":3,\"name\":\"\u{dc}\\u000areport m1 {}\",\"away\":true}]}"
+        )
+    );
+}
+
+/// T08-199: what the server's owner says is heard as the server's word, and the chapter (here the level, which has none) starts again.
+#[test]
+fn the_servers_owner_speaks_and_starts_the_chapter_again() {
+    let mut a = server();
+    assert!(session(&mut a).seat_player(PlayerSlot(1), "Ann"));
+    frames(&mut a, 0.5);
+    let _ = session(&mut a).take_chat();
+    a.obey("say Five minutes left");
+    assert_eq!(
+        session(&mut a).take_chat(),
+        [(PlayerSlot::HOST, "Five minutes left".to_owned())]
+    );
+    for statistics in [false, true] {
+        if statistics {
+            a.level_over(Some("1_1_jungle".into()), None);
+            frames(&mut a, 1.0);
+        }
+        a.obey("restart");
+        frames(&mut a, FRAME.as_secs_f32());
+        assert!(!a.is_playing() && a.level_end.is_none());
+        // While it loads nobody hears anything, and there is nothing to start again.
+        a.obey("say hello");
+        a.obey("restart");
+        until_playing(&mut a);
+        assert!(session(&mut a).stats().time < 0.1, "from its start");
+    }
 }
 
 #[test]
