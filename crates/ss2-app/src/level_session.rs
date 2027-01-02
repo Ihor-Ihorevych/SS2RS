@@ -1574,6 +1574,11 @@ pub(crate) fn upload_world(
                             let m = renderer
                                 .create_layered_mesh(&part.mesh, mask_uvs)
                                 .map_err(|e| e.to_string())?;
+                            if let Some(cull) = &cull {
+                                renderer
+                                    .set_mesh_cull(m, cull.clone())
+                                    .map_err(|e| e.to_string())?;
+                            }
                             report.meshes += 1;
                             report.layered += 1;
                             *masked.insert(m)
@@ -1696,6 +1701,11 @@ pub(crate) fn upload_world(
                             .create_layered_mesh(&part.mesh, &mask_uvs)
                             .map_err(|e| e.to_string())?;
                         report.meshes += 1;
+                        if let Some(cull) = &cull {
+                            renderer
+                                .set_mesh_cull(m, cull.clone())
+                                .map_err(|e| e.to_string())?;
+                        }
                         *masked.insert(m)
                     }
                 };

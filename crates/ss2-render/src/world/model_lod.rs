@@ -41,6 +41,17 @@ impl Iterator for Runs<'_> {
     }
 }
 
+impl<'a> Runs<'a> {
+    /// What a pass of its own (layered ground, water) draws of a batch of `count` instances: those of them that are in range
+    /// at the frame's eye (T04-195).
+    pub(super) fn in_range(lod: Option<&'a BatchLod>, count: u32) -> Self {
+        match lod {
+            Some(lod) => Runs::Some(lod.runs.iter().cloned()),
+            None => Runs::All(Some(0..count)),
+        }
+    }
+}
+
 /// The parts of a batch's runs whose instances the view can show ([`WorldGpu::drawn_runs`]).
 pub(super) struct SeenRuns<'a> {
     batch: &'a GpuBatch,
@@ -671,20 +682,7 @@ impl LodState {
             None if instances.iter().any(|m| group(m).is_some()) => MeshTag::default(),
             None => return None,
         };
-        let places: Vec<Place> = instances
-            .iter()
-            .map(|m| Place {
-                matrix: *m,
-                inverse: m.inverse(),
-                stretch: stretch_of(m),
-                own: self
-                    .overrides
-                    .get(&super::matrix_key(m))
-                    .copied()
-                    .unwrap_or_default(),
-                group: group(m),
-            })
-            .collect();
+        let places: Vec<Place> = instances.iter().map(|m| self.place_of(m)).collect();
         Some(BatchLod {
             tag,
             runs: Vec::new(),
@@ -692,6 +690,32 @@ impl LodState {
             written: vec![0; places.len()],
             places,
         })
+    }
+
+    fn place_of(&self, matrix: &Mat4) -> Place {
+        let key = super::matrix_key(matrix);
+        Place {
+            matrix: *matrix,
+            inverse: matrix.inverse(),
+            stretch: stretch_of(matrix),
+            own: self.overrides.get(&key).copied().unwrap_or_default(),
+            group: self.vis_members.get(&key).copied(),
+        }
+    }
+
+    /// Instance `instance` of the batch stands at `matrix` from now on.
+    pub(super) fn moved(&self, batch: Option<&mut BatchLod>, instance: usize, matrix: &Mat4) {
+        if let Some(place) = batch.and_then(|b| b.places.get_mut(instance)) {
+            *place = self.place_of(matrix);
+        }
+    }
+
+    /// Judge a batch of a pass of its own (layered ground, water, glass), whose instances start at 0 (T04-195). It has no
+    /// fade: it is drawn whole until it is gone.
+    pub(super) fn update_pass(&self, batch: Option<&mut BatchLod>) {
+        if let Some(batch) = batch {
+            self.update(batch, 0, |_, _| {});
+        }
     }
 
     /// Judge the batch (its instances start at `first` in the instance buffer) at this frame's eye: its runs and

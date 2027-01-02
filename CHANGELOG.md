@@ -13,6 +13,7 @@ mod author.
 ### Fixed
 
 - With a mod on, such as Renovation, the keys, the mouse settings, the crosshair and the picture settings are those the player had with that mod in the original game, not those of the plain game.
+- The cloth of flags no longer hangs in the air when its pole is too far away to be drawn, and the water of wells, fountains and pools and the glass of a building go with the rest of it.
 - Android: a phone that plays straight from the shared folder no longer takes over the amount of grass and particles that was set on the PC, which could make it slow.
 
 ## [0.1.9] - 2027-01-02
