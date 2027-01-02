@@ -93,7 +93,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 - **Licences:** `cargo deny list` output is PROPOSED to attach. Bundled assets (Inter, OFL-1.1) are named in `NOTICE`. There is **no separate third-party notices file** (OPEN, COMPLIANCE section 8).
 - **Provenance and signing:** OPEN. Options: GitHub artifact attestations, Sigstore signing of `SHA256SUMS`. No task, no decision.
 - **Reproducible builds:** IMPLEMENTED by T12-008 ([RELEASING section 6](RELEASING.md#6-reproducible-builds-and-nightly-builds)): `Cargo.lock` with `--locked`, the pinned toolchain (`rust-toolchain.toml`, 1.99.1), the `dist` profile, the flags of `scripts/dist-flags.sh`, deterministic archives from `scripts/make_archive.py`, and a `reproducible` job that rebuilds `ss2-server` twice and compares. Verified by hand on Windows only; Linux and macOS have never run (Actions is blocked).
-- **Release notes:** the `CHANGELOG.md` section for the version, extracted by `release.yml`, with a fixed footer on unsigned binaries, no game data and `SS2_DATA_DIR` (IMPLEMENTED). The 1.0 checklist also needs the Windows baseline, unpackaged platforms and the "you need your own copy of Serious Sam 2" statement (PC_1_0_CHECKLIST sections 6 and 7).
+- **Release notes:** the `CHANGELOG.md` section for the version, extracted by `release.yml`, with a link to the website above it and a fixed footer on unsigned binaries, no game data and `SS2_DATA_DIR` (IMPLEMENTED). The 1.0 checklist also needs the Windows baseline, unpackaged platforms and the "you need your own copy of Serious Sam 2" statement (PC_1_0_CHECKLIST sections 6 and 7).
 
 ## 4. Build and release process
 
