@@ -70,7 +70,8 @@ Both speak English and Russian, by the language of the browser or of Telegram (c
 joins within 10 minutes it stops and the demo is not used up; an address gets three such empty starts a day (call). Players read in the chat when
 5 minutes and 1 minute are left, with the address of the page.
 
-**One demo per IP address.** IPv6 addresses count by their /64 network (call), because one home has a whole network. The bot cannot see an address, so its *Demo*
+**One demo per IP address.** IPv6 addresses count by their /64 network (call), because one home has a whole network. What counts only for a while (a demo that runs, empty starts) goes by
+the /48, or somebody with many networks could keep the places taken. A demo that our machine broke off is given back, once for an address (call, after the review). The bot cannot see an address, so its *Demo*
 button opens the web page with a one-time link, and the page checks the address; the Telegram account is counted too (call). Mobile operators put many
 people behind one address, so some are refused who never had a demo: the page says so and names the Telegram group, and the owner can free an address.
 

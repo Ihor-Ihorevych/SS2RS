@@ -1,0 +1,62 @@
+/* The look of the download page (the fonts are its files), for a page that is a tool: a low band of its sunburst, then work on white. */
+@font-face { font-family: "Dela"; src: url(/dela.woff2) format("woff2"); font-display: swap; }
+@font-face { font-family: "Rubik"; src: url(/rubik.woff2) format("woff2"); font-weight: 300 900; font-display: swap; }
+:root { --sun: #ffc62e; --flame: #ff9a1f; --ember: #b32208; --iron: #241c38; --steel: #cfd3e6; --line: #8d86a3; --gap: clamp(1.25rem, 5vw, 3rem); }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; font: 400 1.0625rem/1.55 Rubik, system-ui, sans-serif; color: var(--iron); background: #fff; }
+.in { width: 100%; max-width: 52rem; margin-inline: auto; padding-inline: var(--gap); }
+h1, h2 { font-family: Dela, Rubik, sans-serif; font-weight: 400; line-height: 1.1; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+h1 { font-size: clamp(2rem, 6vw, 3.4rem); }
+h2 { font-size: clamp(1.5rem, 4vw, 2rem); }
+h3 { font-size: 1.15rem; font-weight: 700; margin: 2rem 0 .5rem; }
+p { margin: 0; max-width: 66ch; }
+a { color: inherit; }
+:focus-visible { outline: 3px solid var(--iron); outline-offset: 3px; border-radius: 4px; }
+
+header { background: repeating-conic-gradient(from -7deg at 88% 130%, rgb(255 244 180 / .42) 0 14deg, transparent 14deg 30deg), radial-gradient(circle at 88% 130%, #ffe666 0, var(--sun) 30%, var(--flame) 100%); padding-block: 1.2rem clamp(1.75rem, 5vw, 3rem); }
+nav { display: flex; justify-content: space-between; align-items: center; margin-bottom: clamp(1.25rem, 4vw, 2.25rem); }
+.name { font: 400 1.35rem Dela, Rubik, sans-serif; text-decoration: none; }
+.lead { font-size: 1.15rem; font-weight: 500; margin-top: .9rem; max-width: 46ch; }
+
+main { flex: 1; padding-block: clamp(2rem, 5vw, 3rem); }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: 1.25rem 1.75rem; margin-top: 1.5rem; }
+.wide { grid-column: 1 / -1; }
+label > span { display: block; font-weight: 600; margin-bottom: .3rem; }
+input:not([type=checkbox]), select { width: 100%; min-height: 3rem; font: inherit; color: inherit; background: #fff; border: 2px solid var(--line); border-radius: 6px; padding: .5rem .75rem; }
+input:user-invalid { border-color: var(--ember); }
+small { display: block; font-size: .92rem; margin-top: .3rem; }
+.tick { display: flex; align-items: center; gap: .7rem; min-height: 3rem; align-self: end; }
+.tick span { margin: 0; }
+.tick input { width: 1.5rem; height: 1.5rem; accent-color: var(--iron); flex: none; }
+
+button { font: inherit; font-weight: 600; color: inherit; background: #fff; border: 2px solid var(--iron); border-radius: 6px; min-height: 2.75rem; padding: .4rem 1rem; cursor: pointer; }
+button:hover:not(:disabled) { background: #fff1c9; }
+button:disabled { opacity: .55; cursor: default; }
+.big { background: var(--iron); color: #fff; font-size: 1.2rem; font-weight: 700; border-radius: 999px; padding: .9rem 1.8rem; }
+.big:hover:not(:disabled) { background: #3a2f58; }
+.plain { border-color: transparent; background: none; text-decoration: underline; text-underline-offset: .18em; }
+.plain:hover:not(:disabled) { background: rgb(255 255 255 / .45); }
+.go { margin-top: 2rem; }
+.note { margin-top: 1rem; }
+.bad { border-left: 6px solid var(--ember); background: #fdeae5; padding: .8rem 1rem; margin: 0 0 1.75rem; font-weight: 500; }
+
+/* The clock is what people come back to look at. */
+.clock { margin-top: 1rem; display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem 1rem; }
+.clock b { font: 400 clamp(3rem, 13vw, 5.5rem)/1 Dela, Rubik, sans-serif; font-variant-numeric: tabular-nums; }
+.clock b:empty { display: none; }
+dl { margin: 1.5rem 0 0; border-top: 2px solid var(--steel); }
+dl div { display: grid; grid-template-columns: 7rem minmax(0, 1fr); align-items: center; border-bottom: 2px solid var(--steel); padding-block: .5rem; }
+dt { font-weight: 600; }
+dd { margin: 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+code { font: 600 1.1rem Rubik, sans-serif; overflow-wrap: anywhere; }
+ul { list-style: none; margin: 0; padding: 0; }
+li { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding-block: .5rem; border-bottom: 2px solid var(--steel); }
+li > span { flex: 1 1 10rem; font-weight: 500; overflow-wrap: anywhere; }
+.row { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .75rem; }
+.row select { flex: 1 1 14rem; width: auto; }
+
+footer { background: var(--iron); color: var(--steel); padding-block: 2rem; font-size: .95rem; }
+footer p + p { margin-top: .6rem; }
+@media (max-width: 30rem) { dl div { grid-template-columns: minmax(0, 1fr); } .go .big { width: 100%; } }

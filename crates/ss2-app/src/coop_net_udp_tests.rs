@@ -1108,7 +1108,7 @@ fn wandering(who: usize, seconds: f32) -> NetInput {
 /// A tool, not a check (T08-124, `docs/DEDICATED_SERVER.md`): `SS2_LIVE_CLIENTS` players (2) without a window join a server that
 /// really runs, stand still for `SS2_LIVE_SECS` seconds (30), or walk and shoot with `SS2_LIVE_PLAY=1`, and say how that went. They
 /// leave at once when somebody else is there, unless `SS2_LIVE_OTHERS=1` says that this is meant to be; then `SS2_LIVE_NAME` gives
-/// them other names than `Test1` and on. `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
+/// them other names than `Test1` and on. `SS2_LIVE_PASSWORD` is the server's password (T08-200). `SS2_LIVE=tcp://HOST:PORT` comes through a tunnel.
 #[test]
 #[ignore = "joins the server named by SS2_LIVE"]
 fn live_server() {
@@ -1125,6 +1125,7 @@ fn live_server() {
     let play = number("SS2_LIVE_PLAY", 0) == 1;
     let others = number("SS2_LIVE_OTHERS", 0) == 1;
     let name = std::env::var("SS2_LIVE_NAME").unwrap_or_else(|_| "Test".to_owned());
+    let password = std::env::var("SS2_LIVE_PASSWORD").unwrap_or_default();
     let start = std::time::Instant::now();
     let now = || u64::try_from(start.elapsed().as_micros()).unwrap();
     struct Guest {
@@ -1139,7 +1140,7 @@ fn live_server() {
     }
     let mut guests: Vec<Guest> = (1..=count)
         .map(|n| Guest {
-            rt: app_client(&addr, &format!("{name}{n}"), "", now()).unwrap(),
+            rt: app_client(&addr, &format!("{name}{n}"), &password, now()).unwrap(),
             game: FakeReplica::default(),
             joined: None,
             got_at: 0,

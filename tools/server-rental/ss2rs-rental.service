@@ -1,0 +1,39 @@
+[Unit]
+Description=SS2RS co-op servers for a while
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ss2rent
+Group=ss2rent
+StateDirectory=ss2rs-rental
+StateDirectoryMode=0700
+WorkingDirectory=/opt/ss2rs-rental
+ExecStart=/usr/bin/python3 -B -m rental /etc/ss2rs-rental.toml
+# Only the service gets the signal: it tells the players and ends the games itself.
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=10
+# All servers together. What else runs on the machine goes first.
+MemoryMax=1400M
+# One game that takes too much ends alone; the others go on.
+OOMPolicy=continue
+CPUWeight=20
+CPUQuota=300%
+TasksMax=200
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

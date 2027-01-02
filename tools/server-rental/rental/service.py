@@ -1,0 +1,367 @@
+"""The servers and their clock: who may start one, when it ends, and what the one who started it may do."""
+
+import hashlib
+import hmac
+import logging
+import os
+import secrets
+import shutil
+import threading
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .choices import LEVELS, MOST_PLAYERS, DIFFICULTIES, Choices, Refused, address_group, network_group
+from .game import Game
+from .store import Store
+
+log = logging.getLogger("rental")
+
+MINUTE = 60
+DAY = 24 * 60 * MINUTE
+
+
+@dataclass
+class Config:
+    program: list  # the game's program, and options every server gets
+    work: Path  # the folder for the state and the servers' homes
+    secret: bytes  # the key of the addresses' hashes; another one would forget who has had a demo
+    host: str = "localhost"  # what players type, without the port
+    ports: range = range(25610, 25620)
+    most: int = 4
+    most_demos: int = 2
+    memory_to_spare: int = 600 * 1024 * 1024
+    demo: int = 15 * MINUTE  # of play
+    demo_at_most: int = 30 * MINUTE  # from when it can be joined
+    nobody: int = 10 * MINUTE  # for the first player to come
+    empty_starts: int = 3  # a day
+    starting: int = 2 * MINUTE
+    silent: int = MINUTE  # a game that says nothing for so long hangs
+    warnings: tuple = (5 * MINUTE, MINUTE)
+    remembered: int = 30 * DAY
+    stopping: float = 5.0
+    page: str = ""  # its address, for the players of a server that ends
+    help: str = ""  # where people can ask
+    environment: dict = field(default_factory=dict)
+
+
+def free_memory():
+    """Bytes of memory that can still be used, or None where the system does not say."""
+    try:
+        with open("/proc/meminfo", encoding="ascii") as lines:
+            for line in lines:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    return None
+
+
+class Service:
+    def __init__(self, config, store=None, now=time.time, start_game=Game, memory=free_memory):
+        self.config, self._now, self._start_game, self._memory = config, now, start_game, memory
+        config.work.mkdir(parents=True, exist_ok=True)
+        self.store = store or Store(config.work / "servers.sqlite")
+        self._lock = threading.RLock()
+        self._games = {}  # by the server's id; one that is being stopped is in here until it has ended
+        self._since = {}  # when the game of a server was started, by the clock
+        self._returning = set()  # servers that were running when the service ended, until they can be joined again
+        self._stopping = {}
+
+    # Who asks
+
+    def _hash(self, text):
+        return hmac.new(self.config.secret, text.encode(), hashlib.sha256).hexdigest()
+
+    def _address(self, address):
+        """The hashes of an address: for the demo once and for all, and for what counts only for a while."""
+        return self._hash("address " + address_group(address)), self._hash("network " + network_group(address))
+
+    def _mine(self, key):
+        server = self.store.by_key(self._hash("key " + key)) if key else None
+        if not server:
+            raise Refused("no_such_server")
+        return server
+
+    def _my_game(self, key):
+        """The server of `key` and its game, which can be told something."""
+        server = self._mine(key)
+        game = self._games.get(server.id)
+        if server.ended or not game:
+            raise Refused("ended")
+        if not server.ready or server.id in self._returning:
+            raise Refused("starting")
+        return server, game
+
+    # Starting
+
+    def _demo_refusal(self, address_hash, network_hash, running):
+        """Why there is no demo for this address, or None."""
+        if any(s.kind == "demo" and s.network_hash == network_hash for s in running):
+            return "demo_running"
+        if self.store.demo_used(address_hash):
+            return "demo_used"
+        if self.store.empty_starts(network_hash, self._now() - DAY) >= self.config.empty_starts:
+            return "too_many_starts"
+        return None
+
+    def _no_room(self, running):
+        demos = sum(s.kind == "demo" for s in running)
+        # A game that is just being stopped still has its memory and its port.
+        busy = len(self._games.keys() | {s.id for s in running})
+        free = self._memory()
+        return (
+            busy >= self.config.most
+            or demos >= self.config.most_demos
+            or (free is not None and free < self.config.memory_to_spare)
+            or self._free_port(running) is None
+        )
+
+    def _free_port(self, running):
+        """The port after the one used last, so that somebody's old link leads to nobody else's game."""
+        ports = list(self.config.ports)
+        used = {s.port for s in running} | set(self._stopping.values())
+        last = self.store.last_port()
+        start = ports.index(last) + 1 if last in ports else 0
+        return next((p for p in ports[start:] + ports[:start] if p not in used), None)
+
+    def start_demo(self, address, choices: Choices):
+        """Starts a demo for somebody at `address`. Returns the key of its panel, which is kept nowhere else."""
+        address_hash, network_hash = self._address(address)
+        with self._lock:
+            running = self.store.running()
+            if why := self._demo_refusal(address_hash, network_hash, running):
+                raise Refused(why)
+            if self._no_room(running):
+                raise Refused("full")
+            key = secrets.token_urlsafe(16)
+            server_id = self.store.add(
+                key_hash=self._hash("key " + key),
+                kind="demo",
+                address_hash=address_hash,
+                network_hash=network_hash,
+                port=self._free_port(running),
+                choices=choices.stored(),
+                now=self._now(),
+            )
+            server = self.store.by_id(server_id)
+            shutil.rmtree(self._home(server), ignore_errors=True)
+            log.info("server %d: a demo on port %d, %s", server_id, server.port, choices.level)
+            if not self._launch(server):
+                raise Refused("did_not_start")
+            return key
+
+    def _home(self, server):
+        return self.config.work / "homes" / str(server.id)
+
+    def _launch(self, server, again=False):
+        home = self._home(server)
+        home.mkdir(parents=True, exist_ok=True)
+        choices = Choices(**server.choices)
+        arguments = choices.arguments()
+        if again:
+            arguments[arguments.index("--level") + 1] = "last"
+        command = [*self.config.program, "--dedicated", "--host", str(server.port), "--log-level", "info", *arguments]
+        environment = os.environ | self.config.environment | {"HOME": str(home)}
+        for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+            environment.pop(name, None)
+        try:
+            self._games[server.id] = self._start_game(command, home, environment)
+        except (OSError, RuntimeError) as error:
+            log.error("server %d: the game cannot be started: %s", server.id, error)
+            self._end(server, "did_not_start")
+            return False
+        self._since[server.id] = self._now()
+        return True
+
+    def resume(self):
+        """After a start of the service: the servers that had time left go on, and get the time back that was lost."""
+        with self._lock:
+            for server in self.store.running():
+                if server.id not in self._games:
+                    log.info("server %d: goes on", server.id)
+                    self._returning.add(server.id)
+                    self._launch(server, again=server.ready is not None)
+            kept = {str(s.id) for s in self.store.running()}
+            homes = self.config.work / "homes"
+            for home in homes.iterdir() if homes.is_dir() else ():
+                if home.name not in kept:
+                    shutil.rmtree(home, ignore_errors=True)
+
+    # Ending
+
+    def _end(self, server, why):
+        now = self._now()
+        choices = dict(server.choices) | {"password": ""}
+        self.store.update(server.id, ended=now, why=why, choices=choices)
+        if server.kind == "demo" and not server.joined and why in ("nobody_came", "stopped"):
+            self.store.add_empty_start(server.network_hash, now)
+        if server.kind == "demo" and server.joined and why == "broke":
+            # It was our fault: they get another one.
+            self.store.give_back_demo(server.address_hash)
+        self._returning.discard(server.id)
+        self._since.pop(server.id, None)
+        log.info("server %d: ended, %s", server.id, why)
+        game = self._games.get(server.id)
+        if not game:
+            shutil.rmtree(self._home(server), ignore_errors=True)
+            return
+        if why == "did_not_start":
+            # Nobody was on it, so these lines are about nobody.
+            log.warning("server %d: exit code %s, last lines:\n%s", server.id, game.exit_code, "\n".join(game.last_lines))
+        self._begin_to_stop(server, game)
+
+    def _begin_to_stop(self, server, game):
+        self._stopping[server.id] = server.port
+        try:
+            threading.Thread(target=self._stop_game, args=(server, game), daemon=True).start()
+        except RuntimeError:
+            del self._stopping[server.id]  # the next tick tries again
+            raise
+
+    def _stop_game(self, server, game):
+        game.stop(self.config.stopping)
+        with self._lock:
+            self._games.pop(server.id, None)
+            self._stopping.pop(server.id, None)
+            shutil.rmtree(self._home(server), ignore_errors=True)
+
+    def close(self):
+        """The service ends: the games too, but their servers are not over; `resume` goes on with them."""
+        with self._lock:
+            games = list(self._games.values())
+            threads = [threading.Thread(target=game.stop, args=(self.config.stopping,)) for game in games]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self._games.clear()
+            self.store.close()
+
+    # The clock
+
+    def tick(self):
+        """Once a second or so."""
+        with self._lock:
+            running = self.store.running()
+            for server in running:
+                try:
+                    self._tick(server)
+                except Exception:
+                    log.exception("server %d: its clock missed a beat", server.id)
+            # A server whose end was cut short (a full disk, no more threads): its game does not go on for ever.
+            for server_id in self._games.keys() - {s.id for s in running} - self._stopping.keys():
+                self._begin_to_stop(self.store.by_id(server_id), self._games[server_id])
+            self.store.forget_before(self._now() - self.config.remembered)
+
+    def _tick(self, server):
+        now, game = self._now(), self._games.get(server.id)
+        if not game or not game.alive:
+            self._end(server, "broke" if server.ready else "did_not_start")
+            return
+        game.poke()
+        report = game.report
+        if server.id in self._returning:
+            if report and report.playing:
+                self._returning.discard(server.id)
+                lost = now - server.seen
+                times = {name: getattr(server, name) for name in ("created", "ready", "joined", "ends")}
+                self.store.update(server.id, seen=now, **{name: at + lost for name, at in times.items() if at})
+            elif now - self._since[server.id] > self.config.starting:
+                self._end(server, "broke" if server.ready else "did_not_start")
+            return
+        self.store.update(server.id, seen=now)
+        if not server.ready:
+            if report and report.playing:
+                self.store.update(server.id, ready=now)
+            elif now - server.created > self.config.starting:
+                self._end(server, "did_not_start")
+            return
+        if time.monotonic() - game.report_at > self.config.silent:
+            self._end(server, "broke")
+            return
+        if not server.joined:
+            if report.players:
+                ends = min(now + self.config.demo, server.ready + self.config.demo_at_most)
+                self.store.update(server.id, joined=now, ends=ends)
+                self.store.use_demo(server.address_hash)
+            elif now - server.ready > self.config.nobody:
+                self._end(server, "nobody_came")
+            return
+        left = server.ends - now
+        if left <= 0:
+            game.order("say The time of this server is over. Thank you for playing!")
+            self._end(server, "time_over")
+            return
+        # While a level loads nobody hears anything: the warning waits.
+        due = [w for w in self.config.warnings if left <= w]
+        if due and report.playing and (not server.warned or min(due) < server.warned):
+            minutes = max(1, round(left / MINUTE))
+            unit = "minute" if minutes == 1 else "minutes"
+            game.order(f"say This server ends in {minutes} {unit}. {self.config.page}".strip())
+            self.store.update(server.id, warned=min(due))
+
+    # The panel
+
+    def state(self, key):
+        with self._lock:
+            server = self._mine(key)
+            game = self._games.get(server.id)
+            report = game.report if game and not server.ended else None
+            out = {"kind": server.kind, "name": server.choices["name"], "level": "", "players": [], "left": None}
+            if server.ended:
+                return out | {"state": "ended", "why": server.why}
+            out |= {"address": f"{self.config.host}:{server.port}", "password": server.choices["password"]}
+            if not server.ready or server.id in self._returning:
+                return out | {"state": "starting"}
+            out["level"] = report.level if report.playing else ""
+            out["players"] = [{"seat": p.seat, "name": p.name, "away": p.away} for p in report.players]
+            if not server.joined:
+                return out | {"state": "waiting", "left": max(0, int(server.ready + self.config.nobody - self._now()))}
+            return out | {"state": "playing", "left": max(0, int(server.ends - self._now()))}
+
+    def change_level(self, key, level):
+        if not isinstance(level, str) or level not in LEVELS:
+            raise Refused("bad_level")
+        with self._lock:
+            self._my_game(key)[1].order(f"map {level}")
+
+    def restart(self, key):
+        with self._lock:
+            self._my_game(key)[1].order("restart")
+
+    def kick(self, key, seat, name, for_a_while):
+        """Throws out the player called `name` in seat number `seat`: nobody, when somebody else sits there now."""
+        with self._lock:
+            _, game = self._my_game(key)
+        # Not with the lock: a game that hangs holds up nobody else.
+        report = game.ask(2.0)
+        if not report or not any(p.seat == seat and p.name == name for p in report.players):
+            raise Refused("player_gone")
+        game.order(f"{'ban' if for_a_while else 'kick'} {int(seat)}")
+
+    def stop(self, key):
+        with self._lock:
+            server = self._mine(key)
+            if not server.ended:
+                self._end(server, "stopped")
+
+    def info(self, address):
+        """What the page has to know before anybody has started anything."""
+        with self._lock:
+            running = self.store.running()
+            full = self._no_room(running)
+            out = {
+                "levels": list(LEVELS.items()),
+                "difficulties": DIFFICULTIES,
+                "most_players": MOST_PLAYERS,
+                "demo": self._demo_refusal(*self._address(address), running) or ("full" if full else "free"),
+                "minutes": self.config.demo // MINUTE,
+                "help": self.config.help,
+                "next_place": None,
+            }
+            if full:
+                now = self._now()
+                ends = [s.ends or (s.ready or now) + self.config.nobody + self.config.demo for s in running]
+                out["next_place"] = max(0, int(min(ends) - now)) if ends else None
+            return out
