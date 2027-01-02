@@ -127,12 +127,17 @@ fn hellos_that_are_not_looked_at_take_nobodys_way_back() {
 #[test]
 fn those_who_are_thrown_out_are_not_all_remembered() {
     let mut rig = Rig::new();
-    for n in 0..300 {
-        assert!(
-            is_in(&rig.hello(&port(), &format!("Pest {n}"), "secret", 5).0),
-            "{n}"
-        );
-        rig.host.kick(1, "out");
+    let mut came = 0;
+    for n in 0..2_000 {
+        // The system may give a port out again that was thrown out a moment ago: that one stays out, rightly.
+        if is_in(&rig.hello(&port(), &format!("Pest {n}"), "secret", 5).0) {
+            rig.host.kick(1, "out");
+            came += 1;
+        }
+        if came == 300 {
+            break;
+        }
     }
+    assert_eq!(came, 300);
     assert!(rig.size("kicked") <= 256 && rig.size("transport peers") <= 260);
 }
