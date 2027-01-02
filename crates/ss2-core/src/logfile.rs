@@ -90,7 +90,7 @@ impl RotatingFile {
 
 impl io::Write for RotatingFile {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        // Never split one write (one log record) across two files; a record larger than the
+        // Never split one write (one log record, or the few that waited together) across two files; one larger than the
         // limit goes whole into a fresh file.
         let would_exceed = self.size > 0 && self.size + buf.len() as u64 > self.cfg.max_bytes;
         if would_exceed {

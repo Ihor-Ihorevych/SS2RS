@@ -17,6 +17,29 @@ use std::time::Duration;
 /// How many lines wait at most: far more than a level load says at the finest filter, and a few megabytes.
 const LINES: usize = 16 * 1024;
 
+/// How many bytes of waiting lines are written in one go (T03-177): each write may be looked at by a virus scanner.
+const AT_ONCE: usize = 64 * 1024;
+
+/// Write `lines` to `out`, as many in one go as fit in [`AT_ONCE`]. Lines that are refused together are tried on their own.
+fn write_lines(out: &mut impl Write, lines: &[Vec<u8>]) {
+    let mut rest = lines;
+    while let Some(first) = rest.first() {
+        let mut bytes = first.len();
+        let more = rest[1..].iter().take_while(|line| {
+            bytes += line.len();
+            bytes <= AT_ONCE
+        });
+        let (now, later) = rest.split_at(1 + more.count());
+        // A console that is gone or a full disk: there is nowhere left to say it.
+        if out.write_all(&now.concat()).is_err() && now.len() > 1 {
+            for line in now {
+                let _ = out.write_all(line);
+            }
+        }
+        rest = later;
+    }
+}
+
 #[derive(Debug, Default)]
 struct State {
     lines: VecDeque<Vec<u8>>,
@@ -57,7 +80,7 @@ impl Shared {
 
     fn write_all_to(&self, mut out: impl Write) {
         loop {
-            let (lines, left_out) = {
+            let (mut lines, left_out) = {
                 let mut state = self.state();
                 state.writing = false;
                 if state.lines.is_empty() {
@@ -78,10 +101,7 @@ impl Shared {
                     std::mem::take(&mut state.left_out),
                 )
             };
-            // A console that is gone or a full disk: there is nowhere left to say it.
-            for line in &lines {
-                let _ = out.write_all(line);
-            }
+            write_lines(&mut out, lines.make_contiguous());
             if left_out > 0 {
                 let _ = writeln!(
                     out,
@@ -259,6 +279,22 @@ mod tests {
         assert_eq!(console.text(), "one\ntwo\nthree\n");
     }
 
+    /// T03-177: a write can take ten milliseconds where a virus scanner looks at each, and a crash report waits for half a second.
+    #[test]
+    fn what_waited_is_written_in_one_go() {
+        let (queue, mut console) = held(1000);
+        say(&queue, "first\n");
+        console.entered.recv_timeout(LONG).unwrap();
+        let lines: Vec<String> = (0..1000).map(|n| format!("line {n}\n")).collect();
+        for line in &lines {
+            say(&queue, line);
+        }
+        console.go = None;
+        assert!(queue.flush(LONG));
+        assert_eq!(console.text(), format!("first\n{}", lines.concat()));
+        assert_eq!(console.entered.try_iter().count(), 1, "writes");
+    }
+
     #[test]
     fn what_does_not_fit_is_counted_and_told() {
         let (queue, mut console) = held(2);
@@ -291,7 +327,7 @@ mod tests {
         assert!(waiter.flush(LONG));
         assert_eq!(console.text(), "one\ntwo\n");
         // The writer is dropped with the thread: nobody is left to say that a line came in.
-        assert!(std::iter::from_fn(|| console.entered.recv_timeout(LONG).ok()).count() >= 2);
+        assert!(std::iter::from_fn(|| console.entered.recv_timeout(LONG).ok()).count() >= 1);
     }
 
     /// A line that a file refuses does not stop those after it.
@@ -314,6 +350,7 @@ mod tests {
         let took = Arc::default();
         let queue = LogQueue::new("fails", Fails(0, Arc::clone(&took))).unwrap();
         say(&queue, "one\n");
+        assert!(queue.flush(LONG));
         say(&queue, "two\n");
         assert!(queue.flush(LONG));
         assert_eq!(*took.lock().unwrap(), b"two\n");

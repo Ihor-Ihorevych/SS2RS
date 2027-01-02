@@ -13,6 +13,7 @@ mod author.
 ### Fixed
 - At Low and Medium the flash of a weapon and the glow of rockets and plasma are as sharp as the other effects.
 - "Reduce motion" also stops the shaking of the view while the circular saw cuts, and its sway in the water.
+- On a slow disk a crash report could miss the last lines of the log, the ones that tell most.
 - Mac and Linux: a swipe on a trackpad no longer changes weapons and scrolls lists twice as fast on a screen with a high resolution.
 - Many effects were missing at Low, and with the game's usual amount of particles at Medium and High too: the flash of many explosions, some muzzle fire and sparks, and the glow of items. They are drawn at every setting now.
 - In levels with haze the glare of a lamp no longer shines through a wall in front of it.

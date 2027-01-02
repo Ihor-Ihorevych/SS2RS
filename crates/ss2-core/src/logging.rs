@@ -147,7 +147,8 @@ mod tests {
                 if line == b"hang" {
                     let _ = self.1.recv();
                 }
-                self.0.fetch_add(1, Ordering::SeqCst);
+                // Bytes: lines that waited come in one write (T03-177).
+                self.0.fetch_add(line.len(), Ordering::SeqCst);
                 Ok(line.len())
             }
             fn flush(&mut self) -> std::io::Result<()> {
@@ -162,10 +163,11 @@ mod tests {
             (&queue).write_all(b"line").unwrap();
         }
         flush(Duration::from_secs(20));
-        assert_eq!(written.load(Ordering::SeqCst), 3);
+        let lines = 3 * b"line".len();
+        assert_eq!(written.load(Ordering::SeqCst), lines);
         (&queue).write_all(b"hang").unwrap();
         flush(Duration::from_millis(50));
-        assert_eq!(written.load(Ordering::SeqCst), 3, "it gave up waiting");
+        assert_eq!(written.load(Ordering::SeqCst), lines, "it gave up waiting");
         drop(go);
     }
 
