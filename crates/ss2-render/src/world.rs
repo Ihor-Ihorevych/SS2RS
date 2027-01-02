@@ -2980,6 +2980,8 @@ impl WorldGpu {
         uniform[..16].copy_from_slice(&clipped.to_cols_array());
         uniform[16..19].copy_from_slice(&camera.forward().to_array());
         uniform[20..23].copy_from_slice(&camera.position.to_array());
+        // T04-190: how far the crumbs reach is decided for each by the shader.
+        uniform[23] = self.view_distance;
         if let Some(fog) = self.fog {
             // On a target that is not sRGB the pass works in sRGB values (textures are sampled raw), so the fog colour
             // is encoded the same way to show the same colour on both.
