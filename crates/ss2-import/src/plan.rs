@@ -699,7 +699,7 @@ fn mods_of(source: &dyn SourceTree, install: &str) -> (Vec<PlannedMod>, Vec<Left
                 wanted
                     .rsplit('/')
                     .next()
-                    .is_some_and(|leaf| p.name.eq_ignore_ascii_case(leaf))
+                    .is_some_and(|leaf| p.name.to_lowercase() == leaf.to_lowercase())
                     && p.size
                         .is_some_and(|size| size <= ss2_vfs::MAX_MOD_THUMBNAIL)
             })

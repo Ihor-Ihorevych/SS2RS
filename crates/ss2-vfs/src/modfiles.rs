@@ -102,7 +102,9 @@ pub fn is_native_module_file(id: &str, file_name: &str) -> bool {
     let Some((stem, extension)) = file_name.rsplit_once('.') else {
         return false;
     };
-    !id.is_empty() && !extension.is_empty() && stem.eq_ignore_ascii_case(&format!("{id}Game"))
+    !id.is_empty()
+        && !extension.is_empty()
+        && stem.to_lowercase() == format!("{id}Game").to_lowercase()
 }
 
 #[cfg(test)]
@@ -226,6 +228,9 @@ mod tests {
     fn a_game_module_in_bin_is_found_by_the_originals_naming() {
         assert!(is_native_module_file("insamnity2", "InSamnity2Game.dll"));
         assert!(is_native_module_file("InSamnity2", "insamnity2game.module"));
+        // T03-173: the import asks with the mod's name in small letters, of every alphabet.
+        assert!(is_native_module_file("зима", "ЗимаGame.dll"));
+        assert!(is_native_module_file("über", "ÜberGame.dll"));
         for no in [
             ("insamnity2", "InSamnity2.dll"),
             ("insamnity2", "Sam2Game.dll"),

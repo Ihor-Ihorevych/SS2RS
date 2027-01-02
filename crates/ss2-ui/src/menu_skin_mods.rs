@@ -39,15 +39,18 @@ impl MenuSkin {
             image(out, MenuImage::Level, frame, WHITE);
             (232.0, DETAIL_LINES_WITH_PICTURE)
         };
-        // The host counted characters, not their width: where the widest line has no room, all of them are smaller.
+        // The host counted characters, not their width: where the widest line has no room, all of them are smaller. Each line's room is
+        // its share of the widest one's, so that they come out at one size.
         let shown = entry.details.iter().take(lines);
         let widest = shown.clone().map(|l| verdana.width(l)).max().unwrap_or(0);
-        let grow = out.menu_grow(verdana.line_height() as f32 * small * SY);
-        let width = widest as f32 * small * SY * grow;
-        let scale = small * (ROOM * SX / width.max(1.0)).min(1.0);
+        let height = verdana.line_height() as f32 * small * SY;
         for (i, line) in shown.enumerate() {
-            let y = top + 14.0 * i as f32;
-            Self::text(out, verdana, scale, line, 388.0, y, left, PALE_BLUE);
+            let at = Vec2 {
+                x: 388.0 * SX,
+                y: (top + 14.0 * i as f32) * SY,
+            };
+            let room = ROOM * SX * verdana.width(line) as f32 / widest.max(1) as f32;
+            Self::line(out, verdana, line, at, height, left, PALE_BLUE, room);
         }
     }
 }

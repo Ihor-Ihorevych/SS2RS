@@ -153,7 +153,7 @@ only sees git paths, so this needs either a temporary git index holding the pack
 9. Provenance, attestations and signing of `SHA256SUMS` are undecided.
 10. Reproducibility is verified on Windows (MSVC) only; the Linux and macOS archives are untested. `release.yml` now has a nightly schedule, but it has never run (Actions is blocked).
 11. No SBOM generator and no third-party notices file (COMPLIANCE sections 3 and 8).
-12. Saves are open. The app uses the per-OS folders (T03-012), writes a rotating log file (T03-019) and crash reports (T03-016) and honors `--portable` (T03-020); `--data` and `--level` are parsed but not used yet, and `--connect`/`--listen` report that multiplayer is not implemented. Deleting the program folder leaves the per-user folders (settings, logs, crash reports) in place; portable mode keeps them next to the executable.
+12. Saves are open. The app uses the per-OS folders (T03-012), writes a rotating log file (T03-019) and crash reports (T03-016) and honors `--portable` (T03-020); `--data`, `--level`, `--connect` and `--host` work. Deleting the program folder leaves the per-user folders (settings, logs, crash reports) in place; portable mode keeps them next to the executable.
 13. The game looks for a new release at its start and replaces itself on a yes (section 5); nothing updates a server by itself.
 14. Actions is blocked, so `release.yml` has never run on a tag; the first archives are untested.
 15. Package channels and store questions (section 6) have no owner.
