@@ -1,6 +1,6 @@
 # Co-op servers to rent: a free demo, paid hours, a control panel
 
-Status: draft, waiting for the owner's approval. Date: 2027-01-02.
+Status: approved by the owner. Date: 2027-01-02.
 "Owner" marks what the owner decided; "call" marks what the writer chose and the owner may change.
 
 ## Intent
@@ -77,7 +77,7 @@ people behind one address, so some are refused who never had a demo: the page sa
 **Rental.** Whole hours, 1 to 24. The clock begins when the server is ready to be joined. *Add hours* extends it, at most to 24 hours ahead of now (call). Warnings
 in the chat at 15, 5 and 1 minutes. At the end the players are told, and the server stops.
 
-**Price (call, to be confirmed by the owner).** A setting, not code. Proposed: 15 Stars for each of the first 3 hours, 8 for each up to 12, 3 for each after that:
+**Price (confirmed by the owner).** A setting, not code: 15 Stars for each of the first 3 hours, 8 for each up to 12, 3 for each after that:
 1 h 15, 3 h 45, 6 h 69, 12 h 117, 24 h 153 Stars. Telegram credits developers 0.013 USD a Star, so that is about 0.20 to 2.00 USD. Stars can be withdrawn
 after up to 21 days through Fragment.
 
