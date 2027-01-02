@@ -14,7 +14,7 @@
 //! ```
 
 use std::borrow::Cow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ss2_core::input::NavInput;
 
@@ -587,15 +587,24 @@ impl DataWizard {
         }
     }
 
-    /// The path in the text field the way it is checked: surrounding spaces and one pair of surrounding double quotes (what "Copy as path" adds) removed.
+    /// The path in the text field the way it is checked: surrounding spaces and one pair of surrounding quotes removed (what "Copy as path" adds,
+    /// and a folder dragged into a terminal), and off Windows the backslashes of a Mac's Terminal (T03-175).
     pub fn typed_path(&self) -> Option<PathBuf> {
         let text = self.field.text().trim();
-        let text = text
-            .strip_prefix('"')
-            .and_then(|t| t.strip_suffix('"'))
+        let text = ['"', '\'']
+            .iter()
+            .find_map(|q| text.strip_prefix(*q)?.strip_suffix(*q))
             .unwrap_or(text)
             .trim();
-        (!text.is_empty()).then(|| PathBuf::from(text))
+        if text.is_empty() {
+            return None;
+        }
+        // A backslash may be a letter of a name there: only a path of that system that leads nowhere is read the other way.
+        let of_a_shell = cfg!(unix) && text.starts_with(['/', '~']) && text.contains('\\');
+        if of_a_shell && !Path::new(text).exists() {
+            return Some(PathBuf::from(without_escapes(text)));
+        }
+        Some(PathBuf::from(text))
     }
 
     fn validate(&mut self, dir: PathBuf, from: WizardView) -> Option<WizardCommand> {
@@ -1242,4 +1251,14 @@ impl DataWizard {
         self.draw_into(&mut list);
         list
     }
+}
+
+/// `text` as a shell reads it: a backslash stands before a letter that is meant as it is (`Serious\ Sam\ 2`).
+pub(crate) fn without_escapes(text: &str) -> String {
+    let mut letters = text.chars();
+    let mut out = String::with_capacity(text.len());
+    while let Some(c) = letters.next() {
+        out.extend(if c == '\\' { letters.next() } else { Some(c) });
+    }
+    out
 }

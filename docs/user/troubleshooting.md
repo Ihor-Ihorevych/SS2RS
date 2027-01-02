@@ -33,11 +33,12 @@ built yet, so the fix is to wait for them. For the install steps, see
 | Android: the picture is black, wrong or very slow | Few phones have been tried; every graphics chip is a little different. | Play until you see it, go back to the main menu, tap *Telegram Group* and then *Send report* (after 0.1.2), and say what you see. Against a slow picture: lower the render scale and the texture size in the video options. |
 | Android: "Allow access to all files" does not open the page with the switch | The phone did not accept the game's request. | Open the phone's settings, search for "all files access", choose Serious Sam 2 (SS2RS) and switch it on, then go back to the game. |
 | The window opens with a placeholder menu or the first-run screen, and no campaign | The program has not found your game data. | Pick the folder in the first-run screen, or set `SS2_DATA_DIR` to the folder with the `.gro` files (see [install](install.md)). |
+| Mac: the game's folder "cannot be read" although it is there | macOS asks before a program may look into Downloads, Documents, the desktop or another disk, and the answer was no. The Terminal is asked for, since the game runs in it. | System Settings, Privacy & Security, Files and Folders: allow the Terminal that folder, and start the game again. Or move the game's folder somewhere else, for example `~/Games`. |
 
 ## Where to see the log
 
 The program writes a log file `ss2-app.log` and prints the same text in the terminal where you start it. On Windows the
-file is `%LOCALAPPDATA%\SS2RS\logs\ss2-app.log`; on Linux `~/.local/state/SS2RS/logs/ss2-app.log`; in portable mode (`--portable`,
+file is `%LOCALAPPDATA%\SS2RS\logs\ss2-app.log`; on Linux `~/.local/state/SS2RS/logs/ss2-app.log`; on a Mac `~/Library/Application Support/SS2RS/logs/ss2-app.log` (in the Finder: Go, Go to Folder); in portable mode (`--portable`,
 or an empty file `ss2-portable` next to the program) it is in `ss2-data/logs` next to the program. Set the `SS2_LOG` variable to
 change the detail, for example `SS2_LOG=debug`. When the program cannot start or stops with an error, the text window beside the game says so and waits for Enter before it closes (`SS2_NO_PAUSE=1` turns the waiting off). On Linux, started without a terminal, it shows a message window instead. If the program panics it also writes a crash report, `crash-<number>.txt`, to
 the `crashes` folder inside the log folder: attach it to your report (see the next section).

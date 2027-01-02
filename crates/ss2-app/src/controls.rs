@@ -405,10 +405,8 @@ pub(crate) fn capture_of(input: &InputEvent, pad: bool) -> Capture {
             ..
         } => Capture::Take(None),
         InputEvent::Key {
-            key: KeyCode::Delete,
-            pressed: true,
-            ..
-        } => Capture::Clear,
+            key, pressed: true, ..
+        } if is_delete(key, cfg!(target_os = "macos")) => Capture::Clear,
         InputEvent::Key {
             key,
             pressed: true,
@@ -1138,3 +1136,8 @@ pub(crate) fn profile_keys(bytes: &[u8]) -> BTreeMap<String, Vec<Binding>> {
 #[cfg(test)]
 #[path = "controls_tests.rs"]
 mod tests;
+
+/// Whether `key` is the one that has "delete" on it: on a Mac's keyboard that is the one above Return, Backspace elsewhere (T03-175).
+fn is_delete(key: KeyCode, mac: bool) -> bool {
+    key == KeyCode::Delete || (mac && key == KeyCode::Backspace)
+}

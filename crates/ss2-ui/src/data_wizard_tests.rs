@@ -701,6 +701,8 @@ fn surrounding_spaces_and_one_pair_of_quotes_are_not_part_of_the_path() {
         ("  \" /a b/c \" ", "/a b/c"),
         ("/a/\"b\"", "/a/\"b\""),
         ("\"/half", "\"/half"),
+        // A path dragged into a terminal of Linux (T03-175).
+        ("'/home/me/Serious Sam 2' ", "/home/me/Serious Sam 2"),
         ("/dir with spaces/and Игры", "/dir with spaces/and Игры"),
     ] {
         let mut w = manual();
@@ -708,6 +710,20 @@ fn surrounding_spaces_and_one_pair_of_quotes_are_not_part_of_the_path() {
         assert_eq!(w.typed_path(), Some(PathBuf::from(want)), "{text:?}");
     }
     assert_eq!(manual().typed_path(), None);
+}
+
+/// T03-175: a folder dragged from the Finder into the Terminal, and copied from there.
+#[test]
+fn the_backslashes_of_a_macs_terminal_are_not_part_of_the_path() {
+    let (shown, meant) = (
+        r"/Users/me/Serious\ Sam\ 2 \(old\)",
+        "/Users/me/Serious Sam 2 (old)",
+    );
+    assert_eq!(without_escapes(shown), meant);
+    let mut w = manual();
+    typed(&mut w, shown);
+    let want = if cfg!(unix) { meant } else { shown };
+    assert_eq!(w.typed_path(), Some(PathBuf::from(want)));
 }
 
 #[test]
