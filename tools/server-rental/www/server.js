@@ -23,10 +23,12 @@ const WORDS = {
       demo_used: "There was a demo from this internet connection already. On a mobile network it may have been somebody else's.", demo_running: "A demo from this internet connection is running. Its panel is open where it was started.",
       too_many_starts: "Three servers were started from here today and nobody joined them. Try again tomorrow.", full: "All places are taken.",
       did_not_start: "The server did not start. Try again in a minute.", player_gone: "This player is not there any more.", ended: "This server has ended.", starting: "The server is not ready yet.",
-      no_such_server: "This link leads to no server. It may have ended long ago.", too_fast: "Too many requests. Wait a minute.", offline: "No connection to the server. Trying again.",
+      no_such_server: "This link leads to no server. It may have ended long ago.", paused: "No new servers at the moment. Try again later.",
+      old_ticket: "The link from Telegram is too old. Ask the bot for a new one, or start the server without Telegram.", too_fast: "Too many requests. Wait a minute.", offline: "No connection to the server. Trying again.",
       bad_name: "The name needs 1 to 32 ordinary characters and cannot begin with a dash.", bad_password: "The password needs 4 to 32 English letters or digits.", other: "That did not work. Try again.",
     },
-    next: (m) => `The next one may be free in ${m} min.`, ask_group: "Ask in the Telegram group",
+    next: (m) => `The next one may be free in ${m} min.`, ask_group: "Ask in the Telegram group", code: (c) => `If it was not yours, tell us this code: ${c}.`,
+    ticket_note: "The server will also be listed in the Telegram account this link was made for. If somebody else sent you the link, they will control the server too.",
   },
   ru: {
     title: "Свой сервер для кооператива", lead: "Он работает на нашей машине, поэтому никому не нужно быть хостом. Друзья подключаются с компьютера или телефона.",
@@ -50,10 +52,12 @@ const WORDS = {
       demo_used: "С этого подключения к интернету уже была пробная игра. В мобильной сети это мог быть кто-то другой.", demo_running: "Пробная игра с этого подключения уже идет. Ее страница открыта там, где ее запустили.",
       too_many_starts: "Сегодня отсюда запустили три сервера, и никто к ним не подключился. Попробуйте завтра.", full: "Все места заняты.",
       did_not_start: "Сервер не запустился. Попробуйте через минуту.", player_gone: "Этого игрока там уже нет.", ended: "Этот сервер закончил работу.", starting: "Сервер еще не готов.",
-      no_such_server: "По этой ссылке нет сервера. Возможно, он давно закончил работу.", too_fast: "Слишком много запросов. Подождите минуту.", offline: "Нет связи с сервером. Пробуем снова.",
+      no_such_server: "По этой ссылке нет сервера. Возможно, он давно закончил работу.", paused: "Сейчас новые серверы не запускаются. Попробуйте позже.",
+      old_ticket: "Ссылка из Telegram устарела. Попросите у бота новую или запустите сервер без Telegram.", too_fast: "Слишком много запросов. Подождите минуту.", offline: "Нет связи с сервером. Пробуем снова.",
       bad_name: "Название: от 1 до 32 обычных символов, и не с дефиса.", bad_password: "Пароль: от 4 до 32 латинских букв или цифр.", other: "Не получилось. Попробуйте еще раз.",
     },
-    next: (m) => `Следующее, возможно, освободится через ${m} мин.`, ask_group: "Спросить в группе в Telegram",
+    next: (m) => `Следующее, возможно, освободится через ${m} мин.`, ask_group: "Спросить в группе в Telegram", code: (c) => `Если играли не вы, назовите нам этот код: ${c}.`,
+    ticket_note: "Сервер появится и в том аккаунте Telegram, для которого сделана ссылка. Если ссылку вам прислал кто-то другой, он тоже сможет управлять сервером.",
   },
 };
 const $ = (id) => document.getElementById(id);
@@ -63,7 +67,7 @@ const memory = {
 };
 let language = memory.get("language") || ((navigator.language || "").toLowerCase().startsWith("ru") ? "ru" : "en");
 let T = WORDS[language] || WORDS.en;
-let info = null, state = null, key = "", trouble = null, ends = 0, timer = 0;
+let info = null, state = null, key = "", ticket = "", trouble = null, ends = 0, timer = 0;
 
 async function ask(path, body) {
   const headers = key ? { Authorization: `Bearer ${key}` } : {};
@@ -95,6 +99,7 @@ function drawTrouble() {
   if (!trouble) return box.replaceChildren();
   const text = [T.errors[trouble] || T.errors.other];
   if (trouble === "full" && info && info.next_place !== null) text.push(T.next(Math.max(1, Math.ceil(info.next_place / 60))));
+  if (trouble === "demo_used" && info && info.code) text.push(T.code(info.code));
   const said = text.join(" ");
   if (box.firstChild && box.firstChild.data === said) return;
   box.replaceChildren(said);
@@ -139,6 +144,7 @@ function draw() {
   $("language").textContent = language === "ru" ? "English" : "Русский";
   $("language").lang = language === "ru" ? "en" : "ru";
   show("new", info && !key);
+  show("ticket-note", ticket);
   show("panel", key && state);
   if (info) {
     options($("new").elements.level, info.levels); options($("level"), info.levels);
@@ -195,6 +201,14 @@ async function order(button, what, body) {
   timer = setTimeout(look, 400);
 }
 
+function follow(hash) {
+  if (!hash.startsWith("t=")) return open(hash);
+  // From the bot. What the browser remembers of an earlier server stays as it is.
+  ticket = hash.slice(2); key = ""; state = null; trouble = null;
+  history.replaceState(null, "", location.pathname);
+  look();
+}
+
 function open(next) {
   key = next; state = null; trouble = null;
   memory.set("server", key || null);
@@ -209,12 +223,14 @@ $("new").addEventListener("submit", async (event) => {
   try {
     const made = await ask("demo", {
       level: form.level.value, name: form.name.value, password: form.password.value, players: Number(form.players.value),
-      difficulty: form.difficulty.value, friendly_fire: form.friendly_fire.checked, lives: Number(form.lives.value),
+      difficulty: form.difficulty.value, friendly_fire: form.friendly_fire.checked, lives: Number(form.lives.value), ...(ticket && { ticket }),
     });
+    ticket = "";
     open(made.key);
     scrollTo(0, 0);
   } catch (error) {
     trouble = error.message;
+    if (trouble === "old_ticket") { ticket = ""; show("ticket-note", false); }
     $("start").disabled = false;
     drawTrouble();
     $("trouble").scrollIntoView({ block: "center" });
@@ -231,7 +247,7 @@ for (const button of document.querySelectorAll("[data-copy]")) {
     setTimeout(() => { button.textContent = T.copy; }, 1500);
   };
 }
-addEventListener("hashchange", () => location.hash.slice(1) !== key && open(location.hash.slice(1)));
+addEventListener("hashchange", () => location.hash.slice(1) !== key && follow(location.hash.slice(1)));
 document.addEventListener("visibilitychange", () => document.hidden || look());
 setInterval(drawClock, 1000);
 
@@ -239,4 +255,4 @@ const form = $("new").elements;
 form.name.value = "Co-op";
 form.password.value = Array.from(crypto.getRandomValues(new Uint8Array(6)), (n) => "abcdefghijkmnpqrstuvwxyz23456789"[n % 32]).join("");
 draw();
-open(location.hash.slice(1) || memory.get("server") || "");
+follow(location.hash.slice(1) || memory.get("server") || "");
