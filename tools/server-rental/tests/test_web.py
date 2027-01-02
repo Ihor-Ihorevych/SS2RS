@@ -89,8 +89,11 @@ class WebTest(unittest.TestCase):
         self.assertEqual((state["state"], state["link"], state["stars"]), ("unpaid", "https://t.me/ru", 30))
         self.assertEqual(self.ask("POST", "/server/api/server/hours", {"hours": 1}, key)[1], {"error": "no_such_server"})
         self.assertEqual(self.ask("POST", "/server/api/rent", GOOD | {"hours": 2}, JSON), (409, {"error": "order_open"}))
-        self.assertEqual(self.ask("POST", "/server/api/server/stop", {}, key)[0], 200)
+        self.assertEqual(self.ask("POST", "/server/api/server/cancel", {}, key)[0], 200)
         self.assertEqual(self.ask("GET", "/server/api/server", headers=key)[1]["why"], "not_paid")
+        self.server.longest = 0.3
+        link, self.service.invoice = self.service.invoice, lambda *what: time.sleep(1.5) or "https://t.me/slow"
+        self.assertEqual(self.ask("POST", "/server/api/rent", GOOD | {"hours": 2}, JSON)[0], 200, "a slow Telegram is not the visitor's fault")
 
     def test_slow_ones_keep_nobody_out(self):
         self.server.longest, self.server._room = 0.5, threading.BoundedSemaphore(3)

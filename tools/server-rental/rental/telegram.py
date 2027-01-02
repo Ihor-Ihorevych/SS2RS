@@ -4,6 +4,7 @@ import hashlib
 import http.client
 import json
 import logging
+import queue
 import re
 import threading
 import time
@@ -56,9 +57,9 @@ WORDS = {
         "support": "Questions or trouble: {help}\n\nTelegram's own support cannot help with this bot.",
         "paysupport": "Nothing can be bought here yet. Questions: {help}",
         "paysupport_on": "If a server did not start or broke down, its Stars come back by themselves within a few minutes. For anything else about a payment: {help}",
-        "terms_paid": "Hours are paid with Telegram Stars. The time begins when the server can be joined and runs whether somebody plays or not. If the server does not start, or is away "
-        "for more than 10 minutes, all its Stars come back by themselves. Who stops a server early gets nothing back by themselves; ask us. "
-        "Of a payment we keep what giving it back needs: your account number and the payment's number.",
+        "terms_paid": "Hours are paid with Telegram Stars. The time begins when the server can be joined and runs whether somebody plays or not. If the server does not start, keeps "
+        "breaking down, or our machine is away for more than 10 minutes, all its Stars come back by themselves. Who stops a server early gets nothing back by themselves; ask us. "
+        "Of a payment we keep your account number, the payment's number, the amount, the hours and the time.",
         "rent": "Rent a server",
         "rent_how": "1 hour costs {first} Stars, {most} hours cost {last}. Choose the level, the password and the hours on our page; you pay here in Telegram.",
         "add": "Add hours",
@@ -68,7 +69,7 @@ WORDS = {
         "pay_how": "{hours} h more for this server. The link works for 10 minutes.",
         "invoice": "A co-op server, {hours} h",
         "invoice_more": "{hours} h more for your server",
-        "invoice_about": "A dedicated server for SS2RS on our machine. The time begins when it can be joined. You need your own copy of Serious Sam 2.",
+        "invoice_about": "A dedicated server for SS2RS on our machine. The time begins when it can be joined. You need your own copy of Serious Sam 2. Pay only for an order of your own: who made it controls the server.",
         "thanks": "Thank you! {stars} Stars have arrived.",
         "more": "Your server has {hours} h more.",
         "sorry": "{stars} Stars have arrived, but there is no server for them any more. They come back to you within a few minutes.",
@@ -76,6 +77,7 @@ WORDS = {
         "full": "All places are taken. Nothing was paid.",
         "order_over": "This order is over. Start again on the page. Nothing was paid.",
         "too_many_hours": "A server can be paid for 24 hours ahead, not more.",
+        "hours_open": "Somebody is paying for more hours of this server right now. Try again in ten minutes.",
         "no_telegram": "Telegram did not make the link. Try again.",
         "demo_used": "You have had your demo. If that is not so, tell us this code: {code}\n{help}",
         "demo_running": "Your demo is running: see \u201cMy servers\u201d.",
@@ -122,9 +124,9 @@ WORDS = {
         "support": "Вопросы и неполадки: {help}\n\nСлужба поддержки самого Telegram с этим ботом не поможет.",
         "paysupport": "Здесь пока ничего нельзя купить. Вопросы: {help}",
         "paysupport_on": "Если сервер не запустился или сломался, звезды за него вернутся сами за несколько минут. Все остальное об оплате: {help}",
-        "terms_paid": "Часы оплачиваются звездами Telegram. Время начинается, когда к серверу можно подключиться, и идет, даже если никто не играет. Если сервер не запустился или "
-        "пропал больше чем на 10 минут, все звезды за него вернутся сами. Если остановить сервер раньше, сами они не вернутся; напишите нам. "
-        "О платеже мы храним то, что нужно для возврата: номер вашего аккаунта и номер платежа.",
+        "terms_paid": "Часы оплачиваются звездами Telegram. Время начинается, когда к серверу можно подключиться, и идет, даже если никто не играет. Если сервер не запустился, раз за "
+        "разом ломается или наша машина пропала больше чем на 10 минут, все звезды за него вернутся сами. Если остановить сервер раньше, сами они не вернутся; напишите нам. "
+        "О платеже мы храним номер вашего аккаунта, номер платежа, сумму, число часов и время.",
         "rent": "Арендовать сервер",
         "rent_how": "1 час стоит {first} звезд, {most} часа – {last}. Уровень, пароль и часы выбираются на нашей странице, оплата здесь, в Telegram.",
         "add": "Добавить часы",
@@ -134,7 +136,7 @@ WORDS = {
         "pay_how": "Еще {hours} ч для этого сервера. Ссылка работает 10 минут.",
         "invoice": "Сервер на {hours} ч",
         "invoice_more": "Еще {hours} ч для сервера",
-        "invoice_about": "Выделенный сервер SS2RS на нашей машине. Время начинается, когда к нему можно подключиться. Нужна своя копия Serious Sam 2.",
+        "invoice_about": "Выделенный сервер SS2RS на нашей машине. Время начинается, когда к нему можно подключиться. Нужна своя копия Serious Sam 2. Оплачивайте только свой заказ: сервером управляет тот, кто его сделал.",
         "thanks": "Спасибо! Получено звезд: {stars}.",
         "more": "Вашему серверу добавлено {hours} ч.",
         "sorry": "Получено звезд: {stars}, но сервера для них уже нет. Они вернутся к вам за несколько минут.",
@@ -142,6 +144,7 @@ WORDS = {
         "full": "Все места заняты. Оплаты не было.",
         "order_over": "Этот заказ закончился. Начните заново на странице. Оплаты не было.",
         "too_many_hours": "Сервер можно оплатить не больше чем на 24 часа вперед.",
+        "hours_open": "Кто-то прямо сейчас оплачивает часы для этого сервера. Попробуйте через десять минут.",
         "no_telegram": "Telegram не сделал ссылку. Попробуйте еще раз.",
         "demo_used": "Пробная игра у вас уже была. Если это не так, назовите нам этот код: {code}\n{help}",
         "demo_running": "Ваша пробная игра уже идет: смотрите «Мои серверы».",
@@ -159,7 +162,7 @@ OWNER_HELP = (
 ADD = (1, 2, 3, 6, 12, 24)
 # What the bot cannot show somebody, and does not have to.
 EXPECTED = ("blocked by the user", "user is deactivated", "message is not modified", "message to edit not found", "query is too old")
-WHY = ("demo_used", "demo_running", "paused", "player_gone", "no_such_server", "ended", "full", "too_many_hours", "no_telegram")
+WHY = ("demo_used", "demo_running", "paused", "player_gone", "no_such_server", "ended", "full", "too_many_hours", "hours_open", "no_telegram")
 
 
 class Trouble(Exception):
@@ -227,11 +230,13 @@ class Bot:
         self._ended = threading.Event()
         self._next = 0
         self._tries = 0  # for a payment that could not be written down
+        self._work = queue.Queue(1000)  # what may take a while: nobody's payment waits for it
         self._paid_back = {}  # when it was last tried for an order
         service.invoice = self.invoice
 
     def start(self):
         threading.Thread(target=self._run, daemon=True).start()
+        threading.Thread(target=self._run_work, daemon=True).start()
 
     def close(self):
         self._ended.set()
@@ -240,7 +245,6 @@ class Bot:
         trouble = None
         while not self._ended.is_set():
             try:
-                self.pay_back()
                 self.look(50)
                 if trouble:
                     log.info("Telegram answers again")
@@ -254,8 +258,33 @@ class Bot:
                 log.exception("the bot stumbled")
                 self._ended.wait(5)
 
+    def _run_work(self):
+        while not self._ended.is_set():
+            try:
+                self.work(20)
+            except Exception:
+                log.exception("the bot stumbled over its work")
+                self._ended.wait(5)
+
+    def work(self, wait=0):
+        """Answers messages and presses until there are none, waiting up to `wait` seconds for the first, and gives Stars back."""
+        self.pay_back()
+        try:
+            while True:
+                do, what = self._work.get(timeout=wait) if wait else self._work.get_nowait()
+                wait = 0
+                self._quietly(do, *what)
+        except queue.Empty:
+            pass
+
+    def _later(self, do, *what):
+        try:
+            self._work.put_nowait((do, what))
+        except queue.Full:
+            log.warning("too much to answer: one message is left out")
+
     def look(self, wait):
-        """Asks for news, waiting up to `wait` seconds for some, and answers them."""
+        """Asks for news, waiting up to `wait` seconds for some. Payments are seen to at once, the rest by `work`."""
         wanted = {"timeout": wait, "offset": self._next, "allowed_updates": ["message", "callback_query", "pre_checkout_query"]}
         news = self.api.call("getUpdates", wanted, wait + 15)
         for one in news:
@@ -267,7 +296,7 @@ class Bot:
                 self._payment(one["message"], payment)
             self._next = one["update_id"] + 1
             if "pre_checkout_query" not in one:
-                self._quietly(self._answer, one)
+                self._later(self._answer, one)
 
     @staticmethod
     def _quietly(do, *what):
@@ -295,7 +324,7 @@ class Bot:
         why = "order_over" if ask["currency"] != "XTR" else self.service.may_pay(ask["invoice_payload"], ask["from"]["id"], ask["total_amount"])
         answer = {"pre_checkout_query_id": ask["id"], "ok": not why}
         if why:
-            answer["error_message"] = words.get(why if why in ("full", "paused", "too_many_hours") else "order_over")
+            answer["error_message"] = words.get(why if why in ("full", "paused", "too_many_hours", "hours_open") else "order_over")
         self.api.call("answerPreCheckoutQuery", answer, 6)
 
     def _payment(self, message, payment):
@@ -308,8 +337,9 @@ class Bot:
             self._tries += 1
             if self._tries < 20:
                 raise
-            # It must not stand in everybody's way for ever. Telegram's own list of the bot's Stars has it too.
-            log.exception("A PAYMENT WAS LOST: %s Stars, %s", stars, payment.get("telegram_payment_charge_id"))
+            # It must not stand in everybody's way for ever. The Stars go back; only when they have is it seen to.
+            log.exception("a payment of %s Stars cannot be written down: they go back", stars)
+            self._refund(user, payment["telegram_payment_charge_id"])
             self._tries = 0
             return
         words = self._words(message["from"])
@@ -322,7 +352,14 @@ class Bot:
             if any(s["id"] == order.server_id for s in self.service.servers_of(user)):
                 shown, buttons = self._server(Owned(user, order.server_id), words)
                 text += "\n\n" + shown
-        self._quietly(lambda: self._send("sendMessage", text, buttons, chat_id=user))
+        self._later(lambda: self._send("sendMessage", text, buttons, chat_id=user))
+
+    def _refund(self, user, charge):
+        try:
+            self.api.call("refundStarPayment", {"user_id": user, "telegram_payment_charge_id": charge})
+        except Trouble as error:
+            if "ALREADY_REFUNDED" not in str(error):
+                raise
 
     def pay_back(self):
         """Gives back what has to go back; what does not work is tried again later."""
@@ -331,11 +368,10 @@ class Bot:
                 continue
             self._paid_back[order.id] = time.monotonic()
             try:
-                self.api.call("refundStarPayment", {"user_id": order.user, "telegram_payment_charge_id": order.charge})
+                self._refund(order.user, order.charge)
             except Trouble as error:
-                if "ALREADY_REFUNDED" not in str(error):
-                    log.warning("order %d: its Stars are still here: %s", order.id, error)
-                    continue
+                log.warning("order %d: its Stars are still here: %s", order.id, error)
+                continue
             self.service.refunded(order.id)
             del self._paid_back[order.id]
             # In both languages: nobody has just written to us.

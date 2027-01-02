@@ -18,7 +18,7 @@ class ServiceTest(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(folder.cleanup)
-        self.config = Config(program=FAKE, work=Path(folder.name), secret=b"s", host="example.org", stopping=0.5)
+        self.config = Config(program=FAKE, work=Path(folder.name), secret=b"s", host="example.org", stopping=0.5, jump=10**9)  # these clocks jump
         self.time = 1000.0
         self.memory = None
         self.begin()
@@ -136,6 +136,18 @@ class ServiceTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 self.service.stop(key)
         self.until(lambda: not self.service._games)
+
+    def test_a_machine_that_stood_still(self):
+        key = self.played()
+        self.config.jump = 30
+        self.passes(20)
+        left = self.service.state(key)["left"]
+        for jump in (5 * MINUTE, 3600, -3600):
+            with self.assertLogs("rental", "WARNING"):
+                self.passes(jump)
+            self.assertEqual((self.state(key), self.service.state(key)["left"]), ("playing", left))
+        self.passes(20)
+        self.assertEqual(self.service.state(key)["left"], left - 20)
 
     def test_one_server_in_trouble_stops_no_other_clock(self):
         first, second = self.demo("1.1.1.1"), self.demo("2.2.2.2")

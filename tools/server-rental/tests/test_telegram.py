@@ -47,6 +47,7 @@ class BotTest(unittest.TestCase):
         self.telegram.news.append({"update_id": len(self.telegram.news) + 1} | what)
         self.telegram.calls = []
         self.bot.look(0)
+        self.bot.work()
         return self.telegram.calls
 
     def tells(self, user, text, language="en", chat="private"):
@@ -314,18 +315,37 @@ class BotTest(unittest.TestCase):
             for _ in range(19):
                 with self.assertRaises(OSError):
                     self.bot.look(0)
+            self.telegram.fails["refundStarPayment"] = Trouble("refundStarPayment: TimeoutError")
+            with self.assertRaises(Trouble):
+                self.bot.look(0)
+            self.telegram.fails, self.telegram.calls = {}, []
             self.bot.look(0)
-        self.assertIn("the-charge", logs.output[0])
+        self.assertEqual(self.telegram.calls, [("refundStarPayment", {"user_id": ANN, "telegram_payment_charge_id": "the-charge"})])
         self.assertIsNotNone(self.tells(ANN, "/start"))
+
+    def test_a_payment_waits_for_nobody(self):
+        self.sells()
+        key, payload = self.rents()
+        for n in range(1, 30):
+            press = {"id": "q", "from": {"id": BEN}, "message": {"message_id": 5, "chat": {"id": BEN, "type": "private"}}, "data": "mine"}
+            self.telegram.news.append({"update_id": n, "callback_query": press})
+        ask = {"id": "p", "from": {"id": ANN}, "currency": "XTR", "total_amount": 15, "invoice_payload": payload}
+        self.telegram.news.append({"update_id": 30, "pre_checkout_query": ask})
+        self.telegram.calls = []
+        self.bot.look(0)
+        self.assertEqual([c[0] for c in self.telegram.calls], ["answerPreCheckoutQuery"])
+        self.bot.work()
+        self.assertEqual(len(self.telegram.calls), 1 + 2 * 29)
 
     def test_stars_that_go_back(self):
         self.sells()
-        self.assertIn("They come back", self.shown(self.news(message=self.payment(ANN, "nothing we know"))[-1])[0])
-        self.telegram.calls, self.telegram.fails = [], {"refundStarPayment": Trouble("refundStarPayment: TimeoutError")}
+        self.telegram.fails = {"refundStarPayment": Trouble("refundStarPayment: TimeoutError")}
         with self.assertLogs("rental", "WARNING"):
-            self.bot.pay_back()
+            calls = self.news(message=self.payment(ANN, "nothing we know"))
+        self.assertEqual(calls[0][0], "refundStarPayment")
+        self.assertIn("They come back", self.shown(calls[-1])[0])
         self.bot.pay_back()
-        self.assertEqual(len(self.telegram.calls), 1, "not at once again")
+        self.assertEqual(len(calls), 2, "not at once again")
         self.assertEqual(len(self.service.refunds()), 1)
         self.bot._paid_back.clear()
         self.telegram.calls, self.telegram.fails = [], {}
@@ -333,9 +353,8 @@ class BotTest(unittest.TestCase):
         self.assertEqual(self.telegram.calls[0], ("refundStarPayment", {"user_id": ANN, "telegram_payment_charge_id": "c1"}))
         self.assertIn("gone back to you", self.telegram.calls[1][1]["text"])
         self.assertEqual(self.service.refunds(), [])
-        self.news(message=self.payment(ANN, "again", "c9"))
         self.telegram.fails = {"refundStarPayment": Trouble("refundStarPayment: 400 Bad Request: CHARGE_ALREADY_REFUNDED")}
-        self.bot.pay_back()
+        self.news(message=self.payment(ANN, "again", "c9"))
         self.assertEqual(self.service.refunds(), [])
 
     def test_the_owner_and_the_money(self):

@@ -93,7 +93,8 @@ for half an hour, and the server then belongs to that Telegram account too.
 
 - The Stars arrive at the bot; @BotFather shows them and how to take them out.
 - The database holds which payment was for what, and is needed to give Stars back. If it is lost, a payment that arrives for an order nobody knows goes back by itself.
-- `A PAYMENT WAS LOST` in the log means that a payment could not be written down twenty times in a row (a full disk): give it back by its number, which stands there too.
+- A payment that cannot be written down (a full disk) goes back by itself after about two minutes.
+- A rented server that breaks down a fourth time is paid back in full, also at the end of its time. Whoever found a way to crash the game could play for nothing again and again: look at `/paid` now and then.
 - **An update:** `/pause`, wait ten minutes so that nobody is just paying, stop the service, change the files, start it, `/go`. A rented server that was away for more than ten minutes ends and is
   paid back, so be quicker than that.
 

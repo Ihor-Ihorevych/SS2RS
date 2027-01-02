@@ -89,6 +89,10 @@ class Renting:
             server, _ = self._my_game(key)
             if why := self._hours_refusal(server, hours):
                 raise Refused(why)
+            for other in self.store.open_orders_of(server.id, self._now()):
+                if other.state == "asked":
+                    raise Refused("hours_open")
+                self.store.update_order(other.id, until=self._now())  # the new one takes its place
             stars = price(self.config.prices, hours)
             order_id = self.store.add_order(
                 payload=secrets.token_urlsafe(16),
@@ -129,7 +133,8 @@ class Renting:
             if not self.can_rent() or self.store.is_on("paused"):
                 return "paused"
             if order.server_id:
-                why = self._hours_refusal(self.store.by_id(order.server_id), order.hours)
+                others = [o for o in self.store.open_orders_of(order.server_id, self._now()) if o.id != order.id]
+                why = "hours_open" if others else self._hours_refusal(self.store.by_id(order.server_id), order.hours)
             else:
                 why = "full" if self._no_room(self.store.running(), order.id) else None
             if not why:
@@ -194,6 +199,10 @@ class Renting:
 
     def _tick_orders(self):
         for order in self.store.orders("paid"):
+            if self._now() - order.paid > self.config.broken:
+                log.warning("order %d: nothing could be done for it in time, the Stars go back", order.id)
+                self.store.update_order(order.id, state="refund", choices={})
+                continue
             try:
                 self._serve(order)  # the service ended between the two
             except Exception:
@@ -231,7 +240,7 @@ class Renting:
     def _order_state(self, key):
         """What the panel shows for an order without a server, or None."""
         order = self.store.order_by_key(self._hash("key " + key)) if isinstance(key, str) and key else None
-        if not order:
+        if not order or order.state == "served":  # its server is forgotten by now
             return None
         out = {"kind": "rental", "name": order.choices.get("name", ""), "level": "", "players": [], "left": None, "stars": order.stars, "hours": order.hours}
         if order.state in ("open", "asked") and order.until > self._now():
@@ -240,11 +249,14 @@ class Renting:
             return out | {"state": "starting"}
         return out | {"state": "ended", "why": "refund" if order.state in ("refund", "refunded") else "not_paid"}
 
-    def _cancel(self, key):
-        """Gives the place of an unpaid order up. Returns whether there was one."""
-        order = self.store.order_by_key(self._hash("key " + key)) if isinstance(key, str) and key else None
-        if not order or order.state not in ("open", "asked"):
-            return False
-        # If the Stars are on their way after all, they go back.
-        self.store.update_order(order.id, until=self._now())
-        return True
+    def cancel(self, key):
+        """Gives the place of an unpaid order up. One that is paid by now is not touched: that is what `stop` is for."""
+        with self._lock:
+            order = self.store.order_by_key(self._hash("key " + key)) if isinstance(key, str) and key else None
+            if not order:
+                raise Refused("no_such_server")
+            if order.state in ("open", "asked"):
+                # If the Stars are on their way after all, they go back.
+                self.store.update_order(order.id, until=self._now())
+            elif order.state != "over":
+                raise Refused("paid_already")
