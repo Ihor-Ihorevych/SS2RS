@@ -50,10 +50,13 @@ Use a level name of your own install. The players join with `--connect ADDRESS` 
 - It writes no saves, but it writes down its level and the chapter the players have got to, in `server-PORT.toml` beside its options files.
   Started with **`--level last`** it goes on there after a restart, a crash or an update (T08-140): the players begin at the chapter with the
   weapons it gives, not with what they had. With another `--level` a restart begins there again.
-- On standard input: `status`, `kick NUMBER`, `ban NUMBER`, `map LEVEL`, `quit`. `ban` (T08-183, newer than 0.1.6) is `kick`, and he is kept out for 10 minutes as after a vote. `map` takes everybody to another level, or starts the same one again,
+- On standard input: `status`, `kick NUMBER`, `ban NUMBER`, `map LEVEL`, `restart`, `say TEXT`, `report MARK`, `quit`. `restart` (T08-199, newer than 0.1.9, as the next two) starts the chapter again, or a level that has none from its start; `say` writes a line in the chat as the server's own word. `ban` (T08-183, newer than 0.1.6) is `kick`, and he is kept out for 10 minutes as after a vote. `map` takes everybody to another level, or starts the same one again,
   without the weapons they had (T08-138); alone it lists the levels. `quit` tells the players, and so do Ctrl+C and `SIGTERM` (what `systemctl stop` and
   `docker stop` send). With standard input closed (a service) it keeps running; a process that is killed outright tells nobody, and
   the players wait for the time-out.
+- **For a program that runs servers** (T08-199): `report MARK` is answered in the log with one line that ends in `report MARK` and JSON:
+  `{"level":"1_1_jungle","playing":true,"players":[{"seat":1,"name":"Ann","away":false}]}`. While a level loads `level` is empty and `playing` is false. The mark
+  is 1 to 32 letters and digits of the program's choice, a new one each time, so that nothing a player writes can pass for the answer. `kick` and `ban` take the `seat`.
 - `--password WORD` lets in only who knows it. **There is no encryption** (T08-027), so somebody who can read the traffic can read the
   password too; limit who reaches the port with a firewall where that matters. After ten wrong ones in a minute from one address nobody new
   from there is let in for the rest of that minute, and the log says how many were tried (T08-184).

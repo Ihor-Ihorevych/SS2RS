@@ -10,6 +10,9 @@ mod author.
 
 ## [Unreleased]
 
+### Added
+- Dedicated server: its console also takes `restart` (the chapter again), `say` (a line in the chat) and `report` (the level and the players, for a program that runs servers).
+
 ### Fixed
 
 - With a mod on, such as Renovation, the keys, the mouse settings, the crosshair and the picture settings are those the player had with that mod in the original game, not those of the plain game.
