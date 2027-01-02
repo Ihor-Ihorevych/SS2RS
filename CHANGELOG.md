@@ -10,6 +10,10 @@ mod author.
 
 ## [Unreleased]
 
+### Fixed
+
+- Android: a phone that plays straight from the shared folder no longer takes over the amount of grass and particles that was set on the PC, which could make it slow.
+
 ## [0.1.9] - 2027-01-02
 
 ### Fixed
