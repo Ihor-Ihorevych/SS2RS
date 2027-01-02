@@ -980,7 +980,11 @@ impl ApplicationHandler for Driver<'_> {
                 return;
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                self.deliver_input(event_loop, vec![input::scroll_event(delta)]);
+                let scale = self
+                    .window
+                    .as_ref()
+                    .map_or(1.0, |w| f64::from(w.scale_factor()));
+                self.deliver_input(event_loop, vec![input::scroll_event(delta, scale)]);
                 return;
             }
             WindowEvent::CloseRequested => Observed::CloseRequested,
