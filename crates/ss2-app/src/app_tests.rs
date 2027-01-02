@@ -4826,6 +4826,32 @@ fn closing_the_window_in_a_game_saves_where_the_player_left_off() {
     drop_saves(&dir);
 }
 
+/// T10-228: Enter closed a field with Ctrl still down (Ctrl+V, Enter), and Ctrl was let go outside of it: it counted as held in the next
+/// field, where a "v" pasted again.
+#[test]
+fn a_ctrl_let_go_after_the_field_closed_is_not_held_in_the_next_one() {
+    let key = |key, pressed| InputEvent::Key {
+        key,
+        pressed,
+        repeat: false,
+    };
+    let mut a = app();
+    a.wizard_keys = WizardKeys::new(Box::new(ss2_platform_api::MockClipboard::with_text(
+        "10.0.0.2",
+    )));
+    // In the field.
+    a.event(key(KeyCode::ControlLeft, true).into());
+    a.wizard_keys.map(&key(KeyCode::ControlLeft, true), true);
+    let pasted = a.wizard_keys.map(&key(KeyCode::V, true), true);
+    assert_eq!(pasted, Some(WizardInput::Text("10.0.0.2".into())));
+    // Outside of any.
+    a.event(key(KeyCode::ControlLeft, false).into());
+    // In the next one.
+    assert_eq!(a.wizard_keys.map(&key(KeyCode::V, true), true), None);
+    let typed = a.wizard_keys.map(&InputEvent::Text("v".into()), true);
+    assert_eq!(typed, Some(WizardInput::Text("v".into())));
+}
+
 /// T03-174: a closed terminal or Ctrl+C ends the game as a closed window does; it was gone with nothing kept.
 #[test]
 fn a_stop_from_outside_saves_where_the_player_left_off() {
