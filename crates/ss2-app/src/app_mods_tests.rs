@@ -270,6 +270,57 @@ fn the_page_says_which_files_two_mods_share_and_whose_copy_is_seen() {
     assert!(app.mods_page.open.as_ref().unwrap().enabled == ["echo", "delta"]);
 }
 
+/// T13-045: the original keeps the settings and the profiles of a mod in the mod's own folder, so those count while it runs.
+#[test]
+fn a_mod_that_runs_has_its_own_settings_and_profiles() {
+    use crate::level_session::{OPTIONS_FILE, bloom_bias, particle_bias};
+    let (dir, config) = (more_mods(), tempfile::tempdir().unwrap());
+    let put = |path: &str, text: &str| {
+        let file = dir.path().join("Content").join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    let base =
+        "efx_fParticleBias = 1.25;\r\nefx_fBloomBias = 0.8;\r\nstr_strCurrentLocale = \"rus\";\r\n";
+    put("SeriousSam2/Sam2.ini", base);
+    put("SeriousSam2/PlayerProfiles/1/Profile.txt", "A");
+    let own = "efx_fParticleBias = 2;\r\nstr_strCurrentLocale = \"\";\r\n";
+    put("echo/ECHO.ini", own);
+    put("echo/PlayerProfiles/2/Profile.txt", "B");
+    let seen = |on: &[&str]| {
+        let store = crate::mod_choice::store_path(config.path());
+        crate::mod_choice::save_choice(&store, &names(on)).unwrap();
+        let game = GameData::open_with_mods(dir.path(), &ModChoiceInput::new(None, Some(&store)));
+        let game = game.unwrap();
+        assert_eq!(game.mods().ids(), on);
+        let profiles = ["1", "2"].map(|folder| {
+            let path = format!("Content/SeriousSam2/PlayerProfiles/{folder}/Profile.txt");
+            game.vfs().exists(&ss2_vfs::VfsPath::new(&path).unwrap())
+        });
+        let locale = crate::strings::current_locale(game.vfs());
+        (particle_bias(game.vfs()), profiles, locale)
+    };
+    let plain = (1.25, [true, false], "rus".to_owned());
+    // The language of an edition stays where the mod's settings name none.
+    let echo = (2.0, [false, true], "rus".to_owned());
+    assert_eq!(seen(&["echo"]), echo);
+    assert_eq!(seen(&["alpha"]), plain, "a mod without settings");
+    assert_eq!(seen(&["echo", "alpha"]), echo);
+    // A setting that the mod's file leaves out is the engine's own, not the base game's.
+    let store = crate::mod_choice::store_path(config.path());
+    crate::mod_choice::save_choice(&store, &names(&["echo"])).unwrap();
+    let choice = ModChoiceInput::new(None, Some(&store));
+    let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
+    assert_eq!(bloom_bias(game.vfs()), ss2_render::DEFAULT_BLOOM_BIAS);
+    put("echo/ECHO.ini", "str_strCurrentLocale = \"deu\";");
+    let game = GameData::open_with_mods(dir.path(), &choice).unwrap();
+    assert_eq!(crate::strings::current_locale(game.vfs()), "deu");
+    assert!(
+        game.vfs()
+            .exists(&ss2_vfs::VfsPath::new(OPTIONS_FILE).unwrap())
+    );
+}
+
 /// T13-041: a choice file that cannot be read is told with the other notices of the start (the HUD says them), and the file stays.
 #[test]
 fn a_damaged_choice_file_is_among_the_notices_of_the_start() {
