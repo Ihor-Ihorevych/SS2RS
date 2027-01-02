@@ -2,6 +2,7 @@
 
 import json
 import logging
+import socket
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,6 +13,7 @@ log = logging.getLogger("rental")
 
 PATH = "/server/api/"
 LARGEST_BODY = 4096
+LARGEST_READ = 65536
 STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "starting": 409, "ended": 410, "player_gone": 409}
 FILES = {
     "": ("index.html", "text/html; charset=utf-8"),
@@ -39,24 +41,44 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     # One that stands at the door does not keep the others out.
     most_at_once = 64
+    longest = 8.0  # seconds for a whole request, however slowly it comes
 
     def __init__(self, address, service, www=None):
         self.service, self.www = service, www
         self.reads, self.writes = Limit(150), Limit(20)
         self._room = threading.BoundedSemaphore(self.most_at_once)
+        self._open = {}  # the connections, and when each began
         super().__init__(address, Handler)
 
     def process_request(self, request, client_address):
         if not self._room.acquire(blocking=False):
             self.shutdown_request(request)
             return
-        super().process_request(request, client_address)
+        self._open[request] = time.monotonic()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._done(request)
+            raise
+
+    def _done(self, request):
+        if self._open.pop(request, None) is not None:
+            self._room.release()
+
+    def service_actions(self):
+        """Twice a second: cuts the lines of those who take too long, so that they keep nobody else out."""
+        for request, begun in list(self._open.items()):
+            if time.monotonic() - begun > self.longest:
+                try:
+                    request.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self._room.release()
+            self._done(request)
 
     def handle_error(self, request, client_address):
         # Without the address; a line that was cut is no news.
@@ -86,15 +108,23 @@ class Handler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _read(self):
+        """Takes in what was sent, before any answer: a line that is closed with something unread in it loses the answer too."""
+        length = self.headers.get("Content-Length", "0")
+        self._sent = None  # too much of it, or nobody knows how much
+        if length.isascii() and length.isdigit() and len(length) < 9:
+            sent = self.rfile.read(min(int(length), LARGEST_READ))
+            if int(length) <= LARGEST_BODY:
+                self._sent = sent
+
     def _body(self):
         # A page of somebody else's can send a form, not this type: it cannot use up a visitor's demo.
         if self.headers.get_content_type() != "application/json":
             raise Refused("bad_request")
-        length = self.headers.get("Content-Length", "")
-        if not (length.isascii() and length.isdigit() and int(length) <= LARGEST_BODY):
+        if self._sent is None:
             raise Refused("bad_request")
         try:
-            data = json.loads(self.rfile.read(int(length)))
+            data = json.loads(self._sent)
         except (ValueError, RecursionError):
             raise Refused("bad_request") from None
         if not isinstance(data, dict):
@@ -103,6 +133,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve(self, limit, routes):
         try:
+            self._read()
             address = self._address()
             if not limit.allows(address):
                 return self._answer(429, {"error": "too_fast"})
@@ -110,7 +141,9 @@ class Handler(BaseHTTPRequestHandler):
             do = routes.get(path.removeprefix(PATH)) if path.startswith(PATH) else None
             if not do:
                 return self._file(path)
-            self._answer(200, do(address, self.headers.get("X-Server-Key", "")) or {})
+            # In this header, since web servers leave it out of their logs.
+            key = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            self._answer(200, do(address, key) or {})
         except Refused as refused:
             self._answer(STATUS.get(refused.code, 403 if refused.code.startswith("demo") else 400), {"error": refused.code})
         except OSError:

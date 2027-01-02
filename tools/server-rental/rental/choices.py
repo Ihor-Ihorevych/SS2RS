@@ -128,3 +128,11 @@ def address_group(text):
             return str(address.ipv4_mapped)
         return str(ipaddress.ip_network((int(address), 64), strict=False))
     return str(address)
+
+
+def network_group(text):
+    """Who can change from one `address_group` to another at will: for IPv6 the /48, as much as one customer is given."""
+    address = ipaddress.ip_address(text.strip())
+    if address.version == 6 and not address.ipv4_mapped:
+        return str(ipaddress.ip_network((int(address), 48), strict=False))
+    return address_group(text)

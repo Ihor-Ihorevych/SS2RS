@@ -1,6 +1,6 @@
 import unittest
 
-from rental.choices import LEVELS, Choices, Refused, address_group
+from rental.choices import LEVELS, Choices, Refused, address_group, network_group
 
 GOOD = {
     "level": "2_3_branchester",
@@ -61,5 +61,8 @@ class ChoicesTest(unittest.TestCase):
         self.assertEqual(address_group(" 1.2.3.4 "), "1.2.3.4")
         self.assertEqual(address_group("::ffff:1.2.3.4"), "1.2.3.4")
         self.assertEqual(address_group("2001:db8:1:2:3::4"), "2001:db8:1:2::/64")
+        self.assertEqual(network_group("2001:db8:1:2:3::4"), "2001:db8:1::/48")
+        self.assertEqual(network_group("::ffff:1.2.3.4"), "1.2.3.4")
+        self.assertEqual(network_group("1.2.3.4"), "1.2.3.4")
         with self.assertRaises(ValueError):
             address_group("nobody")

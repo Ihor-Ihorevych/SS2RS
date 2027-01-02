@@ -1,7 +1,9 @@
 """One game server: `ss2-app --dedicated` as a child, its orders on standard input, its answers in its log on standard output."""
 
 import collections
+import io
 import json
+import os
 import secrets
 import subprocess
 import threading
@@ -48,11 +50,19 @@ class Game:
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            bufsize=0,
         )
-        threading.Thread(target=self._read, daemon=True).start()
+        try:
+            # A game that hangs and reads nothing must not stop whoever gives it an order.
+            os.set_blocking(self._process.stdin.fileno(), False)
+            threading.Thread(target=self._read, daemon=True).start()
+        except BaseException:
+            self._process.kill()
+            self._process.wait()
+            raise
 
     def _read(self):
-        with self._process.stdout as log:
+        with io.BufferedReader(self._process.stdout) as log:
             # Lines are cut, so that one without an end fills no memory.
             while line := log.readline(65536):
                 line = line.decode("utf-8", "replace").rstrip()
@@ -75,12 +85,11 @@ class Game:
         return self._process.poll()
 
     def order(self, text):
-        """Types `text` on its console. A server that has ended hears nothing."""
+        """Types `text` on its console. A server that has ended hears nothing, nor one that has not read for long."""
         if any(not c.isprintable() for c in text):
             raise ValueError("an order is one line")
         try:
             self._process.stdin.write(text.encode() + b"\n")
-            self._process.stdin.flush()
         except (OSError, ValueError):
             pass
 

@@ -17,6 +17,8 @@ Restart=on-failure
 RestartSec=10
 # All servers together. What else runs on the machine goes first.
 MemoryMax=1400M
+# One game that takes too much ends alone; the others go on.
+OOMPolicy=continue
 CPUWeight=20
 CPUQuota=300%
 TasksMax=200

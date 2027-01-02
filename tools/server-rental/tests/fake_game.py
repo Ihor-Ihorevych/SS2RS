@@ -41,6 +41,8 @@ for line in sys.stdin:
         level = ""
     elif word == "deaf":
         deaf = True
+    elif word == "frozen":  # reads nothing any more
+        time.sleep(60)
     elif word == "dies":
         sys.exit(1)
     else:

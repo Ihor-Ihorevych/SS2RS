@@ -1,8 +1,10 @@
 import os
+import subprocess
 import sys
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rental.game import Game, Player
 
@@ -39,3 +41,28 @@ class GameTest(unittest.TestCase):
         self.assertFalse(self.game.alive)
         self.assertLess(time.monotonic() - begun, 5)
         self.game.order("say nobody is there")
+
+    def test_one_that_reads_nothing_holds_nobody_up(self):
+        self.assertIsNotNone(self.game.ask(10))
+        self.game.order("frozen")
+        begun = time.monotonic()
+        for _ in range(300):
+            self.game.order("say " + "x" * 1000)
+        self.game.stop(0.3)
+        self.assertFalse(self.game.alive)
+        self.assertLess(time.monotonic() - begun, 5)
+
+    def test_no_game_is_left_when_it_cannot_be_listened_to(self):
+        made = []
+        popen = subprocess.Popen
+
+        def start(*args, **more):
+            made.append(popen(*args, **more))
+            return made[0]
+
+        with mock.patch("subprocess.Popen", start), mock.patch("threading.Thread.start", side_effect=RuntimeError("no more")):
+            with self.assertRaises(RuntimeError):
+                Game([*FAKE, "--level", "1_1_jungle"], None, os.environ)
+        self.assertIsNotNone(made[0].poll())
+        made[0].stdin.close()
+        made[0].stdout.close()

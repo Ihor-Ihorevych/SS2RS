@@ -4,6 +4,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rental.choices import Choices, Refused
 from rental.service import DAY, MINUTE, Config, Service
@@ -109,9 +110,40 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.service.info("1.2.3.5")["demo"], "free")
 
     def test_one_home_of_ipv6_addresses_is_one_address(self):
-        self.demo("2001:db8:1:2::1")
-        self.refused("demo_running", self.service.start_demo, "2001:db8:1:2:ffff::9", CHOICES)
-        self.demo("2001:db8:1:3::1")
+        key = self.played("2001:db8:1:2::1")
+        for same in ("2001:db8:1:2:ffff::9", "2001:db8:1:3::1"):
+            self.refused("demo_running", self.service.start_demo, same, CHOICES)
+        self.demo("2001:db8:2:3::1")
+        self.service.stop(key)
+        self.refused("demo_used", self.service.start_demo, "2001:db8:1:2:ffff::9", CHOICES)
+        self.assertEqual(self.service.info("2001:db8:1:3::1")["demo"], "free", "a neighbour, perhaps")
+
+    def test_who_has_many_networks_does_not_keep_the_places(self):
+        for start in range(3):
+            self.service.stop(self.demo(f"2001:db8:1:{start}::1"))
+            self.until(lambda: not self.service._games)
+        self.refused("too_many_starts", self.service.start_demo, "2001:db8:1:77::1", CHOICES)
+
+    def test_a_game_whose_end_was_cut_short_does_not_go_on(self):
+        key = self.demo()
+        with mock.patch.object(self.service.store, "add_empty_start", side_effect=OSError("the disk is full")):
+            with self.assertRaises(OSError):
+                self.service.stop(key)
+        self.assertEqual(len(self.service._games), 1)
+        self.until(lambda: not self.service._games)
+        key = self.demo("5.5.5.5")
+        with mock.patch("threading.Thread.start", side_effect=RuntimeError("no more threads")):
+            with self.assertRaises(RuntimeError):
+                self.service.stop(key)
+        self.until(lambda: not self.service._games)
+
+    def test_one_server_in_trouble_stops_no_other_clock(self):
+        first, second = self.demo("1.1.1.1"), self.demo("2.2.2.2")
+        broken = self.game(first)
+        with mock.patch.object(broken, "poke", side_effect=ValueError("?")), self.assertLogs("rental", "ERROR"):
+            self.time += 10 * MINUTE + 1
+            self.service.tick()
+        self.assertEqual((self.state(first), self.state(second)), ("waiting", "ended"))
 
     def test_a_demo_nobody_came_to_is_not_used_up_three_times_a_day(self):
         for start in range(3):
@@ -220,6 +252,10 @@ class ServiceTest(unittest.TestCase):
         self.assertEqual(self.service.state(key)["why"], "broke")
         self.until(lambda: not self.service._games)
         self.assertEqual(self.service.info("1.2.3.4")["demo"], "free", "they get another one")
+        key = self.played()
+        self.game(key).order("dies")
+        self.until(lambda: self.state(key) == "ended" and not self.service._games)
+        self.assertEqual(self.service.info("1.2.3.4")["demo"], "demo_used", "once")
 
     def test_a_game_that_hangs(self):
         self.config.silent = 1

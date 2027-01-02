@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS servers (
     key_hash TEXT NOT NULL UNIQUE,
     kind TEXT NOT NULL,
     address_hash TEXT NOT NULL,
+    network_hash TEXT NOT NULL,
     port INTEGER NOT NULL,
     choices TEXT NOT NULL,
     created REAL NOT NULL,
@@ -21,8 +22,12 @@ CREATE TABLE IF NOT EXISTS servers (
     ended REAL,
     why TEXT
 );
-CREATE TABLE IF NOT EXISTS demos (address_hash TEXT PRIMARY KEY, at REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS empty_starts (address_hash TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS demos (
+    address_hash TEXT PRIMARY KEY,
+    used INTEGER NOT NULL,
+    given_back INTEGER NOT NULL DEFAULT 0  -- once is all
+);
+CREATE TABLE IF NOT EXISTS empty_starts (network_hash TEXT NOT NULL, at REAL NOT NULL);
 """
 
 
@@ -42,10 +47,11 @@ class Store:
     def _server(row):
         return SimpleNamespace(**dict(row) | {"choices": json.loads(row["choices"])})
 
-    def add(self, *, key_hash, kind, address_hash, port, choices, now):
+    def add(self, *, key_hash, kind, address_hash, network_hash, port, choices, now):
         made = self._db.execute(
-            "INSERT INTO servers (key_hash, kind, address_hash, port, choices, created, seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (key_hash, kind, address_hash, port, json.dumps(choices), now, now),
+            "INSERT INTO servers (key_hash, kind, address_hash, network_hash, port, choices, created, seen)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (key_hash, kind, address_hash, network_hash, port, json.dumps(choices), now, now),
         )
         return made.lastrowid
 
@@ -63,26 +69,39 @@ class Store:
         row = self._db.execute("SELECT * FROM servers WHERE key_hash = ?", (key_hash,)).fetchone()
         return row and self._server(row)
 
+    def by_id(self, server_id):
+        row = self._db.execute("SELECT * FROM servers WHERE id = ?", (server_id,)).fetchone()
+        return row and self._server(row)
+
     def last_port(self):
         row = self._db.execute("SELECT port FROM servers ORDER BY id DESC LIMIT 1").fetchone()
         return row and row["port"]
 
-    def use_demo(self, address_hash, now):
-        self._db.execute("INSERT OR IGNORE INTO demos VALUES (?, ?)", (address_hash, now))
+    def use_demo(self, address_hash):
+        self._db.execute(
+            "INSERT INTO demos (address_hash, used) VALUES (?, 1) ON CONFLICT (address_hash) DO UPDATE SET used = 1",
+            (address_hash,),
+        )
+
+    def give_back_demo(self, address_hash):
+        """They may have another one, but this happens once: who can break a server does not play for ever."""
+        self._db.execute(
+            "UPDATE demos SET used = 0, given_back = 1 WHERE address_hash = ? AND given_back = 0", (address_hash,)
+        )
 
     def demo_used(self, address_hash):
-        return self._db.execute("SELECT 1 FROM demos WHERE address_hash = ?", (address_hash,)).fetchone() is not None
+        return self._db.execute("SELECT 1 FROM demos WHERE used AND address_hash = ?", (address_hash,)).fetchone() is not None
 
-    def free(self, address_hash):
-        """They may have a demo again."""
+    def free(self, address_hash, network_hash):
+        """The machine's owner says that they may have a demo again."""
         self._db.execute("DELETE FROM demos WHERE address_hash = ?", (address_hash,))
-        self._db.execute("DELETE FROM empty_starts WHERE address_hash = ?", (address_hash,))
+        self._db.execute("DELETE FROM empty_starts WHERE network_hash = ?", (network_hash,))
 
-    def add_empty_start(self, address_hash, now):
-        self._db.execute("INSERT INTO empty_starts VALUES (?, ?)", (address_hash, now))
+    def add_empty_start(self, network_hash, now):
+        self._db.execute("INSERT INTO empty_starts VALUES (?, ?)", (network_hash, now))
 
-    def empty_starts(self, address_hash, since):
-        found = self._db.execute("SELECT COUNT(*) FROM empty_starts WHERE address_hash = ? AND at > ?", (address_hash, since))
+    def empty_starts(self, network_hash, since):
+        found = self._db.execute("SELECT COUNT(*) FROM empty_starts WHERE network_hash = ? AND at > ?", (network_hash, since))
         return found.fetchone()[0]
 
     def forget_before(self, time):

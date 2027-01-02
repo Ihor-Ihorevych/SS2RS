@@ -18,7 +18,7 @@ const WORDS = {
     kick: "Kick", kick_long: "Kick for 10 minutes", kick_ask: (n) => `Keep ${n} out for 10 minutes? Nobody new from the same home or phone network gets in meanwhile.`,
     stop_ask: "Stop the server for everybody?", away: "connection lost", loading: "A level is loading.",
     starting: "The server is starting. This takes up to a minute.", waiting: "left for the first player to join", playing: "left", ended: "This server has ended.",
-    why: { time_over: "Its time is over.", stopped: "It was stopped.", nobody_came: "Nobody joined in time, so your demo is not used up.", did_not_start: "It did not start. Your demo is not used up, try again.", broke: "It broke down. You can start another demo." },
+    why: { time_over: "Its time is over.", stopped: "It was stopped.", nobody_came: "Nobody joined in time, so your demo is not used up.", did_not_start: "It did not start. Your demo is not used up, try again.", broke: "It broke down. That was our fault." },
     errors: {
       demo_used: "There was a demo from this internet connection already. On a mobile network it may have been somebody else's.", demo_running: "A demo from this internet connection is running. Its panel is open where it was started.",
       too_many_starts: "Three servers were started from here today and nobody joined them. Try again tomorrow.", full: "All places are taken.",
@@ -45,7 +45,7 @@ const WORDS = {
     kick: "Выгнать", kick_long: "Выгнать на 10 минут", kick_ask: (n) => `Не пускать игрока ${n} 10 минут? За это время не войдет никто новый из той же домашней или мобильной сети.`,
     stop_ask: "Остановить сервер для всех?", away: "связь потеряна", loading: "Уровень загружается.",
     starting: "Сервер запускается. Это занимает до минуты.", waiting: "осталось, чтобы подключился первый игрок", playing: "осталось", ended: "Этот сервер закончил работу.",
-    why: { time_over: "Его время вышло.", stopped: "Его остановили.", nobody_came: "Никто не подключился вовремя, поэтому пробная игра не потрачена.", did_not_start: "Он не запустился. Пробная игра не потрачена, попробуйте еще раз.", broke: "Он сломался. Можно запустить еще одну пробную игру." },
+    why: { time_over: "Его время вышло.", stopped: "Его остановили.", nobody_came: "Никто не подключился вовремя, поэтому пробная игра не потрачена.", did_not_start: "Он не запустился. Пробная игра не потрачена, попробуйте еще раз.", broke: "Он сломался. Это наша вина." },
     errors: {
       demo_used: "С этого подключения к интернету уже была пробная игра. В мобильной сети это мог быть кто-то другой.", demo_running: "Пробная игра с этого подключения уже идет. Ее страница открыта там, где ее запустили.",
       too_many_starts: "Сегодня отсюда запустили три сервера, и никто к ним не подключился. Попробуйте завтра.", full: "Все места заняты.",
@@ -66,7 +66,7 @@ let T = WORDS[language] || WORDS.en;
 let info = null, state = null, key = "", trouble = null, ends = 0, timer = 0;
 
 async function ask(path, body) {
-  const headers = key ? { "X-Server-Key": key } : {};
+  const headers = key ? { Authorization: `Bearer ${key}` } : {};
   const how = { headers, cache: "no-store" };
   if (body) { how.method = "POST"; how.body = JSON.stringify(body); headers["Content-Type"] = "application/json"; }
   let answer, data;
@@ -173,11 +173,17 @@ async function look() {
     if (trouble === "offline" || !key) trouble = !key && info.demo !== "free" ? info.demo : null;
   } catch (error) {
     trouble = error.message;
-    if (trouble === "no_such_server") { memory.set("server", null); state = null; }
+    if (trouble === "no_such_server") {
+      // An old link: back to the form, and say why.
+      key = ""; state = null;
+      memory.set("server", null);
+      history.replaceState(null, "", location.pathname);
+      try { info = await ask("info"); } catch { trouble = "offline"; }
+    }
   }
   draw();
   const over = state && state.state === "ended";
-  if (!over && trouble !== "no_such_server") timer = setTimeout(look, document.hidden ? 20000 : key ? 3000 : 15000);
+  if (!over) timer = setTimeout(look, document.hidden ? 20000 : key ? 3000 : 15000);
 }
 
 async function order(button, what, body) {

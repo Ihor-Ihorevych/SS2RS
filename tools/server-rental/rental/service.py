@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .choices import LEVELS, MOST_PLAYERS, DIFFICULTIES, Choices, Refused, address_group
+from .choices import LEVELS, MOST_PLAYERS, DIFFICULTIES, Choices, Refused, address_group, network_group
 from .game import Game
 from .store import Store
 
@@ -74,7 +74,8 @@ class Service:
         return hmac.new(self.config.secret, text.encode(), hashlib.sha256).hexdigest()
 
     def _address(self, address):
-        return self._hash("address " + address_group(address))
+        """The hashes of an address: for the demo once and for all, and for what counts only for a while."""
+        return self._hash("address " + address_group(address)), self._hash("network " + network_group(address))
 
     def _mine(self, key):
         server = self.store.by_key(self._hash("key " + key)) if key else None
@@ -94,13 +95,13 @@ class Service:
 
     # Starting
 
-    def _demo_refusal(self, address_hash, running):
+    def _demo_refusal(self, address_hash, network_hash, running):
         """Why there is no demo for this address, or None."""
-        if any(s.kind == "demo" and s.address_hash == address_hash for s in running):
+        if any(s.kind == "demo" and s.network_hash == network_hash for s in running):
             return "demo_running"
         if self.store.demo_used(address_hash):
             return "demo_used"
-        if self.store.empty_starts(address_hash, self._now() - DAY) >= self.config.empty_starts:
+        if self.store.empty_starts(network_hash, self._now() - DAY) >= self.config.empty_starts:
             return "too_many_starts"
         return None
 
@@ -126,10 +127,10 @@ class Service:
 
     def start_demo(self, address, choices: Choices):
         """Starts a demo for somebody at `address`. Returns the key of its panel, which is kept nowhere else."""
-        address_hash = self._address(address)
+        address_hash, network_hash = self._address(address)
         with self._lock:
             running = self.store.running()
-            if why := self._demo_refusal(address_hash, running):
+            if why := self._demo_refusal(address_hash, network_hash, running):
                 raise Refused(why)
             if self._no_room(running):
                 raise Refused("full")
@@ -138,11 +139,12 @@ class Service:
                 key_hash=self._hash("key " + key),
                 kind="demo",
                 address_hash=address_hash,
+                network_hash=network_hash,
                 port=self._free_port(running),
                 choices=choices.stored(),
                 now=self._now(),
             )
-            server = next(s for s in self.store.running() if s.id == server_id)
+            server = self.store.by_id(server_id)
             shutil.rmtree(self._home(server), ignore_errors=True)
             log.info("server %d: a demo on port %d, %s", server_id, server.port, choices.level)
             if not self._launch(server):
@@ -165,7 +167,7 @@ class Service:
             environment.pop(name, None)
         try:
             self._games[server.id] = self._start_game(command, home, environment)
-        except OSError as error:
+        except (OSError, RuntimeError) as error:
             log.error("server %d: the game cannot be started: %s", server.id, error)
             self._end(server, "did_not_start")
             return False
@@ -193,10 +195,10 @@ class Service:
         choices = dict(server.choices) | {"password": ""}
         self.store.update(server.id, ended=now, why=why, choices=choices)
         if server.kind == "demo" and not server.joined and why in ("nobody_came", "stopped"):
-            self.store.add_empty_start(server.address_hash, now)
+            self.store.add_empty_start(server.network_hash, now)
         if server.kind == "demo" and server.joined and why == "broke":
             # It was our fault: they get another one.
-            self.store.free(server.address_hash)
+            self.store.give_back_demo(server.address_hash)
         self._returning.discard(server.id)
         self._since.pop(server.id, None)
         log.info("server %d: ended, %s", server.id, why)
@@ -207,8 +209,15 @@ class Service:
         if why == "did_not_start":
             # Nobody was on it, so these lines are about nobody.
             log.warning("server %d: exit code %s, last lines:\n%s", server.id, game.exit_code, "\n".join(game.last_lines))
+        self._begin_to_stop(server, game)
+
+    def _begin_to_stop(self, server, game):
         self._stopping[server.id] = server.port
-        threading.Thread(target=self._stop_game, args=(server, game), daemon=True).start()
+        try:
+            threading.Thread(target=self._stop_game, args=(server, game), daemon=True).start()
+        except RuntimeError:
+            del self._stopping[server.id]  # the next tick tries again
+            raise
 
     def _stop_game(self, server, game):
         game.stop(self.config.stopping)
@@ -234,8 +243,15 @@ class Service:
     def tick(self):
         """Once a second or so."""
         with self._lock:
-            for server in self.store.running():
-                self._tick(server)
+            running = self.store.running()
+            for server in running:
+                try:
+                    self._tick(server)
+                except Exception:
+                    log.exception("server %d: its clock missed a beat", server.id)
+            # A server whose end was cut short (a full disk, no more threads): its game does not go on for ever.
+            for server_id in self._games.keys() - {s.id for s in running} - self._stopping.keys():
+                self._begin_to_stop(self.store.by_id(server_id), self._games[server_id])
             self.store.forget_before(self._now() - self.config.remembered)
 
     def _tick(self, server):
@@ -268,7 +284,7 @@ class Service:
             if report.players:
                 ends = min(now + self.config.demo, server.ready + self.config.demo_at_most)
                 self.store.update(server.id, joined=now, ends=ends)
-                self.store.use_demo(server.address_hash, now)
+                self.store.use_demo(server.address_hash)
             elif now - server.ready > self.config.nobody:
                 self._end(server, "nobody_came")
             return
@@ -339,7 +355,7 @@ class Service:
                 "levels": list(LEVELS.items()),
                 "difficulties": DIFFICULTIES,
                 "most_players": MOST_PLAYERS,
-                "demo": self._demo_refusal(self._address(address), running) or ("full" if full else "free"),
+                "demo": self._demo_refusal(*self._address(address), running) or ("full" if full else "free"),
                 "minutes": self.config.demo // MINUTE,
                 "help": self.config.help,
                 "next_place": None,

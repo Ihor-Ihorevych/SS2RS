@@ -1,10 +1,13 @@
 import http.client
 import json
+import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from rental.__main__ import EXAMPLE, read_settings, the_secret
 from rental.service import Config, Service
@@ -42,7 +45,7 @@ class WebTest(unittest.TestCase):
         self.assertEqual(info["levels"][0], ["1_1_jungle", "1-1 Jungle"])
         status, made = self.ask("POST", "/server/api/demo", GOOD, JSON)
         self.assertEqual(status, 200)
-        mine = {"X-Server-Key": made["key"]}
+        mine = {"Authorization": "Bearer " + made["key"]}
         status, state = self.ask("GET", "/server/api/server", headers=mine)
         self.assertEqual((status, state["state"], state["name"]), (200, "starting", "Anna's game"))
         self.assertEqual(self.ask("POST", "/server/api/server/restart", {}, JSON | mine), (409, {"error": "starting"}))
@@ -59,11 +62,13 @@ class WebTest(unittest.TestCase):
         self.assertEqual(self.ask("POST", demo, GOOD, {"Content-Type": "text/plain"}), bad)
         for body in ("", "{", "[]", "3", b"\xff\xfe", "[" * 4000, json.dumps(GOOD | {"x": "y" * 4096})):
             self.assertEqual(self.ask("POST", demo, body, JSON), bad, body[:20])
+        for length in ("-1", "x", "99999999999"):
+            self.assertEqual(self.ask("POST", demo, b"", JSON | {"Content-Length": length}), bad, length)
         self.assertEqual(self.ask("POST", demo, GOOD | {"level": "x"}, JSON), (400, {"error": "bad_level"}))
         for path in ("/", "/server/", "/server/api/", "/server/api/demo", "/server/api/../secret", "/server/server.js"):
             self.assertEqual(self.ask("GET", path)[0], 404, path)
         for key in ("", "x", "../", "' OR 1=1"):
-            self.assertEqual(self.ask("GET", "/server/api/server", headers={"X-Server-Key": key})[0], 404)
+            self.assertEqual(self.ask("GET", "/server/api/server", headers={"Authorization": f"Bearer {key}"})[0], 404)
         self.assertEqual(self.service.store.running(), [])
 
     def test_who_asks_is_what_the_web_server_says(self):
@@ -72,6 +77,38 @@ class WebTest(unittest.TestCase):
         for made_up in ("1.2.3.4", "8.8.8.8, 1.2.3.4"):
             self.assertEqual(self.ask("GET", "/server/api/info", headers={"X-Forwarded-For": made_up})[1]["demo"], "demo_running")
         self.assertEqual(self.ask("GET", "/server/api/info", headers={"X-Forwarded-For": "1.2.3.4, 8.8.8.8"})[1]["demo"], "free")
+
+    def test_slow_ones_keep_nobody_out(self):
+        self.server.longest, self.server._room = 0.5, threading.BoundedSemaphore(3)
+        slow = []
+        for _ in range(3):
+            line = socket.create_connection(self.server.server_address, timeout=10)
+            self.addCleanup(line.close)
+            line.sendall(b"POST /server/api/demo HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 4000\r\n\r\n{")
+            slow.append(line)
+        begun = time.monotonic()
+        while True:
+            try:
+                for line in slow:
+                    line.sendall(b" ")  # each keeps its own line busy
+            except OSError:
+                pass
+            try:
+                self.assertEqual(self.ask("GET", "/server/api/info")[0], 200)
+                break
+            except (OSError, http.client.HTTPException):
+                self.assertLess(time.monotonic() - begun, 8)
+                time.sleep(0.05)
+        self.assertGreater(time.monotonic() - begun, 0.2, "they had all the places")
+        self.assertEqual(self.service.store.running(), [])
+
+    def test_no_place_is_lost_without_a_thread(self):
+        self.server._room = threading.BoundedSemaphore(1)
+        line = socket.socket()
+        self.addCleanup(line.close)
+        with mock.patch("threading.Thread.start", side_effect=RuntimeError("no more")), self.assertRaises(RuntimeError):
+            self.server.process_request(line, ("127.0.0.1", 1))
+        self.assertEqual(self.ask("GET", "/server/api/info")[0], 200)
 
     def test_too_many_requests(self):
         answers = [self.ask("POST", "/server/api/demo", "{", JSON)[0] for _ in range(21)]

@@ -4,7 +4,7 @@ Starts dedicated co-op servers of SS2RS for people who ask for one on a web page
 [`docs/superpowers/specs/2027-01-02-server-rental-design.md`](../../docs/superpowers/specs/2027-01-02-server-rental-design.md). Today: the free demo and the
 panel. Paid hours and the Telegram bot are not built yet.
 
-Python 3.11 or newer, nothing else to install. The game files stay on the machine: nobody can download them here.
+Python 3.12 or newer and a game server newer than 0.1.9 (it has to know `report`, `say` and `restart`, T08-199); nothing else to install. The game files stay on the machine: nobody can download them here.
 
 | | |
 |---|---|
@@ -53,6 +53,15 @@ options = ["--portable"]
 
    The page needs `connect-src 'self'` in a `Content-Security-Policy`. The service believes the last address in `X-Forwarded-For`, which Caddy writes itself, so
    **do not let its port be reached from outside** (it listens on 127.0.0.1 only).
+
+   Caddy writes down who asked when the service does not answer (during an update, say). To keep visitors' addresses out of its log, put this into the
+   options at the top of the `Caddyfile`. The key of a panel travels in the `Authorization` header, which Caddy leaves out of its logs unless it is told otherwise:
+
+   ```
+   log default {
+       exclude http.log.error
+   }
+   ```
 5. Open the UDP ports `first_port` to `last_port` in the firewall.
 
 `work/secret` is the key of the scrambled addresses. Without it nobody is known to have had a demo, so keep it with the database.
@@ -65,4 +74,4 @@ An update of the program: stop the service, change the files, start it. Running 
 python -m unittest discover -s tests -t .
 ```
 
-They use a stand-in for the game (`tests/fake_game.py`). What they do not cover: the real game, a real web server in front, and many servers at once.
+They use a stand-in for the game (`tests/fake_game.py`). What they do not cover: the real game, a real web server in front, and many servers at once. The lines for Caddy and the systemd unit have not been run yet either.
