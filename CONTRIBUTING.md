@@ -48,7 +48,7 @@ Versioning, the changelog and how a release is cut are in [`docs/RELEASING.md`](
 
 ## Questions
 
-Ask in the Telegram group [t.me/fd_rep](https://t.me/fd_rep); news is in the channel [t.me/flipendodroid](https://t.me/flipendodroid). The [code of conduct](CODE_OF_CONDUCT.md) holds there too. Bugs and decisions belong in GitHub issues, and security problems go the way [SECURITY.md](SECURITY.md) says, never into a public chat.
+Ask in the Telegram group [t.me/fd_rep](https://t.me/fd_rep); news is in the channel [t.me/serioussam2rs](https://t.me/serioussam2rs). The [code of conduct](CODE_OF_CONDUCT.md) holds there too. Bugs and decisions belong in GitHub issues, and security problems go the way [SECURITY.md](SECURITY.md) says, never into a public chat.
 
 ## Useful commands
 

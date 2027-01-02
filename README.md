@@ -104,10 +104,11 @@ cargo run -p gro-tool -- find "*.ep"
 
 ## Community
 
-- News: the Telegram channel [t.me/flipendodroid](https://t.me/flipendodroid).
+- News: the Telegram channel [t.me/serioussam2rs](https://t.me/serioussam2rs).
 - Download page: [serioussam2rs.duckdns.org](https://serioussam2rs.duckdns.org/), with [co-op servers](https://serioussam2rs.duckdns.org/server/) to start from the browser or from the Telegram bot [t.me/ss2rsbot](https://t.me/ss2rsbot).
 - Questions, play reports and talk about the project: the Telegram group [t.me/fd_rep](https://t.me/fd_rep).
 - Bugs: the [issue tracker](https://github.com/Ihor-Ihorevych/SS2RS/issues), so that they do not get lost in the chat.
+- The author's other projects: [t.me/IhorIhorevychHub](https://t.me/IhorIhorevychHub).
 
 Please never post or ask for the game's files there: you need your own copy of *Serious Sam 2*.
 
