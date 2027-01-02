@@ -153,9 +153,9 @@ struct Spot {
 fn spot(screen: ScreenId, index: usize) -> Option<Spot> {
     let i = index as f32;
     let (x, y, w, align) = match screen {
-        // The original's rows begin at 170. Ours are more than its own, so they begin a row higher (T10-171): the last one stands
-        // over the button bar and not on it.
-        ScreenId::Title => (425.0, 145.0 + 25.0 * i, 320.0, HAlign::Right),
+        // The original's rows begin at 170. Ours are more than its own, so they begin two rows higher (T10-171, T10-229): the last one
+        // stands over the button bar and not on it.
+        ScreenId::Title => (425.0, 120.0 + 25.0 * i, 320.0, HAlign::Right),
         // The first row, "Continue Playing", is there only with a saved game.
         ScreenId::SingleContinue => (320.0, 210.0 + 30.0 * i, 256.0, HAlign::Center),
         ScreenId::SingleNew => (320.0, 240.0 + 30.0 * i, 256.0, HAlign::Center),

@@ -519,6 +519,10 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     ("SS2RSMsg.UpdateGetting", "Getting SS2RS {version}: {mb} MB"),
     (
+        "SS2RSMsg.WebsiteLink",
+        "The website: {link}\nThe link could not be opened from here.",
+    ),
+    (
         "SS2RSMsg.TelegramLink",
         "The Telegram group: {link}\nThe link could not be opened from here.",
     ),

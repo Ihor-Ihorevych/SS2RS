@@ -3083,6 +3083,7 @@ impl App {
                 MenuCommand::OpenExtras => self.open_extras(),
                 MenuCommand::OpenMods => self.open_mods(),
                 MenuCommand::OpenGroup => self.open_group(),
+                MenuCommand::OpenWebsite => self.open_website(),
                 MenuCommand::UpdateGame => self.update_game(),
                 MenuCommand::RestartProgram => self.restart_program(),
                 MenuCommand::OpenPlayers => self.open_players(),

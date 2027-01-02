@@ -874,21 +874,23 @@ fn the_question_is_drawn_over_the_screen_and_the_pointer_answers_it() {
 }
 
 #[test]
-fn the_main_menu_leads_to_the_telegram_group_and_stays_open() {
-    let mut menu = original();
-    let row = items(ScreenId::Title)
-        .iter()
-        .position(|i| i.label() == "TELEGRAM GROUP")
-        .expect("the row");
-    for _ in 0..row {
-        nav(&mut menu, NavInput::Down);
+fn the_main_menu_leads_to_the_telegram_group_and_the_website_and_stays_open() {
+    for (label, command) in [
+        ("TELEGRAM GROUP", MenuCommand::OpenGroup),
+        ("WEBSITE", MenuCommand::OpenWebsite),
+    ] {
+        let mut menu = original();
+        let row = items(ScreenId::Title)
+            .iter()
+            .position(|i| i.label() == label)
+            .expect("the row");
+        for _ in 0..row {
+            nav(&mut menu, NavInput::Down);
+        }
+        assert_eq!(nav(&mut menu, NavInput::Activate), vec![command]);
+        assert_eq!(menu.screen(), ScreenId::Title);
+        assert!(menu.question().is_none());
     }
-    assert_eq!(
-        nav(&mut menu, NavInput::Activate),
-        vec![MenuCommand::OpenGroup]
-    );
-    assert_eq!(menu.screen(), ScreenId::Title);
-    assert!(menu.question().is_none());
 }
 
 #[test]
@@ -921,7 +923,7 @@ fn the_original_main_menu_has_profile_settings_below_options() {
         vec![MenuCommand::OpenProfileSettings]
     );
     assert_eq!(menu.screen(), ScreenId::Title, "the host shows the list");
-    // The rows stand 25 units apart from 145 (the original's from 185): our own rows must stay above the button bar.
+    // The rows stand 25 units apart from 120 (the original's from 185): our own rows must stay above the button bar.
     let rects = menu.item_rects();
     let quit = rects.last().expect("rows");
     assert!((quit.y / SY - (395.0 - 16.0)).abs() < 1e-3);

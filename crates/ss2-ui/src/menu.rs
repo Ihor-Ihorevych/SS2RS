@@ -107,6 +107,8 @@ pub enum MenuCommand {
     OpenMods,
     /// "Telegram Group" of the main menu (T10-171): the host opens the project's group outside the game.
     OpenGroup,
+    /// "Website" of the main menu (T10-229): the host opens the project's page outside the game.
+    OpenWebsite,
     /// [`Question::UpdateGame`] was answered yes (T12-029): the host fetches the new version.
     UpdateGame,
     /// [`Question::RestartProgram`] was answered yes (T12-029): the program ends and the new version starts.
@@ -194,6 +196,8 @@ pub(crate) enum Action {
     Mods,
     /// The project's Telegram group (T10-171).
     Group,
+    /// The project's website (T10-229).
+    Website,
     /// The players of the game this machine hosts (T10-018b).
     Players,
     /// The levels to vote for (T10-151).
@@ -432,6 +436,10 @@ pub(crate) fn items(screen: ScreenId) -> &'static [Item] {
             Item::Button {
                 label: "TELEGRAM GROUP",
                 action: Group,
+            },
+            Item::Button {
+                label: "WEBSITE",
+                action: Website,
             },
             Item::Button {
                 label: "ABOUT",
@@ -1425,6 +1433,7 @@ impl Menu {
             Action::Extras => vec![MenuCommand::OpenExtras],
             Action::Mods => vec![MenuCommand::OpenMods],
             Action::Group => vec![MenuCommand::OpenGroup],
+            Action::Website => vec![MenuCommand::OpenWebsite],
             Action::Players => vec![MenuCommand::OpenPlayers],
             Action::Levels => vec![MenuCommand::OpenLevelVote],
             Action::Ask(question) => {
@@ -1534,14 +1543,14 @@ mod tests {
             let mut m = Menu::new(Settings::default());
             m.set_original(true);
             let count = m.item_rects().len();
-            assert_eq!(count, 11);
+            assert_eq!(count, 12);
             let seen = |m: &Menu| m.item_rects().iter().filter(|r| r.h > 1.0).count();
             assert_eq!(seen(&m), 5, "five lines in view");
             assert!(m.scrollable());
             // Up from the first line is the last, and it is in view.
             nav(&mut m, NavInput::Up);
-            assert_eq!(m.focused(), Some(10), "QUIT");
-            assert!(m.item_rects()[10].h > 1.0);
+            assert_eq!(m.focused(), Some(11), "QUIT");
+            assert!(m.item_rects()[11].h > 1.0);
             // Down all the way round: every line is focused once, each one in view when it is.
             for i in 0..count {
                 nav(&mut m, NavInput::Down);
@@ -2215,8 +2224,8 @@ mod tests {
             assert_eq!(m.screen(), ScreenId::Title);
             assert_eq!(m.focused(), Some(0));
             assert!(nav(&mut m, NavInput::Back).is_empty());
-            assert_eq!(m.focused(), Some(10), "QUIT is focused");
-            assert!(m.item_rects()[10].h > 1.0, "and in view");
+            assert_eq!(m.focused(), Some(11), "QUIT is focused");
+            assert!(m.item_rects()[11].h > 1.0, "and in view");
             assert!(m.question().is_none(), "nothing is asked yet");
             assert!(nav(&mut m, NavInput::Back).is_empty());
             assert_eq!(

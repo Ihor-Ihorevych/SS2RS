@@ -19,6 +19,7 @@ pub(crate) const KEYS: &[(&str, &str, &str)] = &[
     ("MainMenu", "EXTRAS", "MainMenu.lnkExtras.Name"),
     ("MainMenu", "CHOOSE GAME FOLDER", "SS2RSMenu.ChooseFolder"),
     ("MainMenu", "TELEGRAM GROUP", "SS2RSMenu.Group"),
+    ("MainMenu", "WEBSITE", "SS2RSMenu.Website"),
     ("MainMenu", "ABOUT", "SS2RSMenu.About"),
     ("MainMenu", "QUIT", "MainMenu.btnQuit.Name"),
     ("MainMenu", "select", "MainMenu.bbrButtonBar.Right00"),

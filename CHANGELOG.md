@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Added
+- The main menu has WEBSITE: it opens serioussam2rs.duckdns.org, with the newest version, how to start, and co-op servers for when nobody can host.
 - Dedicated server: its console also takes `restart` (the chapter again), `say` (a line in the chat) and `report` (the level and the players, for a program that runs servers).
 
 ### Fixed

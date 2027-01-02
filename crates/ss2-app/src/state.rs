@@ -71,6 +71,7 @@ impl AppState {
             | MenuCommand::OpenExtras
             | MenuCommand::OpenMods
             | MenuCommand::OpenGroup
+            | MenuCommand::OpenWebsite
             | MenuCommand::UpdateGame
             | MenuCommand::RestartProgram
             | MenuCommand::OpenPlayers
