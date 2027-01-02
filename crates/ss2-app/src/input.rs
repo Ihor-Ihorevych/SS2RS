@@ -140,6 +140,13 @@ impl WizardKeys {
         self.swallow_text = Self::types_text(key);
     }
 
+    /// Follow the Ctrl, Command and Shift keys outside of a text field too: one that was down as a field closed is let go later (T10-228).
+    pub(crate) fn follow(&mut self, event: &InputEvent) {
+        if let InputEvent::Key { key, pressed, .. } = event {
+            self.modifier(*key, *pressed);
+        }
+    }
+
     /// Follow the Ctrl, Command and Shift keys; whether `key` is one of them.
     fn modifier(&mut self, key: KeyCode, pressed: bool) -> bool {
         let slot = match key {

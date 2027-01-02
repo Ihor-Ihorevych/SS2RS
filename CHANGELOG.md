@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Text fields: after pasting with Ctrl+V and pressing Enter before letting go of Ctrl, typing a "v" in the next field no longer pastes again.
 - German and Russian: why a game could not be saved or loaded, and what the game did when the graphics card ran short of memory, is told in your language. Advice about options and keys names them as they are labelled.
 - Linux and macOS: closing the terminal the game was started from, or ending the game with Ctrl+C or `kill`, now keeps where you stood, as closing its window does.
 - Menus: a long mod name on the mods page no longer runs into the list, and an options page scrolled by its edge stays where the finger left it.

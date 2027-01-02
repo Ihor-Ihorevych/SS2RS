@@ -6822,6 +6822,7 @@ impl AppHandler for App {
             return self.control();
         }
         if let PlatformEvent::Input(input) = &event {
+            self.wizard_keys.follow(input);
             self.follow_directions(input);
             if self.follow_device(input) {
                 return self.control();
