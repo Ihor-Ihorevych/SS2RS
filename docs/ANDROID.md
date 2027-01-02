@@ -82,7 +82,7 @@ done it yet**: this is the recipe, and the first run may show what is wrong with
    adb shell mkdir -p /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data
    adb push "C:/Games/Serious Sam 2/." /sdcard/Android/data/io.github.ihorihorevych.ss2rs/files/game-data/
    ```
-   Only the `.gro` files in the install folder are needed. To try the import screen instead, push the install to a folder of its
+   The game itself is in the `.gro` files; the folder `Content` is needed for mods and for the language of an edition. To try the import screen instead, push the install to a folder of its
    own such as `/sdcard/Documents/SeriousSam2` (not `Download`: the picker refuses it), start the app and choose that folder
    (it needs space twice then: the push and the copy).
 4. **Play.** The emulator passes the host keyboard through as a keyboard, so the PC controls work; the host mouse arrives as one
@@ -152,7 +152,7 @@ Android hides `Android/data/<package>` from file managers and the folder picker 
 storage, so the plainest way for a player is a folder **in the root of the phone's storage, next to `DCIM` and `Download`**,
 read **in place** (no 3 GB copy):
 
-1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; only the `.gro` files are read) to the phone, best as
+1. Copy your Serious Sam 2 folder (the one that holds `All_PC_01.gro`; besides the `.gro` files the mods and the language files in its `Content` are read) to the phone, best as
    **`SeriousSam2`**. Looked for, in this order, in `/storage/emulated/0` and `/sdcard`: `SeriousSam2`, `Serious Sam 2`,
    `SS2RS`, `Games/Serious Sam 2`, `Games/SeriousSam2`; then the app's own `Android/data/<package>/files/game-data`; then
    (T03-121, after 0.1.2) **any folder that holds `All_PC_01.gro`**, up to three folders deep, in the main storage and on the
@@ -311,8 +311,8 @@ on a phone, apart from the picker.
 
 ## Lifecycle, full screen and the Back button (T03-008)
 
-All of this is **untried on a device**; it was written against the Android framework's documentation and checked only
-by unit tests on a PC and a compile for `aarch64-linux-android`.
+Written against the Android framework's documentation. Leaving and coming back, in the menus and in a level, is tried on
+emulators with every build (T03-125 and after); on a real phone see "Phone play notes" below.
 
 | What | How |
 |---|---|
@@ -352,7 +352,7 @@ them. **Untried on a device**: the dialog over the starting game, the record's c
 
 ## Touch (T03-004, T03-009)
 
-Also **untried on a device**. The pure parts are in `ss2-platform` (`touch`, `touch_controls`), the glue in `ss2-app`
+Played on one phone so far (see "Phone play notes" below). The pure parts are in `ss2-platform` (`touch`, `touch_controls`), the glue in `ss2-app`
 (`app_touch.rs`, `touch_overlay.rs`).
 
 | What | How |
