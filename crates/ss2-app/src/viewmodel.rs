@@ -1010,8 +1010,9 @@ fn load_held(renderer: &mut Renderer, vfs: &dyn Vfs, index: u16) -> Option<HeldW
         ..Spin::default()
     };
     let mut on_gpu: BTreeMap<String, Option<TextureHandle>> = BTreeMap::new();
+    // Drawn as particles, whose pictures the texture detail leaves whole (T04-193).
     for (path, data) in pictures {
-        if let Ok(texture) = renderer.create_texture(&data) {
+        if let Ok(texture) = renderer.create_texture_whole(&data) {
             on_gpu.insert(path, Some(texture));
         }
     }

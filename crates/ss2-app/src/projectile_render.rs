@@ -463,17 +463,28 @@ struct Body {
 /// Put `look` on the GPU.
 fn upload(renderer: &mut Renderer, look: Look) -> Body {
     let white = TextureData::solid([255; 4]);
+    // A glow is drawn as particles are, whose pictures the texture detail leaves whole (T04-193).
+    let glows: std::collections::BTreeSet<usize> = look
+        .poses
+        .iter()
+        .flat_map(|pose| pose.glow.iter().filter_map(|g| g.texture))
+        .collect();
     let textures: Vec<Option<TextureHandle>> = look
         .textures
         .iter()
-        .map(|t| {
+        .enumerate()
+        .map(|(i, t)| {
             let data = if renderer.supports(t.format) {
                 t
             } else {
                 &white
             };
-            renderer
-                .create_texture(data)
+            let uploaded = if glows.contains(&i) {
+                renderer.create_texture_whole(data)
+            } else {
+                renderer.create_texture(data)
+            };
+            uploaded
                 .inspect_err(|e| tracing::warn!(error = %e, "projectile texture not uploaded"))
                 .ok()
         })

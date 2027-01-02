@@ -15,7 +15,7 @@ This page describes the code (`ss2_ui::accessibility`, T10-010). What the game s
 | `subtitle_size` | small, medium, large, extra_large | 0.8, 1.0, 1.3, 1.7 times |
 | `subtitle_background` | none, translucent, opaque | the alpha of the box: 0, 0.6, 1 |
 | `reduce_flashing` | on/off | `flash_strength()` is 0.25 instead of 1, and `FlashLimiter` allows at most 3 flashes a second |
-| `reduce_motion` | on/off | `motion_strength()` is 0 instead of 1 (screen shake, the underwater warp, camera bob) |
+| `reduce_motion` | on/off | `motion_strength()` is 0 instead of 1 (a level's shakers, the shake of a cutting circular saw, the sway of the view in the water) |
 | `high_contrast` | on/off | text must reach a contrast of 7 (WCAG AAA) instead of 4.5, subtitle boxes are opaque |
 | `crouch`, `sprint`, `aim` | hold, toggle | `HoldToggle` |
 
