@@ -8,6 +8,9 @@ use super::App;
 /// The project's Telegram group, the one README.md names.
 pub(crate) const TELEGRAM_GROUP: &str = "https://t.me/fd_rep";
 
+/// The project's website: the downloads, how to start, and co-op servers.
+pub(crate) const WEBSITE: &str = "https://serioussam2rs.duckdns.org/";
+
 impl App {
     /// Put `text` up for a few seconds over whatever is on the screen: a line in big letters, and a second one in small ones.
     pub(super) fn tell(&mut self, text: impl Into<Cow<'static, str>>) {
@@ -34,6 +37,16 @@ impl App {
             ));
         }
     }
+
+    /// "Website" of the main menu (T10-229). Where nothing opens the link the player gets the address to type.
+    pub(super) fn open_website(&mut self) {
+        if !ss2_platform::link::open_link(WEBSITE) {
+            self.tell(format!(
+                "The website: {}\nThe link could not be opened from here.",
+                WEBSITE.trim_start_matches("https://").trim_end_matches('/')
+            ));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -45,5 +58,13 @@ mod tests {
     fn the_group_is_the_one_the_readme_names() {
         let readme = include_str!("../../../README.md");
         assert!(readme.contains(&format!("]({TELEGRAM_GROUP})")));
+    }
+
+    /// An address of other characters would never open (`is_plain_https`).
+    #[test]
+    fn the_links_of_the_menu_can_be_opened() {
+        for link in [TELEGRAM_GROUP, WEBSITE] {
+            assert!(ss2_platform::link::is_plain_https(link), "{link}");
+        }
     }
 }

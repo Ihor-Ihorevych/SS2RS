@@ -1366,10 +1366,10 @@ fn without_a_finger_the_title_and_the_options_are_as_they_were() {
     p.frame();
     assert_eq!(ss2_ui::finger::press(), None);
     let rects = p.a.menu.item_rects();
-    assert_eq!(rects.len(), 11);
+    assert_eq!(rects.len(), 12);
     let bar = ss2_ui::side_actions::Side::First.rect();
     assert!(
-        rects[10].y + rects[10].h <= bar.y,
+        rects[11].y + rects[11].h <= bar.y,
         "QUIT stands over the button bar"
     );
     for pair in rects.windows(2) {
