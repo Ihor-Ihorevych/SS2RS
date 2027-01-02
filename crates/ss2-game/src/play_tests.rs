@@ -3891,6 +3891,26 @@ fn flooded(surface: f32) -> PlaySession {
     s
 }
 
+/// T04-193: "Reduce motion" held the level's shakers still, and neither the sway in the water nor the shake of the saw.
+#[test]
+fn reduced_motion_holds_the_view_still_in_the_water_and_at_the_saw() {
+    let mut s = flooded(4.0);
+    run(&mut s, &PlayInput::default(), 2.0);
+    let straight = s.camera().rotation;
+    let turned = |s: &PlaySession| s.rendered_camera(1.0).rotation.angle_between(straight);
+    assert!(turned(&s) > 1e-3, "the water sways the view");
+    s.set_shake_strength(0.0);
+    assert!(turned(&s) < 1e-3, "{}", turned(&s));
+
+    let mut s = session();
+    run(&mut s, &PlayInput::default(), 1.03);
+    let still = s.rendered_camera(1.0).position;
+    s.saw_shake.note(&crate::circular_saw::SawCut::default());
+    assert_ne!(s.rendered_camera(1.0).position, still, "the saw shakes it");
+    s.set_shake_strength(0.0);
+    assert_eq!(s.rendered_camera(1.0).position, still);
+}
+
 /// T06-092: the diving loop does not go on over the view of a player who died under water.
 #[test]
 fn a_death_under_water_ends_the_diving_loop() {

@@ -3733,8 +3733,8 @@ impl PlaySession {
         }
     }
 
-    /// How strongly shakers move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at all
-    /// (the "Reduce motion" option, T10-107). A number outside 0 to 1 is clamped.
+    /// How strongly shakers, the saw and the water move the view of [`Self::rendered_camera`]: 1 as the game made them, 0 not at
+    /// all (the "Reduce motion" option, T10-107, T04-193). A number outside 0 to 1 is clamped.
     pub fn set_shake_strength(&mut self, strength: f32) {
         self.shake_strength = strength.clamp(0.0, 1.0);
     }
@@ -3818,13 +3818,14 @@ impl PlaySession {
         camera.position += camera.up() * self.view.camera_damping_offset();
         camera.position += self.drawn_ahead();
         // T09-015g: the circular saw shakes the eye while it cuts.
-        let shake = self.saw_shake.offset(self.view_time());
+        let shake = self.saw_shake.offset(self.view_time()) * self.shake_strength;
         camera.position += camera.right() * shake.x + camera.up() * shake.y;
         if self.view_bobbing {
             camera.rotation *= Quat::from_rotation_z(-self.view.camera_roll());
         }
         // T07-018: the swim wobble.
-        let [heading, pitch, bank] = self.view.swim_wobble(self.view_time());
+        let wobble = self.view.swim_wobble(self.view_time());
+        let [heading, pitch, bank] = wobble.map(|turn| turn * self.shake_strength);
         if heading != 0.0 || pitch != 0.0 || bank != 0.0 {
             camera.rotation *= Quat::from_rotation_y(heading)
                 * Quat::from_rotation_x(pitch)
