@@ -4,7 +4,7 @@
 use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::Camera;
 use ss2_render_api::flares::{FADE_INTENSITY, Flare, FlarePart};
-use ss2_render_api::scene_data::{MeshData, MeshVertex, TexelFormat, TextureData};
+use ss2_render_api::scene_data::{Fog, MeshData, MeshVertex, TexelFormat, TextureData};
 use ss2_ui::Color;
 
 use crate::gpu::gpu_test_guard;
@@ -100,5 +100,25 @@ fn a_flare_is_hidden_behind_the_world() {
             .unwrap();
         let got = red(&img, 32, 32);
         assert_eq!(got > 200, shown, "at {at}, background {background}: {got}");
+    }
+    // T04-192: with the far plane of a haze the world's depth is another one, and a flare half a metre behind the wall shone through.
+    let black = [0.0; 3];
+    let (near, far, strength) = (1.0, 8.0, 0.0);
+    for (at, shown) in [(-3.5, true), (-4.5, false), (-9.0, false)] {
+        r.set_fog(Some(Fog {
+            colour: black,
+            near,
+            far,
+            strength,
+            clip: Some(8.0),
+        }))
+        .unwrap();
+        r.set_flares(&[flare(white, Vec3::new(0.0, 0.0, at), false)])
+            .unwrap();
+        let img = r
+            .render_world_to_image(&Camera::default(), None, SKY)
+            .unwrap();
+        let got = red(&img, 32, 32);
+        assert_eq!(got > 200, shown, "at {at} in a haze: {got}");
     }
 }
