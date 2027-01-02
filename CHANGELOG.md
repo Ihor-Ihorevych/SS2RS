@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- German and Russian: why a game could not be saved or loaded, and what the game did when the graphics card ran short of memory, is told in your language. Advice about options and keys names them as they are labelled.
 - Menus: a long mod name on the mods page no longer runs into the list, and an options page scrolled by its edge stays where the finger left it.
 - Android: Cancel works at once while the app is still looking through the folder you chose, before the copy begins.
 - Phone guide: copy your whole Serious Sam 2 folder to the phone, not only the `.gro` files. The `Content` folder holds your mods and the language of a Russian or other language copy.

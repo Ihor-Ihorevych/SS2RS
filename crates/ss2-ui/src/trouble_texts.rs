@@ -68,7 +68,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSTrouble.PhoneGraphicsStopped",
-        "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back. {saves} If it happens again, lower the texture size and the render scale in the video options. ({error})",
+        "The phone's graphics chip stopped working while the game ran, and the picture could not be brought back. {saves} If it happens again, lower the Texture detail and the Render scale in the video options. ({error})",
     ),
     (
         "SS2RSTrouble.GraphicsStopped",
@@ -82,6 +82,14 @@ pub const MESSAGES: &[(&str, &str)] = &[
         "SS2RSTrouble.NotSaved",
         "The game could not be saved just now; the save before it is kept. Start SS2RS again and choose Continue.",
     ),
+    (
+        "SS2RSTrouble.SavedHosted",
+        "Your game was saved just now: start SS2RS again, host a game and load CO-OP QUICK SAVE from the pause menu.",
+    ),
+    (
+        "SS2RSTrouble.NotSavedHosted",
+        "The game could not be saved just now. Start SS2RS again.",
+    ),
     ("SS2RSTrouble.JustStart", "Start SS2RS again."),
     (
         "SS2RSTrouble.LastCrash",
@@ -93,7 +101,7 @@ pub const MESSAGES: &[(&str, &str)] = &[
     ),
     (
         "SS2RSTrouble.LastMemory",
-        "The phone ran out of memory the last time you played, and Android closed SS2RS. A lower texture size in the video options helps.",
+        "The phone ran out of memory the last time you played, and Android closed SS2RS. Lower the Texture detail in the video options: that helps.",
     ),
     (
         "SS2RSTrouble.LastOther",

@@ -130,8 +130,8 @@ pub fn last_trouble(log_dir: &Path, end: Option<LastEnd>, phone: &str) -> Option
         Some(EndKind::Crash) => "SS2RS crashed the last time you played.",
         Some(EndKind::NotResponding) => "SS2RS stopped responding the last time you played.",
         Some(EndKind::OutOfMemory) => {
-            "The phone ran out of memory the last time you played, and Android closed SS2RS. A lower texture size in the video \
-             options helps."
+            "The phone ran out of memory the last time you played, and Android closed SS2RS. Lower the Texture detail in the \
+             video options: that helps."
         }
         None => "Something went wrong in SS2RS the last time you played.",
     };

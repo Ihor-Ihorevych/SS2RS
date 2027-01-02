@@ -227,8 +227,8 @@ With the three files in the install as in section 7, start the game with the mod
 ss2-app --mod HelloMod
 ```
 
-or switch it on on the **MODS** page of the main menu ([Mod loading](../MOD_LOADING.md)). `HelloMod` only adds its own files,
-so there is nothing to see in a level yet; its name and thumbnail are on the MODS page. The next section makes a mod you can
+or switch it on on the **SELECT MOD** page of the main menu ([Mod loading](../MOD_LOADING.md)). `HelloMod` only adds its own files,
+so there is nothing to see in a level yet; its name and thumbnail are on the SELECT MOD page. The next section makes a mod you can
 hear. No mod has been played through from start to end with SS2RS yet.
 
 ## 9. A second example: a sound of your own

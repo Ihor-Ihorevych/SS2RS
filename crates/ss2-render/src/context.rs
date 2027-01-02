@@ -1926,19 +1926,13 @@ impl Renderer {
             self.msaa_cap = (self.msaa / 2).max(1);
             let was = self.msaa;
             self.set_msaa(self.msaa_cap);
-            Some(format!(
-                "The graphics card is short of memory: anti-aliasing went from {was}x to {}x. Lower the texture size or the resolution on the options screen to get it back.",
-                self.msaa
-            ))
+            Some(crate::memory_notes::less_smoothing(was, self.msaa))
         } else if self.render_scale.min(self.scale_cap) > 0.5 {
             self.scale_cap = (self.render_scale.min(self.scale_cap) - 0.2).max(0.5);
-            Some(format!(
-                "The graphics card is short of memory: the 3D picture is drawn at {:.0} % of the window. Lower the resolution on the options screen to get it back.",
-                self.scale_cap * 100.0
-            ))
+            Some(crate::memory_notes::smaller_picture(self.scale_cap))
         } else if !self.out_of_room_said {
             self.out_of_room_said = true;
-            Some("The graphics card has no memory left for the 3D picture. Lower the resolution and the texture size on the options screen.".to_owned())
+            Some(crate::memory_notes::NO_ROOM_FOR_PICTURE.to_owned())
         } else {
             None
         };
