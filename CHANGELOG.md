@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- On a slow disk a crash report could miss the last lines of the log, the ones that tell most.
 - Mac and Linux: a swipe on a trackpad no longer changes weapons and scrolls lists twice as fast on a screen with a high resolution.
 - Many effects were missing at every quality but Ultra: the flash of many explosions, some muzzle fire and sparks, and the glow of items. They are drawn at every setting now.
 - In levels with haze the glare of a lamp no longer shines through a wall in front of it.
