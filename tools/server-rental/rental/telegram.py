@@ -56,12 +56,12 @@ WORDS = {
         "The game's traffic is not encrypted: do not use a password you need elsewhere.",
         "support": "Questions or trouble: {help}\n\nTelegram's own support cannot help with this bot.",
         "paysupport": "Nothing can be bought here yet. Questions: {help}",
-        "paysupport_on": "If a server did not start or broke down, its Stars come back by themselves within a few minutes. For anything else about a payment: {help}",
+        "paysupport_on": "If a server did not start or broke down, its Stars come back by themselves within a few minutes. If Telegram cannot open the payment, buy the Stars first in its Settings, under My Stars. For anything else about a payment: {help}",
         "terms_paid": "Hours are paid with Telegram Stars. The time begins when the server can be joined and runs whether somebody plays or not. If the server does not start, keeps "
         "breaking down, or our machine is away for more than 10 minutes, all its Stars come back by themselves. Who stops a server early gets nothing back by themselves; ask us. "
         "Of a payment we keep your account number, the payment's number, the amount, the hours and the time.",
         "rent": "Rent a server",
-        "rent_how": "1 hour costs {first} Stars, {most} hours cost {last}. Choose the level, the password and the hours on our page; you pay here in Telegram.",
+        "rent_how": "1 hour costs {first} Stars, {most} hours cost {last}. Choose the level, the password and the hours on our page; you pay here in Telegram. If Telegram cannot sell you Stars there, buy them first in its Settings, under My Stars.",
         "add": "Add hours",
         "add_which": "How many hours more?",
         "hours": "{hours} h: {stars} Stars",
@@ -123,12 +123,12 @@ WORDS = {
         "Данные игры передаются без шифрования: не берите пароль, который нужен вам где-то еще.",
         "support": "Вопросы и неполадки: {help}\n\nСлужба поддержки самого Telegram с этим ботом не поможет.",
         "paysupport": "Здесь пока ничего нельзя купить. Вопросы: {help}",
-        "paysupport_on": "Если сервер не запустился или сломался, звезды за него вернутся сами за несколько минут. Все остальное об оплате: {help}",
+        "paysupport_on": "Если сервер не запустился или сломался, звезды за него вернутся сами за несколько минут. Если Telegram не может открыть оплату, сначала купите звезды в его настройках, в разделе «Мои звезды». Все остальное об оплате: {help}",
         "terms_paid": "Часы оплачиваются звездами Telegram. Время начинается, когда к серверу можно подключиться, и идет, даже если никто не играет. Если сервер не запустился, раз за "
         "разом ломается или наша машина пропала больше чем на 10 минут, все звезды за него вернутся сами. Если остановить сервер раньше, сами они не вернутся; напишите нам. "
         "О платеже мы храним номер вашего аккаунта, номер платежа, сумму, число часов и время.",
         "rent": "Арендовать сервер",
-        "rent_how": "1 час стоит {first} звезд, {most} часа – {last}. Уровень, пароль и часы выбираются на нашей странице, оплата здесь, в Telegram.",
+        "rent_how": "1 час стоит {first} звезд, {most} часа – {last}. Уровень, пароль и часы выбираются на нашей странице, оплата здесь, в Telegram. Если там Telegram не может продать вам звезды, сначала купите их в его настройках, в разделе «Мои звезды».",
         "add": "Добавить часы",
         "add_which": "Сколько часов добавить?",
         "hours": "{hours} ч: {stars} звезд",
