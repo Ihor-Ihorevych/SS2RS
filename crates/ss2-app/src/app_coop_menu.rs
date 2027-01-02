@@ -79,6 +79,21 @@ impl CoopUx {
         (self.path, self.prefs) = (path, prefs);
     }
 
+    /// The character at `index` of the list is the chosen one from now on. Without a list (no game data) the choice of an
+    /// earlier run stays. So does one that is not there now (T10-225: of a mod that is off, or of another game folder) while
+    /// Sam is chosen, who stands first in the list and in its place, so that it is there again when the mod is.
+    pub(super) fn keep_character(&mut self, index: usize) {
+        let Some(look) = self.looks.get(index) else {
+            return;
+        };
+        let away = (self.prefs.character.as_ref()).is_some_and(|mine| !self.looks.contains(mine));
+        if !look.is_empty() {
+            self.prefs.character = Some(look.clone());
+        } else if !away {
+            self.prefs.character = None;
+        }
+    }
+
     /// Write `coop.toml` again after the options screen changed a value of it.
     pub(super) fn save_prefs(&self) {
         if let Some(path) = &self.path {
@@ -444,10 +459,7 @@ impl App {
         self.coop_name = Some(request.name.clone());
         // T08-062: remember what was typed for the next time.
         self.coop_ux.prefs.name = Some(request.name.clone());
-        // Without a list (no game data) the choice of an earlier run stays.
-        if let Some(look) = self.coop_ux.looks.get(request.character) {
-            self.coop_ux.prefs.character = Some(look.clone()).filter(|l| !l.is_empty());
-        }
+        self.coop_ux.keep_character(request.character);
         if request.host {
             self.coop_ux.host_password.clone_from(&request.password);
             self.coop_ux.prefs.port = Some(request.port);
