@@ -1043,7 +1043,15 @@ pub(crate) fn bloom_bias(vfs: &dyn Vfs) -> f32 {
 
 /// The particle amount the original runs with: `efx_fParticleBias` in the install's options file (its video options write
 /// 0.75, 1, 1.25, 1.5 or 2 there), or the engine's default 1 ([`ss2_particles::ParticleSystem::set_bias`] keeps it in range).
+/// A phone does not follow it, as with the model detail ([`install_lod_bias`]).
 pub(crate) fn particle_bias(vfs: &dyn Vfs) -> f32 {
+    particle_bias_on(cfg!(target_os = "android"), vfs)
+}
+
+fn particle_bias_on(phone: bool, vfs: &dyn Vfs) -> f32 {
+    if phone {
+        return 1.0;
+    }
     ss2_vfs::VfsPath::new(OPTIONS_FILE)
         .ok()
         .and_then(|path| vfs.read(&path).ok())
@@ -3138,6 +3146,8 @@ mod tests {
         assert_eq!(bloom_bias(&vfs), 1.2);
         assert_eq!(particle_bias(&vfs), 2.0);
         assert_eq!(particle_bias(&ss2_vfs::MemoryVfs::new()), 1.0);
+        // T04-194: a phone that plays in place reads the folder of a PC.
+        assert_eq!(particle_bias_on(true, &vfs), 1.0);
         assert_eq!(ini_number("a = 1;\nb=x;\n", "b"), None);
         assert_eq!(ini_number("efx_fBloomBias=0;", "efx_fBloomBias"), Some(0.0));
     }

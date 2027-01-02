@@ -70,9 +70,18 @@ impl Default for CrumbSettings {
 }
 
 impl CrumbSettings {
-    /// The player's crumbs level where one is chosen, else what the options file says.
+    /// The player's crumbs level where one is chosen, else what the options file says; on a phone the engine's own values, as the file
+    /// is a PC's choice.
     pub(super) fn chosen(level: Option<u8>, vfs: &dyn Vfs) -> Self {
-        level.map_or_else(|| Self::read(vfs), Self::for_level)
+        Self::chosen_on(cfg!(target_os = "android"), level, vfs)
+    }
+
+    fn chosen_on(phone: bool, level: Option<u8>, vfs: &dyn Vfs) -> Self {
+        match level {
+            Some(level) => Self::for_level(level),
+            None if phone => Self::default(),
+            None => Self::read(vfs),
+        }
     }
 
     /// What the original's video options write for their crumbs level: 0 none, 1 low, 2 optimal, 3 high, 4 and above
@@ -460,6 +469,10 @@ mod tests {
             .unwrap();
         assert_eq!(CrumbSettings::chosen(None, &vfs).distance_bias, 3.0);
         assert_eq!(CrumbSettings::chosen(Some(2), &vfs).distance_bias, 1.0);
+        // T04-194: a phone that plays in place reads the folder of a PC; what the player chose on it counts.
+        let on_a_phone = |level| CrumbSettings::chosen_on(true, level, &vfs);
+        assert_eq!(on_a_phone(None), CrumbSettings::default());
+        assert_eq!(on_a_phone(Some(4)).distance_bias, 3.0);
         let out = CrumbSettings::from_ini(
             "crm_fDistanceBias=10;\ncrm_fDensityBias=0.01;\ncrm_bAllowRendering=0;",
         );
