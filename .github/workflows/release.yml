@@ -2,7 +2,7 @@ name: release
 
 # Builds and packages the binaries (docs/RELEASING.md).
 #  - push of a tag `vX.Y.Z`: builds every platform and creates a DRAFT GitHub release.
-#  - pull request touching this workflow or the build profile: builds + packages on Linux and
+#  - pull request touching this workflow, the build profile, the import or the platform glue: builds + packages on Linux and
 #    Windows (and the Android APK) only, so packaging is exercised before it matters. Creates nothing.
 #  - manual run: builds + packages every platform and keeps the archives as workflow artifacts.
 #  - nightly (03:23 UTC): builds Linux, Windows, macOS and the Android APK from the default branch and refreshes the
@@ -22,6 +22,9 @@ on:
       - "Cargo.lock"
       - "release.toml"
       - "scripts/**"
+      # What only a phone shows, and the phone tests of this workflow try: the import, and the glue to Android.
+      - "crates/ss2-import/**"
+      - "crates/ss2-platform/**"
   workflow_dispatch:
   schedule:
     - cron: "23 3 * * *"
