@@ -14,7 +14,7 @@ log = logging.getLogger("rental")
 PATH = "/server/api/"
 LARGEST_BODY = 4096
 LARGEST_READ = 65536
-STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "paused": 503, "old_ticket": 410, "starting": 409, "ended": 410, "player_gone": 409}
+STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "paused": 503, "old_ticket": 410, "no_telegram": 503, "order_open": 409, "starting": 409, "ended": 410, "player_gone": 409}
 FILES = {
     "": ("index.html", "text/html; charset=utf-8"),
     "server.css": ("server.css", "text/css; charset=utf-8"),
@@ -173,6 +173,14 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             return {"key": service.start_demo(address, Choices.read(body), body.get("ticket"))}
 
+        def rent(address, _):
+            body = self._body()
+            return {"key": service.order_server(address, Choices.read(body), body.get("hours"), "ru" if body.get("language") == "ru" else "en")}
+
+        def hours(_, key):
+            body = self._body()
+            return service.order_hours(key, body.get("hours"), "ru" if body.get("language") == "ru" else "en")
+
         def level(_, key):
             service.change_level(key, self._body().get("level"))
 
@@ -188,5 +196,5 @@ class Handler(BaseHTTPRequestHandler):
             self._body()
             service.stop(key)
 
-        orders = {"level": level, "kick": kick, "restart": restart, "stop": stop}
-        self._serve(self.server.writes, {"demo": demo} | {f"server/{name}": do for name, do in orders.items()})
+        orders = {"hours": hours, "level": level, "kick": kick, "restart": restart, "stop": stop}
+        self._serve(self.server.writes, {"demo": demo, "rent": rent} | {f"server/{name}": do for name, do in orders.items()})
