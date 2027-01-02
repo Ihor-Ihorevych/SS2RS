@@ -1050,6 +1050,8 @@ struct App {
     driver_watch: crate::driver_watch::DriverWatch,
     /// T03-168: how long a game that stands has not been touched.
     screen_rest: screen_rest::ScreenRest,
+    /// The program is asked to end from outside its window (T03-174, [`crate::stopped`]).
+    stop_asked: Arc<std::sync::atomic::AtomicBool>,
     /// T03-169: what the log has said of the shots and the models.
     fight_log: crate::fight_log::FightLog,
     /// The menus in the original's look (T10-047).
@@ -1547,6 +1549,7 @@ pub(crate) fn run(options: RunOptions<'_>) -> Result<(), String> {
             let level = app.start_level.take();
             return app.make_dedicated(level).and_then(|()| app.serve());
         }
+        crate::stopped::listen(app.stop_asked.clone());
         ss2_platform::window::run(&config, &mut app).map_err(|e| e.to_string())
     }));
     app.say_goodbye();
@@ -1646,6 +1649,7 @@ impl App {
             low_memory: Default::default(),
             driver_watch: Default::default(),
             screen_rest: Default::default(),
+            stop_asked: Default::default(),
             fight_log: Default::default(),
             menu_view: MenuView::default(),
             level_end: None,
@@ -7090,6 +7094,9 @@ impl AppHandler for App {
     }
 
     fn frame(&mut self, frame: &FrameInfo) -> AppControl {
+        if self.stop_asked.load(std::sync::atomic::Ordering::Relaxed) {
+            return self.event(LifecycleEvent::CloseRequested.into());
+        }
         // T03-118: the desktop does not take the last picture (yet). A game others wait for goes on without; one's own stands
         // still, as the picture does, until the window is known to be hidden and is treated as a minimised one.
         if !self.minimised

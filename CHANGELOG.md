@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Linux and macOS: closing the terminal the game was started from, or ending the game with Ctrl+C or `kill`, now keeps where you stood, as closing its window does.
 - Menus: a long mod name on the mods page no longer runs into the list, and an options page scrolled by its edge stays where the finger left it.
 - Android: Cancel works at once while the app is still looking through the folder you chose, before the copy begins.
 - Phone guide: copy your whole Serious Sam 2 folder to the phone, not only the `.gro` files. The `Content` folder holds your mods and the language of a Russian or other language copy.
