@@ -104,8 +104,12 @@ pick_the_folder() {
   by_hand=""
 }
 # T03-141: a copy that was begun and not finished carries a small mark, taken away when the copy is whole and checked.
-marked() { adb shell "ls -a '${copy}'" | tr -d '\r' | grep -q "^.ss2rs-copy-unfinished$"; }
-unmarked() { ! marked; }
+marked() { grep -q "^.ss2rs-copy-unfinished$" <<< "$(adb shell "ls -a '${copy}'" | tr -d '\r')"; }
+# No answer is not a copy without the mark.
+unmarked() {
+  local files
+  files=$(adb shell "ls -a '${copy}'" | tr -d '\r') && [ -n "${files}" ] && ! grep -q "^.ss2rs-copy-unfinished$" <<< "${files}"
+}
 same() { [ "$(adb shell "cd '${game}' && sha1sum *.gro")" = "$(adb shell "cd '${copy}' && sha1sum *.gro")" ]; }
 
 echo "== choose the folder, and it is copied"

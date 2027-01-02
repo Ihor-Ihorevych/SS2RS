@@ -30,7 +30,7 @@ go_on() {
   sleep 1
   tap_at 500 331
   within 30 as_before "$2" || { see "level-$2"; fail "the level is not as it was left after: $1"; }
-  if [ "$(pid)" != "${opened}" ]; then fail "the app closes in a level at: $1"; fi
+  within 10 still_open || fail "the app closes in a level at: $1"
   if entered; then fail "the level was loaded anew after: $1"; fi
   echo "$1: as it was left"
 }
