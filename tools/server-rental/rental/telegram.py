@@ -176,10 +176,11 @@ class Trouble(Exception):
 class Api:
     """Telegram's side. The token is in the address of each request, so no address is ever written down."""
 
-    def __init__(self, token, telegram="https://api.telegram.org"):
+    def __init__(self, token, telegram="https://api.telegram.org", test=False):
         if not re.fullmatch(r"[0-9]{3,20}:[A-Za-z0-9_-]{20,100}", token):
             raise ValueError("this is not the token of a bot")
-        self._address = f"{telegram}/bot{token}/"
+        # Telegram's test servers have accounts, bots and Stars of their own.
+        self._address = f"{telegram}/bot{token}/" + ("test/" if test else "")
 
     def call(self, method, what, patience=15):
         """What Telegram answers to `method`, waiting `patience` seconds for it. When it is busy for a moment, once more."""
