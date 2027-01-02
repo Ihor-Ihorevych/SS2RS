@@ -368,6 +368,9 @@ jobs:
           if [ ! -s notes.md ]; then
             echo "No CHANGELOG.md section for ${version}; see the commit history." > notes.md
           fi
+          # The website first: below a long list of changes nobody would see it.
+          { printf '**Website: https://serioussam2rs.duckdns.org/** (downloads, how to start, co-op servers)\n'; cat notes.md; } > with-site.md
+          mv with-site.md notes.md
           printf '\nBinaries are unsigned until 1.0, so your OS may warn. No game data is included: point the app at your own install (SS2_DATA_DIR). The Android APK (arm64-v8a and x86_64 in one file) is experimental and tried on one phone only; if it does not install over an older test build, remove that one first (this deletes its saves). See docs/ANDROID.md.\n' >> notes.md
           cat notes.md
       - name: Create the draft release
@@ -406,7 +409,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           short="${GITHUB_SHA::7}"
-          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon), and an Android APK (arm64-v8a for phones and x86_64 for the emulator; experimental: see docs/ANDROID.md). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works.\n' \
+          printf 'Automatic build of `main` at %s (%s UTC).\n\nPlatforms: Windows x86-64, Linux x86-64, macOS (Apple silicon), and an Android APK (arm64-v8a for phones and x86_64 for the emulator; experimental: see docs/ANDROID.md). Unpack, then run `ss2-app` with `SS2_DATA_DIR` pointing at your own Serious Sam 2 install. No game data is included; the binaries are unsigned, so your OS may warn. Nightly builds can be broken: see the README for what works. Website, with the newest release: https://serioussam2rs.duckdns.org/\n' \
             "${short}" "$(date -u +%Y-%m-%d\ %H:%M)" > notes.md
           gh release delete nightly --cleanup-tag --yes || true
           gh release create nightly assets/* \

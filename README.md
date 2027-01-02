@@ -2,6 +2,8 @@
 
 An open-source, clean-room rewrite in **Rust** of the engine that runs *Serious Sam 2*. It loads **your own copy** of the game's data and aims to play the game the way the original does — with a new, server-authoritative **co-op** netcode.
 
+**Website: [serioussam2rs.duckdns.org](https://serioussam2rs.duckdns.org/)**, with the downloads and how to start.
+
 <p align="center">
   <img src="docs/images/screenshots/jungle.jpg" alt="The jungle, level 1_1: soldiers pour out of the skull cave" width="48%">
   <img src="docs/images/screenshots/chifang-bridge.jpg" alt="Chifang suburbs, level 3_1: fighters on the bridge" width="48%">
