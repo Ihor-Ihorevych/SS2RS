@@ -79,6 +79,8 @@ Co-op uses **plain UDP**, one port, default **25600** (and TCP through a tunnel,
 - **Over the internet.** The host forwards **UDP** port 25600 (or the chosen one) on the router to its PC, allows the port in
   the firewall, and gives the others its public IP address. Some providers share one address between many customers
   (carrier-grade NAT); forwarding does not work there.
+- **Nobody can host?** [serioussam2rs.duckdns.org/server](https://serioussam2rs.duckdns.org/server/) starts a server on the project's machine: 15 minutes of play are free, more hours are paid
+  with Telegram Stars. It is never needed: hosting yourself is free, and so is [a dedicated server of your own](DEDICATED_SERVER.md).
 - **Let the game forward the port (UPnP, T08-087).** Options, Network page, **Open port on router**: *off* by default, because
   it opens a port to the whole internet for as long as you host. Switched on, a game you host asks the router (UPnP IGD, the
   `WANIPConnection` 1 and 2 and `WANPPPConnection` 1 services) to forward the host's UDP port to your PC, on a thread of its

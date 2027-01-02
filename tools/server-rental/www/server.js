@@ -1,5 +1,7 @@
 "use strict";
 // The words; English is also in the page itself. Whatever players or the server say is shown as text, never as HTML.
+// Russian has three forms: 1 звезда (or звезду), 2 звезды, 5 звезд.
+const stars = (n, one) => { const tens = n % 100, ones = n % 10; return tens > 10 && tens < 15 || ones === 0 || ones > 4 ? "звезд" : ones === 1 ? one : "звезды"; };
 const WORDS = {
   en: {
     title: "A co-op server of your own", lead: "It runs on our machine, so nobody has to host. Your friends join from a PC or a phone.",
@@ -11,6 +13,8 @@ const WORDS = {
     link_note: "Keep the link of this page: whoever has it controls the server.", again: "Back to the form",
     own_copy: "You and your friends need your own copies of Serious Sam 2, and SS2RS 0.1.9 or newer. This page gives out no game files.",
     privacy: "To give each address one demo we keep a scrambled code of your IP address, not the address. The rest about a server is deleted 30 days after it ends. The game's traffic is not encrypted.",
+    free: "SS2RS is free forever.", free_how: "You never have to pay to play it, alone or in co-op, and every new version is free too. Hosting from the game's menu and running a server of your own cost nothing. Renting is for those who cannot host or do not want to: you pay for a place on our machine, not for the engine.",
+    free_link: "How to host it yourself",
     fan: "SS2RS is a fan project. It is not affiliated with Croteam or Devolver Digital.",
     tourist: "Tourist", easy: "Easy", normal: "Normal", hard: "Hard", serious: "Serious",
     hours: "Hours", rent_note: "You pay with Telegram Stars. The time begins when the server can be joined. If it does not start, the Stars come back by themselves. Of a payment we keep your Telegram number, the number of the payment, the amount, the hours and the time.",
@@ -48,11 +52,13 @@ const WORDS = {
     link_note: "Сохраните ссылку на эту страницу: у кого она есть, тот управляет сервером.", again: "Вернуться к форме",
     own_copy: "Вам и вашим друзьям нужны свои копии Serious Sam 2 и SS2RS 0.1.9 или новее. Файлов игры здесь нет.",
     privacy: "Чтобы давать по одной пробной игре на адрес, мы храним зашифрованный отпечаток вашего IP-адреса, а не сам адрес. Остальное о сервере удаляется через 30 дней после его конца. Данные игры передаются без шифрования.",
+    free: "SS2RS бесплатен, и так будет всегда.", free_how: "За игру никогда не нужно платить, ни в одиночку, ни в кооперативе, и новые версии тоже бесплатны. Создать игру из меню или запустить собственный сервер можно даром. Аренда нужна тем, кто не может или не хочет быть хостом: вы платите за место на нашей машине, а не за движок.",
+    free_link: "Как создать игру самому (на английском)",
     fan: "SS2RS – проект поклонников игры. Он не связан с Croteam и Devolver Digital.",
     tourist: "Турист", easy: "Легко", normal: "Нормально", hard: "Сложно", serious: "Серьезно",
     hours: "Часы", rent_note: "Оплата звездами Telegram. Время начинается, когда к серверу можно подключиться. Если он не запустится, звезды вернутся сами. О платеже мы храним ваш номер в Telegram, номер платежа, сумму, число часов и время.",
     cancel: "Отменить заказ", add: "Добавить часы", unpaid: "осталось на оплату", pay_how: "Кнопка откроет Telegram. Сервер запустится сам, как только придут звезды; не закрывайте эту страницу. Если там Telegram не может продать вам звезды, сначала купите их в его настройках, в разделе «Мои звезды».",
-    price: (h, s) => `${h} ч: ${s} звезд`, rent: (s) => `Арендовать за ${s} звезд`, pay: (s) => `Оплатить ${s} звезд в Telegram`,
+    price: (h, s) => `${h} ч: ${s} ${stars(s, "звезда")}`, rent: (s) => `Арендовать за ${s} ${stars(s, "звезду")}`, pay: (s) => `Оплатить ${s} ${stars(s, "звезду")} в Telegram`,
     other_ask: "Этот браузер управляет еще одним вашим сервером, и он работает. Сначала сохраните ссылку на его страницу, иначе управлять им больше не получится. Продолжить?",
     start: (m) => `Запустить бесплатно на ${m} минут`,
     about: (m) => `${m} минут начинаются, когда подключится первый игрок. Одна пробная игра на одно подключение к интернету.`,
