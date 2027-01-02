@@ -276,6 +276,17 @@ fn the_picture_the_nfo_names_is_copied_when_it_lies_in_the_mods_folder_and_is_sm
             "Content/Pic.mod"
         ]
     );
+    // T03-173: the same with letters outside the English alphabet.
+    let mut winter = game();
+    winter.text_file("Content/Зима.mod", DATA_MOD);
+    winter.text_file(
+        "Content/Зима.nfo",
+        "NAME = \"P\" ;\nTHUMBNAIL = \"Content/Зима/Картинка.tex\" ;",
+    );
+    winter.file("Content/Зима/Зима.gro", 5);
+    winter.file("Content/Зима/Картинка.tex", 300);
+    let copied = names(&plan(&winter).unwrap().mods[0].files).join(" ");
+    assert!(copied.contains("Картинка.tex"), "{copied}");
     // Too large, or in another folder: not copied (the page then shows none).
     let mut big = s.clone();
     big.announce(

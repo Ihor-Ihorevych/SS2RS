@@ -168,16 +168,16 @@ fn find(
     source: Arc<dyn SourceTree>,
     cancel: &Cancel,
 ) -> Result<(Arc<dyn SourceTree>, Plan), ImportError> {
-    let looked = plan(&UntilCancelled {
+    let looked_at = UntilCancelled {
         source: &*source,
         cancel,
-    });
-    let error = match looked {
+    };
+    let error = match plan(&looked_at) {
         Ok(plan) => return Ok((source, plan)),
         Err(e @ (ImportError::PackedCopy { .. } | ImportError::NotThisGame { .. })) => e,
         Err(e) => return Err(e),
     };
-    for entry in zip_files(&*source) {
+    for entry in zip_files(&looked_at) {
         if cancel.requested() {
             return Err(ImportError::Cancelled);
         }
@@ -318,6 +318,41 @@ mod tests {
             let asked = source.lists.load(std::sync::atomic::Ordering::Relaxed);
             assert_eq!(asked, at, "no folder after the tap");
             assert!(dest.names().is_empty());
+        }
+    }
+
+    /// T03-173: a folder with the game as a ZIP is walked a second time, for the ZIP files: that one ends at once too.
+    #[test]
+    fn a_cancel_while_zip_files_are_looked_for_asks_for_no_further_folder() {
+        let asked_of = |at: usize| {
+            let mut made_up = FakeSource::new("Download");
+            made_up.file("game.zip", 1);
+            for i in 0..40 {
+                made_up.file(&format!("Folder{i}/a.txt"), 1);
+            }
+            let cancel = Arc::new(Cancel::default());
+            let source = Arc::new(CancelledInTheWalk {
+                source: made_up,
+                cancel: cancel.clone(),
+                at,
+                lists: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let state = Mutex::new(JobState::Reading);
+            let end = run(
+                source.clone(),
+                &FakeDest::new(),
+                &state,
+                &Progress::new(),
+                &cancel,
+            );
+            (end, source.lists.load(std::sync::atomic::Ordering::Relaxed))
+        };
+        let (end, all) = asked_of(usize::MAX);
+        assert!(matches!(end, JobState::Failed(_)), "{end:?}");
+        // Both walks: the folder and its forty, twice.
+        assert_eq!(all, 82);
+        for at in [42, 45, 60] {
+            assert_eq!(asked_of(at), (JobState::Cancelled, at));
         }
     }
 

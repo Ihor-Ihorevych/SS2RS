@@ -110,7 +110,7 @@ A mod **cannot define settings or console variables yet**. What exists belongs t
 | What | Where | Detail |
 |---|---|---|
 | Settings file | `<config dir>/SS2RS/settings.toml` (on Windows `%APPDATA%\SS2RS\settings.toml`) | keys `vsync` (default `true`), `fullscreen` (`false`), `master_volume` (`0.8`), `music_volume` (`0.6`), `sfx_volume` (`0.8`); volumes are clamped to 0..1 |
-| Command line | `ss2-app [--connect HOST[:PORT] \| --listen] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...` | `--set` accepts the five settings above; booleans accept `on/off`, `1/0`, `true/false` |
+| Command line | `ss2-app [--connect HOST[:PORT]] [--level NAME] [--data DIR] [--portable] [--set KEY=VALUE]...` | `--set` accepts the five settings above; booleans accept `on/off`, `1/0`, `true/false` |
 | Environment | `SS2_DATA_DIR` (the install), `SS2_LOG` (log filter, for example `SS2_LOG=ss2_vfs=debug`) | |
 | Console variable | `sv_cheats` (bool, default `0`) | must be `1` before `god`, `noclip`, `notarget`, `give <item> [amount]`, `spawn <class> [count]`, `killall`, `skip`, `slowmotion`, `timeslower`, `timefaster` work ([cheats](../CHEATS.md)) |
 

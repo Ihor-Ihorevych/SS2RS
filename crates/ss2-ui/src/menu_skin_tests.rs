@@ -1192,11 +1192,13 @@ fn what_a_mod_page_says_stays_beside_the_list() {
         font_with(MenuImage::ZurichFont, 50),
         font_with(MenuImage::VerdanaFont, 50),
     );
-    for text_scale in [1.0, 1.25] {
+    // The last one is a phone, where no line of text is drawn lower than can be read (T03-173).
+    for (text_scale, min_text) in [(1.0, 0.0), (1.25, 0.0), (1.0, 50.0)] {
         // The letters in `font` whose middle is within `rows` (in 640 by 480 units): their left and right ends, and a height.
         let span = |font: MenuImage, rows: (f32, f32)| {
             let mut frame = HudFrame {
                 text_scale,
+                min_text,
                 ..HudFrame::default()
             };
             skin.draw_slots(&slots.view(), 0.25, &mut frame);
