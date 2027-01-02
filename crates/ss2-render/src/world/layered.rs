@@ -14,6 +14,7 @@ use std::sync::Arc;
 use ss2_core::math::Mat4;
 use ss2_render_api::material_animation::LayeredAnimation;
 
+use super::model_lod::{BatchLod, LodState, Runs};
 use super::{DEPTH_FORMAT, Extra, GpuMesh, MeshHandle, TextureHandle, WorldGpu, multisample};
 use crate::context::RenderError;
 use crate::drawing::Drawing;
@@ -108,6 +109,8 @@ struct GpuLayered {
     animated: Option<AnimatedLayered>,
     instances: wgpu::Buffer,
     count: u32,
+    /// What chooses the instances in range of the eye; `None`: all of them, always.
+    lod: Option<BatchLod>,
 }
 
 /// The layered pipeline and its batches.
@@ -253,6 +256,13 @@ impl LayeredGpu {
         }
     }
 
+    /// Choose what is in range of the frame's eye: a ground is gone with the rest of its model (T04-195).
+    pub(super) fn choose(&mut self, lod: &LodState) {
+        for b in &mut self.batches {
+            lod.update_pass(b.lod.as_mut());
+        }
+    }
+
     /// Draw the batches. The camera bind group must be set on `pass` already. `blank_uvs`: for meshes without lightmap UVs.
     pub(super) fn encode(
         &self,
@@ -276,7 +286,9 @@ impl LayeredGpu {
             pass.set_vertex_buffer(2, lightmap.slice(..));
             pass.set_vertex_buffer(3, mask_uvs);
             pass.set_index_buffer(mesh.place.indices().slice(..));
-            pass.draw_indexed(mesh.place.range(), 0..b.count);
+            for run in Runs::in_range(b.lod.as_ref(), b.count) {
+                pass.draw_indexed(mesh.place.range(), run);
+            }
         }
     }
 }
@@ -407,7 +419,7 @@ impl WorldGpu {
         let b = self
             .layered
             .batches
-            .iter()
+            .iter_mut()
             .find(|b| b.source == batch)
             .filter(|b| instance < b.count as usize)
             .ok_or_else(|| {
@@ -419,6 +431,7 @@ impl WorldGpu {
             (instance * size_of_val(&matrix)) as u64,
             bytemuck::cast_slice(&matrix),
         );
+        self.lod.moved(b.lod.as_mut(), instance, &transform);
         Ok(())
     }
 
@@ -525,6 +538,7 @@ impl WorldGpu {
                 usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             });
             built.push(GpuLayered {
+                lod: self.lod.batch_of(mesh, &b.instances),
                 source: i,
                 mesh,
                 material,
