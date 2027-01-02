@@ -1,5 +1,6 @@
 //! The import as a background job: read the folder, plan, copy; the window polls it once a frame.
 
+use std::io::Read;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -7,7 +8,7 @@ use crate::copy::{CopyReport, copy_all};
 use crate::error::ImportError;
 use crate::plan::{Plan, plan, zip_files};
 use crate::progress::{Cancel, Progress, Snapshot};
-use crate::tree::{DestTree, SourceTree};
+use crate::tree::{DestTree, SourceEntry, SourceTree};
 use crate::zip_source::ZipTree;
 
 /// Where the job is.
@@ -121,12 +122,57 @@ impl ImportJob {
     }
 }
 
+/// A source for the look at the folder (T03-172): once the player cancelled it answers no more, so that the walk over the folders, each
+/// a question to the system on a phone, is over at once. What comes of such a walk is of no use: see [`run`].
+struct UntilCancelled<'a> {
+    source: &'a dyn SourceTree,
+    cancel: &'a Cancel,
+}
+
+impl UntilCancelled<'_> {
+    fn go_on(&self) -> Result<(), ImportError> {
+        if self.cancel.requested() {
+            return Err(ImportError::Cancelled);
+        }
+        Ok(())
+    }
+}
+
+impl SourceTree for UntilCancelled<'_> {
+    fn root(&self) -> String {
+        self.source.root()
+    }
+
+    fn label(&self) -> String {
+        self.source.label()
+    }
+
+    fn list(&self, dir: &str) -> Result<Vec<SourceEntry>, ImportError> {
+        self.go_on()?;
+        self.source.list(dir)
+    }
+
+    fn open(&self, id: &str) -> Result<Box<dyn Read + Send>, ImportError> {
+        self.go_on()?;
+        self.source.open(id)
+    }
+
+    fn open_at(&self, id: &str, offset: u64) -> Result<Box<dyn Read + Send>, ImportError> {
+        self.go_on()?;
+        self.source.open_at(id, offset)
+    }
+}
+
 /// What to copy from `source`, and the tree to copy it from: `source` itself, or a ZIP file in it that holds the game (T03-156).
 fn find(
     source: Arc<dyn SourceTree>,
     cancel: &Cancel,
 ) -> Result<(Arc<dyn SourceTree>, Plan), ImportError> {
-    let error = match plan(&*source) {
+    let looked = plan(&UntilCancelled {
+        source: &*source,
+        cancel,
+    });
+    let error = match looked {
         Ok(plan) => return Ok((source, plan)),
         Err(e @ (ImportError::PackedCopy { .. } | ImportError::NotThisGame { .. })) => e,
         Err(e) => return Err(e),
@@ -151,14 +197,15 @@ fn run(
     progress: &Progress,
     cancel: &Cancel,
 ) -> JobState {
-    let (source, plan) = match find(source, cancel) {
-        Ok((source, plan)) => (source, Arc::new(plan)),
-        Err(ImportError::Cancelled) => return JobState::Cancelled,
-        Err(e) => return JobState::Failed(e),
-    };
+    let found = find(source, cancel);
+    // First of all: a look that was cut short may have found less than there is, or nothing.
     if cancel.requested() {
         return JobState::Cancelled;
     }
+    let (source, plan) = match found {
+        Ok((source, plan)) => (source, Arc::new(plan)),
+        Err(e) => return JobState::Failed(e),
+    };
     if let Ok(mut s) = state.lock() {
         *s = JobState::Copying { plan: plan.clone() };
     }
@@ -217,6 +264,63 @@ mod tests {
         assert_eq!(wait(&job), JobState::Failed(ImportError::NoArchives));
     }
 
+    /// A source whose player taps Cancel while the folder number `at` is listed; it counts the folders asked for.
+    struct CancelledInTheWalk {
+        source: FakeSource,
+        cancel: Arc<Cancel>,
+        at: usize,
+        lists: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SourceTree for CancelledInTheWalk {
+        fn root(&self) -> String {
+            self.source.root()
+        }
+
+        fn label(&self) -> String {
+            self.source.label()
+        }
+
+        fn list(&self, dir: &str) -> Result<Vec<SourceEntry>, ImportError> {
+            let before = self
+                .lists
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if before + 1 == self.at {
+                self.cancel.request();
+            }
+            self.source.list(dir)
+        }
+
+        fn open(&self, id: &str) -> Result<Box<dyn Read + Send>, ImportError> {
+            self.source.open(id)
+        }
+    }
+
+    /// T03-172: on a phone each folder is a question to the system, and an install has hundreds: the walk ends at the next one.
+    #[test]
+    fn a_cancel_while_the_folder_is_read_asks_for_no_further_folder() {
+        for at in [1, 2, 5] {
+            let mut made_up = source();
+            for i in 0..40 {
+                made_up.file(&format!("Content/SeriousSam2/Folder{i}/a.txt"), 1);
+            }
+            let cancel = Arc::new(Cancel::default());
+            let source = Arc::new(CancelledInTheWalk {
+                source: made_up,
+                cancel: cancel.clone(),
+                at,
+                lists: std::sync::atomic::AtomicUsize::new(0),
+            });
+            let dest = FakeDest::new();
+            let state = Mutex::new(JobState::Reading);
+            let end = run(source.clone(), &dest, &state, &Progress::new(), &cancel);
+            assert_eq!(end, JobState::Cancelled, "cancelled at folder {at}");
+            let asked = source.lists.load(std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(asked, at, "no folder after the tap");
+            assert!(dest.names().is_empty());
+        }
+    }
+
     #[test]
     fn a_cancel_before_the_copy_reads_as_cancelled() {
         let dest = FakeDest::new();
@@ -240,10 +344,10 @@ mod tests {
             fn label(&self) -> String {
                 String::new()
             }
-            fn list(&self, _: &str) -> Result<Vec<crate::tree::SourceEntry>, ImportError> {
+            fn list(&self, _: &str) -> Result<Vec<SourceEntry>, ImportError> {
                 Ok(Vec::new())
             }
-            fn open(&self, _: &str) -> Result<Box<dyn std::io::Read + Send>, ImportError> {
+            fn open(&self, _: &str) -> Result<Box<dyn Read + Send>, ImportError> {
                 Err(ImportError::NoArchives)
             }
         }
