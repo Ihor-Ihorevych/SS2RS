@@ -21,6 +21,14 @@ MINUTE = 60
 DAY = 24 * 60 * MINUTE
 
 
+@dataclass(frozen=True)
+class Owned:
+    """A server by its number, for somebody who has no key but a Telegram account. `user` None: the machine's owner, who may all."""
+
+    user: int | None
+    server: int
+
+
 @dataclass
 class Config:
     program: list  # the game's program, and options every server gets
@@ -35,6 +43,7 @@ class Config:
     demo_at_most: int = 30 * MINUTE  # from when it can be joined
     nobody: int = 10 * MINUTE  # for the first player to come
     empty_starts: int = 3  # a day
+    ticket: int = 30 * MINUTE  # how long the bot's link to the page is good
     starting: int = 2 * MINUTE
     silent: int = MINUTE  # a game that says nothing for so long hangs
     warnings: tuple = (5 * MINUTE, MINUTE)
@@ -67,6 +76,7 @@ class Service:
         self._since = {}  # when the game of a server was started, by the clock
         self._returning = set()  # servers that were running when the service ended, until they can be joined again
         self._stopping = {}
+        self._tickets = {}  # the bot's links: whose they are, and until when
 
     # Who asks
 
@@ -77,8 +87,17 @@ class Service:
         """The hashes of an address: for the demo once and for all, and for what counts only for a while."""
         return self._hash("address " + address_group(address)), self._hash("network " + network_group(address))
 
+    def _user(self, user):
+        return self._hash(f"telegram {user}")
+
     def _mine(self, key):
-        server = self.store.by_key(self._hash("key " + key)) if key else None
+        """The server of `key`: that of a panel's link, or an `Owned`."""
+        if isinstance(key, Owned):
+            server = self.store.by_id(key.server)
+            if server and key.user is not None and server.user_hash != self._user(key.user):
+                server = None
+        else:
+            server = self.store.by_key(self._hash("key " + key)) if key else None
         if not server:
             raise Refused("no_such_server")
         return server
@@ -95,8 +114,14 @@ class Service:
 
     # Starting
 
-    def _demo_refusal(self, address_hash, network_hash, running):
-        """Why there is no demo for this address, or None."""
+    def _demo_refusal(self, address_hash, network_hash, running, user_hash=None):
+        """Why there is no demo for this address (and this Telegram account), or None."""
+        if self.store.is_on("paused"):
+            return "paused"
+        if user_hash and self.store.demo_used(user_hash):
+            return "demo_used"
+        if user_hash and any(s.kind == "demo" and s.user_hash == user_hash for s in running):
+            return "demo_running"
         if any(s.kind == "demo" and s.network_hash == network_hash for s in running):
             return "demo_running"
         if self.store.demo_used(address_hash):
@@ -125,12 +150,28 @@ class Service:
         start = ports.index(last) + 1 if last in ports else 0
         return next((p for p in ports[start:] + ports[:start] if p not in used), None)
 
-    def start_demo(self, address, choices: Choices):
+    def ticket(self, user):
+        """For the bot, which cannot see an address: what the page has to bring along, so that the server belongs to `user` too."""
+        with self._lock:
+            user_hash, now = self._user(user), self._now()
+            if why := self._demo_refusal("", "", self.store.running(), user_hash):
+                raise Refused(why)
+            self._tickets = {t: (who, until) for t, (who, until) in self._tickets.items() if until > now and who != user_hash}
+            made = secrets.token_urlsafe(16)
+            self._tickets[made] = (user_hash, now + self.config.ticket)
+            return made
+
+    def start_demo(self, address, choices: Choices, ticket=None):
         """Starts a demo for somebody at `address`. Returns the key of its panel, which is kept nowhere else."""
         address_hash, network_hash = self._address(address)
         with self._lock:
+            user_hash = None
+            if ticket is not None:
+                user_hash, until = self._tickets.get(ticket, (None, 0)) if isinstance(ticket, str) else (None, 0)
+                if until <= self._now():
+                    raise Refused("old_ticket")
             running = self.store.running()
-            if why := self._demo_refusal(address_hash, network_hash, running):
+            if why := self._demo_refusal(address_hash, network_hash, running, user_hash):
                 raise Refused(why)
             if self._no_room(running):
                 raise Refused("full")
@@ -140,10 +181,12 @@ class Service:
                 kind="demo",
                 address_hash=address_hash,
                 network_hash=network_hash,
+                user_hash=user_hash,
                 port=self._free_port(running),
                 choices=choices.stored(),
                 now=self._now(),
             )
+            self._tickets.pop(ticket, None)
             server = self.store.by_id(server_id)
             shutil.rmtree(self._home(server), ignore_errors=True)
             log.info("server %d: a demo on port %d, %s", server_id, server.port, choices.level)
@@ -198,7 +241,8 @@ class Service:
             self.store.add_empty_start(server.network_hash, now)
         if server.kind == "demo" and server.joined and why == "broke":
             # It was our fault: they get another one.
-            self.store.give_back_demo(server.address_hash)
+            for whose in filter(None, (server.address_hash, server.user_hash)):
+                self.store.give_back_demo(whose)
         self._returning.discard(server.id)
         self._since.pop(server.id, None)
         log.info("server %d: ended, %s", server.id, why)
@@ -284,7 +328,8 @@ class Service:
             if report.players:
                 ends = min(now + self.config.demo, server.ready + self.config.demo_at_most)
                 self.store.update(server.id, joined=now, ends=ends)
-                self.store.use_demo(server.address_hash)
+                for whose in filter(None, (server.address_hash, server.user_hash)):
+                    self.store.use_demo(whose)
             elif now - server.ready > self.config.nobody:
                 self._end(server, "nobody_came")
             return
@@ -346,6 +391,30 @@ class Service:
             if not server.ended:
                 self._end(server, "stopped")
 
+    def servers_of(self, user):
+        """The running servers of a Telegram account, or all of them for `None`, the machine's owner: number, name, level, players."""
+        with self._lock:
+            user_hash = user is not None and self._user(user)
+            found = []
+            for s in self.store.running():
+                if user is None or s.user_hash == user_hash:
+                    state = self.state(Owned(None, s.id))
+                    found.append({"id": s.id, "port": s.port, "level": state["level"]} | {k: state[k] for k in ("name", "state", "left", "players")})
+            return found
+
+    def code(self, address=None, user=None):
+        """What somebody tells the machine's owner who should have had a demo and has not: it says nothing about them."""
+        return (self._address(address)[0] if address else self._user(user))[:8]
+
+    def free_code(self, code):
+        with self._lock:
+            return self.store.free_code(code.strip().lower())
+
+    def pause(self, on):
+        """No new servers; those that run go on."""
+        with self._lock:
+            self.store.switch("paused", on)
+
     def info(self, address):
         """What the page has to know before anybody has started anything."""
         with self._lock:
@@ -360,6 +429,8 @@ class Service:
                 "help": self.config.help,
                 "next_place": None,
             }
+            if out["demo"] == "demo_used":
+                out["code"] = self.code(address)
             if full:
                 now = self._now()
                 ends = [s.ends or (s.ready or now) + self.config.nobody + self.config.demo for s in running]

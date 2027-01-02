@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS servers (
     kind TEXT NOT NULL,
     address_hash TEXT NOT NULL,
     network_hash TEXT NOT NULL,
+    user_hash TEXT,          -- the Telegram account it was started from, if it was
     port INTEGER NOT NULL,
     choices TEXT NOT NULL,
     created REAL NOT NULL,
@@ -23,11 +24,12 @@ CREATE TABLE IF NOT EXISTS servers (
     why TEXT
 );
 CREATE TABLE IF NOT EXISTS demos (
-    address_hash TEXT PRIMARY KEY,
+    address_hash TEXT PRIMARY KEY,  -- or a Telegram account's
     used INTEGER NOT NULL,
     given_back INTEGER NOT NULL DEFAULT 0  -- once is all
 );
 CREATE TABLE IF NOT EXISTS empty_starts (network_hash TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS switches (name TEXT PRIMARY KEY);  -- those that are on
 """
 
 
@@ -47,11 +49,11 @@ class Store:
     def _server(row):
         return SimpleNamespace(**dict(row) | {"choices": json.loads(row["choices"])})
 
-    def add(self, *, key_hash, kind, address_hash, network_hash, port, choices, now):
+    def add(self, *, key_hash, kind, address_hash, network_hash, port, choices, now, user_hash=None):
         made = self._db.execute(
-            "INSERT INTO servers (key_hash, kind, address_hash, network_hash, port, choices, created, seen)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (key_hash, kind, address_hash, network_hash, port, json.dumps(choices), now, now),
+            "INSERT INTO servers (key_hash, kind, address_hash, network_hash, user_hash, port, choices, created, seen)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (key_hash, kind, address_hash, network_hash, user_hash, port, json.dumps(choices), now, now),
         )
         return made.lastrowid
 
@@ -96,6 +98,16 @@ class Store:
         """The machine's owner says that they may have a demo again."""
         self._db.execute("DELETE FROM demos WHERE address_hash = ?", (address_hash,))
         self._db.execute("DELETE FROM empty_starts WHERE network_hash = ?", (network_hash,))
+
+    def free_code(self, code):
+        """As `free`, for the one whose hash begins with `code`. Returns whether there is one."""
+        return self._db.execute("DELETE FROM demos WHERE substr(address_hash, 1, 8) = ?", (code,)).rowcount > 0
+
+    def switch(self, name, on):
+        self._db.execute("INSERT OR IGNORE INTO switches VALUES (?)" if on else "DELETE FROM switches WHERE name = ?", (name,))
+
+    def is_on(self, name):
+        return self._db.execute("SELECT 1 FROM switches WHERE name = ?", (name,)).fetchone() is not None
 
     def add_empty_start(self, network_hash, now):
         self._db.execute("INSERT INTO empty_starts VALUES (?, ?)", (network_hash, now))

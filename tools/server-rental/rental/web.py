@@ -14,7 +14,7 @@ log = logging.getLogger("rental")
 PATH = "/server/api/"
 LARGEST_BODY = 4096
 LARGEST_READ = 65536
-STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "starting": 409, "ended": 410, "player_gone": 409}
+STATUS = {"no_such_server": 404, "full": 503, "did_not_start": 503, "paused": 503, "old_ticket": 410, "starting": 409, "ended": 410, "player_gone": 409}
 FILES = {
     "": ("index.html", "text/html; charset=utf-8"),
     "server.css": ("server.css", "text/css; charset=utf-8"),
@@ -170,7 +170,8 @@ class Handler(BaseHTTPRequestHandler):
         service = self.server.service
 
         def demo(address, _):
-            return {"key": service.start_demo(address, Choices.read(self._body()))}
+            body = self._body()
+            return {"key": service.start_demo(address, Choices.read(body), body.get("ticket"))}
 
         def level(_, key):
             service.change_level(key, self._body().get("level"))

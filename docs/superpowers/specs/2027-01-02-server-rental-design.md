@@ -72,7 +72,7 @@ joins within 10 minutes it stops and the demo is not used up; an address gets th
 
 **One demo per IP address.** IPv6 addresses count by their /64 network (call), because one home has a whole network. What counts only for a while (a demo that runs, empty starts) goes by
 the /48, or somebody with many networks could keep the places taken. A demo that our machine broke off is given back, once for an address (call, after the review). The bot cannot see an address, so its *Demo*
-button opens the web page with a one-time link, and the page checks the address; the Telegram account is counted too (call). Mobile operators put many
+button opens the web page with a one-time link, and the page checks the address; the Telegram account is counted too (call). Whoever passes such a link on controls the server that is started with it, so the page says so. Mobile operators put many
 people behind one address, so some are refused who never had a demo: the page says so and names the Telegram group, and the owner can free an address.
 
 **Rental.** Whole hours, 1 to 24. The clock begins when the server is ready to be joined. *Add hours* extends it, at most to 24 hours ahead of now (call). Warnings
