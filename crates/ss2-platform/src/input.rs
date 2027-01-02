@@ -13,7 +13,7 @@ use winit::event::{
 };
 use winit::keyboard::{Key, KeyCode as W, NamedKey};
 
-/// How many device pixels one "line" of scrolling is, for devices (touchpads) that report pixels.
+/// How many pixels of a screen at 100 % one "line" of scrolling is, for devices (touchpads) that report pixels.
 /// The contract's `Scroll` is in lines (one wheel notch = 1.0).
 pub const PIXELS_PER_LINE: f64 = 20.0;
 
@@ -195,13 +195,12 @@ pub fn mouse_button_event(button: WinitButton, state: ElementState) -> InputEven
 
 /// A scroll in lines. Positive `dy` is the wheel turned **away** from the user (content moves
 /// down), matching the contract; touchpad pixel deltas are converted at [`PIXELS_PER_LINE`].
-pub fn scroll_event(delta: MouseScrollDelta) -> InputEvent {
+/// They come in pixels of the screen, twice as many for the same swipe at 200 %: `scale` is the window's (T03-176).
+pub fn scroll_event(delta: MouseScrollDelta, scale: f64) -> InputEvent {
+    let line = PIXELS_PER_LINE * scale;
     let (dx, dy) = match delta {
         MouseScrollDelta::LineDelta(x, y) => (x, y),
-        MouseScrollDelta::PixelDelta(p) => (
-            (p.x / PIXELS_PER_LINE) as f32,
-            (p.y / PIXELS_PER_LINE) as f32,
-        ),
+        MouseScrollDelta::PixelDelta(p) => ((p.x / line) as f32, (p.y / line) as f32),
     };
     InputEvent::Scroll { dx, dy }
 }
@@ -519,19 +518,22 @@ mod tests {
     #[test]
     fn scroll_is_in_lines_and_pixels_are_converted() {
         assert_eq!(
-            scroll_event(MouseScrollDelta::LineDelta(0.0, 1.0)),
+            scroll_event(MouseScrollDelta::LineDelta(0.0, 1.0), 1.0),
             InputEvent::Scroll { dx: 0.0, dy: 1.0 }
         );
         assert_eq!(
-            scroll_event(MouseScrollDelta::LineDelta(-2.0, -3.0)),
+            scroll_event(MouseScrollDelta::LineDelta(-2.0, -3.0), 2.0),
             InputEvent::Scroll { dx: -2.0, dy: -3.0 }
         );
-        assert_eq!(
-            scroll_event(MouseScrollDelta::PixelDelta(PhysicalPosition::new(
-                40.0, -10.0
-            ))),
-            InputEvent::Scroll { dx: 2.0, dy: -0.5 }
-        );
+        // The same swipe on a screen at 100 % and at 200 % (T03-176).
+        for scale in [1.0, 2.0] {
+            let swipe = PhysicalPosition::new(40.0 * scale, -10.0 * scale);
+            assert_eq!(
+                scroll_event(MouseScrollDelta::PixelDelta(swipe), scale),
+                InputEvent::Scroll { dx: 2.0, dy: -0.5 },
+                "{scale}"
+            );
+        }
     }
 
     #[test]

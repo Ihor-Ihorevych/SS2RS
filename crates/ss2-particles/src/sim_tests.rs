@@ -598,7 +598,37 @@ fn a_burst_at_low_density_keeps_its_timeline() {
     let h = sys.spawn(Arc::new(fx), owner_at(Vec3::ZERO), 1.0, 1, true, true);
     run(&mut sys, 0.1);
     assert_eq!(sys.instance(h).unwrap().live_particles(), 3);
-    assert!(super::kept_by_density(0, 1.0) && super::kept_by_density(7, f32::NAN));
+    assert!(super::kept_by_density(0, 1.0, 9) && super::kept_by_density(7, f32::NAN, 9));
+}
+
+/// T04-191: a flash of one particle, and a glow that is one particle after another, were not drawn or went out at times.
+#[test]
+fn an_effect_of_one_particle_is_drawn_at_every_density() {
+    for density in [0.1, 0.3, 0.6, 0.85, 1.0] {
+        // One particle a second, each of which lives for one and a half.
+        let spawned = |life_type: u32, most: u32| {
+            let mut pe = particle_effect(machine(1.0, 1.5, 0.0));
+            pe.max_particles = most;
+            let mut sys = ParticleSystem::new(SystemConfig::default());
+            sys.set_density(density);
+            let fx = Arc::new(effect(life_type, 30.0, pe));
+            let h = sys.spawn(fx, owner_at(Vec3::ZERO), 1.0, 1, true, false);
+            run(&mut sys, 1.2);
+            (sys, h)
+        };
+        let (sys, h) = spawned(0, 1);
+        let flash = sys.instance(h).unwrap().live_particles();
+        assert_eq!(flash, 1, "a flash at {density}");
+        let (mut sys, h) = spawned(1, 1000);
+        for tenth in 0..100 {
+            run(&mut sys, 0.1);
+            let glow = sys.instance(h).unwrap().live_particles();
+            assert!(
+                glow > 0,
+                "a glow at {density}, {tenth} tenths of a second on"
+            );
+        }
+    }
 }
 
 #[test]

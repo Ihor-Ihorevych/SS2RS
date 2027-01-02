@@ -11,6 +11,8 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Mac and Linux: a swipe on a trackpad no longer changes weapons and scrolls lists twice as fast on a screen with a high resolution.
+- Many effects were missing at every quality but Ultra: the flash of many explosions, some muzzle fire and sparks, and the glow of items. They are drawn at every setting now.
 - In levels with haze the glare of a lamp no longer shines through a wall in front of it.
 - Mac: Command+Q keeps where you stood, as the red button does; clicks no longer go to a window behind the game; the delete key takes a control's keys away in the options; and a folder dragged into the Terminal can be pasted as the game's folder.
 - Text fields: after pasting with Ctrl+V and pressing Enter before letting go of Ctrl, typing a "v" in the next field no longer pastes again.
