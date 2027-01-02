@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use ss2_core::math::Vec3;
+use ss2_core::math::{Mat4, Vec3};
 use ss2_render_api::Camera;
 use ss2_render_api::flares::{Flare, FlareView, part_color, rgb};
 
@@ -282,6 +282,7 @@ impl FlaresGpu {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         camera: &Camera,
+        world: Mat4,
         size: (u32, u32),
         drawn: impl Fn(Vec3) -> bool,
     ) {
@@ -307,7 +308,9 @@ impl FlaresGpu {
             let depth = if flare.background {
                 crate::world::sky_scene::SKY_DEPTH
             } else {
-                v.depth
+                // As the world's depth is written, which a haze's far plane changes (T04-192). Past that plane is as far as its end.
+                let at = world * flare.position.extend(1.0);
+                (at.z / at.w).max(0.0)
             };
             let source = [v.ndc.x, v.ndc.y, depth, v.probe];
             for part in &flare.parts {
