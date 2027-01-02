@@ -2,7 +2,7 @@
 //! out before. (`ss2-server` hands what it is given to `ss2-app`, T08-131.)
 //!
 //! ```text
-//! ss2-app [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...
+//! ss2-app [--connect HOST[:PORT]] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...
 //! ```
 //!
 //! Options are `--name value` or `--name=value`; `--help`/`-h` and `--version`/`-V` stop parsing
@@ -26,7 +26,7 @@ pub struct LaunchOptions {
     pub level: Option<String>,
     /// `--connect HOST[:PORT]`: join a server.
     pub connect: Option<String>,
-    /// `--listen`: host a game.
+    /// `--listen`: an earlier word for hosting, which the app answers with the one that works (`--host`).
     pub listen: bool,
     /// `--portable`: keep all files next to the executable.
     pub portable: bool,
@@ -53,9 +53,8 @@ fn invalid(detail: impl Into<String>) -> Error {
 /// The usage text for `program` (for `--help` and for error messages).
 pub fn usage(program: &str) -> String {
     format!(
-        "usage: {program} [--connect HOST[:PORT] | --listen] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...\n\n  \
+        "usage: {program} [--connect HOST[:PORT]] [--level NAME] [--data DIR] [--mod NAME[,NAME]...] [--portable] [--set KEY=VALUE]...\n\n  \
          --connect HOST[:PORT]  join a server (IPv6 in brackets: [::1]:27960)\n  \
-         --listen               host a game from this client\n  \
          --mod NAME[,NAME]...   start with these mods (`none`: the plain game); beats the saved choice\n  \
          --level NAME           start directly in this level\n  \
          --data DIR             folder with your own Serious Sam 2 install\n  \
@@ -369,7 +368,6 @@ mod tests {
         for needle in [
             "ss2-app",
             "--connect",
-            "--listen",
             "--level",
             "--data",
             "--portable",
@@ -378,5 +376,7 @@ mod tests {
         ] {
             assert!(client.contains(needle), "{needle}\n{client}");
         }
+        // T12-039: the app hosts with `--host` and says so itself; this one it only refuses.
+        assert!(!client.contains("--listen"), "{client}");
     }
 }

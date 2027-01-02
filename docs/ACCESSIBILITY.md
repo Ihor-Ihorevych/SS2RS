@@ -2,7 +2,12 @@
 
 Status: **draft (T12-012)**. This page lists what the original game offers according to the specs in
 `docs/re/`, what SS2RS should provide, and a checklist with an owner task and a status for each item.
-Nothing on this page is implemented yet unless a status says so.
+**Open** says that nobody has gone through that item here, not that the game has nothing of it.
+
+What the options have today, each under **Options**: *Game*: view bobbing, auto jump, and the picture, colour and size of the
+crosshair. *Video*: field of view. *Audio*: a volume each for everything, music, effects, voices, interface and movies.
+*Controls* (from the page Game): every key, mouse sensitivity, invert look. *Accessibility* (from there too): size and background of the subtitles, text size, reduce motion,
+reduce flashing, high contrast, colour-blind correction, and hold or toggle for crouch, sprint and the sniper scope.
 
 ## 1. Scope and sources
 
@@ -68,7 +73,7 @@ Every row starts as **Open**.
 | IN-3 | Bindings are saved in the settings file and survive upgrades (migration) | new requirement | T03-014 | must | Open |
 | IN-4 | Hold or toggle option for actions such as crouch, zoom and run | new requirement (listed in T10-010) | T10-010 | should | Done |
 | IN-5 | Gamepad dead zone and sensitivity settings; rumble can be turned off or reduced | fx.md (vibration patterns exist); new requirement | T03-003 | should | Open |
-| IN-6 | Invert look and mouse sensitivity options | spec: localization.md (`opslInvertLook`) | T10-012 | must | Open |
+| IN-6 | Invert look and mouse sensitivity options | spec: localization.md (`opslInvertLook`) | T10-012 | must | Done |
 | IN-7 | Menus are fully usable with keyboard or gamepad only, with a visible focus marker | new requirement | T10-005, T10-166 | must | Done |
 | IN-8 | Input hints show the button or key currently bound to an action, by name, and update after rebinding | new requirement | T10-054, T10-166 | should | In progress |
 | IN-9 | Movie and cutscene skip and pause are rebindable and shown in the on-screen prompt | spec: cutscenes.md (skip rule open); new requirement | T06-011, T10-021 | must | Open |
@@ -97,17 +102,17 @@ Every row starts as **Open**.
 | VC-3 | Keyboard focus shown by more than colour (the menu test checks an orange focus highlight; add a shape or outline cue) | new requirement; spec-level test: TESTING.md 3.4 | T10-005 | must | Open |
 | VC-4 | Contrast goals: body text at least 4.5:1 and HUD icons and large text at least 3:1 against their background | new requirement | no task yet | should | Open |
 | VC-5 | Global UI scale setting, tested at three resolutions and two aspect ratios | new requirement | T10-017, T10-015 | should | Open |
-| VC-6 | Crosshair style, colour and size options (20 original crosshair textures; size graph) | spec: rsc-ctl-schema.md | no task yet | should | Open |
+| VC-6 | Crosshair style, colour and size options (20 original crosshair textures; size graph) | spec: rsc-ctl-schema.md | T10-012 | should | Done |
 
 ### 4.4 Motion and photosensitivity
 
 | ID | Requirement | Source | Owner | Priority | Status |
 |---|---|---|---|---|---|
-| MO-1 | Option to reduce or disable camera shake (shaker entities are data) | spec: environment.md (`SShakerEffectEntity`) | T09-008 (no toggle task) | should | Open |
-| MO-2 | Option to reduce or disable head bob and sway | new requirement (named in T09-008) | T09-008 (no toggle task) | should | Open |
+| MO-1 | Option to reduce or disable camera shake (shaker entities are data) | spec: environment.md (`SShakerEffectEntity`) | T09-008, T10-010 ("Reduce motion") | should | Done |
+| MO-2 | Option to reduce or disable head bob and sway | new requirement (named in T09-008) | T09-008, T10-010 ("View bobbing", "Reduce motion") | should | Done |
 | MO-3 | Option to disable screen flashes: damage flashes, fades and effect flashes | spec: environment.md (not stored in data); new requirement | T10-010, T04-031 | must | Done |
 | MO-4 | Bloom and haze strength can be lowered or turned off | spec: environment.md (bloom and haze entities) | T04-020 | should | Open |
-| MO-5 | Field-of-view setting; default 80 degrees horizontal | spec: player-rules.md (`gpp_fFOV`) | T10-012 | must | Open |
+| MO-5 | Field-of-view setting; default 80 degrees horizontal | spec: player-rules.md (`gpp_fFOV`) | T10-012 | must | Done |
 | MO-6 | Weapon viewmodel keeps its own FOV so a wide view does not distort the weapon | new requirement (T04-030 has a separate FOV pass) | T04-030 | could | Open |
 | MO-7 | Warning and review for content with rapid flashing light | new requirement | no task yet | should | Open |
 
@@ -161,10 +166,9 @@ Every row starts as **Open**.
 
 - IN-11 one-handed and alternative schemes (goal).
 - SU-2 part: subtitles for objective and Netricsa messages (T10-003 covers the objective HUD only).
-- VC-4 contrast ratio measurement; VC-6 crosshair options.
-- MO-2 head bob toggle and MO-1 camera shake toggle (T09-008 implements the effects but names no option).
+- VC-4 contrast ratio measurement.
 - MO-7 flashing-light review.
-- GA-3 auto-aim switch; GA-4 auto-jump setting.
+- GA-3 auto-aim switch.
 - AU-3 visual cues for sounds.
 - PL-2 screen-reader support (goal only).
 

@@ -39,7 +39,7 @@ You need your own, legally obtained copy of *Serious Sam 2*.
 **On an Android phone** (experimental; Android 8 or newer, about 3 GB of free space):
 
 1. Download the `.apk` file from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) on the phone and open it. Android asks whether you allow installs from there.
-2. Make a folder named `SeriousSam2` in the phone's main storage, next to `DCIM` and `Download`, and copy all `.gro` files of your Serious Sam 2 folder into it.
+2. Copy your whole Serious Sam 2 folder into the phone's main storage, next to `DCIM` and `Download`, and name it `SeriousSam2`. The game itself is in the `.gro` files; the `Content` folder beside them holds your mods and, in a Russian or other language copy, the language.
 3. Start the game, tap "Allow access to all files" and switch it on. The game finds the folder by itself. Android 10 has no such switch: there tap "Choose game folder" and pick the folder, which the game then copies into the app (about 3 GB more).
 
 On Linux, if a double click on `ss2-app` does nothing (some file managers start no programs), open a terminal in the unpacked folder and type `./ss2-app`. You need a system with glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12. **The Linux package of 0.1.0 is the exception: it needs glibc 2.43 (Ubuntu 26.04) and does not start on anything older;** take 0.1.1 or newer. If the game says that `libxkbcommon-x11` is missing (some of the lighter desktops do not have it), install it: on Debian, Ubuntu and Mint `sudo apt install libxkbcommon-x11-0`, on Fedora and Arch the package is called `libxkbcommon-x11`.

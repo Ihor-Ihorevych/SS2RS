@@ -224,4 +224,5 @@ What is left is the menus: the menu code would have to follow the files. It is w
 - No version checks between mods; `REQUIRES_MOD` is only an order and a pull-in.
 - Whether the original engine could load several mods together is unknown, so the multi-mod rules above are SS2RS's own and
   have not been compared with any original behaviour.
-- Only run on Windows.
+- Played with a mod on Windows only. On Android the mods are copied or read in place (`docs/ANDROID.md`), which is tested with
+  made-up mods, not with a real one on a phone.

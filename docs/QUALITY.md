@@ -21,7 +21,7 @@
 
 **Culling distances and the lower levels (T04-183).** `lod_bias` above 0 and `view_distance` below 1 shorten the distances at which models are no longer drawn, but only for small things: the shortening goes down from the full amount for a placement under 4 m (the diagonal of its box in the world) to none above 12 m, so a building, a tower or a big tree trunk keeps the distance the level's author gave it and fades out as the level says, also on Medium and Low (`ss2_render_api::model_cull::shortening_share`, `docs/LOD.md`). This costs some frame time on the lower levels, +0 to +10 % of a frame (median +3 %) on Medium and +0.6 to +19 % (median +8 %) on Low in the start views of the levels measured on a built-in GPU (offscreen, 1920x1080; the roadmap line T04-183 has the table; nothing was measured on a phone); High and Ultra are unchanged. **Characters are never shortened (T04-184):** an enemy, a villager or another player's body is drawn as far on Low as on High, only at coarser levels of detail.
 
-**These numbers are my first guesses, not measurements.** Nothing was timed on any GPU, and most of the settings control passes that do not exist yet (shadows, anti-aliasing, bloom, decals). A test checks the one property that matters now: **no setting of a lower tier is better than the tier above** (a higher `lod_bias` is coarser).
+**These numbers were first guesses.** Since then some were set by measuring (the roadmap lines named on this page say where), on a few graphics chips of PCs and none of a phone. A test checks the one property that matters now: **no setting of a lower tier is better than the tier above** (a higher `lod_bias` is coarser).
 
 ## Settings by name
 
@@ -46,9 +46,8 @@ Twenty unit tests and a doctest. Fifteen deliberate breakages: ten failed a test
 
 ## Not covered (follow-up T04-020b)
 
-- **Nothing reads the settings yet**: no renderer pass honours them (shadows, anti-aliasing, bloom and decals do not exist), and `ss2-render` does not render at a scale. The `lod_bias` and `view_distance` hooks belong to T04-024.
-- **No settings file and no screen** (T10-012), **no console command** (`r_shadows high` is what `set` is for), and **no auto-detection** of a tier from the GPU (and the frame-time feed from a real frame timer).
-- **Presets are unmeasured.** They need tuning on real GPUs, including a phone (Phase 2, T06-006b uses the tier for the voice limit).
+- The settings are read by the renderer and the level loader, kept in the settings file and changed under Options, Video and its "Advanced video options"; a new player starts with the tier that suits the graphics chip. Only `max_decals` is read by nothing: the original leaves no marks on surfaces.
+- **The presets need tuning on more graphics chips**, a phone's above all (T06-006b uses the tier for the voice limit).
 
 ## The tiers and the original's five levels (T10-143)
 

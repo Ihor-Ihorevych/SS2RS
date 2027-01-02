@@ -32,8 +32,9 @@ A copy inside a CrossOver bottle is found too.
 
 1. Download the `.apk` file from [Releases](https://github.com/Ihor-Ihorevych/SS2RS/releases) on the phone and open it.
    Android asks whether you allow installs from there.
-2. Make a folder named `SeriousSam2` in the phone's main storage, next to `DCIM` and `Download`. Copy all `.gro` files of
-   your Serious Sam 2 folder into it, about 3 GB: with a USB cable, choose "File transfer" on the phone.
+2. Copy your whole Serious Sam 2 folder, about 3 GB, into the phone's main storage, next to `DCIM` and `Download`, and name it
+   `SeriousSam2`. With a USB cable, choose "File transfer" on the phone. The game itself is in the `.gro` files; the `Content`
+   folder beside them holds your mods and, in a Russian or other language copy, the language. Without it the game is in English.
 3. Start the game, tap **Allow access to all files** and switch it on. The game finds the folder by itself.
 
 Android 10 has no such switch. There, tap **Choose game folder** in the game and pick the folder (or one that holds the ZIP

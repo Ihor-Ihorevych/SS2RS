@@ -7,7 +7,7 @@ running is in [Install](user/install.md). This page has the start options, the c
 ## Starting
 
 ```text
-ss2-app                              # menu: New Game opens the level list
+ss2-app                              # menu: SINGLE PLAYER starts the campaign; CUSTOM LEVEL there lists every level
 ss2-app --level 1_1_jungle           # straight into a level
 ss2-app --data "D:/Games/Serious Sam 2" --level dm_dockingbay
 ss2-app --forget-data                # forget the chosen game folder: the first-run wizard shows again

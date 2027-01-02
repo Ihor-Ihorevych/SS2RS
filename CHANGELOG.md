@@ -11,6 +11,7 @@ mod author.
 ## [Unreleased]
 
 ### Fixed
+- Phone guide: copy your whole Serious Sam 2 folder to the phone, not only the `.gro` files. The `Content` folder holds your mods and the language of a Russian or other language copy.
 - Grass follows the view distance option: on Low and Medium it thins out softly where it ends, and whole squares of it no longer come and go as you walk; on Ultra it reaches farther.
 - On very wide screens (32:9) the beam gun is drawn again when you hold it, and the other weapons are less stretched there.
 - Mods whose name has a capital letter outside the English alphabet (Ü, З) can be turned on; the list of mods said that they had no files.

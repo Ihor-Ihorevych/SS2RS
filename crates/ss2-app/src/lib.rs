@@ -375,7 +375,10 @@ fn launch(
 ) -> Result<(), String> {
     // T08-040: `--host` and `--connect` are the co-op flags (the app plays them); `--listen` alone is not.
     if coop_runtime::launch_args().is_none() && (options.connect.is_some() || options.listen) {
-        return Err("--connect and --listen need multiplayer, which is not implemented yet".into());
+        return Err(
+            "for a co-op game start with --connect HOST[:PORT], or with --level NAME --host [PORT] to host one"
+                .into(),
+        );
     }
     let store = paths.map(|p| data_location::store_path(&p.config_dir));
     if forget_data {
